@@ -141,7 +141,7 @@ commands, so subscribe on a `duplicate()`:
 const unsubscribe = await this.#redis.duplicate().subscribe(this.#redis.key('notes:events'), (message) => this.#onEvent(message));
 ```
 
-Every connection closes when the app shuts down, duplicates included; after that, `duplicate()` throws.
+Every connection closes when the app shuts down, duplicates included, yours too. A duplicate gets a quarter of a second for the replies in flight; then the connection is cut, and a command that still waits rejects. After the shutdown, `duplicate()` throws.
 
 ## When Redis is down
 
@@ -162,7 +162,7 @@ error, so run it under a supervisor that starts it again.
 | `<prefix>lock:…` | Locks, and the locks of routes that `block()` their session. |
 | `<prefix>session:<key>` | Sessions. `<key>` is the SHA-256 of the session's id, never the id. |
 | `<prefix>queues:<queue>`, with `:delayed` and `:reserved`, and the set `<prefix>queues` | The queue. |
-| `<prefix>queues-wake:<queue>` | The marker that a call to the queue's `wait` blocks on. |
+| `<prefix>queues-wake:<queue>` | The marker that a call to the queue's `wait` blocks on. The queue's scripts touch it at every push, claim, acknowledgement with a successor and release, whether or not anything waits: an ACL key pattern must cover it (`~<prefix>queues-wake:*`), or those commands fail with `NOPERM`. |
 | `<prefix>live:seq:<channel>`, and the channel `<prefix>live` | Live updates. |
 
 `marmeon cache:clear` deletes only the cache's own keys, and never empties the whole Redis database: sessions, the queue and locks
@@ -183,7 +183,7 @@ Redis keys. The [time](time.md) page explains the test clock. The queue is diffe
 
 The `wait` of the queue driver blocks with `BZPOPMIN` on a connection of its own, never on the one of the queue's other commands. It
 opens one such connection for each wait at the same time and keeps it open for the next. Its commands are `BZPOPMIN`, `CLIENT ID`, `CLIENT UNBLOCK`, `PING`, `SMEMBERS` (the queues of the registry, when `wait` watches every queue) and the queue's scripts (`EVALSHA`, `EVAL`). `CLIENT UNBLOCK` is in the ACL categories `@admin` and `@dangerous`. Without `CLIENT ID`, `wait` rejects. Without `PING`, a connection that answered with a server error is closed instead of reused. Without
-`CLIENT UNBLOCK`, an aborted `wait` still ends at once, but its connection stays open until its blocking pop ends, after `seconds` at the most.
+`CLIENT UNBLOCK`, an aborted `wait` still ends at once, and its connection is dropped instead of reused. When the app shuts down, a connection that still blocks in a pop is dropped after a short moment, so the shutdown does not wait for `seconds`. The `wait` that was running then rejects.
 
 `queue:work` polls and does not call `wait`; code that runs a driver itself can.
 

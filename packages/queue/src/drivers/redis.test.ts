@@ -5,7 +5,7 @@ import { RedisServiceProvider, type RedisConnection } from '@marmeon/redis';
 import { CliServiceProvider } from 'marmeon';
 import { TestClock } from '@marmeon/core/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { QueueServiceProvider, QueueSetupError } from '../index.ts';
+import { QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
 import { queueUnderTest, redisConnections, REDIS_URL, silent } from '../__fixtures__/targets.ts';
 import { RedisQueueDriver } from './redis.ts';
 
@@ -122,22 +122,24 @@ describe('the identity of a claimed redis member', () => {
 });
 
 /** A connection that answers what `wait` asks of it, for the cases a real server cannot make happen on cue. */
-function waitingStub(options: { unblock?: (release: (reply: unknown) => void) => unknown; pop?: () => Promise<unknown>; ping?: () => unknown; nextDue?: () => Promise<unknown> } = {}) {
-  const calls = { duplicates: 0, closed: 0, wakes: [] as { keys: readonly string[]; args: readonly (string | number)[] }[] };
+function waitingStub(options: { unblock?: (release: (reply: unknown) => void) => unknown; pop?: () => Promise<unknown>; ping?: () => unknown; nextDue?: () => Promise<unknown>; registry?: string[] } = {}) {
+  const calls = { duplicates: 0, closed: 0, runs: 0, pops: [] as string[][], wakes: [] as { keys: readonly string[]; args: readonly (string | number)[] }[] };
   let release!: (reply: unknown) => void;
   const popped = new Promise<unknown>((resolve) => (release = resolve));
   const blocking = {
     command: async (args: string[]) => {
       if (args[0] === 'CLIENT') return 7;
       if (args[0] === 'PING') return options.ping ? options.ping() : 'PONG';
+      calls.pops.push(args);
       return options.pop ? options.pop() : popped;
     },
-    close: async () => void calls.closed++,
+    destroy: async () => void calls.closed++,
   };
   const connection = {
     key: (name: string) => name,
-    command: async (args: string[]) => (args[1] === 'UNBLOCK' ? (options.unblock ? options.unblock(release) : (release(null), 1)) : null),
+    command: async (args: string[]) => (args[0] === 'SMEMBERS' ? (options.registry ?? []) : args[1] === 'UNBLOCK' ? (options.unblock ? options.unblock(release) : (release(null), 1)) : null),
     run: async (script: { name: string }, keys: string[], args: (string | number)[]) => {
+      calls.runs++;
       if (script.name === 'queue.wake') calls.wakes.push({ keys, args });
       if (script.name === 'queue.next-due' && options.nextDue) return options.nextDue();
       return null;
@@ -158,6 +160,98 @@ describe('waiting on a redis queue without a server', () => {
     abort.abort();
     await waited;
     await vi.waitFor(() => expect(calls.wakes).toEqual([{ keys: ['queues-wake:a'], args: [123] }]));
+  });
+
+  it('puts a marker back when the abort comes while it asks what is due after the pop took one', async () => {
+    let asked = 0;
+    let answer!: (reply: unknown) => void;
+    const { connection, calls } = waitingStub({
+      pop: () => Promise.resolve(['queues-wake:a', 'w', 5]),
+      nextDue: () => (asked++ === 0 ? Promise.resolve(null) : new Promise((resolve) => (answer = resolve))),
+    });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const abort = new AbortController();
+    const waited = driver.wait!(['a'], { seconds: 30, signal: abort.signal });
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    abort.abort();
+    await waited;
+    answer(null);
+    await vi.waitFor(() => expect(calls.wakes).toEqual([{ keys: ['queues-wake:a'], args: [5] }]));
+  });
+
+  it('treats a due time that is not finite as nothing due', async () => {
+    const { connection, calls } = waitingStub({ nextDue: () => Promise.resolve('inf'), pop: () => new Promise(() => {}) });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const abort = new AbortController();
+    let done = false;
+    void driver.wait!(['a'], { seconds: 30, signal: abort.signal }).then(() => (done = true));
+    await vi.waitFor(() => expect(calls.pops).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(done).toBe(false);
+    abort.abort();
+  });
+
+  it('reads an earliest score of -inf as due now', async () => {
+    const { connection, calls } = waitingStub({ nextDue: () => Promise.resolve('-inf') });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    await driver.wait!(['a'], { seconds: 30 });
+    expect(calls.pops).toHaveLength(0);
+  });
+
+  it('puts a marker back when it fails asking what is due after the pop took one', async () => {
+    let asked = 0;
+    const { connection, calls } = waitingStub({
+      pop: () => Promise.resolve(['queues-wake:a', 'w', 5]),
+      nextDue: () => (asked++ === 0 ? Promise.resolve(null) : Promise.reject(new Error('LOADING'))),
+    });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    await expect(driver.wait!(['a'], { seconds: 30 })).rejects.toThrow('LOADING');
+    expect(calls.wakes).toEqual([{ keys: ['queues-wake:a'], args: [5] }]);
+  });
+
+  it('does not put back a marker it has acted on: the look at what is due came back with nothing', async () => {
+    let pops = 0;
+    let releaseSecond!: (reply: unknown) => void;
+    const { connection, calls } = waitingStub({
+      pop: () => (pops++ === 0 ? Promise.resolve(['queues-wake:a', 'w', 5]) : new Promise((resolve) => (releaseSecond = resolve))),
+      unblock: () => (releaseSecond(null), 1),
+    });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const abort = new AbortController();
+    const waited = driver.wait!(['a'], { seconds: 30, signal: abort.signal });
+    await vi.waitFor(() => expect(pops).toBe(2));
+    abort.abort();
+    await waited;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls.wakes).toEqual([]);
+  });
+
+  it('asks Redis and the timer for no more than they take', async () => {
+    const blocked = waitingStub({ pop: () => new Promise(() => {}) });
+    const abort = new AbortController();
+    void new RedisQueueDriver(blocked.connection, { retryAfterSeconds: 90 }).wait!(['a'], { seconds: 1e12, signal: abort.signal });
+    await vi.waitFor(() => expect(blocked.calls.pops).toHaveLength(1));
+    const timeout = Number(blocked.calls.pops[0]!.at(-1));
+    expect(timeout).toBeGreaterThan(0);
+    expect(timeout).toBeLessThanOrEqual(2147483.647);
+    // Nothing to watch: the wait sleeps, and a timer that is too large would fire at once.
+    let done = false;
+    void new RedisQueueDriver(waitingStub().connection, { retryAfterSeconds: 90 }).wait!(undefined, { seconds: 1e12, signal: abort.signal }).then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(done).toBe(false);
+    abort.abort();
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])('refuses a delay of %s before anything is written', async (delaySeconds) => {
+    const { connection, calls } = waitingStub();
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const job = { id: 'x', queue: 'a', payload: 'p', attempts: 1, reservedAt: 0 };
+    const push = { queue: 'a', payload: 'p', delaySeconds };
+    await expect(driver.push('a', 'p', delaySeconds)).rejects.toThrow(QueueError);
+    await expect(driver.pushMany([{ queue: 'a', payload: 'p', delaySeconds: 0 }, push])).rejects.toThrow(QueueError);
+    await expect(driver.ack(job, [push])).rejects.toThrow(QueueError);
+    await expect(driver.release(job, delaySeconds)).rejects.toThrow(QueueError);
+    expect(calls.runs).toBe(0);
   });
 
   it('ends at once on abort while it still connects', async () => {
@@ -509,6 +603,26 @@ describe('waiting on a redis queue', () => {
       await close();
     }
   }, 15_000);
+
+  it.skipIf(!REDIS_URL)('lets the connections shut down while a wait blocks, without waiting for its pop', async () => {
+    const { target, close } = await queueUnderTest('redis');
+    const redis = redisConnections(REDIS_URL!, target.kind === 'redis' ? target.prefix : '');
+    const control = redisConnections(REDIS_URL!, target.kind === 'redis' ? target.prefix : '');
+    try {
+      const ids: number[] = [];
+      const driver = new RedisQueueDriver(recordingIds(redis.get(), ids), { retryAfterSeconds: 90 });
+      const waited = settled(driver.wait!(['default'], { seconds: 30 }).catch(() => {}));
+      await vi.waitFor(() => expect(ids).toHaveLength(1));
+      // The pop is on the server before the shutdown starts.
+      await vi.waitFor(async () => expect(await control.get().command<string>(['CLIENT', 'LIST', 'ID', ids[0]!])).toMatch(/flags=\S*b/));
+      // A graceful close would wait for the pop: the test times out long before its 30 seconds.
+      await redis.close();
+      await until(waited);
+    } finally {
+      await control.close();
+      await close();
+    }
+  }, 10_000);
 
   it.skipIf(!REDIS_URL)('does not block the connection of the other commands', async () => {
     const { driver, close } = await queueUnderTest('redis');
