@@ -179,6 +179,8 @@ belongs to the framework, stop the app at the start.
 | `backoff` | `0` | The wait before the next attempt: one value, or one per retry, such as `[10, { minutes: 1 }, 300]`. A number is seconds. The last repeats. |
 | `jitter` | none | Takes off up to this share of each wait after a failed attempt, at random: `0.2` waits 80 to 100 percent. A number above `0` and up to `1`. See [Backoff](#backoff). |
 | `retryDelay` | none | A function `(attempt, error)` that returns the wait after a failed attempt. See [Backoff](#backoff). |
+| `retryFor` | none | The longest a job keeps retrying from its dispatch: seconds, or a duration such as `{ minutes: 10 }`. See [Limits by time and by errors](#limits-by-time-and-by-errors). |
+| `maxExceptions` | none | The most attempts that may end with a thrown error, a whole number from `1`. See [Limits by time and by errors](#limits-by-time-and-by-errors). |
 | `timeout` | `60` | How long an attempt may take before `job.signal` aborts: seconds, or a duration such as `{ minutes: 2 }`. |
 | `encrypted` | `false` | Encrypts the payload in the queue. |
 | `middleware` | none | Job middleware that runs around each attempt. |
@@ -197,7 +199,7 @@ A job payload is stored as JSON — its schema must describe JSON (strings, numb
 A `handle()` whose payload type differs from the schema's output is a compile error too.
 
 `tries` and `backoff` are stored with each job at its dispatch. A job that waits through a deploy keeps the policy it was
-dispatched with, even when a worker of the new version does not know the class yet. `jitter` and `retryDelay` are not stored: the
+dispatched with, even when a worker of the new version does not know the class yet. `jitter`, `retryDelay`, `retryFor` and `maxExceptions` are not stored: the
 worker reads them from its own class.
 
 ## Dispatching jobs
@@ -368,10 +370,10 @@ package stops the app at its start, with what to do.
 | --- | --- | --- |
 | `database` | The `jobs` table. | The default. No extra service, and a dispatch is part of the app's transaction. |
 | `redis` | Lists and sorted sets in Redis. | Many jobs, in an app that runs Redis anyway. |
-| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries`, `backoff`, `jitter` and `retryDelay`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
+| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
 
 A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, `tries`,
-`backoff`, `jitter` and `retryDelay`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. A timeout longer than 2,147,483.647 seconds (about 24.8 days, the longest a Node timer holds) never aborts the signal on `sync`. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
+`backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. A timeout longer than 2,147,483.647 seconds (about 24.8 days, the longest a Node timer holds) never aborts the signal on `sync`. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
 notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken and a chat webhook that answers
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with
@@ -415,7 +417,7 @@ without its optional members.
 
 ## Retries and failures
 
-A job that throws is attempted again after its `backoff` (or the wait that its `retryDelay` returns), until it has used its `tries`. Then it **fails**: it goes to the failed
+A job that throws is attempted again after its `backoff` (or the wait that its `retryDelay` returns), until it has used its `tries`, or until `retryFor` or `maxExceptions` ends its retries. Then it **fails**: it goes to the failed
 jobs, with its id, connection, queue, name, payload, the redacted error and the time. A job that fails for good is also handed to
 the [error reporters](errors.md#reporting) of the app (`source` `job`), with its name, id, queue, connection and attempt, never
 its payload. An attempt that will run again is only logged. A job that a reporter queued is logged but not reported when it fails,
@@ -487,9 +489,39 @@ The warning masks secrets in the error text.
 The list in `backoff` is stored with the job, so a worker of an older release applies it. `jitter` and `retryDelay` are read from
 the class: an older worker ignores them and waits as the stored list says.
 
+### Limits by time and by errors
+
+`tries` counts every attempt. Two more statics end a job sooner, and the job fails as soon as any limit is reached:
+
+```ts
+export class SyncInventoryJob {
+  static readonly job = 'stock.sync-inventory';
+  static readonly schema = r.object({ warehouseId: r.number() });
+  static readonly tries = 20;
+  static readonly backoff = exponentialBackoff(10, { max: { minutes: 5 } });
+  static readonly retryFor = { hours: 1 };
+  static readonly maxExceptions = 3;
+}
+```
+
+`retryFor` is the longest a job keeps retrying. It counts from the dispatch of the job, or from the dispatch of the chain for a link of a chain, so a `delay`, the time in the queue and the time the earlier links took all count. After an attempt throws, the job retries only when the next attempt starts before the window ends. A `job.release()`, including the one of `withoutOverlapping()`, follows the same rule. Otherwise the job fails at once and runs `failed()`: with the error of the attempt that threw, and the log line names `retryFor`; a release fails with an error that names `retryFor`.
+
+The window never keeps an attempt from starting: a job claimed after the window ended still runs once. When that attempt throws, calls `job.release()` or finds a `withoutOverlapping()` lock taken, the job fails for good. A busy `job.once()` and a stopping worker put it back without using that attempt. A job that ignores its timeout ends its worker and runs again until `tries` is used up. A failed job that you queue again with `queue:retry` keeps its dispatch time, so when the window is over it gets this one attempt.
+
+`maxExceptions` is the number of attempts that may end with a thrown error. A timeout counts when the job stops at it; a job that ignores its timeout ends its worker, and that attempt counts against `tries` only. A `job.release()`, a job that waits for
+a busy `job.once()` or `withoutOverlapping()` lock, and an attempt that a stopping worker gives back do not count. The job
+fails with the error of the attempt that reaches the limit. The count travels in the stored payload as `exceptions`, and
+`queue:retry` starts it again. It is written only for a class that sets `maxExceptions`.
+
+A job that waits for a lock and fails for real reasons needs both: `tries` is high so the waiting does not use it up, and `maxExceptions`
+stops it after a few real errors.
+
+A `retryFor` that is not seconds above `0` or a duration, and a `maxExceptions` that is not a whole number from `1`, stop the start with
+[Q4](errors.md#server-error-codes). A [queue driver](drivers.md#queue-drivers-and-failed-job-stores) that keeps no count starts it at 1 on every attempt, so a `maxExceptions` of 2 or more ends no job earlier — `tries` stays the limit.
+
 ### When a job fails for good
 
-A job fails for good when its last attempt fails or times out, when it calls `job.fail()`, when it is released on its last attempt, or when
+A job fails for good when its last attempt fails or times out, when `retryFor` or `maxExceptions` ends its retries, when it calls `job.fail()`, when it is released on its last attempt, or when
 it came back more often than its `tries` because its worker died during each attempt.
 It then runs `failed(payload, error, job)` at most once, before `JobFailed`: the job is built like for `handle()`, with constructor injection,
 and gets its decrypted payload, the error and the context of the final attempt. Use it to answer for the payload, for example to set a
@@ -563,6 +595,8 @@ The version only grows with a change that an older worker would misread, such as
 does not know are ignored, and a new one never takes anything away from a job. An `until` of a unique job that a worker does not
 know is read as `done`: the lock is held longer, never shorter.
 
+A record can carry an `exceptions` count. A worker of an older release ignores it, as it ignores `maxExceptions` of the class: it retries until `tries` is used up, and the attempts that threw there are not counted. Run `queue:retry` with the new release — the command of an older release keeps the count, so a job that `maxExceptions` ended fails at its next error.
+
 ## Unique jobs
 
 A unique job is queued once while one with the same key waits. A second dispatch does nothing and resolves `undefined` instead of an
@@ -625,6 +659,7 @@ export class RebuildMemberStatsJob {
   static readonly tries = 5;
   static readonly backoff = exponentialBackoff(5, { max: 60 });
   static readonly jitter = 0.2;
+  static readonly maxExceptions = 2;
   static readonly timeout = 30;
   static readonly middleware = [withoutOverlapping('member-stats', { releaseAfter: 5 })];
 
@@ -641,7 +676,7 @@ export class RebuildMemberStatsJob {
 ```
 
 An attempt that finds the key taken does not run. It goes back to the queue for `releaseAfter`, 5 seconds by default. That counts
-as an attempt, so a job with this middleware needs `tries`. The key can depend on the payload:
+as an attempt, so a job with this middleware needs `tries`. Waiting for the key never counts toward `maxExceptions`: two waits do not end the job above, its second thrown error does. See [Limits by time and by errors](#limits-by-time-and-by-errors). The key can depend on the payload:
 `` withoutOverlapping<typeof RebuildStatsJob>((payload) => `stats:${payload.userId}`) ``. The lock expires after `expiresAfter`,
 by default the connection's `retryAfterSeconds`. `releaseAfter` and `expiresAfter` take seconds or a duration such as `{ minutes: 1 }`. `shared: true` shares the key with other jobs. A shared key is the same lock as the per-job key K of a job J whenever it reads `J:K`: the shared key `stats:1` and the key `1` of the job `stats` are one lock.
 

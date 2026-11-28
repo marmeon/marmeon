@@ -22,6 +22,7 @@ export class RebuildMemberStatsJob {
   static readonly tries = 5;
   static readonly backoff = exponentialBackoff(5, { max: 60 });
   static readonly jitter = 0.2;
+  static readonly maxExceptions = 2;
   static readonly timeout = 30;
   static readonly middleware = [withoutOverlapping('member-stats', { releaseAfter: 5 })];
 

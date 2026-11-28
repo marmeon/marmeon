@@ -31,14 +31,28 @@ export interface ReleaseOptions {
    * leaves the payload as it was.
    */
   readonly availableAt?: number;
+  /**
+   * How many attempts of the job ended with a thrown error, this one included — only given for a job class with `static maxExceptions`.
+   * A driver that keeps the payload writes it, like `availableAt`, into the stored payload's `exceptions` field. Optional: a driver that
+   * keeps no count starts it at 1 on every attempt, so a `maxExceptions` of 2 or more ends no job earlier — `tries` stays the limit.
+   */
+  readonly exceptions?: number;
 }
 
-/** `payload` with its `availableAt` set — unchanged when it is no JSON object. For drivers that honour {@link ReleaseOptions.availableAt}. @internal */
-export function withAvailableAt(payload: string, availableAt: number): string {
+/**
+ * `payload` with the fields of `fields` that are given set (`availableAt`, `exceptions`) — unchanged when it is no JSON object.
+ * For drivers that honour {@link ReleaseOptions}. @internal
+ */
+export function withReleaseFields(payload: string, fields: Pick<ReleaseOptions, 'availableAt' | 'exceptions'>): string {
+  if (fields.availableAt === undefined && fields.exceptions === undefined) return payload;
   try {
     const value: unknown = JSON.parse(payload);
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return payload;
-    return JSON.stringify({ ...value, availableAt });
+    return JSON.stringify({
+      ...value,
+      ...(fields.availableAt === undefined ? {} : { availableAt: fields.availableAt }),
+      ...(fields.exceptions === undefined ? {} : { exceptions: fields.exceptions }),
+    });
   } catch {
     return payload;
   }
@@ -203,6 +217,12 @@ export interface JobRecord {
   readonly dispatchedAt: number;
   /** When it could first be claimed (epoch ms): its delay over, its turn in a chain, a retry. Set by whatever pushes it. */
   readonly availableAt?: number;
+  /**
+   * How many attempts ended with a thrown error (a timeout counts when the job stops at it) — kept only for a job class with `static maxExceptions`, and
+   * written by the driver on `release`. Read by a worker whose class sets `maxExceptions` alone, so no record version is needed;
+   * `queue:retry` drops it. See `docs/queues.md#limits-by-time-and-by-errors`.
+   */
+  readonly exceptions?: number;
   /** A unique job (`dispatch(…, { unique })`): the lock that keeps a second one off the queue, and when the worker frees it. */
   readonly unique?: UniqueRecord;
   /** The rest of its chain (`queue.chain([...])`): queued one after the other, each when the one before succeeded. */

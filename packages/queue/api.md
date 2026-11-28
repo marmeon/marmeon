@@ -159,6 +159,7 @@ export interface JobRecord {
     readonly backoff: readonly number[];
     readonly dispatchedAt: number;
     readonly availableAt?: number;
+    readonly exceptions?: number;
     readonly unique?: UniqueRecord;
     readonly chain?: readonly JobRecord[];
     readonly requestId?: string;
@@ -188,6 +189,8 @@ export interface JobStatics {
     readonly backoff?: Duration | readonly Duration[];
     readonly jitter?: number;
     readonly retryDelay?: (attempt: number, error: Error) => Duration | undefined;
+    readonly retryFor?: Duration;
+    readonly maxExceptions?: number;
     readonly timeout?: Duration;
     readonly encrypted?: boolean;
     readonly middleware?: readonly JobMiddleware[];
@@ -339,6 +342,7 @@ export interface QueuedPush {
 export interface ReleaseOptions {
     readonly refund?: boolean;
     readonly availableAt?: number;
+    readonly exceptions?: number;
 }
 // ReservedJob
 export interface ReservedJob extends QueuedJob {
@@ -572,6 +576,8 @@ export interface JobStatics {
     readonly backoff?: Duration | readonly Duration[];
     readonly jitter?: number;
     readonly retryDelay?: (attempt: number, error: Error) => Duration | undefined;
+    readonly retryFor?: Duration;
+    readonly maxExceptions?: number;
     readonly timeout?: Duration;
     readonly encrypted?: boolean;
     readonly middleware?: readonly JobMiddleware[];
