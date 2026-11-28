@@ -76,6 +76,13 @@ export interface JobStatics {
   readonly tries?: number;
   /** The wait before the next attempt — one value, or one per retry (the last repeats): `[10, { minutes: 1 }, 300]`. Seconds or a duration. Default 0. */
   readonly backoff?: Duration | readonly Duration[];
+  /** Take off up to this share (0 < j ≤ 1) of each wait after a failed attempt, at random, so retries do not come all at once: `0.2` waits 80 to 100 %. A value outside (0, 1] stops the start with Q4. Not for `job.release()`. See `docs/queues.md#backoff`. */
+  readonly jitter?: number;
+  /**
+   * The wait after a failed attempt, from your code — in seconds or a duration; `undefined` leaves it to `backoff`. A throw or a value that is no span
+   * falls back to `backoff` and logs a warning. Workers of an older release ignore it. See `docs/queues.md#backoff`.
+   */
+  readonly retryDelay?: (attempt: number, error: Error) => Duration | undefined;
   /** How long an attempt may take (seconds or a duration, default 60): then `job.signal` aborts; a job that does not stop ends the worker. On `sync` the signal only aborts: the dispatch waits for the job. */
   readonly timeout?: Duration;
   /** Encrypt the payload in the queue — for payloads with secrets (tokens, signed links). Needs APP_KEY. */

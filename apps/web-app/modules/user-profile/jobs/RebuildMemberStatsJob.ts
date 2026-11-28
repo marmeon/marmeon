@@ -1,4 +1,4 @@
-import { withoutOverlapping, type JobPayload } from '@marmeon/queue';
+import { exponentialBackoff, withoutOverlapping, type JobPayload } from '@marmeon/queue';
 import { rules as r } from '@marmeon/validation';
 import { MemberStats } from '../MemberStats.ts';
 
@@ -11,6 +11,9 @@ export class RebuildMemberStatsJob {
   static readonly schema = r.object({});
   /** Waiting for another rebuild counts as an attempt. */
   static readonly tries = 5;
+  /** A failed rebuild waits longer each time; waiting for the lock stays `releaseAfter` below. */
+  static readonly backoff = exponentialBackoff(5, { max: 60 });
+  static readonly jitter = 0.2;
   static readonly timeout = 30;
   static readonly middleware = [withoutOverlapping('member-stats', { releaseAfter: 5 })];
 

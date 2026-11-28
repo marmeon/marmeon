@@ -148,6 +148,13 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
   if (backoff !== undefined && backoffSeconds(backoff) === undefined) {
     throw new QueueSetupError(withCode('Q4', `${label}${where()}: static backoff must be seconds ≥ 0 — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));
   }
+  const { jitter, retryDelay } = job;
+  if (jitter !== undefined && !(typeof jitter === 'number' && Number.isFinite(jitter) && jitter > 0 && jitter <= 1)) {
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static jitter must be a number above 0 and at most 1, not ${kindOf(jitter) === 'number' ? String(jitter) : `a value of type ${kindOf(jitter)}`}.`));
+  }
+  if (retryDelay !== undefined && typeof retryDelay !== 'function') {
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static retryDelay must be a function (attempt, error) returning seconds or a duration, not a value of type ${kindOf(retryDelay)}.`));
+  }
   const { middleware } = job;
   if (middleware !== undefined && (!Array.isArray(middleware) || middleware.some((layer) => typeof (layer as { handle?: unknown } | null)?.handle !== 'function'))) {
     throw new QueueSetupError(withCode('Q4', `${label}${where()}: static middleware must be a list of job middleware — objects with handle(context, next), like withoutOverlapping(…).`));
