@@ -211,6 +211,14 @@ export class DatabaseQueueDriver implements QueueDriver {
     return this.#delete(job);
   }
 
+  /** The claim holds from now on: `reserved_at` is what an expired claim is measured from. Only for this claim's token (`attempts`). */
+  async extend(job: ReservedJob): Promise<boolean> {
+    const { db, sql } = await use(this.#connection, this.#cache);
+    const result = await sql`update jobs set reserved_at = cast(${this.#clock.now()} as bigint)
+      where id = cast(${Number(job.id)} as bigint) and attempts = cast(${job.attempts} as integer) and reserved_at is not null`.execute(db);
+    return result.numAffectedRows === 1n;
+  }
+
   async size(queue: string): Promise<number> {
     const { db, sql } = await use(this.#connection, this.#cache);
     const { rows } = await sql<{ count: number | string }>`select count(*) as count from jobs where queue = ${queue}`.execute(db);

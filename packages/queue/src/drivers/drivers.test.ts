@@ -143,6 +143,104 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
     );
   });
 
+  it('extend: a renewed claim holds another retryAfterSeconds from the renewal, not from the claim', async () => {
+    await withQueue(
+      kind,
+      async ({ driver, clock }) => {
+        clock.freeze();
+        await driver.push('default', 'a', 0);
+        const job = (await driver.reserve(['default']))!;
+        clock.travel({ seconds: 40 });
+        expect(await driver.extend!(job)).toBe(true);
+        // 59.999 s after the renewal (99.999 s after the claim) it is still held.
+        clock.travel({ milliseconds: 59_999 });
+        expect(await driver.reserve(['default'])).toBeUndefined();
+        expect(await driver.extend!(job)).toBe(true);
+        clock.travel({ milliseconds: 59_999 });
+        expect(await driver.reserve(['default'])).toBeUndefined();
+        clock.travel({ milliseconds: 1 });
+        expect((await driver.reserve(['default']))?.attempts).toBe(2);
+      },
+      { retryAfterSeconds: 60 },
+    );
+  });
+
+  it('extend: false once the claim expired and another worker took the job (the token rose) — and that claim is not touched', async () => {
+    await withQueue(
+      kind,
+      async ({ driver, clock }) => {
+        clock.freeze();
+        await driver.push('default', 'a', 0);
+        const lost = (await driver.reserve(['default']))!;
+        clock.travel({ seconds: 60 });
+        const taken = (await driver.reserve(['default']))!;
+        expect(taken.attempts).toBe(2);
+        clock.travel({ seconds: 30 });
+        expect(await driver.extend!(lost)).toBe(false);
+        expect(await driver.size('default')).toBe(1);
+        // The new holder's claim still runs out 60 s after its own start.
+        clock.travel({ seconds: 30 });
+        expect((await driver.reserve(['default']))?.attempts).toBe(3);
+      },
+      { retryAfterSeconds: 60 },
+    );
+  });
+
+  it('extend: false after the claim was acknowledged, failed or released', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'a', 0);
+      const acked = (await driver.reserve(['default']))!;
+      expect(await driver.ack(acked)).toBe(true);
+      expect(await driver.extend!(acked)).toBe(false);
+      expect(await driver.size('default')).toBe(0);
+
+      await driver.push('default', 'b', 0);
+      const failed = (await driver.reserve(['default']))!;
+      expect(await driver.fail(failed)).toBe(true);
+      expect(await driver.extend!(failed)).toBe(false);
+      expect(await driver.size('default')).toBe(0);
+
+      await driver.push('default', 'c', 0);
+      const released = (await driver.reserve(['default']))!;
+      expect(await driver.release(released, 30)).toBe(true);
+      expect(await driver.extend!(released)).toBe(false);
+      expect(await driver.size('default')).toBe(1);
+      // A released job is not claimed by the renewal: it stays delayed.
+      expect(await driver.reserve(['default'])).toBeUndefined();
+
+      // A refunded release gives the token back, yet the old claim cannot renew the job that is queued again.
+      await driver.push('default', 'd', 0);
+      const refunded = (await driver.reserve(['default']))!;
+      expect(await driver.release(refunded, 0, { refund: true })).toBe(true);
+      expect(await driver.extend!(refunded)).toBe(false);
+      expect(await driver.size('default')).toBe(2);
+    });
+  });
+
+  // Documents a limit of the drivers here (the token is `attempts`), not a promise: a custom driver may answer false, failing closed.
+  it('extend: a refunded claim and the next claim carry the same token, so extend cannot tell them apart — a worker never renews a claim it released', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'a', 0);
+      const first = (await driver.reserve(['default']))!;
+      expect(await driver.release(first, 0, { refund: true })).toBe(true);
+      const next = (await driver.reserve(['default']))!;
+      expect(next.attempts).toBe(first.attempts);
+      expect(await driver.extend!(first)).toBe(true);
+      expect(await driver.extend!(next)).toBe(true);
+    });
+  });
+
+  it('extend: false for a job id or a token that is not the claim', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'a', 0);
+      const job = (await driver.reserve(['default']))!;
+      expect(await driver.extend!({ ...job, id: '999999' })).toBe(false);
+      expect(await driver.extend!({ ...job, attempts: job.attempts + 1 })).toBe(false);
+      expect(await driver.size('default')).toBe(1);
+      expect(await driver.extend!(job)).toBe(true);
+    });
+  });
+
   it('acknowledges and queues the next job of a chain in one step — only while the claim is its own', async () => {
     await withQueue(
       kind,

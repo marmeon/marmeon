@@ -36,6 +36,7 @@ describe('the names of redis queues', () => {
     await expect(driver.ack({ ...job, queue: 'a' }, [{ queue, payload: 'p', delaySeconds: 0 }])).rejects.toThrow(message);
     await expect(driver.release(job, 0)).rejects.toThrow(message);
     await expect(driver.fail(job)).rejects.toThrow(message);
+    await expect(driver.extend(job)).rejects.toThrow(message);
     expect(calls).toEqual([]);
   });
 
@@ -93,6 +94,25 @@ describe('the names of redis queues', () => {
       await redis.close();
       expect(await driver.queues()).toEqual(['a']);
       expect(await driver.reserveAny!()).toBeUndefined();
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('the identity of a claimed redis member', () => {
+  // Needs Redis (`pnpm test:redis`).
+  it.skipIf(!REDIS_URL)('does not renew a member with another payload of the same id', async () => {
+    const { driver, clock, close } = await queueUnderTest('redis', { retryAfterSeconds: 60 });
+    try {
+      clock.freeze();
+      await driver.push('default', 'a', 0);
+      const job = (await driver.reserve(['default']))!;
+      expect(await driver.extend!({ ...job, payload: 'changed' })).toBe(false);
+      // No member was added, and the real one's expiry did not move.
+      expect(await driver.size('default')).toBe(1);
+      clock.travel({ seconds: 60 });
+      expect((await driver.reserve(['default']))?.attempts).toBe(2);
     } finally {
       await close();
     }
