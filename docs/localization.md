@@ -494,6 +494,31 @@ the other language's page: it loads that locale's language files and changes no 
 account's stay as they were. The links on the new page take its language by themselves
 ([links to routes](navigation.md#links-to-routes)).
 
+The query stays because on some pages it means the same in every language, such as an open tab (`?tab=details`). On others it
+does not: a list in another language may have fewer entries, so its `?page=3` can be a 404, a search term is written in one
+language, and tracking parameters (`?utm_source=…`) would follow the visitor to the other page. For such pages, write the
+switcher with the path alone instead:
+
+```tsx title="modules/about/layouts/LanguageSwitch.tsx"
+import { Link, useAlternates } from '@marmeon/react';
+
+/** The address without its query: the other language's page starts without this page's search or tracking. */
+const withoutQuery = (url: string) => url.split('?', 1)[0]!;
+
+export function LanguageSwitch() {
+  return (
+    <nav aria-label="Language">
+      {useAlternates().map(({ locale, url, current }) =>
+        current ? <span key={locale} lang={locale}>{locale}</span> : <Link key={locale} href={withoutQuery(url)} hrefLang={locale} lang={locale}>{locale}</Link>,
+      )}
+    </nav>
+  );
+}
+```
+
+To keep one parameter that means the same in every language, read it from `url` with `URLSearchParams` and add it back to the path. The
+`hreflang` links in the head never carry the query ([pages in several languages](seo.md#pages-in-several-languages)).
+
 With [`APP_LOCALE_PREFIX=false`](#the-default-locale-at-the-bare-address) the entry of the default locale `de` has the url `/about` and the one of `en` has `/en/about`
 (the `alternates` of the page object say `{ de: '/about', en: '/en/about' }`), and the switcher above needs no change. The choice of a language lives in the links of the pages: on an English page every link takes the
 locale of the page, so the visitor stays in English. A visit to a bare address starts in the default locale, whatever was chosen before.

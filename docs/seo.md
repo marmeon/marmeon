@@ -142,7 +142,8 @@ The head of the English page has `https://notes.example/about` as its `canonical
 
 - `canonical` is the page's own address in its own language, unless a `<Head canonical>` says otherwise. The addresses in the head
   have no query string, because a query often only tracks (`?utm_source=…`). A page whose query selects its content (`?page=2`)
-  sets its own `canonical`. The `alternates` of the page object, which a language switcher reads, keep the query.
+  sets its own `canonical`. The `alternates` of the page object, which a language switcher reads, keep the query;
+  [a language switcher](localization.md#a-language-switcher) shows when to leave it out.
 - With `openGraph` set, `og:locale` is the page's locale in Open Graph's form (`de-AT` becomes `de_AT`) unless `openGraph.locale` is
   set, and `og:locale:alternate` names each other locale.
 - The addresses are made absolute like the others (see [Absolute URLs](#absolute-urls)): from `APP_URL`, never from the request. Without
