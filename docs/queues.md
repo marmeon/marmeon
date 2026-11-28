@@ -389,6 +389,8 @@ refuses when the target exists, where `RENAME` would overwrite it and lose its j
 only a `list` holds the jobs of `x:delayed`; a `zset` is the delayed set of the queue `x` and stays where it is. Run `SREM <prefix>queues x:delayed` and
 `SADD <prefix>queues x-delayed`, and start the workers. A connection whose default queue (`QUEUE_REDIS_QUEUE`) has such a name stops the app at its start.
 
+The driver also writes the sorted set `queues-wake:a`, the marker that its `wait` blocks on (see [drivers](drivers.md#queue-drivers-and-failed-job-stores)). Its name does not begin with `queues:`, so it takes no queue name away.
+
 The `database` driver needs its tables, `jobs` and `failed_jobs`. A new app has them. Otherwise write the migration and run it:
 
 ```sh

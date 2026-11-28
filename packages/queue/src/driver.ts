@@ -59,6 +59,14 @@ export interface QueueCounts {
   readonly reserved: number;
 }
 
+/** How long {@link QueueDriver.wait} may block, and what ends it early. */
+export interface QueueWaitOptions {
+  /** The longest the wait lasts, in seconds. */
+  readonly seconds: number;
+  /** Ends the wait at once when aborted. */
+  readonly signal?: AbortSignal;
+}
+
 /**
  * The contract of a queue driver: `sync` runs at once, `database` keeps jobs in the `jobs` table, `redis` in
  * lists. A claim must be atomic across processes — two workers never hold the same job at once — and counts the
@@ -68,7 +76,7 @@ export interface QueueCounts {
  * job twice while the first worker still holds it. The payload arrives as the queue stores it, already encrypted for an
  * encrypted job. Packages and apps bring their own: see `docs/drivers.md#queue-drivers-and-failed-job-stores`.
  *
- * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `using` and `joinsTransaction`
+ * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `wait` lets a caller wait for a job instead of sleeping and asking again; `using` and `joinsTransaction`
  * decide what a dispatch inside a database transaction does — without them the job is held until the outermost commit and dropped on a rollback, and `queue.using(trx)` refuses.
  */
 export interface QueueDriver {
@@ -116,6 +124,13 @@ export interface QueueDriver {
    * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
    */
   extend?(job: ReservedJob): Promise<boolean>;
+  /**
+   * Resolves when a job may be claimable on one of `queues` — every queue the driver knows when the wait starts, when `undefined` —
+   * after at most `options.seconds`, or at once when `options.signal` aborts. A hint, never a claim: a job may be gone by the time the
+   * caller reserves. It rejects when the driver cannot wait. Optional: without it a caller sleeps and asks again.
+   * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
+   */
+  wait?(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void>;
   /** Jobs waiting, delayed or running on `queue`. */
   size(queue: string): Promise<number>;
   /**

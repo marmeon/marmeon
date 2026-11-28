@@ -131,7 +131,7 @@ export class NoteViews {
 | `connection.command(args)` | Any Redis command, raw: `['SET', key, value, 'EX', 60]`. Numbers are sent as strings. |
 | `connection.key(name)` | The key with the connection's prefix: `key('notes:views:7')` is `my-app:notes:views:7`. |
 | `connection.run(script, keys, args)` | Runs a script of `defineRedisScript(name, lua)` by its hash, and sends the script itself only when Redis does not know it yet, after a restart for example. |
-| `connection.duplicate()` | A second connection to the same Redis, with the same prefix. |
+| `connection.duplicate()` | A second connection to the same Redis, with the same prefix. It throws once the connection is closed. |
 | `connection.subscribe(channel, listener)` | Listens on a channel and resolves with a function that stops listening. |
 
 Commands are raw, so **keys are not prefixed for you**: name every key with `key()`. A connection that subscribes runs no other
@@ -141,7 +141,7 @@ commands, so subscribe on a `duplicate()`:
 const unsubscribe = await this.#redis.duplicate().subscribe(this.#redis.key('notes:events'), (message) => this.#onEvent(message));
 ```
 
-Every connection closes when the app shuts down, duplicates included.
+Every connection closes when the app shuts down, duplicates included; after that, `duplicate()` throws.
 
 ## When Redis is down
 
@@ -162,6 +162,7 @@ error, so run it under a supervisor that starts it again.
 | `<prefix>lock:…` | Locks, and the locks of routes that `block()` their session. |
 | `<prefix>session:<key>` | Sessions. `<key>` is the SHA-256 of the session's id, never the id. |
 | `<prefix>queues:<queue>`, with `:delayed` and `:reserved`, and the set `<prefix>queues` | The queue. |
+| `<prefix>queues-wake:<queue>` | The marker that a call to the queue's `wait` blocks on. |
 | `<prefix>live:seq:<channel>`, and the channel `<prefix>live` | Live updates. |
 
 `marmeon cache:clear` deletes only the cache's own keys, and never empties the whole Redis database: sessions, the queue and locks
@@ -178,7 +179,15 @@ talks to it. The [health checks](health.md#liveness-and-readiness) page explains
 A key's expiry follows the clock of the Redis server, never the app's clock. `app.travel()` in a test therefore does not expire
 Redis keys. The [time](time.md) page explains the test clock. The queue is different: it works out its claims with the clock of the app, so the servers of a Redis queue need synchronised clocks as well (see [deployment](deployment.md#more-than-one-instance)).
 
+## The queue's blocking wait
+
+The `wait` of the queue driver blocks with `BZPOPMIN` on a connection of its own, never on the one of the queue's other commands. It
+opens one such connection for each wait at the same time and keeps it open for the next. Its commands are `BZPOPMIN`, `CLIENT ID`, `CLIENT UNBLOCK`, `PING`, `SMEMBERS` (the queues of the registry, when `wait` watches every queue) and the queue's scripts (`EVALSHA`, `EVAL`). `CLIENT UNBLOCK` is in the ACL categories `@admin` and `@dangerous`. Without `CLIENT ID`, `wait` rejects. Without `PING`, a connection that answered with a server error is closed instead of reused. Without
+`CLIENT UNBLOCK`, an aborted `wait` still ends at once, but its connection stays open until its blocking pop ends, after `seconds` at the most.
+
+`queue:work` polls and does not call `wait`; code that runs a driver itself can.
+
 ## What is not supported
 
 Redis Cluster and Sentinel are not supported: a connection is one server at one URL, and the framework's scripts touch several
-keys without hash tags. The queue's worker polls Redis and uses no blocking pops.
+keys without hash tags.

@@ -1,6 +1,6 @@
 import { createApplication, env, type Logger } from '@marmeon/core';
-import { describe, expect, it } from 'vitest';
-import { defineRedisScript, describeRedisUrl, RedisConnections } from './connections.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { defineRedisScript, describeRedisUrl, RedisConnection, RedisConnections } from './connections.ts';
 import { defineRedisConnection, RedisConfig, RedisServiceProvider } from './index.ts';
 
 /** Redis runs when `MARMEON_TEST_REDIS_URL` is set (`docker compose up -d`, then `pnpm test:redis`). */
@@ -26,6 +26,28 @@ describe('describeRedisUrl', () => {
 });
 
 describe('RedisConnections without a server', () => {
+  it('refuses to duplicate a closed connection, so nothing opens after the shutdown', async () => {
+    const redis = connections('x:', 'redis://127.0.0.1:1');
+    const connection = redis.get();
+    await redis.close();
+    expect(() => connection.duplicate()).toThrow(/closed/);
+  });
+
+  it('forgets a duplicate once it is closed, so shutdown does not close it again and the list does not grow', async () => {
+    const close = vi.spyOn(RedisConnection.prototype, 'close');
+    try {
+      const redis = connections('x:', 'redis://127.0.0.1:1');
+      const duplicate = redis.get().duplicate();
+      await duplicate.close();
+      expect(close).toHaveBeenCalledTimes(1);
+      await redis.close();
+      // Shutdown closed the default connection only: the closed duplicate was no longer tracked.
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      close.mockRestore();
+    }
+  });
+
   it('loads its client at the start without connecting — node-redis comes with this package, the app installs nothing else', async () => {
     const redis = connections('x:', 'redis://127.0.0.1:1');
     await expect(redis.verify()).resolves.toBeUndefined();

@@ -62,7 +62,8 @@ export class RedisConnection {
   readonly #load: () => Promise<ClientModule>;
   readonly #logger: Logger;
   readonly #redactor: Redactor;
-  readonly #track: (connection: RedisConnection) => void;
+  readonly #track: (connection: RedisConnection) => () => void;
+  #untrack: (() => void) | undefined;
   #client: Promise<Client> | undefined;
   #closed = false;
 
@@ -70,7 +71,7 @@ export class RedisConnection {
   constructor(
     name: string,
     options: RedisConnectionOptions,
-    internals: { load: () => Promise<ClientModule>; logger: Logger; redactor: Redactor; track: (connection: RedisConnection) => void },
+    internals: { load: () => Promise<ClientModule>; logger: Logger; redactor: Redactor; track: (connection: RedisConnection) => () => void },
   ) {
     this.name = name;
     this.prefix = options.prefix;
@@ -104,11 +105,12 @@ export class RedisConnection {
 
   /**
    * A second connection to the same Redis, with the same prefix — for what blocks a socket: `SUBSCRIBE`, blocking pops.
-   * Closed with the others on shutdown.
+   * Closed with the others on shutdown; throws once this connection is closed.
    */
   duplicate(): RedisConnection {
+    if (this.#closed) throw new Error(`The Redis connection "${this.name}" is closed; it cannot be duplicated.`);
     const copy = new RedisConnection(this.name, this.#options, { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: this.#track });
-    this.#track(copy);
+    copy.#untrack = this.#track(copy);
     return copy;
   }
 
@@ -127,6 +129,8 @@ export class RedisConnection {
   /** Closes the socket (waits for replies in flight). Later commands throw. */
   async close(): Promise<void> {
     this.#closed = true;
+    // A closed duplicate leaves the shutdown's list: a caller that opens and closes duplicates does not grow it.
+    this.#untrack?.();
     const client = await this.#client?.catch(() => undefined);
     this.#client = undefined;
     if (!client) return;
@@ -226,7 +230,11 @@ export class RedisConnections {
     if (this.#closed) throw new Error(`The Redis connections are closed (the application shut down); cannot use "${name}".`);
     let connection = this.#instances.get(name);
     if (!connection) {
-      connection = new RedisConnection(name, this.options(name), { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: (copy) => this.#duplicates.add(copy) });
+      connection = new RedisConnection(name, this.options(name), { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: (copy) => {
+          this.#duplicates.add(copy);
+          return () => void this.#duplicates.delete(copy);
+        },
+      });
       this.#instances.set(name, connection);
     }
     return connection;
