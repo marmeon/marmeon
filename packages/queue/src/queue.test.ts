@@ -10,7 +10,7 @@ import { Connections, DatabaseServiceProvider, sql, TransactionFinishedError } f
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import { createPinoLogger } from '@marmeon/log';
 import * as v from 'valibot';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { migrate, silent } from './__fixtures__/targets.ts';
 import { checkTimeouts, QueueConnections } from './connections.ts';
 import type { JobRecord, QueueDriver } from './driver.ts';
@@ -23,7 +23,7 @@ import { QueueManager, RECORD_OPTIONS } from './queue.ts';
 import { JobKeyLockError, JobRegistry, QueueError, QueueSetupError } from './registry.ts';
 import { JOB_REGISTRY, JobOnceBusyError, withoutOverlapping } from './locks.ts';
 import { cipherContext, JobPayloadError, JobRunner, nextInChain, parseRecord, RECORD_READERS } from './runner.ts';
-import { JobStuckError, Worker } from './worker.ts';
+import { JobStuckError, JobTimeoutError, Worker } from './worker.ts';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
@@ -245,7 +245,83 @@ class StopJob {
   }
 }
 
-const allJobs = [WelcomeJob, FinalJob, OneTryJob, StopJob, FlakyJob, ChoosyJob, PoliteSlowJob, RudeSlowJob, ResetLinkJob, LeakyJob];
+/** What the sync timeout jobs saw of their signal and of the errors around them. */
+const synced: { aborted: boolean | undefined; abortEvents: number; failedAborted: boolean | undefined; failedReason: unknown; failedError: unknown; failedEvent: unknown; reached: boolean } = {
+  aborted: undefined,
+  abortEvents: 0,
+  failedAborted: undefined,
+  failedReason: undefined,
+  failedError: undefined,
+  failedEvent: undefined,
+  reached: false,
+};
+
+/** Waits for its signal for up to a second (a test that does not want the abort returns at once), then returns. */
+class SyncTimeoutJob {
+  static readonly job = 'test.sync-timeout';
+  static readonly schema = v.object({ waits: v.boolean() });
+  static readonly timeout = 0.05;
+
+  async handle(payload: JobPayload<typeof SyncTimeoutJob>, job: JobContext): Promise<void> {
+    job.signal.addEventListener('abort', () => synced.abortEvents++, { once: true });
+    if (payload.waits) await sleep(1000, undefined, { signal: job.signal });
+    synced.aborted = job.signal.aborted;
+  }
+
+  async failed(_payload: unknown, error: Error, job: JobContext): Promise<void> {
+    synced.failedError = error;
+    await sleep(1000, undefined, { signal: job.signal }).catch(() => {});
+    synced.failedAborted = job.signal.aborted;
+    synced.failedReason = job.signal.reason;
+  }
+}
+
+/** Ignores its signal and outlives its timeout. */
+class SyncIgnoringJob {
+  static readonly job = 'test.sync-ignoring';
+  static readonly schema = v.object({});
+  static readonly timeout = 0.05;
+
+  async handle(_payload: unknown, job: JobContext): Promise<void> {
+    await sleep(150);
+    synced.reached = true;
+    synced.aborted = job.signal.aborted;
+  }
+}
+
+/** Throws a plain error once its timeout aborted it. */
+class SyncThrowingJob {
+  static readonly job = 'test.sync-throwing';
+  static readonly schema = v.object({});
+  static readonly timeout = 0.05;
+  static readonly error = new Error('plain failure after the abort');
+
+  async handle(_payload: unknown, job: JobContext): Promise<void> {
+    await sleep(1000, undefined, { signal: job.signal }).catch(() => {});
+    throw SyncThrowingJob.error;
+  }
+}
+
+/** A timeout longer than a Node timer holds. */
+class SyncLongJob {
+  static readonly job = 'test.sync-long';
+  static readonly schema = v.object({});
+  static readonly timeout = { days: 30 };
+
+  async handle(_payload: unknown, job: JobContext): Promise<void> {
+    await sleep(30);
+    synced.aborted = job.signal.aborted;
+  }
+}
+
+/** Keeps the error of every `JobFailed` for the sync timeout tests. */
+class SyncFailedRecorder {
+  handle(event: JobFailed): void {
+    synced.failedEvent = event.error;
+  }
+}
+
+const allJobs = [SyncTimeoutJob, SyncIgnoringJob, SyncThrowingJob, WelcomeJob, FinalJob, OneTryJob, StopJob, FlakyJob, ChoosyJob, PoliteSlowJob, RudeSlowJob, ResetLinkJob, LeakyJob];
 
 /** A real app: database (SQLite in memory, migrated), queue, encryption — the jobs in one module. */
 async function app(options: { env?: Record<string, string>; modules?: ModuleDefinition[]; clock?: TestClock; logger?: Logger; cache?: boolean } = {}): Promise<Application & { seen: Seen; clock: TestClock }> {
@@ -426,6 +502,57 @@ describe('dispatching', () => {
     await expect(queue.dispatch(ChoosyJob, { choice: 'fail' })).rejects.toThrow(/the account is gone/);
     await queue.dispatch(ChoosyJob, { choice: 'discard' });
     expect(await queue.size()).toBe(0);
+  });
+
+  describe('the timeout of a sync job', () => {
+    const timeouts = [{ name: 'test', jobs: allJobs, listeners: [listen(JobFailed, SyncFailedRecorder)] }];
+    const rejection = (promise: Promise<unknown>) => promise.then(() => undefined, (thrown: unknown) => thrown);
+
+    beforeEach(() => Object.assign(synced, { aborted: undefined, abortEvents: 0, failedAborted: undefined, failedReason: undefined, failedError: undefined, failedEvent: undefined, reached: false }));
+
+    it('aborts job.signal at the timeout with a JobTimeoutError, which the dispatch rejects with; failed() gets a signal of its own that aborts too', async () => {
+      await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: timeouts });
+      const queue = application.container.make(Queue);
+      const error = await rejection(queue.dispatch(SyncTimeoutJob, { waits: true }));
+      expect(error).toBeInstanceOf(JobTimeoutError);
+      expect((error as Error).message).toBe('test.sync-timeout timed out after 0.05s');
+      expect(((error as Error).cause as Error).name).toBe('AbortError');
+      expect(synced.abortEvents).toBe(1);
+      expect(synced.failedError).toBe(error);
+      expect(synced.failedEvent).toBe(error);
+      expect(synced.failedAborted).toBe(true);
+      expect(synced.failedReason).toBeInstanceOf(JobTimeoutError);
+      expect((synced.failedReason as Error).message).toBe('failed() of test.sync-timeout timed out after 0.05s');
+    });
+
+    it('wraps a plain error that the job throws after the abort, keeping it as the cause', async () => {
+      await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: timeouts });
+      const error = await rejection(application.container.make(Queue).dispatch(SyncThrowingJob, {}));
+      expect(error).toBeInstanceOf(JobTimeoutError);
+      expect((error as Error).cause).toBe(SyncThrowingJob.error);
+    });
+
+    it('waits for a job that ignores its signal instead of cutting it short', async () => {
+      await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: timeouts });
+      await application.container.make(Queue).dispatch(SyncIgnoringJob, {});
+      expect(synced.reached).toBe(true);
+      expect(synced.aborted).toBe(true);
+    });
+
+    it('clears its timer when the job ends: the signal of a job that finished in time never aborts, not even after the timeout', async () => {
+      await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: timeouts });
+      await application.container.make(Queue).dispatch(SyncTimeoutJob, { waits: false });
+      expect(synced.aborted).toBe(false);
+      await sleep(120);
+      expect(synced.abortEvents).toBe(0);
+    });
+
+    it('arms no timer for a timeout longer than a Node timer holds, so the job is not aborted at once', async () => {
+      // Its own module: a worker refuses to start with a job whose timeout outlasts `retryAfterSeconds`.
+      await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: [{ name: 'long', jobs: [SyncLongJob] }] });
+      await application.container.make(Queue).dispatch(SyncLongJob, {});
+      expect(synced.aborted).toBe(false);
+    });
   });
 
   describe('through queue.using(trx)', () => {
