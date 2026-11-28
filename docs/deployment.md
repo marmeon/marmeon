@@ -111,7 +111,7 @@ and Compose's `init: true` are not needed.
 | Role | Command | On `SIGTERM` |
 | --- | --- | --- |
 | web | `marmeon start` | Leaves readiness, answers for the seconds in `SERVER_SHUTDOWN_DELAY_SECONDS`, then finishes the requests in flight and the work after them. |
-| worker | `marmeon queue:work` | Takes no new job. The running one gets `--stop-timeout` seconds, 10 by default, then it goes back to the queue. |
+| worker | `marmeon queue:work` | Takes no new job. Each running job gets `--stop-timeout` seconds, 10 by default, then it goes back to the queue. `--concurrency=N` runs N jobs at once. |
 | scheduler | `marmeon schedule:work` | Starts no new run. Runs still going get `--stop-timeout` seconds, 30 by default. |
 
 All three processes read `NODE_ENV`, but only `start` (and `serve`) refuses a `development` or `test` that comes from `.env` alone. `queue:work` and

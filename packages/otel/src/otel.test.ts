@@ -63,6 +63,18 @@ class RefusedJob {
   }
 }
 
+/** Runs only once two of it run at the same time: it waits for the other. */
+const pair = { started: 0, both: Promise.withResolvers<void>() };
+
+class PairJob {
+  static readonly job = 'test.pair';
+  static readonly schema = v.object({});
+  async handle() {
+    if (++pair.started === 2) pair.both.resolve();
+    await pair.both.promise;
+  }
+}
+
 /** What the controller saw as the active span — user code's own spans nest under the request's. */
 const seen: { activeTraceId?: string } = {};
 
@@ -119,7 +131,7 @@ function boot(env: Record<string, string> = {}, providers: ServiceProviderClass[
     root,
     discover: false,
     providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, DatabaseServiceProvider, QueueServiceProvider, ...providers],
-    modules: [defineModule({ name: 'people', routes, jobs: [ReportJob, RefusedJob] })],
+    modules: [defineModule({ name: 'people', routes, jobs: [ReportJob, RefusedJob, PairJob] })],
   }, { env: { APP_KEY: generateKey(), DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: join(root, `${crypto.randomUUID()}.sqlite`), QUEUE_DRIVER: 'database', ...env }, override: (container) => container.instance(Logger, createPinoLogger({ level: 'info', format: 'json' }, { destination: stream, app: container.make(Application) })) }).then(async (application) => {
     const connections = application.container.make(Connections);
     await runMigration(connections, ((await import(QUEUE_MIGRATION.href)) as { default: Migration }).default);
@@ -276,6 +288,29 @@ describe('@marmeon/otel', () => {
     expect(job.status.code).toBe(SpanStatusCode.ERROR);
     expect(job.attributes['error.type']).toBe('_OTHER');
     expect(job.events).toEqual([]);
+  });
+
+  it('two jobs a worker runs at once are two `process` spans, each under its own dispatch and neither inside the other', async () => {
+    const { app: booting } = boot();
+    await using app = await booting;
+    pair.started = 0;
+    pair.both = Promise.withResolvers<void>();
+    await spans();
+    const queue = app.container.make(Queue);
+    await queue.dispatch(PairJob, {});
+    await queue.dispatch(PairJob, {});
+    // Each job waits for the other: the run only ends if both were running together.
+    expect(await app.container.make(QueueConnections).worker('database', 10).run({ queues: ['default'], stopWhenEmpty: true, concurrency: 2 })).toMatchObject({ processed: 2 });
+    const all = await spans();
+    const processes = all.filter((span) => span.name === 'process test.pair');
+    const sends = all.filter((span) => span.name === 'send test.pair');
+    expect(processes).toHaveLength(2);
+    expect(sends).toHaveLength(2);
+    const [first, second] = processes as [ReadableSpan, ReadableSpan];
+    expect(new Set([parentOf(first), parentOf(second)])).toEqual(new Set(sends.map((send) => send.spanContext().spanId)));
+    expect(parentOf(first)).not.toBe(second.spanContext().spanId);
+    expect(parentOf(second)).not.toBe(first.spanContext().spanId);
+    expect(first.spanContext().spanId).not.toBe(second.spanContext().spanId);
   });
 
   it("starts a trace of its own for every request — a caller's traceparent is a link, never the parent", async () => {

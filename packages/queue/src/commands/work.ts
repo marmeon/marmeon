@@ -17,19 +17,29 @@ function number(input: CommandInput, name: string, fallback?: number): number | 
   return value;
 }
 
+/** `--concurrency`: a whole number ≥ 1. */
+function concurrency(input: CommandInput): number {
+  const raw = input.options.concurrency;
+  if (raw === undefined) return 1;
+  const value = Number(raw);
+  if (typeof raw !== 'string' || raw.trim() === '' || !Number.isInteger(value) || value < 1) throw new CommandArgumentsError(`--concurrency must be a whole number ≥ 1, not ${String(raw)}.`);
+  return value;
+}
+
 /**
- * `marmeon queue:work`: processes jobs until stopped — one at a time, each in its own container scope. Without `--queue`
+ * `marmeon queue:work`: processes jobs until stopped — one at a time (`--concurrency=N`: N at once), each in its own container scope. Without `--queue`
  * it takes every queue fairly; `--queue=mail,default` narrows it down, in strict priority order. On
- * SIGTERM/SIGINT the running job may finish for `--stop-timeout` seconds; a job that ignores its timeout ends the worker
+ * SIGTERM/SIGINT the running jobs may finish for `--stop-timeout` seconds; a job that ignores its timeout ends the worker
  * (code 70) — run workers under a supervisor. See `docs/queues.md#running-workers`.
  */
 export class QueueWorkCommand {
   static command = 'queue:work';
   static description = 'Process jobs from the queue';
-  static usage = '[--connection=database|redis] [--queue=mail,default] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty]';
+  static usage = '[--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty]';
   static options = {
     connection: { type: 'string' },
     queue: { type: 'string' },
+    concurrency: { type: 'string' },
     'max-jobs': { type: 'string' },
     'max-time': { type: 'string' },
     sleep: { type: 'string' },
@@ -58,12 +68,12 @@ export class QueueWorkCommand {
       output.error(error.message);
       return 1;
     }
-    const { connection, stopTimeout, queues, worker, sleep, maxJobs, maxTime } = setup;
+    const { connection, stopTimeout, queues, worker, sleep, maxJobs, maxTime, concurrency: jobsAtOnce } = setup;
 
     const stop = new AbortController();
     const onSignal = (signal: NodeJS.Signals) => {
       if (stop.signal.aborted) return; // a second signal (Ctrl+C reaches every process of the group, a supervisor may repeat): one shutdown
-      this.#logger.info(`${signal} received: no new jobs; the running one has ${stopTimeout}s to finish`);
+      this.#logger.info(`${signal} received: no new jobs; the running ones have ${stopTimeout}s to finish`);
       stop.abort();
       // A shutdown that hangs anyway (a stuck release) still ends — after the time one provider's `shutdown()` may take, so a stuck one does not cut off the providers after it.
       setTimeout(() => process.exit(1), (stopTimeout + 10) * 1000 + this.#app.shutdownTimeoutMs).unref();
@@ -74,25 +84,51 @@ export class QueueWorkCommand {
     const fromDotEnv = environmentChecks.dotEnvDevelopmentWarning('queue:work');
     if (fromDotEnv) this.#logger.warn(fromDotEnv);
     // The environment it assumed: `in production (APP_ENV=staging)`, `in production (APP_ENV=production, NODE_ENV unset)`.
-    output.line(`Processing jobs of the ${connection} connection: ${describeQueues(queues, this.#connections.options(connection).driver)} — in ${environment.describe()}`);
+    output.line(`Processing jobs of the ${connection} connection: ${describeQueues(queues, this.#connections.options(connection).driver)}${jobsAtOnce > 1 ? ` — ${jobsAtOnce} jobs at a time` : ''} — in ${environment.describe()}`);
+    if (jobsAtOnce > 1) await this.#warnPool(connection, jobsAtOnce, output);
     this.#warnLockNames(output);
     try {
-      const result = await worker.run({
-        ...(queues ? { queues } : {}),
-        sleep,
-        ...(maxJobs !== undefined ? { maxJobs } : {}),
-        ...(maxTime !== undefined ? { maxTime } : {}),
-        stopWhenEmpty: options['stop-when-empty'] === true,
-        stopTimeout,
-        signal: stop.signal,
-        onStuck: () => process.exit(EXIT_STUCK),
-      });
+      let result;
+      try {
+        result = await worker.run({
+          ...(queues ? { queues } : {}),
+          sleep,
+          concurrency: jobsAtOnce,
+          ...(maxJobs !== undefined ? { maxJobs } : {}),
+          ...(maxTime !== undefined ? { maxTime } : {}),
+          stopWhenEmpty: options['stop-when-empty'] === true,
+          stopTimeout,
+          signal: stop.signal,
+          onStuck: () => process.exit(EXIT_STUCK),
+        });
+      } catch (error) {
+        // Jobs may still run in this process (a failing driver): once the app has shut down, end it anyway.
+        exitAfterShutdown(this.#app, 1, 2000);
+        throw error;
+      }
       this.#logger.info(`Worker stopped (${result.reason}): ${result.processed} processed, ${result.released} released, ${result.failed} failed`);
       // An interrupted job was released but may still hold the process (a hung socket): once the app has shut down, exit anyway — with 0.
       if (result.reason === 'interrupted') exitAfterShutdown(this.#app, 0, 2000);
       return 0;
     } finally {
       process.off('SIGINT', onSignal).off('SIGTERM', onSignal);
+    }
+  }
+
+  /** More jobs at once than the queue's database connection can run statements for: they wait on each other. A warning never stops the worker. */
+  async #warnPool(connection: string, jobs: number, output: CommandInput['output']): Promise<void> {
+    try {
+      const pool = await this.#connections.poolLimit(connection);
+      if (!pool) return;
+      if (pool.driver === 'sqlite') {
+        output.warn(`--concurrency=${jobs} on SQLite: the database connection "${pool.database}" is one connection, so the jobs' statements run one after the other. Use PostgreSQL or Redis for the queue to gain from it.`);
+      } else if (jobs >= pool.limit) {
+        output.warn(
+          `--concurrency=${jobs} is not below the pool of the queue's database connection "${pool.database}" (${pool.limit}; poolMax, DB_POOL_MAX for the default connection): the jobs and the worker's claims wait for a free connection. Raise the pool above the concurrency.`,
+        );
+      }
+    } catch {
+      // A warning that cannot be made never stops the worker.
     }
   }
 
@@ -128,7 +164,7 @@ export class QueueWorkCommand {
       if (queues.length === 1 && queues[0] === '*') queues = undefined;
     }
     const worker = this.#connections.worker(connection, stopTimeout);
-    return { connection, stopTimeout, queues, worker, sleep: number(input, 'sleep', 1)!, maxJobs: number(input, 'max-jobs'), maxTime: number(input, 'max-time') };
+    return { connection, stopTimeout, queues, worker, sleep: number(input, 'sleep', 1)!, maxJobs: number(input, 'max-jobs'), maxTime: number(input, 'max-time'), concurrency: concurrency(input) };
   }
 }
 

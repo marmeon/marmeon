@@ -256,7 +256,7 @@ Bound a set of jobs of unknown size. Take the list from a validated input with a
 
 ## Running workers
 
-`marmeon queue:work` takes jobs from the queue and runs them, one at a time, until it is stopped:
+`marmeon queue:work` takes jobs from the queue and runs them, one at a time or `--concurrency` at once, until it is stopped:
 
 ```sh
 pnpm marmeon queue:work
@@ -271,14 +271,15 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | --- | --- | --- |
 | `--connection` | `QUEUE_DRIVER` | The connection to work on. |
 | `--queue` | every queue | The queues to take, in strict order. |
+| `--concurrency` | `1` | How many jobs run at once in this worker. |
 | `--sleep` | `1` | Seconds to wait when no job is ready. |
-| `--max-jobs` | none | Stop after this many attempts. |
-| `--max-time` | none | Stop after this many seconds, after the running job. |
-| `--stop-when-empty` | off | Stop as soon as no job is ready. |
-| `--stop-timeout` | `10` | Seconds a running job may still take after a stop, or after its timeout. |
+| `--max-jobs` | none | Stop after this many attempts. With `--concurrency`, no more are claimed than this count, running ones included. |
+| `--max-time` | none | Stop after this many seconds, after the running jobs. |
+| `--stop-when-empty` | off | Stop when no job is ready and none is running. |
+| `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout. |
 
 The flags take seconds. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`
-and `stopTimeout` of `worker.run({ … })`, and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout)`.
+and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout)`.
 
 ### Which queues a worker takes
 
@@ -298,10 +299,20 @@ for every queue the list does not name, taken fairly at its place: the second wo
 `--queue=*` alone is the same as no `--queue`. For a priority that starves no queue, run two workers: one without `--queue` and
 one with `--queue=mail`.
 
+With `--concurrency`, the order holds for each claim: whenever a slot is free, the worker takes from the first queue of the list that has a job. A job of a lower queue can therefore run next to one of a higher queue that had no job left at the moment of the claim.
+
 A worker with a list and no `*` looks at the other queues once a minute while it is idle. Jobs that are ready on a queue it does not
 take, at two looks in a row, are named once in a warning, so they do not wait without a word. Code that runs a `Worker` of
 `@marmeon/queue` itself sets the interval with `watchOtherQueues` in `worker.run({ … })`, as seconds or a duration, or turns the look off with
 `false`.
+
+### Running jobs at once
+
+`--concurrency=4` runs up to four jobs at once in one worker process. The worker still claims one job at a time, and fills a free slot at once; every job has its own container scope, log context and timeout. A worker is not a thread pool: jobs share one event loop, so the flag helps with jobs that wait (mail, HTTP calls, queries), not with jobs that compute.
+
+Give the queue's database as many connections as jobs run at once. With `--concurrency` at or above the pool of the queue's database connection on PostgreSQL (`poolMax`, `DB_POOL_MAX` for the default connection), the worker warns at its start: the jobs and the worker's own claims then wait for a free connection. SQLite has a single connection, so the jobs' statements run one after the other, and the worker warns too. A Redis queue needs nothing of the kind. Several workers (containers) scale further than a large `--concurrency`; the two combine.
+
+A claim that waited, behind another job's transaction or for a pool connection, is checked before its job starts, at any concurrency. When it waited at least a margin (`retryAfterSeconds / 20`, at least one second) and what is left of it does not cover the job's `timeout` plus `--stop-timeout` plus that margin, the worker gives the job back with its attempt given back and logs a warning, once per job. The job is claimable again in one second, so the jobs behind it are taken first. A claim that did not wait always runs.
 
 ### Timeouts and `retryAfterSeconds`
 
@@ -310,7 +321,7 @@ Node cannot stop a running promise from outside. A job's `timeout` is therefore 
 1. When the timeout passes, `job.signal` aborts. Pass it on, as in `fetch(url, { signal: job.signal })`, or check
    `job.signal.aborted` between steps.
 2. A job that has not stopped `--stop-timeout` seconds later ends the **worker**, with exit code 70. A supervisor starts a new
-   worker, and the job comes back after `retryAfterSeconds`.
+   worker, and the job comes back after `retryAfterSeconds`. With `--concurrency`, this happens only after the other running jobs have ended or the deadline before the stuck job's claim runs out; see [Stopping a worker](#stopping-a-worker).
 
 This section is about workers. On the `sync` connection `job.signal` aborts at the timeout too, but nothing ends the process; see [Drivers](#drivers).
 
@@ -318,16 +329,18 @@ This section is about workers. On the `sync` connection `job.signal` aborts at t
 must be longer than every job's `timeout` plus `--stop-timeout`, or a second worker would run a job the first one still runs.
 `queue:work` checks every job of the app at its start and refuses to start with a message that names the jobs and what to change. It also warns about job names that can share a lock (see [Unique jobs](#unique-jobs)).
 
-Every server's clock must be synchronised (NTP). With the `database` and `redis` drivers, each worker compares the claims and delays of the queue with its own clock. Locks (`withoutOverlapping()`, unique jobs) and the windows of [rate limiting](rate-limiting.md) live in the app's [cache](cache.md) store: the `database` and `file` cache stores compare times taken on different machines, and the `redis` cache store expires keys by Redis' own clock. A worker whose clock is ahead by more than `retryAfterSeconds − (timeout + --stop-timeout)` takes a job another worker still runs, so the job runs twice.
+Every server's clock must be synchronised (NTP). With the `database` and `redis` drivers, each worker compares the claims and delays of the queue with its own clock. Locks (`withoutOverlapping()`, unique jobs) and the windows of [rate limiting](rate-limiting.md) live in the app's [cache](cache.md) store: the `database` and `file` cache stores compare times taken on different machines, and the `redis` cache store expires keys by Redis' own clock. A worker whose clock is ahead by more than `retryAfterSeconds − (timeout + --stop-timeout)` takes a job another worker still runs, so the job runs twice. The worker's own checks use its monotonic time from before the claim was asked for, with a margin of `retryAfterSeconds / 20` (at least one second): a claim that waited behind another job or for a connection is given back, at any concurrency, when it has no more left than its job needs plus that margin, and with `--concurrency` a stuck job ends the worker that margin before its claim runs out. Another worker still decides by its own wall clock against the stamp of the queue, so on that path the tolerance for a clock that runs ahead is the margin, and the time a claim waited lowers the tolerance stated above.
 
 ### Stopping a worker
 
-On `SIGTERM` or `SIGINT` a worker takes no new job. The running job gets `--stop-timeout` seconds to finish, then it goes back to
+On `SIGTERM` or `SIGINT` a worker takes no new job. Each running job gets `--stop-timeout` seconds to finish, all of them at the same time, then it goes back to
 the queue for another worker with its attempt given back (a stop is not the job's failure, so a job with a single try still runs on
-the next worker), and the worker ends with exit code 0. The same goes for a job whose own load gets its worker stopped (a liveness
+the next worker), and the worker ends with exit code 0. A job that was claimed just as the stop arrived is given back without running. The same goes for a job whose own load gets its worker stopped (a liveness
 probe, memory pressure): each stop gives the attempt back, so such a job comes back until it fits. A stop request does not abort `job.signal`; it aborts when those seconds are over, as the attempt is given back, or at the job's `timeout` if that comes first. A second signal does not cut this short. A shutdown that hangs
 anyway ends the process with exit code 1, `--stop-timeout` plus ten seconds plus `APP_SHUTDOWN_TIMEOUT_SECONDS` (10 by default) after the signal. Give the supervisor a longer grace
 period than `--stop-timeout`, and raise both together for long jobs.
+
+With `--concurrency`, a job that ignores its timeout and the grace period still ends the worker with exit code 70, but the worker first gives back the other running jobs that have not finished, with their attempts, and takes no new job meanwhile. Those jobs get `--stop-timeout`, or less: they must be given back before the stuck job's claim runs out, or another worker would run it while this one still holds the process. The worker ends at the latest a little before that claim runs out (a margin of `retryAfterSeconds / 20`, at least one second). A job still running then is not given back: it returns after `retryAfterSeconds` and counts that attempt, so a job with a single try fails on its next run. The more of `retryAfterSeconds` a job's `timeout` and `--stop-timeout` use up, the less time is left for this; keep `retryAfterSeconds` well above `timeout + --stop-timeout` when you run jobs at once.
 
 `marmeon make:docker` writes the worker as a container and as a systemd unit that restart it whenever it ends. The
 [deployment](deployment.md#roles-and-processes) page covers the roles. In development `marmeon dev` runs the worker for you, on
