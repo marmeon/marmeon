@@ -61,8 +61,8 @@ made absolute:
   such a header, and a cache that kept the answer would hand every crawler an address on a foreign domain.
 - In the browser against the origin of `APP_URL`, which the server writes once into the first document (a `<meta>`; it is no secret and visits do not carry it), so the head after hydration equals the server's. Without `APP_URL`, against `location.origin`.
 
-A path stays on the app's own origin: `//other.example/x` and `/\other.example/x` name another host and are left out, while a full `https://cdn.example/x.png` keeps its host. Without `APP_URL`, the server's document leaves a relative URL out, and the browser resolves it against its own origin. A URL with another scheme than `http:` or `https:`, such as `javascript:` or
-`data:`, is left out as well, and development logs a warning for each.
+A path stays on the app's own origin: `//other.example/x` and `/\other.example/x` name another host and are left out, while a full `https://cdn.example/x.png` keeps its host. Without `APP_URL`, the server's document leaves a relative URL out, and the browser resolves it against its own origin. An `APP_URL` that is not an `http` or `https` URL, such as `shop.example`, counts as none on both sides, and development says so. A URL with another scheme than `http:` or `https:`, such as `javascript:` or
+`data:`, is left out as well, and development logs a warning for each. A `jsonLd` block is written as you pass it; [addresses in a block](#addresses-in-a-block) shows how to make its addresses absolute.
 
 ## Structured data
 
@@ -114,6 +114,45 @@ block's `@type` (or, for a graph, how many nodes it has), and production leaves 
 
 Under `require-trusted-types-for 'script'` a browser refuses to set a script's text. The browser then removes the block
 instead of writing it, and development logs a warning. The first document, as the server sent it, still has the block, and crawlers read that one.
+
+### Addresses in a block
+
+Search engines expect full addresses in `url`, `@id` or a breadcrumb's `item`, and only you know which strings of a block are addresses. `useAbsoluteUrl()` returns a function that makes one absolute:
+
+```tsx title="modules/notes/views/Show.tsx"
+import type { PageProps } from '@marmeon/http';
+import { Head, useAbsoluteUrl } from '@marmeon/react';
+import type { ShowNoteController } from '../controllers/ShowNoteController.ts';
+
+export default function Show({ note }: PageProps<ShowNoteController>) {
+  const absolute = useAbsoluteUrl();
+  return (
+    <Head
+      title={note.title}
+      jsonLd={{
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Notes', item: absolute('/notes') },
+          { '@type': 'ListItem', position: 2, name: note.title, item: absolute(`/notes/${note.id}`) },
+        ],
+      }}
+    />
+  );
+}
+```
+
+- The rule is that of `canonical`: the origin of `APP_URL`, never the request.
+- A path that names another host gives `null`, and so does a scheme other than `http:` or `https:`.
+- A full `https://` address keeps its host.
+- An `APP_URL` that is not an http(s) URL, such as `shop.example`, counts as none, and development says so.
+- The browser reads the origin from the first document, so the value equals the server's and hydrates, also where you put it in markup.
+- Without `APP_URL` the value of a relative address is `null` on both sides.
+- The head's own fields differ: the browser resolves them against its own origin.
+- Markup would break if the value differed between server and browser, because that is a hydration mismatch.
+- JSON-LD reads `null` as no value. The type `string | null` fits `jsonLd`, but not a prop that takes a `string`.
+- Development reports each dropped address once per server render and once in the browser, and a missing `APP_URL` once.
+- A relative reference such as `'@id': '#org'` stays as written unless you pass it through `absolute()`, which turns it into the same node on every page (`https://notes.example/#org`).
 
 ## Pages in several languages
 

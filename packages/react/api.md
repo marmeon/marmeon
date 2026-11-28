@@ -607,6 +607,8 @@ export declare function createMarmeonApp({ resolve, rootId, title, routes, layou
 export { progressBar } from '@marmeon/http/client';
 // resolveModulePages
 export declare function resolveModulePages(modules: PageModules): ResolvePage;
+// useAbsoluteUrl
+export declare function useAbsoluteUrl(): (value: string) => string | null;
 // useAction
 export declare function useAction<const N extends BrowserRouteNameInput>(name: CheckActionRouteName<N>): ClientAction<N, {} extends BrowserParamsOf<N> ? false : true>;
 export declare function useAction<const N extends BrowserRouteNameInput>(name: CheckActionRouteName<N>, params: BrowserParamsOf<N>): ClientAction<N, false>;

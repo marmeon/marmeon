@@ -109,6 +109,11 @@ describe('<Head> fields on the server', () => {
     expect(absolute).toContain('content="https://cdn.example/x.png"');
   });
 
+  it('keeps a full canonical when APP_URL is no http(s) URL, as the browser does', async () => {
+    const head = await headOf([{ canonical: 'https://cdn.example/x' }], { appUrl: 'localhost:3000' });
+    expect(head).toContain('<link rel="canonical" href="https://cdn.example/x"');
+  });
+
   it('drops a URL that is not http(s), with a warning in development', async () => {
     const onWarning = vi.fn();
     const head = await headOf([{ openGraph: { image: 'javascript:alert(1)' }, twitter: { card: 'summary', image: 'data:image/png;base64,AA' }, canonical: 'ftp://x.example/' }], { appUrl: APP_URL, onWarning });
@@ -156,7 +161,7 @@ describe('<Head> fields on the server', () => {
   it('names an APP_URL that is no URL, even for an absolute value', async () => {
     const onWarning = vi.fn();
     await headOf([{ canonical: 'https://x.example/' }], { appUrl: 'not a url', onWarning });
-    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('is not a URL'));
+    expect(onWarning).toHaveBeenCalledWith(expect.stringContaining('(APP_URL) "not a url" is not an http(s) URL'));
   });
 
   it('drops a relative URL without an APP_URL — never guesses one', async () => {

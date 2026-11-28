@@ -126,6 +126,7 @@ describe('the public pages in search results and link previews', () => {
     expect(JSON.parse(blocks[0]!)).toEqual({
       '@context': 'https://schema.org',
       '@type': 'TechArticle',
+      url: 'http://localhost/en/about/features/typed-routes',
       headline: 'Typed routes',
       description: 'Route names and parameters are checked by the compiler, in controllers and views alike.',
       dateModified: '2026-03-02T09:00:00Z',
@@ -142,6 +143,14 @@ describe('the public pages in search results and link previews', () => {
       .assertSee(tag('rel="alternate" hreflang="x-default" href="http://localhost/about/features/typed-routes"'))
       .assertSee('<meta property="og:locale" content="de" data-marmeon-head="ssr"/>')
       .assertSee('<meta property="og:locale:alternate" content="en" data-marmeon-head="ssr"/>');
+  });
+
+  it('writes a feature\'s structured data with the configured origin, and a foreign Host does not reach it', async () => {
+    const response = await app.get('/en/about/features/typed-routes', { headers: { ...page.headers, host: 'evil.example', 'x-forwarded-host': 'evil.example' } }).assertServerRendered();
+    const blocks = [...response.body.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]!);
+    expect(blocks).toHaveLength(1);
+    expect(JSON.parse(blocks[0]!)).toMatchObject({ url: 'http://localhost/en/about/features/typed-routes' });
+    expect(blocks[0]).not.toContain('evil.example');
   });
 
   it('describes the list, and a foreign Host does not reach the head', async () => {
