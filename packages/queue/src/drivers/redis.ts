@@ -348,7 +348,7 @@ export class RedisQueueDriver implements QueueDriver {
    */
   async wait(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void> {
     if (queues !== undefined) for (const queue of queues) assertQueueName(queue);
-    const deadline = performance.now() + options.seconds * 1000;
+    const deadline = performance.now() + Math.min(options.seconds * 1000, MAX_TIMER);
     const { seconds, signal } = options;
     if (!(seconds > 0) || signal?.aborted) return;
     // `halt` ends the preparation (connect, registry, what is due, the id) at the caller's abort or at the time.
@@ -438,7 +438,7 @@ export class RedisQueueDriver implements QueueDriver {
       const id = Number(await blocking.command(['CLIENT', 'ID']));
       halt.removeEventListener('abort', dropOnHalt);
       if (halt.aborted) return undefined;
-      const remaining = Math.min(deadline - performance.now(), dueAt === undefined ? Number.POSITIVE_INFINITY : dueAt - this.#clock.now(), MAX_TIMER);
+      const remaining = Math.min(deadline - performance.now(), dueAt === undefined ? Number.POSITIVE_INFINITY : dueAt - this.#clock.now(), MAX_TIMER - POP_GRACE);
       if (!(remaining > 0)) return undefined;
       // Never 0 (which would block forever): at least a millisecond.
       const milliseconds = Math.max(1, Math.ceil(remaining));
@@ -457,7 +457,7 @@ export class RedisQueueDriver implements QueueDriver {
         if (settled) return;
         discard = true;
         void blocking.destroy().catch(() => {});
-      }, milliseconds + POP_GRACE);
+      }, Math.min(milliseconds + POP_GRACE, MAX_TIMER));
       hung.unref();
       let popped: Awaited<typeof pop>;
       try {
@@ -532,7 +532,7 @@ export function parseMember(value: string): { id: string; attempts: number; payl
   return { id: value.slice(0, first), attempts: Number(value.slice(first + 1, second)), payload: value.slice(second + 1) };
 }
 
-/** The longest a timer runs: a larger delay overflows the Node timer. A pop is held to it as well, so the loop asks Redis again. */
+/** The longest a timer runs: a larger delay overflows the Node timer. A pop is held to it less `POP_GRACE`, so its guard timer fits and the loop asks Redis again. */
 const MAX_TIMER = 2 ** 31 - 1;
 
 /**
