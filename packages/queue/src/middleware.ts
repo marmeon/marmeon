@@ -16,7 +16,8 @@ function kindOf(value: unknown): string {
  * over the limit does not run: it goes back to the queue until the window ends, and it does not use up a try — `retryFor` ends the wait, not
  * `tries`. The limit is a `Limit` of `@marmeon/cache` (`Limit.perMinute(5).by(String(userId))`), a list of them, or a
  * function of the payload that returns either. With a list, the shortest windows are counted first and the count stops at the first limit
- * that is used up, so a refused attempt counts against the shorter windows only; the wait is until the used-up limits allow it again.
+ * that is used up, so a refused attempt counts against the shorter windows only; the wait is until the used-up limits allow it again. Limits of
+ * one window and key share a counter, in the place of the first of them, counted at most once per attempt against the smallest maximum.
  * On `sync` the job fails with a `QueueError`. The key goes into the name of the counter as given: use an id, never personal data. See `docs/queues.md#rate-limited-jobs`.
  *
  * The cache failing, or a value that is no `Limit`, fails the attempt: the job never runs past a limit that could not be checked.
@@ -42,8 +43,16 @@ export function rateLimited<J extends { readonly schema: StandardSchemaV1 } = { 
         if (found.decaySeconds > MAX_DELAY_SECONDS) throw new QueueError(`rateLimited() of ${context.job.name}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`);
         return found;
       });
-      // A limit without an end (`Limit.none()`) neither counts nor stops. The rest, shortest window first (equal windows keep their order).
-      const finite = limits.filter(({ maxAttempts }) => maxAttempts !== Number.POSITIVE_INFINITY).sort((a, b) => a.decaySeconds - b.decaySeconds);
+      // A limit without an end (`Limit.none()`) neither counts nor stops. Limits of one window and key share a counter, in the place of the first of
+      // them: it counts at most once per attempt, against the strictest of their maximums. The rest, shortest window first (equal windows keep their order).
+      const byCounter = new Map<string, { maxAttempts: number; decaySeconds: number; key: string }>();
+      for (const found of limits) {
+        if (found.maxAttempts === Number.POSITIVE_INFINITY) continue;
+        const shared = byCounter.get(`${found.decaySeconds}/${found.key}`);
+        if (shared === undefined) byCounter.set(`${found.decaySeconds}/${found.key}`, { ...found });
+        else shared.maxAttempts = Math.min(shared.maxAttempts, found.maxAttempts);
+      }
+      const finite = [...byCounter.values()].sort((a, b) => a.decaySeconds - b.decaySeconds);
       // A job name has no `/` and the window is a number, so the key of one job never reads as the key of another.
       const counterOf = ({ decaySeconds, key }: { decaySeconds: number; key: string }) => `queue:rate:${context.job.name}/${decaySeconds}/${key}`;
       const remaining = async (counter: string, decaySeconds: number) => Math.min(decaySeconds, (await cache.ttlSeconds(counter)) ?? 0);

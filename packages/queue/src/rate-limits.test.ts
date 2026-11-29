@@ -717,6 +717,47 @@ describe('rateLimited() with several limits', () => {
     expect(await cache.get('queue:rate:rate.tie/60/second')).toBeUndefined();
   });
 
+  it.each([
+    ['two equal limits', () => [Limit.perMinute(1).by('k'), Limit.perMinute(1).by('k')]],
+    ['two limits a payload made the same, the stricter one first', (payload: { who: string }) => [Limit.perMinute(1).by(payload.who), Limit.perMinute(3).by(payload.who)]],
+    ['two limits a payload made the same, the stricter one second', (payload: { who: string }) => [Limit.perMinute(3).by(payload.who), Limit.perMinute(1).by(payload.who)]],
+  ])('counts a shared counter once per attempt, against the smallest maximum, when %s share it', async (_name, limits) => {
+    const { application, cache } = await rig();
+    await using _ = application;
+    const middleware = rateLimited<{ readonly schema: typeof schema }>(limits as never);
+    const release = vi.fn();
+    const context = { payload: { who: 'k', skip: false }, job: { name: 'rate.shared', [JOB_RELEASE_UNCOUNTED]: release }, cache: async () => cache } as never;
+    let ran = 0;
+    // The first attempt in an empty window runs: one attempt, one count.
+    await middleware.handle(context, async () => void ran++);
+    expect(ran).toBe(1);
+    expect(release).not.toHaveBeenCalled();
+    expect(await cache.get('queue:rate:rate.shared/60/k')).toBe(1);
+    // The second is over the stricter maximum of 1.
+    await middleware.handle(context, async () => void ran++);
+    expect(ran).toBe(1);
+    expect(release).toHaveBeenCalledExactlyOnceWith(60, 'rate-limited');
+    expect(await cache.get('queue:rate:rate.shared/60/k')).toBe(2);
+  });
+
+  it('reads a shared longer counter against the smallest maximum: the wait is what is left of it', async () => {
+    const { application, cache } = await rig();
+    await using _ = application;
+    const middleware = rateLimited([Limit.perMinute(1).by('k'), Limit.perHour(1).by('k'), Limit.perHour(3).by('k')]);
+    const release = vi.fn();
+    const context = { payload: {}, job: { name: 'rate.shared-hour', [JOB_RELEASE_UNCOUNTED]: release }, cache: async () => cache } as never;
+    let ran = 0;
+    await middleware.handle(context, async () => void ran++);
+    expect(ran).toBe(1);
+    expect(await cache.get('queue:rate:rate.shared-hour/3600/k')).toBe(1);
+    application.clock.travel({ seconds: 30 });
+    // The minute limit stops the second attempt; the hour counter (1) is at the smallest of its maximums (1, not 3), so the wait is the hour's rest.
+    await middleware.handle(context, async () => void ran++);
+    expect(ran).toBe(1);
+    expect(release).toHaveBeenCalledExactlyOnceWith(3570, 'rate-limited');
+    expect(await cache.get('queue:rate:rate.shared-hour/3600/k')).toBe(1);
+  });
+
   it('lets Limit.none() count nothing and stop nothing: the other limit still limits, and no key is written for the endless one', async () => {
     const { application, push, run, cache, events } = await rig();
     await using _ = application;
