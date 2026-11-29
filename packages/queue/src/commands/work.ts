@@ -17,6 +17,15 @@ function number(input: CommandInput, name: string, fallback?: number): number | 
   return value;
 }
 
+/** `--memory`: megabytes, a number > 0. */
+function memory(input: CommandInput): number | undefined {
+  const raw = input.options.memory;
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(value) || value <= 0) throw new CommandArgumentsError(`--memory must be a number of megabytes > 0, not ${String(raw)}.`);
+  return value;
+}
+
 /** `--concurrency`: a whole number ≥ 1. */
 function concurrency(input: CommandInput): number {
   const raw = input.options.concurrency;
@@ -35,13 +44,14 @@ function concurrency(input: CommandInput): number {
 export class QueueWorkCommand {
   static command = 'queue:work';
   static description = 'Process jobs from the queue';
-  static usage = '[--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]';
+  static usage = '[--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--memory=MB] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]';
   static options = {
     connection: { type: 'string' },
     queue: { type: 'string' },
     concurrency: { type: 'string' },
     'max-jobs': { type: 'string' },
     'max-time': { type: 'string' },
+    memory: { type: 'string' },
     sleep: { type: 'string' },
     'stop-timeout': { type: 'string' },
     'stop-when-empty': { type: 'boolean' },
@@ -69,7 +79,7 @@ export class QueueWorkCommand {
       output.error(error.message);
       return 1;
     }
-    const { connection, stopTimeout, queues, worker, sleep, maxJobs, maxTime, concurrency: jobsAtOnce } = setup;
+    const { connection, stopTimeout, queues, worker, sleep, maxJobs, maxTime, memory: memoryMb, concurrency: jobsAtOnce } = setup;
 
     const stop = new AbortController();
     const onSignal = (signal: NodeJS.Signals) => {
@@ -97,6 +107,8 @@ export class QueueWorkCommand {
           concurrency: jobsAtOnce,
           ...(maxJobs !== undefined ? { maxJobs } : {}),
           ...(maxTime !== undefined ? { maxTime } : {}),
+          ...(memoryMb !== undefined ? { memory: memoryMb } : {}),
+          stopOnRestart: true,
           stopWhenEmpty: options['stop-when-empty'] === true,
           stopTimeout,
           signal: stop.signal,
@@ -165,7 +177,7 @@ export class QueueWorkCommand {
       if (queues.length === 1 && queues[0] === '*') queues = undefined;
     }
     const worker = this.#connections.worker(connection, stopTimeout, { heartbeat: options['no-heartbeat'] !== true });
-    return { connection, stopTimeout, queues, worker, sleep: number(input, 'sleep', 1)!, maxJobs: number(input, 'max-jobs'), maxTime: number(input, 'max-time'), concurrency: concurrency(input) };
+    return { connection, stopTimeout, queues, worker, sleep: number(input, 'sleep', 1)!, maxJobs: number(input, 'max-jobs'), maxTime: number(input, 'max-time'), memory: memory(input), concurrency: concurrency(input) };
   }
 }
 

@@ -2,17 +2,19 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import { CliServiceProvider, DevProcesses } from 'marmeon';
 import { CommandRegistry } from 'marmeon/internal';
+import { CacheServiceProvider, Cache } from '@marmeon/cache';
 import { Clock, createApplication, Logger, resolveConfig, type Application, type Resolver } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, type Migration } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate, silent } from '../__fixtures__/targets.ts';
 import { QueueConnections } from '../connections.ts';
 import { Queue, QueueConfig, QueueServiceProvider } from '../index.ts';
 import { MakeQueueTableCommand, QUEUE_MIGRATION, QueueFailedCommand, QueueFlushCommand, QueueForgetCommand, QueuePruneFailedCommand, QueueRetryCommand, QueueSizeCommand } from './failed.ts';
 import { JobRegistry } from '../registry.ts';
+import { QueueRestartCommand } from './restart.ts';
 import { QueueWorkCommand } from './work.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 
@@ -33,7 +35,7 @@ class SecretJob {
   handle() {}
 }
 
-async function app(options: { env?: Record<string, string>; providers?: 'all' | 'no-database' | 'no-encryption'; jobs?: unknown[] } = {}): Promise<Application & { clock: TestClock }> {
+async function app(options: { env?: Record<string, string>; providers?: 'all' | 'no-database' | 'no-encryption'; jobs?: unknown[]; cache?: { root: string }; logger?: Logger } = {}): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   const providers =
     options.providers === 'no-database'
@@ -42,15 +44,15 @@ async function app(options: { env?: Record<string, string>; providers?: 'all' | 
         ? [CliServiceProvider, DatabaseServiceProvider, QueueServiceProvider]
         : [CliServiceProvider, DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider];
   const application = await createApplication({
-    root: '/tmp',
+    root: options.cache?.root ?? '/tmp',
     discover: false,
-    providers,
+    providers: options.cache ? [...providers, CacheServiceProvider] : providers,
     modules: [{ name: 'test', jobs: (options.jobs ?? [PingJob]) as never }],
   }, {
     env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=', NODE_ENV: 'test', ...options.env },
     override: (container) => {
       container.instance(Clock, clock);
-      container.instance(Logger, silent);
+      container.instance(Logger, options.logger ?? silent);
     },
   });
   if (application.container.has(Connections)) await migrate(application.container.make(Connections));
@@ -68,7 +70,7 @@ describe('the queue provider', () => {
     await using application = await app();
     const commands = application.container.make(CommandRegistry).all().map((command) => command.command);
     expect(commands).toEqual(
-      expect.arrayContaining(['queue:work', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:size', 'make:queue-table']),
+      expect.arrayContaining(['queue:work', 'queue:restart', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:size', 'make:queue-table']),
     );
     expect(application.container.make(DevProcesses).all()).toEqual([{ name: 'queue', args: ['queue:work', '--stop-timeout=5'] }]);
 
@@ -100,11 +102,76 @@ describe('the queue provider', () => {
 });
 
 describe('the queue commands', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('queue:work refuses to start with a timeout retryAfterSeconds cannot cover — a message, not a stack trace', async () => {
     await using application = await app({ env: { QUEUE_DATABASE_RETRY_AFTER_SECONDS: '30' } });
     const { input: run, lines } = input('/tmp', [], { 'no-heartbeat': true });
     expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(1);
     expect(lines).toEqual([expect.stringMatching(/^✗ \[marmeon:Q4\] The queue connection "database" gives a claimed job 30s \(retryAfterSeconds\).*test\.ping \(timeout 60s\)/)]);
+  });
+
+  it('queue:restart writes the time to the cache without an expiry, for the workers to see', async () => {
+    const root = tempDir('marmeon-queue-restart-');
+    await using application = await app({ cache: { root } });
+    application.clock.freeze(1_700_000_000_000);
+    const { input: run, lines } = input(root);
+    expect(await application.container.make(QueueRestartCommand).handle(run)).toBe(0);
+    expect(lines).toEqual([`✓ Wrote queue:restart to the file cache in ${join(root, 'storage/framework/cache')}: workers that read it stop once their running jobs are done, and the supervisor starts them again.`]);
+    const cache = application.container.make(Cache);
+    expect(await cache.get('queue:restart')).toBe(1_700_000_000_000);
+    // No expiry: a worker that starts much later still reads the same value as its base.
+    application.clock.travel(10 * 365 * 24 * 3600);
+    expect(await cache.get('queue:restart')).toBe(1_700_000_000_000);
+  });
+
+  it('queue:restart names the database cache it wrote to, and an absolute CACHE_PATH as it is', async () => {
+    const root = tempDir('marmeon-queue-restart-');
+    await using database = await app({ cache: { root }, env: { CACHE_DRIVER: 'database' } });
+    const first = input(root);
+    expect(await database.container.make(QueueRestartCommand).handle(first.input)).toBe(0);
+    expect(first.lines).toEqual(['✓ Wrote queue:restart to the database cache: workers that read it stop once their running jobs are done, and the supervisor starts them again.']);
+    expect(await database.container.make(Cache).get('queue:restart')).toEqual(expect.any(Number));
+
+    const directory = tempDir('marmeon-queue-restart-cache-');
+    await using file = await app({ cache: { root }, env: { CACHE_PATH: directory } });
+    const second = input(root);
+    expect(await file.container.make(QueueRestartCommand).handle(second.input)).toBe(0);
+    expect(second.lines).toEqual([`✓ Wrote queue:restart to the file cache in ${directory}: workers that read it stop once their running jobs are done, and the supervisor starts them again.`]);
+  });
+
+  it('queue:restart with CACHE_DRIVER=memory refuses with a message and writes nothing', async () => {
+    const root = tempDir('marmeon-queue-restart-');
+    await using application = await app({ cache: { root }, env: { CACHE_DRIVER: 'memory' } });
+    const { input: run, lines } = input(root);
+    expect(await application.container.make(QueueRestartCommand).handle(run)).toBe(1);
+    expect(lines).toEqual(['✗ queue:restart needs a cache the workers can read: CACHE_DRIVER=memory lives in one process only. Use file (workers that share this cache directory), database or redis.']);
+    expect(await application.container.make(Cache).get('queue:restart')).toBeUndefined();
+  });
+
+  it('queue:restart names the missing cache package registration instead of failing with a stack trace', async () => {
+    await using application = await app();
+    const { input: run, lines } = input('/tmp');
+    expect(await application.container.make(QueueRestartCommand).handle(run)).toBe(1);
+    expect(lines).toEqual(['✗ [marmeon:Q4] queue:restart keeps its signal in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).']);
+  });
+
+  it('queue:work --memory reaches the worker: it claims nothing over the limit and logs why it stopped', async () => {
+    const info: string[] = [];
+    const logger: Logger = { debug() {}, info: (line: string) => void info.push(line), warn() {}, error() {}, child: () => logger };
+    await using application = await app({ logger });
+    vi.spyOn(process.memoryUsage, 'rss').mockReturnValue(500 * 1024 * 1024);
+    await application.container.make(Queue).dispatch(PingJob, { n: 1 });
+    const { input: run } = input('/tmp', [], { memory: '100' });
+    expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
+    expect(info).toContain('Worker stopped (memory): 0 processed, 0 released, 0 failed');
+    expect(await application.container.make(QueueConnections).driver('database').size('default'), 'the job was never claimed').toBe(1);
+  });
+
+  it.each(['0', 'abc', '', '-5', 'NaN'])('queue:work refuses --memory=%j as a wrong call', async (value) => {
+    await using application = await app();
+    const { input: run } = input('/tmp', [], { memory: value });
+    await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--memory must be a number of megabytes > 0, not ${value}.` });
   });
 
   it('queue:work without --queue (or with --queue=*) takes every queue, oldest first; --queue only narrows it down', async () => {

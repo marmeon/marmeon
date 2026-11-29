@@ -189,6 +189,11 @@ export function startWorker(target: SharedTarget, args: readonly string[], env: 
   return startProcess(['--conditions=@marmeon/source', CLI, 'queue:work', ...args], { ...targetEnv(target), ...env });
 }
 
+/** `marmeon queue:restart` in the fixture app: a process of its own, as an operator runs it after a deploy. */
+export function startRestart(target: SharedTarget): WorkerProcess {
+  return startProcess(['--conditions=@marmeon/source', CLI, 'queue:restart'], targetEnv(target));
+}
+
 /** `marmeon fixture:dispatch` in the fixture app: says "ready", waits for "go" on stdin, then dispatches. */
 export function startDispatcher(target: SharedTarget, args: readonly string[], env: Record<string, string> = {}): WorkerProcess {
   return startProcess(['--conditions=@marmeon/source', CLI, 'fixture:dispatch', ...args], { ...targetEnv(target), ...env }, 'pipe');

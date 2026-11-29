@@ -210,7 +210,7 @@ export const schedule = defineSchedule((s) => {
 ```
 
 `cache:clear` empties the cache: every entry, never a lock. Rate-limit windows, the queue's `job.once` markers and the scheduler's
-record of its last run go too. Clear it after `migrate:fresh`, when ids start over and an old marker would match a new record. On
+record of its last run go too. Once [`queue:restart`](queues.md#restarting-workers) has run, clearing the cache makes every queue worker end after its running jobs. Clear it after `migrate:fresh`, when ids start over and an old marker would match a new record. On
 Redis it deletes only the keys of the cache, never the whole database.
 
 ## Testing

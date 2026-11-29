@@ -277,12 +277,13 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | `--sleep` | `1` | Seconds to wait when no job is ready. |
 | `--max-jobs` | none | Stop after this many attempts. With `--concurrency`, no more are claimed than this count, running ones included. |
 | `--max-time` | none | Stop after this many seconds, after the running jobs. |
+| `--memory` | none | Stop once the worker's resident memory reaches this many megabytes, after the running jobs. A number above 0; see [Restarting workers](#restarting-workers). |
 | `--stop-when-empty` | off | Stop when no job is ready and none is running. |
 | `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout. |
 | `--no-heartbeat` | off | Do not renew the claims of running jobs; see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds). |
 
-The flags take seconds. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`
-and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout, { heartbeat })`. `{ heartbeat: false }` is `--no-heartbeat`.
+The flags take seconds, except `--memory`, which takes megabytes. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`
+and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`, `memory` in megabytes and `stopOnRestart`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout, { heartbeat })`. `{ heartbeat: false }` is `--no-heartbeat`.
 
 ### Which queues a worker takes
 
@@ -347,13 +348,33 @@ the queue for another worker with its attempt given back (a stop is not the job'
 the next worker), and the worker ends with exit code 0. A job that was claimed just as the stop arrived is given back without running. The same goes for a job whose own load gets its worker stopped (a liveness
 probe, memory pressure): each stop gives the attempt back, so such a job comes back until it fits. A stop request does not abort `job.signal`; it aborts when those seconds are over, as the attempt is given back, or at the job's `timeout` if that comes first. A second signal does not cut this short. A shutdown that hangs
 anyway ends the process with exit code 1, `--stop-timeout` plus ten seconds plus `APP_SHUTDOWN_TIMEOUT_SECONDS` (10 by default) after the signal. Give the supervisor a longer grace
-period than `--stop-timeout`, and raise both together for long jobs.
+period than `--stop-timeout`, and raise both together for long jobs. A stop that lets the running jobs end without `--stop-timeout` is [Restarting workers](#restarting-workers); a job's own `timeout` still applies.
 
 With `--concurrency`, a job that ignores its timeout and the grace period still ends the worker with exit code 70, but the worker first gives back the other running jobs that have not finished, with their attempts, and takes no new job meanwhile. Those jobs get `--stop-timeout`, or less: they must be given back before the stuck job's claim runs out, or another worker would run it while this one still holds the process. The worker ends at the latest a little before that claim runs out (a margin of `retryAfterSeconds / 20`, at least one second). A job still running then is not given back: it returns `retryAfterSeconds` after its last renewal (after its claim, without renewals) and counts that attempt, so a job with a single try fails on its next run. The more of `retryAfterSeconds` a job's `timeout` and `--stop-timeout` use up, the less time is left for this; without renewals, keep `retryAfterSeconds` well above `timeout + --stop-timeout` when you run jobs at once.
 
 `marmeon make:docker` writes the worker as a container and as a systemd unit that restart it whenever it ends. The
 [deployment](deployment.md#roles-and-processes) page covers the roles. In development `marmeon dev` runs the worker for you, on
 every queue, and restarts it when the code changes. It runs none with `QUEUE_DRIVER=sync`, where a job runs at its dispatch.
+
+### Restarting workers
+
+After a deploy, a worker still runs the old code. `marmeon queue:restart` asks every `queue:work` worker to end once its running jobs are done:
+
+```sh
+marmeon queue:restart
+```
+
+The command writes the current time to the cache under the key `queue:restart`, without an expiry. Each worker reads the key when it starts and looks at it again about once a second, also while it is idle or all its slots are busy, so it notices within about a second, plus at most one claim already in flight, whatever `--sleep` says. The read runs in the background with a bound of a few seconds: a claim never waits for it, and a cache that hangs or fails is warned about once; a read not answered in 5 seconds is given up on and another starts, up to three that never answered. When the value differs from the worker's base (the value it first read), in either direction, the worker takes no new job, lets the running jobs end normally, logs `Worker stopped (restart)` and exits with code 0. Your supervisor starts it again with the new code. A running job is neither given back nor cut short by `--stop-timeout`: this is not a stop request, so `job.signal` stays untouched. With renewals on, a running job keeps its claim renewed until it ends. `marmeon queue:work` sets `stopOnRestart: true`; code that runs a `Worker` sets it itself, and needs a worker made by `QueueConnections.worker`, which wires the app's cache.
+
+The workers and the command have to share one cache:
+
+- With `CACHE_DRIVER=database` or `redis`, every worker of the app sees the signal.
+- With `file`, the default, only the workers that use the same `CACHE_PATH` directory see it, for example the same `storage/` volume. Run the command for each of those directories, or switch to a shared store.
+- With `memory`, no other process can read the cache, so `queue:restart` refuses with exit code 1 and writes nothing.
+
+The read is a convenience, not a protection. A worker that cannot read the cache logs one warning and goes on working. A worker of an app without `@marmeon/cache` or its provider logs only at debug level and does not watch the key; `queue:restart` refuses there. The first value a worker reads becomes its base, unless it is a time between the worker's start and now, which is a signal written while it booted or while the cache was down and ends it. A writer whose clock is ahead of the worker's by more than a second only sets the base and gets a warning naming the gap, so it costs about one extra graceful restart per worker. Keep the clocks of your servers synchronised (NTP). Clearing the cache with `cache:clear` removes the key; if `queue:restart` had written it, that counts as a change.
+
+`--memory=<MB>` ends a worker the same way once `process.memoryUsage.rss()` reaches that many megabytes, checked at the same places. It logs a warning and exits with code 0, and the reason in the final line is `memory`. It does not make a leaking job smaller; it bounds how long a leak can grow before the supervisor starts a fresh process. `marmeon queue:work --max-time` bounds a worker by its age in the same way.
 
 ### Order within a queue
 

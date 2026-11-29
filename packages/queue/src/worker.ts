@@ -6,7 +6,7 @@ import type { FailedJobStore, JobRecord, QueueDriver, ReservedJob } from './driv
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval, longTimeout, pause } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
-import { QueueError, retryForOf, timeoutOf } from './registry.ts';
+import { QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
 import { CLOCK_SKEW_MS, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Requested } from './runner.ts';
 
 /** A job did not stop within its timeout plus the grace period, or ignored `job.signal` after its claim was lost: Node cannot cancel it, so its worker must end. */
@@ -50,6 +50,18 @@ export interface WorkOptions {
   /** Stop when no job is available and none is running (a running one may hand a successor on). */
   readonly stopWhenEmpty?: boolean;
   /**
+   * End the worker after its running jobs when the cache value `queue:restart` (written by `marmeon queue:restart`) changes. Off by default;
+   * `marmeon queue:work` sets it, and it needs a worker made by `QueueConnections.worker`. The reason is `'restart'`.
+   * See `docs/queues.md#restarting-workers`.
+   */
+  readonly stopOnRestart?: boolean;
+  /**
+   * End the worker after its running jobs once the process's resident memory reaches this many megabytes (a number > 0, else a `QueueError`),
+   * checked before every claim and in every idle round. The reason is `'memory'`; a supervisor starts a fresh process. None by default.
+   * See `docs/queues.md#restarting-workers`.
+   */
+  readonly memory?: number;
+  /**
    * How long a running job may still take after a stop was asked for (SIGTERM; seconds or a duration) — then it is released and the worker
    * stops — and the grace period after a job's timeout before the worker gives up on it (default 10).
    */
@@ -80,7 +92,7 @@ export interface WorkResult {
   readonly failed: number;
   readonly released: number;
   /** Why it stopped. */
-  readonly reason: 'empty' | 'max-jobs' | 'max-time' | 'stopped' | 'interrupted';
+  readonly reason: 'empty' | 'max-jobs' | 'max-time' | 'restart' | 'memory' | 'stopped' | 'interrupted';
 }
 
 export interface WorkerDependencies {
@@ -148,7 +160,19 @@ interface WorkSpans {
   readonly stopTimeout: number;
   readonly watchOtherQueues: number | false;
   readonly concurrency: number;
+  /** Bytes of resident memory that end the worker. */
+  readonly memoryBytes: number | undefined;
 }
+
+/** The cache key `marmeon queue:restart` writes. */
+export const RESTART_KEY = 'queue:restart';
+/** How often a worker looks at {@link RESTART_KEY} at most, and how long a read may take before it is given up on (milliseconds). */
+const RESTART_READ_EVERY_MS = 1000;
+const RESTART_READ_TIMEOUT_MS = 5000;
+/** How many reads that were given up on may still be pending before no new one starts. */
+const RESTART_READS_LEFT_PENDING = 3;
+/** How far ahead of this machine's clock a time in `queue:restart` still counts as a signal rather than a writer whose clock runs ahead (milliseconds). */
+const RESTART_AHEAD_MS = 1000;
 
 function span(value: Duration, name: string, minimum: 'zero' | 'positive'): number {
   let seconds: number;
@@ -173,8 +197,16 @@ function concurrencyOf(options: Pick<WorkOptions, 'concurrency'>): number {
   return concurrency;
 }
 
+function memoryOf(options: Pick<WorkOptions, 'memory'>): number | undefined {
+  const { memory } = options;
+  if (memory === undefined) return undefined;
+  if (typeof memory !== 'number' || !Number.isFinite(memory) || memory <= 0) throw new QueueError(`memory must be a number of megabytes > 0, not ${typeof memory === 'string' ? JSON.stringify(memory) : String(memory)}.`);
+  return memory * 1024 * 1024;
+}
+
 function workSpans(options: WorkOptions): WorkSpans {
   return {
+    memoryBytes: memoryOf(options),
     concurrency: concurrencyOf(options),
     sleep: options.sleep === undefined ? 1 : span(options.sleep, 'sleep', 'zero'),
     maxTime: options.maxTime === undefined ? undefined : span(options.maxTime, 'maxTime', 'zero'),
@@ -283,6 +315,102 @@ export class Worker {
     const deadline = Promise.withResolvers<void>();
     let deadlineTimer: { clear(): void } | undefined;
     let giveBackTimer: { clear(): void } | undefined;
+    // Why the worker is ending without a stop request: from then on it claims no more and lets the running jobs end normally, like `maxTime`.
+    let ending: 'restart' | 'memory' | undefined;
+    // Aborted when `ending` is set: the idle nap ends at once, so the notice does not wait for `--sleep`.
+    const endingSet = new AbortController();
+    /** The first reason stays: whether this one won. */
+    const setEnding = (reason: 'restart' | 'memory'): boolean => {
+      if (ending !== undefined) return false;
+      ending = reason;
+      endingSet.abort();
+      return true;
+    };
+    // The value of `queue:restart` the worker compares with; `undefined` until a read has worked.
+    let restartBase: { readonly value: unknown } | undefined;
+    let cacheWarned = false;
+    let watching = options.stopOnRestart === true;
+    // The read in flight (at most one, never waited for by a claim) and when it began.
+    let reading: Promise<void> | undefined;
+    let lastRead: number | undefined;
+    let givenUp = 0;
+    const readFailed = (error: unknown): void => {
+      if (error instanceof QueueSetupError) {
+        // No cache package or provider: nothing to watch, and `queue:restart` refuses loudly in such an app.
+        watching = false;
+        guardedLog(() => this.#deps.logger.debug(`${RESTART_KEY} is not watched: ${this.#message(error)}`));
+        return;
+      }
+      if (cacheWarned) return;
+      cacheWarned = true;
+      guardedLog(() => this.#deps.logger.warn(`Could not read ${RESTART_KEY} from the cache: ${this.#message(error)} The worker goes on; marmeon queue:restart will not reach it while the cache cannot be read.`));
+    };
+    const readSeen = (value: unknown): void => {
+      let won = false;
+      if (!restartBase) {
+        // No base yet (the start read is still out, or failed): a time between this process's start and now is a signal written while it booted or
+        // while the cache was down. A time further ahead is a writer's clock that runs ahead: it only becomes the base, or every worker would end at once.
+        const now = Date.now();
+        if (typeof value === 'number' && value >= performance.timeOrigin && value <= now + RESTART_AHEAD_MS) won = setEnding('restart');
+        else {
+          restartBase = { value };
+          if (typeof value === 'number' && value > now + RESTART_AHEAD_MS) {
+            guardedLog(() =>
+              this.#deps.logger.warn(`${RESTART_KEY} was written by a clock that is ahead of this machine's by about ${Math.round((value - now) / 1000)} s: the worker takes it as its base. Keep the clocks of your servers synchronised.`),
+            );
+          }
+        }
+      } else if (value !== restartBase.value) won = setEnding('restart');
+      if (won) guardedLog(() => this.#deps.logger.info(`${RESTART_KEY} was asked for: the worker claims no more jobs and ends once the running ones are done.`));
+    };
+    /** Starts a read if none is out and the last began long enough ago. What it finds is looked at by the loop later: `ending`. */
+    const watch = (): void => {
+      // Reads given up on and still pending are counted: a cache that never answers is not asked again and again.
+      if (!watching || reading || ending !== undefined || givenUp >= RESTART_READS_LEFT_PENDING) return;
+      const now = performance.now();
+      if (lastRead !== undefined && now - lastRead < RESTART_READ_EVERY_MS) return;
+      lastRead = now;
+      let settled = false;
+      let late = false;
+      const attempt = (async () => {
+        try {
+          const value = await (await this.#deps.runner.cache()).get(RESTART_KEY);
+          settled = true;
+          // An answer after its bound changes nothing: the read was given up on.
+          if (!late) readSeen(value);
+        } catch (error) {
+          settled = true;
+          if (!late) readFailed(error);
+        }
+      })();
+      const mine: Promise<void> = attempt.finally(() => {
+        if (late) givenUp--;
+        if (reading === mine) reading = undefined;
+      });
+      reading = mine;
+      // A pending read must not keep the process up after the worker stopped (`unref`).
+      void bounded(attempt, RESTART_READ_TIMEOUT_MS, true).then(() => {
+        if (settled) return;
+        late = true;
+        givenUp++;
+        // Given up on: the next read may start (after its pause), and this one's answer, if it ever comes, is ignored.
+        if (reading === mine) reading = undefined;
+        readFailed(new Error(`no answer within ${RESTART_READ_TIMEOUT_MS / 1000} s.`));
+      });
+    };
+    /** The memory limit, and the signal's reading kept going — both synchronous: a claim never waits for the cache. */
+    const lookForEnd = (): void => {
+      if (ending !== undefined) return;
+      if (spans.memoryBytes !== undefined) {
+        const rss = process.memoryUsage.rss();
+        if (rss >= spans.memoryBytes) {
+          setEnding('memory');
+          guardedLog(() => this.#deps.logger.warn(`The worker uses ${Math.round(rss / 1024 / 1024)} MB (limit ${options.memory} MB): it claims no more jobs and ends once the running ones are done.`));
+          return;
+        }
+      }
+      watch();
+    };
     const retry = this.#deps.retryAfterSeconds;
     const margin = this.#margin() ?? 0;
     const armStuck = (slot: Slot): void => {
@@ -384,15 +512,21 @@ export class Worker {
             ? 'max-jobs'
             : spans.maxTime !== undefined && performance.now() - started >= spans.maxTime * 1000
               ? 'max-time'
-              : undefined;
+              : ending;
         if (closed) {
           // No new claim; what runs ends normally.
           if (slots.size === 0) return result(closed);
           await waitFor([], [slotEnded.signal]);
           continue;
         }
+        lookForEnd();
+        if (ending) continue;
         if (slots.size >= spans.concurrency) {
-          await waitFor([], [slotEnded.signal]);
+          // Busy slots: the signal is still looked for, so a restart that came meanwhile is known when the next slot frees up — before it claims.
+          const woken = new AbortController();
+          const look = watching ? [pause(RESTART_READ_EVERY_MS, woken.signal)] : [];
+          await waitFor(look, [slotEnded.signal, endingSet.signal]);
+          woken.abort();
           continue;
         }
         if (!idle) {
@@ -408,10 +542,21 @@ export class Worker {
         }
         // A slot that ends during the look wakes the pause too: both wait on the generation taken here.
         const generation = slotEnded.signal;
-        await waitFor([others.look()], [generation]);
+        await waitFor([others.look()], [generation, endingSet.signal]);
         const woken = new AbortController();
-        const pause = sleep(spans.sleep * 1000, undefined, { signal: woken.signal }).catch(() => {});
-        await waitFor([pause], [generation]);
+        let napped = false;
+        const napping = sleep(spans.sleep * 1000, undefined, { signal: woken.signal }).then(
+          () => void (napped = true),
+          () => void (napped = true),
+        );
+        // A long `--sleep` does not hold back the look at the cache: the nap is cut into pieces of one read interval.
+        while (!napped) {
+          const piece = new AbortController();
+          await waitFor(watching ? [napping, pause(RESTART_READ_EVERY_MS, piece.signal)] : [napping], [generation, endingSet.signal]);
+          piece.abort();
+          if (napped || generation.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
+          lookForEnd();
+        }
         woken.abort();
       }
 
@@ -1119,9 +1264,10 @@ function stopRequested(signal: AbortSignal | undefined, cancel: AbortSignal): Pr
 }
 
 /** `promise`, or the end of `ms`, whichever comes first (a promise that never rejects). */
-function bounded(promise: Promise<void>, ms: number): Promise<void> {
+function bounded(promise: Promise<void>, ms: number, unref = false): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
+    if (unref) timer.unref();
     void promise.then(() => {
       clearTimeout(timer);
       resolve();

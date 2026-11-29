@@ -383,6 +383,8 @@ export interface WorkOptions {
     readonly maxJobs?: number;
     readonly maxTime?: Duration;
     readonly stopWhenEmpty?: boolean;
+    readonly stopOnRestart?: boolean;
+    readonly memory?: number;
     readonly stopTimeout?: Duration;
     readonly signal?: AbortSignal;
     readonly watchOtherQueues?: Duration | false;
@@ -393,7 +395,7 @@ export interface WorkResult {
     readonly processed: number;
     readonly failed: number;
     readonly released: number;
-    readonly reason: 'empty' | 'max-jobs' | 'max-time' | 'stopped' | 'interrupted';
+    readonly reason: 'empty' | 'max-jobs' | 'max-time' | 'restart' | 'memory' | 'stopped' | 'interrupted';
 }
 // Worker
 export declare class Worker {
@@ -639,6 +641,8 @@ export interface WorkOptions {
     readonly maxJobs?: number;
     readonly maxTime?: Duration;
     readonly stopWhenEmpty?: boolean;
+    readonly stopOnRestart?: boolean;
+    readonly memory?: number;
     readonly stopTimeout?: Duration;
     readonly signal?: AbortSignal;
     readonly watchOtherQueues?: Duration | false;
@@ -649,7 +653,7 @@ export interface WorkResult {
     readonly processed: number;
     readonly failed: number;
     readonly released: number;
-    readonly reason: 'empty' | 'max-jobs' | 'max-time' | 'stopped' | 'interrupted';
+    readonly reason: 'empty' | 'max-jobs' | 'max-time' | 'restart' | 'memory' | 'stopped' | 'interrupted';
 }
 ```
 
@@ -705,17 +709,20 @@ marmeon queue:forget <id>
 // queue:prune-failed
 marmeon queue:prune-failed [--hours=168]
 --hours (string)
+// queue:restart
+marmeon queue:restart
 // queue:retry
 marmeon queue:retry <id…|all>
 // queue:size
 marmeon queue:size [queue…] [--connection=database|redis]
 --connection (string)
 // queue:work
-marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]
+marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--memory=MB] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]
 --concurrency (string)
 --connection (string)
 --max-jobs (string)
 --max-time (string)
+--memory (string)
 --no-heartbeat (boolean)
 --queue (string)
 --sleep (string)

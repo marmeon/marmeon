@@ -120,7 +120,7 @@ All three processes read `NODE_ENV`, but only `start` (and `serve`) refuses a `d
 [configuration](configuration.md#where-node_env-comes-from) page explains where it comes from.
 
 Run one role per container, or per systemd unit: the same image, another command. The supervisor restarts each of them when it
-ends. A worker ends with
+ends. A `queue:work` worker also ends, with exit code 0, after its running jobs when `marmeon queue:restart` is run or its `--memory` limit is reached, without `--stop-timeout`; see [restarting workers](queues.md#restarting-workers). A worker ends with
 exit code 70 on purpose when a job ignores its timeout, because Node cannot cancel a running promise, and the supervisor brings
 a fresh one.
 
@@ -604,6 +604,14 @@ pnpm install --prod --frozen-lockfile
 pnpm marmeon discover
 systemctl restart <name>-web <name>-worker <name>-scheduler
 ```
+
+To renew the workers without stopping the web server, run `queue:restart` in the worker's own environment, with the unit's user, folder, environment file and `NODE_ENV`:
+
+```sh
+systemd-run --wait --pipe --collect -p User=<name> -p WorkingDirectory=/srv/<name> -p EnvironmentFile=/etc/<name>/env -p Environment=NODE_ENV=production /srv/<name>/node_modules/.bin/marmeon queue:restart
+```
+
+A shell without `/etc/<name>/env` uses another cache, by default the file store of the folder you are in, so the workers would never see the signal. Each worker ends after its running jobs, with code 0, and the unit starts it again. See [restarting workers](queues.md#restarting-workers).
 
 The units restart always, a worker's exit code 70 included, and give each role 30 seconds to stop. They protect the system: the
 app's folder is read-only except `storage/`. The web server listens on `127.0.0.1` and trusts the proxy on the same machine.
