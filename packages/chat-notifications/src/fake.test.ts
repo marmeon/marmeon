@@ -248,11 +248,17 @@ describe('ChatFake: parity with the real notifier', () => {
     const { chat, real } = await boot();
     const negative = await rejection(chat.queue({ to: 'ops', text: 'x' }, { delay: -1 }));
     expect(negative).toBeInstanceOf(QueueError);
-    expect(negative.message).toBe('A delay must be seconds ≥ 0 (or a duration), not -1.');
+    expect(negative.message).toBe('A delay must be seconds from 0 to 2147483647 (or a duration), not -1.');
     expect(negative.message).toBe((await rejection(real.queue({ to: 'ops', text: 'x' }, { delay: -1 }))).message);
     const negativeParts = await rejection(chat.queue({ to: 'ops', text: 'x' }, { delay: { minutes: -5 } }));
     expect(negativeParts).toBeInstanceOf(QueueError);
-    expect(negativeParts.message).toBe('A delay must be seconds ≥ 0 (or a duration), not {"minutes":-5}.');
+    expect(negativeParts.message).toBe('A delay must be seconds from 0 to 2147483647 (or a duration), not a duration of -300 seconds.');
+    for (const delay of [2_147_483_648, { days: 30_000 }]) {
+      const error = await rejection(chat.queue({ to: 'ops', text: 'x' }, { delay }));
+      expect(error).toBeInstanceOf(QueueError);
+      expect(error.message).toBe((await rejection(real.queue({ to: 'ops', text: 'x' }, { delay }))).message);
+    }
+    chat.assertNothingQueued();
     for (const delay of ['5m', { foo: 1 }, Number.NaN, Number.POSITIVE_INFINITY] as never[]) {
       const error = await rejection(chat.queue({ to: 'ops', text: 'x' }, { delay }));
       const expected = await rejection(real.queue({ to: 'ops', text: 'x' }, { delay }));
@@ -264,7 +270,8 @@ describe('ChatFake: parity with the real notifier', () => {
     chat.assertNothingQueued();
     await chat.queue({ to: 'ops', text: 'x' }, { delay: 0 });
     await chat.queue({ to: 'ops', text: 'x' }, { delay: { seconds: 30 } });
-    chat.assertQueuedCount(2);
+    await chat.queue({ to: 'ops', text: 'x' }, { delay: 2_147_483_647 });
+    chat.assertQueuedCount(3);
   });
 
   it('keeps failNext() for the next good send: a refused send throws its own error first', async () => {

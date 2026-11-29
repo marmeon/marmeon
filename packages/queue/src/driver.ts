@@ -1,5 +1,6 @@
 import type { Clock, Resolver } from '@marmeon/core';
 import type { Transaction } from '@marmeon/database';
+import { MAX_DELAY_SECONDS, QueueError } from './registry.ts';
 
 /**
  * A queued job as the queue stores it — the same for every driver. `payload` is the JSON of a {@link JobRecord}.
@@ -58,11 +59,22 @@ export function withReleaseFields(payload: string, fields: Pick<ReleaseOptions, 
   }
 }
 
+/**
+ * When a job queued `delaySeconds` from `now` is available (epoch ms). Throws a {@link QueueError} for a delay that is not a finite
+ * number or is above {@link MAX_DELAY_SECONDS}; a negative delay is due at once (it counts as 0). A driver calls it before it writes anything. @internal
+ */
+export function availableAtOf(now: number, delaySeconds: number): number {
+  if (typeof delaySeconds !== 'number' || !Number.isFinite(delaySeconds) || delaySeconds > MAX_DELAY_SECONDS) {
+    throw new QueueError(`A delay must be a finite number of seconds up to ${MAX_DELAY_SECONDS}, not ${typeof delaySeconds === 'number' ? String(delaySeconds) : `a value of type ${delaySeconds === null ? 'null' : typeof delaySeconds}`}.`);
+  }
+  return now + Math.round(Math.max(0, delaySeconds) * 1000);
+}
+
 /** A job to queue: what `push` takes, and what `ack` queues together with the acknowledgement (the next job of a chain). */
 export interface QueuedPush {
   readonly queue: string;
   readonly payload: string;
-  /** Seconds before it may be claimed. */
+  /** Seconds before it may be claimed. A delay that is not finite or is above 2147483647 is refused with a `QueueError` before anything is written; see `docs/drivers.md#queue-drivers-and-failed-job-stores`. */
   readonly delaySeconds: number;
 }
 
@@ -94,7 +106,7 @@ export interface QueueWaitOptions {
  * decide what a dispatch inside a database transaction does — without them the job is held until the outermost commit and dropped on a rollback, and `queue.using(trx)` refuses.
  */
 export interface QueueDriver {
-  /** Queues `payload` on `queue`, to be claimed no earlier than `delaySeconds` from now. Returns the entry's id. */
+  /** Queues `payload` on `queue`, to be claimed no earlier than `delaySeconds` from now. Returns the entry's id. A delay that is not finite or is above 2147483647 is refused with a `QueueError` before anything is written; see `docs/drivers.md#queue-drivers-and-failed-job-stores`. */
   push(queue: string, payload: string, delaySeconds: number): Promise<string>;
   /**
    * Queues several jobs in one go, in the order given — what `queue.bulk()` calls for more than one job. A driver writes them as
@@ -124,7 +136,7 @@ export interface QueueDriver {
   /**
    * Back to the queue, available again in `delaySeconds`; the attempt stays counted — unless `refund`: then it is given back,
    * because the job never ran (`job.once` found its key busy in another attempt, or this worker cannot run it yet) or was stopped with its worker. A driver that
-   * ignores it fails jobs held during a deploy. See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
+   * ignores it fails jobs held during a deploy. A `delaySeconds` that is not finite or is above 2147483647 is refused with a `QueueError` before anything is written. See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
    */
   release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
   /** Leaves the queue for good — the worker has recorded it in the failed jobs first. */

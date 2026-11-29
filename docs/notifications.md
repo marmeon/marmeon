@@ -100,7 +100,7 @@ export class NoteSharedNotification implements Notification<'user'> {
 - **`via(recipient, data)`** returns the channels for this recipient, and may be `async`.
 - **A method per channel**: `toDatabase()` for `database`, `toMail()` for `mail` and `toChat()` for `chat`.
 - **`static database`** checks what the database channel stores. Only the fields it describes are kept.
-- **`static queue`** picks the queue, `connection`, `delay`, `tries` and `backoff` of the notification's job. A `backoff` is seconds or a duration, or a list of them: `[10, { minutes: 1 }]`. Its mail goes to
+- **`static queue`** picks the queue, `connection`, `delay`, `tries` and `backoff` of the notification's job. A `backoff` is seconds or a duration, or a list of them: `[10, { minutes: 1 }]`; each entry is at most 2,147,483,647 seconds, or the start stops with Q6. Its mail goes to
   the same queue and connection, with the mail's own retries. Without `tries` the job tries three times, 10 seconds and then a
   minute apart. The job has 60 seconds; a delivery that needs longer is work for a job of its own with a `timeout`.
 

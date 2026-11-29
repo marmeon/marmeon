@@ -153,7 +153,7 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
   if (tries !== undefined && (!Number.isInteger(tries) || tries < 1)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static tries must be a whole number ≥ 1, not ${String(tries)}.`));
   if (timeout !== undefined && !(timeoutValue !== undefined && timeoutValue > 0)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static timeout must be seconds > 0 or a duration like { minutes: 2 }, not ${notSpan(timeout)}.`));
   if (backoff !== undefined && backoffSeconds(backoff) === undefined) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static backoff must be seconds ≥ 0 — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static backoff must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));
   }
   const { jitter, retryDelay } = job;
   if (jitter !== undefined && !(typeof jitter === 'number' && Number.isFinite(jitter) && jitter > 0 && jitter <= 1)) {
@@ -197,6 +197,9 @@ export function timeoutOf(job: JobClass): number {
   return job.timeout === undefined ? DEFAULT_TIMEOUT : (spanSeconds(job.timeout) ?? DEFAULT_TIMEOUT);
 }
 
+/** The longest delay or wait a queue accepts, in seconds (about 68 years). @internal */
+export const MAX_DELAY_SECONDS = 2_147_483_647;
+
 /** The seconds of a span given as seconds or as a duration, or `undefined` when it is neither. */
 export function spanSeconds(value: unknown): number | undefined {
   try {
@@ -207,9 +210,9 @@ export function spanSeconds(value: unknown): number | undefined {
   }
 }
 
-/** The seconds before each retry, or `undefined` when `backoff` is not a duration or a list of them (or one is negative). */
+/** The seconds before each retry, or `undefined` when `backoff` is not a duration or a list of them (or one is negative or above 2147483647). */
 export function backoffSeconds(backoff: unknown): number[] | undefined {
   const list: unknown[] = Array.isArray(backoff) ? backoff : [backoff];
   const seconds = list.map(spanSeconds);
-  return seconds.every((value) => value !== undefined && value >= 0) ? (seconds as number[]) : undefined;
+  return seconds.every((value) => value !== undefined && value >= 0 && value <= MAX_DELAY_SECONDS) ? (seconds as number[]) : undefined;
 }

@@ -272,6 +272,11 @@ describe('queued listeners', () => {
       static readonly queue = { tries: 0 };
       handle(): void {}
     }
+    class FarBackoff {
+      static readonly listener = 'shop.far-backoff';
+      static readonly queue = { backoff: [10, { days: 30_000 }] };
+      handle(): void {}
+    }
     class Typo {
       static readonly listener = 'shop.typo';
       static readonly queue = { aftercommit: false };
@@ -310,6 +315,7 @@ describe('queued listeners', () => {
       '[marmeon:Q4] Listens and Twin2, both queued listeners of OrderShipped, have the same static listener "shop.listens".',
     );
     await expect(fails([listen(OrderShipped, BadTries as never)])).rejects.toThrow(QueueSetupError);
+    await expect(fails([listen(OrderShipped, FarBackoff as never)])).rejects.toThrow('[marmeon:Q4] FarBackoff (static queue): backoff must be seconds ≥ 0 and at most 2147483647 — a number');
     await expect(fails([listen(OrderShipped, Typo as never)])).rejects.toThrow('[marmeon:Q4] Typo (static queue): unknown setting "aftercommit"');
     await expect(fails([listen(OrderShipped, StillAfterCommit as never)])).rejects.toThrow(
       '[marmeon:Q4] StillAfterCommit (static queue): afterCommit is always on: queued listeners join the transaction — remove it.',

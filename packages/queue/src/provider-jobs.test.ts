@@ -418,7 +418,7 @@ describe('the released messages of jobs that no provider static brings', () => {
     const wrong = (statics: Record<string, unknown>) => messageOf(() => new JobRegistry().add([jobClass('pkg.wrong', statics, 'WrongJob')], 'module x'));
     expect(wrong({ tries: 0 })).toBe('[marmeon:Q4] WrongJob: static tries must be a whole number ≥ 1, not 0.');
     expect(wrong({ timeout: -1 })).toBe('[marmeon:Q4] WrongJob: static timeout must be seconds > 0 or a duration like { minutes: 2 }, not -1.');
-    expect(wrong({ backoff: 'soon' })).toBe('[marmeon:Q4] WrongJob: static backoff must be seconds ≥ 0 — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].');
+    expect(wrong({ backoff: 'soon' })).toBe('[marmeon:Q4] WrongJob: static backoff must be seconds ≥ 0 and at most 2147483647 — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].');
     expect(wrong({ middleware: [{}] })).toBe('[marmeon:Q4] WrongJob: static middleware must be a list of job middleware — objects with handle(context, next), like withoutOverlapping(…).');
   });
 

@@ -2,6 +2,7 @@ import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, queueKinds, queueUnderTest, type QueueUnderTest } from '../__fixtures__/targets.ts';
 import type { ReservedJob } from '../driver.ts';
+import { MAX_DELAY_SECONDS, QueueError } from '../registry.ts';
 import { claimAnyStatement, DatabaseQueueDriver, FAIR_CLAIM_INDEX } from './database.ts';
 
 async function withQueue(kind: (typeof queueKinds)[number], test: (queue: QueueUnderTest) => Promise<void>, options: { retryAfterSeconds?: number } = {}): Promise<void> {
@@ -403,6 +404,85 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
   });
 });
 
+describe.each(queueKinds)('the %s queue driver, given a delay it cannot hold', (kind) => {
+  const refused: [label: string, delay: number][] = [
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['one above the longest', MAX_DELAY_SECONDS + 1],
+    ['the string "5"', '5' as unknown as number],
+    ['an object without a prototype', Object.create(null) as number],
+  ];
+
+  it.each(refused)('refuses push with %s and queues nothing', async (_label, delay) => {
+    await withQueue(kind, async ({ driver }) => {
+      await expect(driver.push('default', 'a', delay)).rejects.toBeInstanceOf(QueueError);
+      expect(await driver.size('default')).toBe(0);
+    });
+  });
+
+  it.each(refused)('refuses pushMany with %s in the last entry and queues none', async (_label, delay) => {
+    await withQueue(kind, async ({ driver }) => {
+      await expect(
+        driver.pushMany!([
+          { queue: 'default', payload: 'ok', delaySeconds: 0 },
+          { queue: 'default', payload: 'bad', delaySeconds: delay },
+        ]),
+      ).rejects.toBeInstanceOf(QueueError);
+      expect(await driver.size('default')).toBe(0);
+    });
+  });
+
+  it.each(refused)('refuses release with %s and keeps the claim', async (_label, delay) => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'a', 0);
+      const job = (await driver.reserve(['default']))!;
+      await expect(driver.release(job, delay)).rejects.toBeInstanceOf(QueueError);
+      expect(await driver.size('default')).toBe(1);
+      expect(await driver.ack(job)).toBe(true);
+    });
+  });
+
+  it.each(refused)('refuses ack with a successor delayed by %s and keeps the claim', async (_label, delay) => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'a', 0);
+      const job = (await driver.reserve(['default']))!;
+      await expect(driver.ack(job, [{ queue: 'default', payload: 'next', delaySeconds: delay }])).rejects.toBeInstanceOf(QueueError);
+      expect(await driver.size('default')).toBe(1);
+      expect(await driver.ack(job)).toBe(true);
+      expect(await driver.size('default')).toBe(0);
+    });
+  });
+
+  it('names a refused value by its type, never by its text', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      const error = await driver.push('default', 'a', 'a\nsecret' as unknown as number).catch((thrown: unknown) => thrown as Error);
+      expect((error as Error).message).toBe(`A delay must be a finite number of seconds up to ${MAX_DELAY_SECONDS}, not a value of type string.`);
+    });
+  });
+
+  it('refuses an invalid delay on release and ack even when the claim is no longer held (a bug in the caller is loud)', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'a', 0);
+      const job = (await driver.reserve(['default']))!;
+      expect(await driver.ack(job)).toBe(true);
+      await expect(driver.release(job, Number.NaN)).rejects.toBeInstanceOf(QueueError);
+      await expect(driver.ack(job, [{ queue: 'default', payload: 'next', delaySeconds: Number.NaN }])).rejects.toBeInstanceOf(QueueError);
+    });
+  });
+
+  it('accepts the longest delay, and a negative one, even -1e20, which is due at once', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'far', MAX_DELAY_SECONDS);
+      await driver.push('default', 'past', -5);
+      await driver.push('default', 'long ago', -1e20);
+      expect(await driver.size('default')).toBe(3);
+      expect([(await driver.reserve(['default']))?.payload, (await driver.reserve(['default']))?.payload]).toEqual(['past', 'long ago']);
+      expect(await driver.reserve(['default'])).toBeUndefined();
+    });
+  });
+});
+
 describe.each(databaseKinds)('the database queue driver on %s, in a transaction', (kind) => {
   it('queues a job dispatched in a transaction only with its commit — and not at all after a rollback', async () => {
     await withQueue(kind, async ({ driver, connections, target }) => {
@@ -456,6 +536,21 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
     });
   });
 
+  it('refuses a successor with a bad delay before it acknowledges, inside the transaction of an app: the job stays claimed', async () => {
+    await withQueue(kind, async ({ driver, connections }) => {
+      const db = connections!.get();
+      await driver.push('default', 'first', 0);
+      const job = (await driver.reserve(['default']))!;
+      await db.transaction().execute(async (trx) => {
+        await expect((driver as DatabaseQueueDriver).using(trx).ack(job, [{ queue: 'default', payload: 'next', delaySeconds: Number.NaN }])).rejects.toBeInstanceOf(QueueError);
+        const { rows } = await sql<{ payload: string; reserved_at: unknown }>`select payload, reserved_at from jobs`.execute(trx);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.payload).toBe('first');
+        expect(rows[0]!.reserved_at).not.toBeNull();
+      });
+    });
+  });
+
   it('pushMany writes a thousand jobs in as few statements as the parameter limit allows, and each can be claimed', async () => {
     await withQueue(kind, async ({ connections, clock }) => {
       let statements = 0;
@@ -479,6 +574,17 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
     // Four values a row: enough rows for a second statement.
     const rows = Math.floor(PARAMETER_LIMIT[kind] / 4) + 10;
     const entries = (last = `job ${rows - 1}`) => Array.from({ length: rows }, (_, n) => ({ queue: 'default', payload: n === rows - 1 ? last : `job ${n}`, delaySeconds: 0 }));
+
+    it('refuses a bad delay in the last entry before the first statement, inside the transaction of an app', async () => {
+      await withQueue(kind, async ({ driver, connections }) => {
+        const bad = entries().map((entry, n) => (n === rows - 1 ? { ...entry, delaySeconds: Number.NaN } : entry));
+        await connections!.get().transaction().execute(async (trx) => {
+          await expect((driver as DatabaseQueueDriver).using(trx).pushMany(bad)).rejects.toBeInstanceOf(QueueError);
+          const { rows: counted } = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(trx);
+          expect(Number(counted[0]!.n)).toBe(0);
+        });
+      });
+    });
 
     it('uses a second statement and leaves no job when the second fails — without a transaction', async () => {
       await withQueue(kind, async ({ connections, clock }) => {

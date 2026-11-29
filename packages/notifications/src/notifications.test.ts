@@ -278,8 +278,10 @@ describe.each(drivers)('notifications on %s', (driver) => {
       };
       await (await start({ backoff: [5, { minutes: 1 }] })).shutdown();
       await (await start({ backoff: { seconds: 30 } })).shutdown();
-      await expect(start({ backoff: '1m' })).rejects.toThrow('backoff must be seconds ≥ 0 — a number, a duration like { minutes: 1 }');
+      await expect(start({ backoff: '1m' })).rejects.toThrow('backoff must be seconds ≥ 0 and at most 2147483647 — a number, a duration like { minutes: 1 }');
       await expect(start({ backoff: [10, -1] })).rejects.toThrow('[marmeon:Q6] ');
+      await expect(start({ backoff: [10, { days: 30_000 }] })).rejects.toThrow('backoff must be seconds ≥ 0 and at most 2147483647 — a number');
+      await (await start({ backoff: 2_147_483_647 })).shutdown();
       expect(backoffSeconds([5, { minutes: 1 }])).toEqual([5, 60]);
       expect(backoffSeconds({ seconds: 30 })).toEqual([30]);
     });

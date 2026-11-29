@@ -29,7 +29,7 @@ export interface JobContext {
   readonly signal: AbortSignal;
   /** Ends the job without retrying and without a failed entry — e.g. its record is gone: `return job.discard('user no longer exists')`. */
   discard(reason?: string): void;
-  /** Puts the job back, to run again after `delay` (seconds or a duration; default: now). The attempt counts. On the `sync` connection nothing runs a job again: `release()` still returns, and the job fails with a `QueueError` once `handle()` returns. Write `return job.release()` to stop there. */
+  /** Puts the job back, to run again after `delay` (seconds or a duration, at most 2147483647 seconds, about 68 years; default: now). The attempt counts. On the `sync` connection nothing runs a job again: `release()` still returns, and the job fails with a `QueueError` once `handle()` returns. Write `return job.release()` to stop there. */
   release(delay?: Duration): void;
   /** Fails the job now — no more attempts, it goes to the failed jobs. */
   fail(reason: string | Error): void;
@@ -82,7 +82,7 @@ export interface JobStatics {
   readonly schema: StandardSchemaV1;
   /** Attempts in all (default 1: no retry). */
   readonly tries?: number;
-  /** The wait before the next attempt — one value, or one per retry (the last repeats): `[10, { minutes: 1 }, 300]`. Seconds or a duration. Default 0. */
+  /** The wait before the next attempt — one value, or one per retry (the last repeats): `[10, { minutes: 1 }, 300]`. Seconds or a duration, at most 2147483647 seconds (about 68 years): more stops the start with Q4. Default 0. */
   readonly backoff?: Duration | readonly Duration[];
   /** Take off up to this share (0 < j ≤ 1) of each wait after a failed attempt, at random, so retries do not come all at once: `0.2` waits 80 to 100 %. A value outside (0, 1] stops the start with Q4. Not for `job.release()`. See `docs/queues.md#backoff`. */
   readonly jitter?: number;
@@ -165,7 +165,7 @@ export type PendingJob<J extends JobClass = JobClass> = readonly [job: J, payloa
 
 /** Where and when a job is queued. */
 export interface DispatchOptions {
-  /** Run no earlier than this — seconds, or a duration (`{ minutes: 5 }`). The `sync` connection runs the job without the delay and logs a warning, once per app, connection and job. */
+  /** Run no earlier than this — seconds, or a duration (`{ minutes: 5 }`), at most 2147483647 seconds (about 68 years): more is a `QueueError`. The `sync` connection runs the job without the delay and logs a warning, once per app, connection and job. */
   readonly delay?: Duration;
   /** The queue (default: the connection's, usually `default`). A worker without `--queue` takes every queue; `--queue=mail,default` takes only these, in this order. */
   readonly queue?: string;

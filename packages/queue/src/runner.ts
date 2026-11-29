@@ -4,7 +4,7 @@ import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
 import { JOB_LOCKS, JOB_REGISTRY, runOnce, type AttemptLocks, type CacheSource } from './locks.ts';
-import { QueueError, timeoutOf, type JobRegistry } from './registry.ts';
+import { MAX_DELAY_SECONDS, QueueError, timeoutOf, type JobRegistry } from './registry.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
 export interface PayloadCipher {
@@ -96,11 +96,13 @@ export function toJson(job: JobClass, payload: unknown): unknown {
   return JSON.parse(json);
 }
 
-/** Seconds of a delay given as seconds or as a duration. */
+/** Seconds of a delay given as seconds or as a duration, at most 2147483647. */
 export function delaySeconds(delay: Duration | undefined): number {
   if (delay === undefined) return 0;
   const seconds = durationToSeconds(delay);
-  if (!Number.isFinite(seconds) || seconds < 0) throw new QueueError(`A delay must be seconds ≥ 0 (or a duration), not ${JSON.stringify(delay)}.`);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > MAX_DELAY_SECONDS) {
+    throw new QueueError(`A delay must be seconds from 0 to ${MAX_DELAY_SECONDS} (or a duration), not ${typeof delay === 'number' ? String(delay) : `a duration of ${seconds} seconds`}.`);
+  }
   return seconds;
 }
 

@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { FailedJob, FailedJobStore, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob } from '../driver.ts';
-import { withReleaseFields } from '../driver.ts';
+import { availableAtOf, withReleaseFields } from '../driver.ts';
 
 interface Entry {
   readonly id: string;
@@ -27,12 +27,14 @@ export class MemoryQueueDriver implements QueueDriver {
   }
 
   async push(queue: string, payload: string, delaySeconds: number): Promise<string> {
+    const availableAt = availableAtOf(this.#clock.now(), delaySeconds);
     const id = String(this.#next++);
-    this.#entries.push({ id, queue, payload, attempts: 0, reservedAt: undefined, availableAt: this.#clock.now() + delaySeconds * 1000 });
+    this.#entries.push({ id, queue, payload, attempts: 0, reservedAt: undefined, availableAt });
     return id;
   }
 
   async pushMany(entries: readonly QueuedPush[]): Promise<void> {
+    for (const { delaySeconds } of entries) availableAtOf(0, delaySeconds);
     for (const { queue, payload, delaySeconds } of entries) await this.push(queue, payload, delaySeconds);
   }
 
@@ -67,17 +69,20 @@ export class MemoryQueueDriver implements QueueDriver {
   }
 
   async ack(job: ReservedJob, next: readonly QueuedPush[] = []): Promise<boolean> {
+    // Every delay is checked before the claim goes: a refused successor leaves the job claimed.
+    for (const { delaySeconds } of next) availableAtOf(0, delaySeconds);
     if (!this.#remove(job)) return false;
     for (const push of next) await this.push(push.queue, push.payload, push.delaySeconds);
     return true;
   }
 
   async release(job: ReservedJob, delaySeconds: number, options: ReleaseOptions = {}): Promise<boolean> {
+    const availableAt = availableAtOf(this.#clock.now(), delaySeconds);
     const entry = this.#claimed(job);
     if (!entry) return false;
     if (options.refund) entry.attempts -= 1;
     entry.reservedAt = undefined;
-    entry.availableAt = this.#clock.now() + delaySeconds * 1000;
+    entry.availableAt = availableAt;
     entry.payload = withReleaseFields(entry.payload, options);
     return true;
   }

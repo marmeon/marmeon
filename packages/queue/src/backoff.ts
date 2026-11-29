@@ -1,7 +1,7 @@
 import type { Duration, DurationParts } from '@marmeon/core';
 import { backoffDelay, type JobRecord } from './driver.ts';
 import type { JobClass } from './job.ts';
-import { QueueError, spanSeconds } from './registry.ts';
+import { MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
 
 /** Most entries `exponentialBackoff()` lists: the last one repeats for every later retry. */
 const MAX_ENTRIES = 32;
@@ -48,9 +48,10 @@ export function exponentialBackoff(first: Duration, options: ExponentialBackoffO
 
 /**
  * The seconds a failed attempt waits: `static retryDelay` of the job when it gives a valid span, else the record's `backoff`;
- * then `static jitter` takes off up to that share. A throwing or invalid `retryDelay` falls back to the record and calls `warn`.
+ * then `static jitter` takes off up to that share. A throwing or invalid `retryDelay`, or one above 2147483647 seconds, falls back to the record and calls `warn`.
+ * A stored wait above 2147483647 seconds is cut to it, and `warn` hears of it when `firstCapped(record.uuid)` says it is the first time.
  */
-export function retryDelayOf(job: JobClass, record: JobRecord, attempt: number, error: unknown, warn: (problem: string, cause?: unknown) => void): number {
+export function retryDelayOf(job: JobClass, record: JobRecord, attempt: number, error: unknown, warn: (problem: string, cause?: unknown) => void, firstCapped: (uuid: string) => boolean = () => true): number {
   let delay: number | undefined;
   if (typeof job.retryDelay === 'function') {
     try {
@@ -66,6 +67,9 @@ export function retryDelayOf(job: JobClass, record: JobRecord, attempt: number, 
           if (delay === undefined || delay < 0) {
             delay = undefined;
             warn('retryDelay() returned something that is no span of seconds ≥ 0; the job waits as its backoff says');
+          } else if (delay > MAX_DELAY_SECONDS) {
+            delay = undefined;
+            warn(`retryDelay() returned more than ${MAX_DELAY_SECONDS} seconds, the longest a queue holds; the job waits as its backoff says`);
           }
         }
       }
@@ -73,7 +77,12 @@ export function retryDelayOf(job: JobClass, record: JobRecord, attempt: number, 
       warn('retryDelay() threw; the job waits as its backoff says', thrown);
     }
   }
-  const seconds = delay ?? backoffDelay(record.backoff, attempt);
+  let seconds = delay ?? backoffDelay(record.backoff, attempt);
+  if (seconds > MAX_DELAY_SECONDS) {
+    // A record written by an older release or another writer: the driver would refuse it, and the worker must not die on that.
+    seconds = MAX_DELAY_SECONDS;
+    if (firstCapped(record.uuid)) warn(`the stored backoff of the job is more than ${MAX_DELAY_SECONDS} seconds, the longest a queue holds; the job waits ${MAX_DELAY_SECONDS} seconds`);
+  }
   const { jitter } = job;
   if (typeof jitter !== 'number' || !(jitter > 0 && jitter <= 1)) return seconds;
   return Math.round(seconds * (1 - jitter * Math.random()) * 1000) / 1000;

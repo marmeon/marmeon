@@ -1,8 +1,7 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
-import { QueueError } from '../registry.ts';
 import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
-import { withReleaseFields, type QueueCounts, type QueuedPush, type QueueDriver, type QueueWaitOptions, type ReleaseOptions, type ReservedJob } from '../driver.ts';
+import { availableAtOf, withReleaseFields, type QueueCounts, type QueuedPush, type QueueDriver, type QueueWaitOptions, type ReleaseOptions, type ReservedJob } from '../driver.ts';
 
 /**
  * Writes the wake marker of a queue: a sorted set with the one member `w`, scored by the earliest time something there can be
@@ -228,7 +227,7 @@ export class RedisQueueDriver implements QueueDriver {
     const id = crypto.randomUUID();
     const now = this.#clock.now();
     const keys = this.#keys(redis, queue);
-    await redis.run(push, [keys.list, keys.delayed, redis.key('queues'), keys.marker], [queue, `${id}:0:${payload}`, availableAt(now, delaySeconds), now]);
+    await redis.run(push, [keys.list, keys.delayed, redis.key('queues'), keys.marker], [queue, `${id}:0:${payload}`, availableAtOf(now, delaySeconds), now]);
     return id;
   }
 
@@ -243,7 +242,7 @@ export class RedisQueueDriver implements QueueDriver {
     for (const { queue, payload, delaySeconds } of entries) {
       const target = this.#keys(redis, queue);
       keys.push(target.list, target.delayed, target.marker);
-      args.push(queue, `${crypto.randomUUID()}:0:${payload}`, availableAt(now, delaySeconds));
+      args.push(queue, `${crypto.randomUUID()}:0:${payload}`, availableAtOf(now, delaySeconds));
     }
     await redis.run(pushMany, keys, args);
   }
@@ -312,7 +311,7 @@ export class RedisQueueDriver implements QueueDriver {
     for (const push of next) {
       const target = this.#keys(redis, push.queue);
       keys.push(target.list, target.delayed, target.marker);
-      args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAt(now, push.delaySeconds));
+      args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAtOf(now, push.delaySeconds));
     }
     return Number(await redis.run(ack, keys, args)) === 1;
   }
@@ -323,7 +322,7 @@ export class RedisQueueDriver implements QueueDriver {
     const keys = this.#keys(redis, job.queue);
     const payload = withReleaseFields(job.payload, options);
     const back = `${job.id}:${options.refund ? job.attempts - 1 : job.attempts}:${payload}`;
-    return Number(await redis.run(release, [keys.reserved, keys.delayed, keys.marker], [member(job), availableAt(this.#clock.now(), delaySeconds), back])) === 1;
+    return Number(await redis.run(release, [keys.reserved, keys.delayed, keys.marker], [member(job), availableAtOf(this.#clock.now(), delaySeconds), back])) === 1;
   }
 
   async fail(job: ReservedJob): Promise<boolean> {
@@ -516,13 +515,6 @@ export class RedisQueueDriver implements QueueDriver {
     const list = redis.key(`queues:${queue}`);
     return { list, delayed: `${list}:delayed`, reserved: `${list}:reserved`, marker: redis.key(`queues-wake:${queue}`) };
   }
-}
-
-/** When a job queued `delaySeconds` from `now` is available (epoch ms). A delay that is not a finite number never reaches the scripts: Redis would store half of the push. */
-function availableAt(now: number, delaySeconds: number): number {
-  const at = now + Math.round(delaySeconds * 1000);
-  if (!Number.isFinite(at)) throw new QueueError(`A delay must be a finite number of seconds, not ${delaySeconds}.`);
-  return at;
 }
 
 /** The claimed member a job came from — `<id>:<attempts>:<payload>`, attempts as claimed (the claim's token). */

@@ -1,7 +1,7 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connection } from '@marmeon/database';
 import type { FailedJob, FailedJobStore, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob } from '../driver.ts';
-import { withReleaseFields } from '../driver.ts';
+import { availableAtOf, withReleaseFields } from '../driver.ts';
 
 /** The tables `marmeon make:queue-table` creates (the app owns the migration; the queue types them itself). */
 export const JOBS_TABLE = 'jobs';
@@ -128,12 +128,14 @@ export class DatabaseQueueDriver implements QueueDriver {
     if (entries.length === 0) return;
     const connection = await use(this.#connection, this.#cache);
     const now = this.#clock.now();
+    // Every delay is checked before the first statement, so a refused entry leaves no part of the batch behind.
+    const available = entries.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
     // Four bound values per row; the attempts and the claim are literals.
     const size = Math.floor(PARAMETERS[connection.driver] / 4);
     const insert = async (db: Connection<any>) => {
       for (let at = 0; at < entries.length; at += size) {
         const rows = entries.slice(at, at + size).map(
-          ({ queue, payload, delaySeconds }) => connection.sql`(${queue}, ${payload}, 0, null, cast(${now + Math.round(delaySeconds * 1000)} as bigint), cast(${now} as bigint))`,
+          ({ queue, payload }, index) => connection.sql`(${queue}, ${payload}, 0, null, cast(${available[at + index]!} as bigint), cast(${now} as bigint))`,
         );
         await connection.sql`insert into jobs (queue, payload, attempts, reserved_at, available_at, created_at) values ${connection.sql.join(rows)}`.execute(db);
       }
@@ -145,8 +147,9 @@ export class DatabaseQueueDriver implements QueueDriver {
 
   async #insert(db: Connection<any>, sql: Sql, { queue, payload, delaySeconds }: QueuedPush): Promise<string> {
     const now = this.#clock.now();
+    const availableAt = availableAtOf(now, delaySeconds);
     const { rows } = await sql<{ id: number | string }>`insert into jobs (queue, payload, attempts, reserved_at, available_at, created_at)
-      values (${queue}, ${payload}, 0, null, cast(${now + Math.round(delaySeconds * 1000)} as bigint), cast(${now} as bigint)) returning id`.execute(db);
+      values (${queue}, ${payload}, 0, null, cast(${availableAt} as bigint), cast(${now} as bigint)) returning id`.execute(db);
     return String(rows[0]!.id);
   }
 
@@ -185,6 +188,8 @@ export class DatabaseQueueDriver implements QueueDriver {
 
   async ack(job: ReservedJob, next: readonly QueuedPush[] = []): Promise<boolean> {
     if (next.length === 0) return this.#delete(job);
+    // Every delay is checked before the delete: inside an app's transaction a refused insert would not undo it.
+    for (const { delaySeconds } of next) availableAtOf(this.#clock.now(), delaySeconds);
     // The acknowledgement and the next job of the chain in ONE transaction: a crash (or a failed insert) between the two
     // would otherwise lose the rest of the chain; this way the job stays claimed and runs again after retryAfterSeconds.
     const connection = await use(this.#connection, this.#cache);
@@ -200,8 +205,9 @@ export class DatabaseQueueDriver implements QueueDriver {
 
   async release(job: ReservedJob, delaySeconds: number, options: ReleaseOptions = {}): Promise<boolean> {
     const { db, sql } = await use(this.#connection, this.#cache);
+    const availableAt = availableAtOf(this.#clock.now(), delaySeconds);
     const attempts = options.refund ? job.attempts - 1 : job.attempts;
-    const result = await sql`update jobs set reserved_at = null, available_at = cast(${this.#clock.now() + Math.round(delaySeconds * 1000)} as bigint),
+    const result = await sql`update jobs set reserved_at = null, available_at = cast(${availableAt} as bigint),
       attempts = cast(${attempts} as integer), payload = ${withReleaseFields(job.payload, options)}
       where id = cast(${Number(job.id)} as bigint) and attempts = cast(${job.attempts} as integer) and reserved_at is not null`.execute(db);
     return result.numAffectedRows === 1n;

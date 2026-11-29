@@ -243,6 +243,8 @@ export class Worker {
   readonly #warned = new Set<string>();
   /** Jobs this process gave back because their claim waited too long — one line each, kept apart from `#warned` (the "Holding" lines). */
   readonly #warnedWaiting = new Set<string>();
+  /** Jobs whose stored backoff this process cut to the longest wait — one line each. */
+  readonly #warnedCapped = new Set<string>();
   /** A `run()` ended with a {@link JobStuckError}: the attempt is still running in this process. */
   #stuck = false;
 
@@ -1177,6 +1179,14 @@ export class Worker {
     return 'released';
   }
 
+  /** Whether this process warned about the capped backoff of `id` already; remembers it. Same bound as `#warnedAbout`. */
+  #warnedCappedAbout(id: string): boolean {
+    const known = this.#warnedCapped.delete(id);
+    this.#warnedCapped.add(id);
+    if (this.#warnedCapped.size > 1000) this.#warnedCapped.delete(this.#warnedCapped.values().next().value!);
+    return known;
+  }
+
   /** Whether this process gave `id` back for a claim that waited already; remembers it. Same bound as `#warnedAbout`. */
   #warnedWaitingAbout(id: string): boolean {
     const known = this.#warnedWaiting.delete(id);
@@ -1207,6 +1217,7 @@ export class Worker {
       const child = () => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
       const delay = retryDelayOf(prepared.job, record, reserved.attempts, error, (problem, cause) =>
         guardedLog(() => child().warn(`Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${this.#message(cause)}`}`, context)),
+        (uuid) => !this.#warnedCappedAbout(uuid),
       );
       const now = this.#deps.clock.now();
       const retryFor = retryForOf(prepared.job);
