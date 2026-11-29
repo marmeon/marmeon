@@ -62,7 +62,7 @@ export { Queue } from './queue.ts';
 export type { PendingJobs, QueueConnectionOptions } from './queue.ts';
 export { JobRegistry, QueueError, QueueSetupError } from './registry.ts';
 export { JobPayloadError } from './runner.ts';
-export { JobStuckError, JobTimeoutError, Worker } from './worker.ts';
+export { JobClaimLostError, JobStuckError, JobTimeoutError, Worker } from './worker.ts';
 export type { WorkOptions, WorkResult } from './worker.ts';
 
 declare module '@marmeon/core' {
@@ -128,7 +128,7 @@ export class QueueServiceProvider implements ServiceProvider {
         if (jobs.length > 0) addFromProvider(registry, jobs, `provider ${nameOf(Provider, '(unnamed)')}`);
       }
       // The framework's own jobs (`marmeon.*`): queued listeners here — when the app has one —, queued mails from
-      // @marmeon/mail. (A worker checks every registered job's timeout against retryAfterSeconds.)
+      // @marmeon/mail. (A worker without renewals of claims checks every registered job's timeout against retryAfterSeconds.)
       if (c.make(EventRegistry).all().some((binding) => isQueuedListener(binding.listener))) registry.add([CallQueuedListener], '@marmeon/queue', { framework: true });
       return registry;
     });

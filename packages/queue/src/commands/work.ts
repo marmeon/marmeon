@@ -35,7 +35,7 @@ function concurrency(input: CommandInput): number {
 export class QueueWorkCommand {
   static command = 'queue:work';
   static description = 'Process jobs from the queue';
-  static usage = '[--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty]';
+  static usage = '[--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]';
   static options = {
     connection: { type: 'string' },
     queue: { type: 'string' },
@@ -45,6 +45,7 @@ export class QueueWorkCommand {
     sleep: { type: 'string' },
     'stop-timeout': { type: 'string' },
     'stop-when-empty': { type: 'boolean' },
+    'no-heartbeat': { type: 'boolean' },
   } as const;
 
   readonly #connections: QueueConnections;
@@ -163,7 +164,7 @@ export class QueueWorkCommand {
       // `--queue=*` alone is no list: every queue, the same as without --queue.
       if (queues.length === 1 && queues[0] === '*') queues = undefined;
     }
-    const worker = this.#connections.worker(connection, stopTimeout);
+    const worker = this.#connections.worker(connection, stopTimeout, { heartbeat: options['no-heartbeat'] !== true });
     return { connection, stopTimeout, queues, worker, sleep: number(input, 'sleep', 1)!, maxJobs: number(input, 'max-jobs'), maxTime: number(input, 'max-time'), concurrency: concurrency(input) };
   }
 }

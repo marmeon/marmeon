@@ -190,16 +190,22 @@ export class QueueConnections {
   }
 
   /**
-   * A worker for `connection`, after checking that every job's timeout fits the connection's `retryAfterSeconds`: a job may
-   * hold its claim for `timeout` plus `stopTimeout` (the grace before its worker gives up), and must be done before
-   * another worker may claim it again.
+   * A worker for `connection`. It renews the claim of each running job (`{ heartbeat: false }` turns that off) when the connection's driver can
+   * (`extend`): a job may then run longer than `retryAfterSeconds`. Otherwise it checks that every job's timeout fits the connection's `retryAfterSeconds`:
+   * a job may hold its claim for `timeout` plus `stopTimeout` (the grace before its worker gives up), and must be done before
+   * another worker may claim it again. Throws a `QueueSetupError` (`Q4`) for the `sync` connection, which has nothing to work, and — without
+   * renewals — for a job whose timeout does not fit. See `docs/queues.md#timeouts-and-retryafterseconds`.
    */
-  worker(connection: string, stopTimeout: Duration): Worker {
+  worker(connection: string, stopTimeout: Duration, workerOptions: { readonly heartbeat?: boolean } = {}): Worker {
     const options = this.options(connection);
     if (options.driver === 'sync') throw new QueueSetupError(withCode('Q4', 'The sync queue connection runs each job when it is dispatched — there is nothing for a worker to do. Use --connection=database (or redis).'));
-    checkTimeouts(this.#container.make(JobRegistry), connection, options.retryAfterSeconds, durationToSeconds(stopTimeout));
+    const driver = this.driver(connection);
+    // Only a driver whose `extend` is a function can renew: anything else (or `heartbeat: false`) keeps the timeout check.
+    const heartbeat = workerOptions.heartbeat !== false && typeof driver.extend === 'function';
+    if (!heartbeat) checkTimeouts(this.#container.make(JobRegistry), connection, options.retryAfterSeconds, durationToSeconds(stopTimeout));
     return new Worker({
-      driver: this.driver(connection),
+      driver,
+      heartbeat,
       connection,
       runner: this.runner(),
       failed: this.failed(),

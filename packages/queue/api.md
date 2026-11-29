@@ -63,6 +63,10 @@ export interface FailedJobStoreContext {
 }
 // FailedJobStoreFactory
 export type FailedJobStoreFactory = (context: FailedJobStoreContext) => FailedJobStore;
+// JobClaimLostError
+export declare class JobClaimLostError extends Error {
+    name: string;
+}
 // JobClass
 export type JobClass = JobStatics & (new (...args: any[]) => JobInstance);
 // JobContext
@@ -117,6 +121,7 @@ export interface JobMiddlewareContext<P = unknown> {
     readonly job: JobContext;
     readonly timeoutSeconds: number;
     readonly retryAfterSeconds: number | undefined;
+    readonly holdSeconds?: number;
     cache(): Promise<Cache>;
 }
 // JobOnceBusyError
@@ -255,7 +260,9 @@ export declare class QueueConnections {
     names(): string[];
     options(name: string): QueueConnectionOptions;
     driver(name: string): QueueDriver;
-    worker(connection: string, stopTimeout: Duration): Worker;
+    worker(connection: string, stopTimeout: Duration, workerOptions?: {
+        readonly heartbeat?: boolean;
+    }): Worker;
 }
 // QueueCounts
 export interface QueueCounts {
@@ -565,6 +572,7 @@ export interface JobMiddlewareContext<P = unknown> {
     readonly job: JobContext;
     readonly timeoutSeconds: number;
     readonly retryAfterSeconds: number | undefined;
+    readonly holdSeconds?: number;
     cache(): Promise<Cache>;
 }
 // JobPayload
@@ -703,11 +711,12 @@ marmeon queue:retry <id…|all>
 marmeon queue:size [queue…] [--connection=database|redis]
 --connection (string)
 // queue:work
-marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty]
+marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]
 --concurrency (string)
 --connection (string)
 --max-jobs (string)
 --max-time (string)
+--no-heartbeat (boolean)
 --queue (string)
 --sleep (string)
 --stop-timeout (string)

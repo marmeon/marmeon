@@ -955,3 +955,24 @@ describe('waiting on a redis queue', () => {
     }
   });
 });
+
+describe('the renewal of a redis claim', () => {
+  it('runs on the connection that runs every other command, never on a duplicate made for what blocks a socket', async () => {
+    const used: string[] = [];
+    const connection = {
+      key: (name: string) => name,
+      command: async (command: string[]) => void used.push(`command ${command[0]}`),
+      run: async () => {
+        used.push('run');
+        return 1;
+      },
+      duplicate: () => {
+        used.push('duplicate');
+        throw new Error('a renewal must not open a second connection');
+      },
+    } as unknown as RedisConnection;
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    expect(await driver.extend({ id: 'x', queue: 'default', payload: 'p', attempts: 1, reservedAt: 0 })).toBe(true);
+    expect(used).toEqual(['run']);
+  });
+});

@@ -177,7 +177,7 @@ export interface QueueConnection {
   readonly driver: QueueDriver;
   /** The queue a job goes to when it names none. */
   readonly queue: string;
-  /** Seconds before a claim may be taken again; positive. `queue:work` checks every job's timeout against it. */
+  /** Seconds before a claim may be taken again; positive. Unless the driver renews claims (`extend`), `queue:work` checks every job's timeout against it; see `docs/queues.md#timeouts-and-retryafterseconds`. */
   readonly retryAfterSeconds: number;
 }
 

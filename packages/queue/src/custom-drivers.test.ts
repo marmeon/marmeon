@@ -8,7 +8,7 @@ import { QueueConnections } from './connections.ts';
 import type { FailedJobStoreFactory, QueueDriver, QueueDriverFactory, QueuedPush, ReservedJob } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
-import { Queue, QueueConfig, QueueServiceProvider, type JobPayload } from './index.ts';
+import { Queue, QueueConfig, QueueServiceProvider, QueueSetupError, type JobPayload } from './index.ts';
 
 // Drivers and failed-job stores that providers bring (`static queueDrivers`, `static failedJobDrivers`): they run jobs, see only
 // what the queue stores, and every wrong name — built-in, twice, unknown — stops the start.
@@ -177,7 +177,25 @@ describe('a queue driver of a provider', () => {
 
   it('is checked for retryAfterSeconds like a built-in one: a job that may outlast it keeps the worker from starting', async () => {
     await using app = await boot([pluginProvider('MemoryPackage', { queueDrivers: { 'memory-x': memoryX } })], { QUEUE_DRIVER: 'memory-x' }, [{ name: 'test', jobs: [SlowJob] }]);
-    expect(() => app.container.make(QueueConnections).worker('memory-x', 10)).toThrow(/test\.slow \(timeout 120s\)/);
+    expect(() => app.container.make(QueueConnections).worker('memory-x', 10, { heartbeat: false })).toThrow(/test\.slow \(timeout 120s\)/);
+  });
+
+  it('does not need that check when its driver can extend a claim: the worker renews claims, so a job longer than retryAfterSeconds may start', async () => {
+    await using app = await boot([pluginProvider('MemoryPackage', { queueDrivers: { 'memory-x': memoryX } })], { QUEUE_DRIVER: 'memory-x' }, [{ name: 'test', jobs: [SlowJob] }]);
+    expect(() => app.container.make(QueueConnections).worker('memory-x', 10)).not.toThrow();
+  });
+
+  it.each([
+    ['has no extend', undefined],
+    ['has an extend that is not a function', true],
+  ])('keeps the check when its driver %s: heartbeat is not possible, so the worker refuses a job that may outlast the claim', async (_name, extend) => {
+    const bare: QueueDriverFactory = ({ clock }) => ({ driver: Object.defineProperty(new MemoryQueueDriver({ clock }), 'extend', { value: extend }), queue: 'default', retryAfterSeconds: 90 });
+    await using app = await boot([pluginProvider('BarePackage', { queueDrivers: { 'bare-x': bare } })], { QUEUE_DRIVER: 'bare-x' }, [{ name: 'test', jobs: [SlowJob] }]);
+    for (const options of [undefined, { heartbeat: true }]) {
+      const start = () => app.container.make(QueueConnections).worker('bare-x', 10, options);
+      expect(start).toThrow(QueueSetupError);
+      expect(start).toThrow(/\[marmeon:Q4\].*test\.slow \(timeout 120s\)/);
+    }
   });
 });
 

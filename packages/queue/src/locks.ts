@@ -123,7 +123,7 @@ export async function runOnce(cache: CacheSource, key: string, fn: () => unknown
 export interface WithoutOverlappingOptions {
   /** How long until the job runs again when another holds the key (seconds or a duration, default 5). Each wait is an attempt: give the job `tries`. On `sync` the job fails with a `QueueError`. */
   readonly releaseAfter?: Duration;
-  /** How long the lock holds at most (seconds or a duration; default: the connection's `retryAfterSeconds` — as long as a claim may run). */
+  /** How long the lock holds at most (seconds or a duration; default: `holdSeconds` of the middleware context — as long as an attempt may run on; see `docs/queues.md#timeouts-and-retryafterseconds`). */
   readonly expiresAfter?: Duration;
   /** Share the key with other jobs (default: per job — `stats:1` of one job does not block `stats:1` of another). */
   readonly shared?: boolean;
@@ -160,7 +160,7 @@ export function withoutOverlapping<J extends { readonly schema: StandardSchemaV1
         }
       }
       const lockName = options.shared ? `queue:overlap:${name}` : `queue:overlap:${context.job.name}:${name}`;
-      const lock = (await context.cache()).lock(lockName, expiresAfter ?? context.retryAfterSeconds ?? context.timeoutSeconds + 60);
+      const lock = (await context.cache()).lock(lockName, expiresAfter ?? context.holdSeconds ?? context.retryAfterSeconds ?? context.timeoutSeconds + 60);
       if (!(await lock.get())) {
         context.job.release(releaseAfter);
         return;

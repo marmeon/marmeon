@@ -21,7 +21,8 @@ export interface JobContext {
   readonly connection: string;
   /**
    * Aborts when the job's `timeout` is over; its reason is a `JobTimeoutError`. A stop request does not abort it: a worker
-   * that is asked to stop aborts it after `--stop-timeout` seconds, when the attempt is given back, or at the timeout if that comes first. Pass it on —
+   * that is asked to stop aborts it after `--stop-timeout` seconds, when the attempt is given back, or at the timeout if that comes first.
+   * It aborts with a `JobClaimLostError` when the worker can no longer vouch for the job's claim (see `docs/queues.md#timeouts-and-retryafterseconds`). Pass it on —
    * `fetch(url, { signal })`, `db.execute(…, { signal })` — or check `signal.aborted` between steps: Node cannot stop a
    * promise from outside.
    */
@@ -47,8 +48,14 @@ export interface JobMiddlewareContext<P = unknown> {
   readonly job: JobContext;
   /** The job's `timeout`, in seconds. */
   readonly timeoutSeconds: number;
-  /** Seconds a claim holds before another worker may take the job again (`retryAfterSeconds`) — undefined on the sync connection. */
+  /** Seconds a claim holds before another worker may take the job again (`retryAfterSeconds`), counted from the claim or — when the worker renews claims — from its last renewal. Undefined on the sync connection. */
   readonly retryAfterSeconds: number | undefined;
+  /**
+   * How long a lock of your own that guards one attempt should hold: `retryAfterSeconds`, or with renewals the job's `timeout` plus the worker's
+   * `--stop-timeout` plus `retryAfterSeconds`, because an attempt may then run longer than a claim. Undefined where `retryAfterSeconds` is. See
+   * `docs/queues.md#timeouts-and-retryafterseconds`.
+   */
+  readonly holdSeconds?: number;
   /** The app's `Cache` (@marmeon/cache) — for locks across workers. */
   cache(): Promise<Cache>;
 }
