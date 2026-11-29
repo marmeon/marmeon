@@ -29,14 +29,43 @@ const MAX_CAUSES = 5;
 // a miss only the other kind of quote can run far again on the same line.
 const quoted = (quote: string): string =>
   String.raw`${quote}(?!${quote}|\[redacted\]${quote}|\?${quote}|\$\d+${quote}|\\?(?:\n|$))([^${quote}\\\n]*(?:\\[^\n][^${quote}\\\n]*)*)(${quote}|(?=\\?(?:\n|$)))`;
-const VALUE_TAIL = String.raw`(?:(["']?\s*[:=]\s*)(?:${quoted('"')}|${quoted("'")}|("?)(?!\[redacted\]|(?:\?|\$\d+)(?![^\s"'&,;)}]))((?:Bearer|Basic)\s+)?[^\s"'&,;}]+)|((?:\\?["'])?\s*[:=]\s*)\\"(?!\[redacted\]\\")(?=[^"\\\n]|\\[^"\n])([^"\\\n]*(?:\\(?:[^"\\\n]|\\\\[^\n]|\\[^"\\\n])[^"\\\n]*)*)(\\"|(?=["\\\n]|$)))`;
+// Where the value of a name in a URL query ends beyond its delimiters: a closing tag (`</`) and a `)` or `>` that closes a `(` or `<`
+// opening a URL (`label (https://…)`, `<https://…>`, the way `textFromHtml` and plain-text mail write a link) when whitespace, a
+// quote, `<` or the end of the text follows. A raw `<` is never in a serialized query and HTML text escapes it, so `</` is a tag;
+// `)` and `>` are valid in a query (RFC 6749 lets a `code` hold them), so they end the value only here, where a URL is certain.
+// Over-redacted on purpose (the rest of the run goes with the value): an opening tag after a link (`<br>`), an unquoted attribute's `>`,
+// a link followed by punctuation or text (`(https://…).`, `(https://…)Sent`), `(see https://…)`, `[label](https://…)`. The first
+// character is always part of the value, so `?token=</a>` is masked. Free text outside a query keeps one rule: to whitespace or a
+// delimiter. The lookbehinds read back to the previous bracket or whitespace only: linear.
+const CLOSING_PAREN = String.raw`\)(?<=(?:^|[\s"'])\([a-z][\w+.-]*:\/\/[^\s()]*\))(?=[\s"'<]|$)`;
+const CLOSING_ANGLE = String.raw`>(?<=(?:^|[\s"'])<[a-z][\w+.-]*:\/\/[^\s<>]*>)(?=[\s"'<]|$)`;
+const VALUE_END = String.raw`<\/|${CLOSING_PAREN}|${CLOSING_ANGLE}`;
+// The value of a name in a URL query, unrolled (`plain*(?:bracket plain*)*`: no group repeated per character).
+const queryValue = (stops: string): string => {
+  const bracket = String.raw`(?!${VALUE_END})[<>)]`;
+  const plain = String.raw`[^\s${stops}<>)]`;
+  return String.raw`[^\s${stops}]${plain}*(?:${bracket}${plain}*)*`;
+};
+const VALUE_STOPS = String.raw`"'&,;}`;
+// A `?`/`$1` placeholder is the whole value when whitespace, a delimiter, the end or a `)` that is itself followed by one of
+// those (or another `)`) comes next: `(password = ?)` keeps it, `?)secret` and `$1</td>` are masked.
+const PLACEHOLDER_END = String.raw`(?![^\s"'&,;)}]|\)(?![\s"'&,;})]|$))`;
+const VALUE_TAIL = String.raw`(?:(["']?\s*[:=]\s*)(?:${quoted('"')}|${quoted("'")}|("?)(?!\[redacted\]|(?:\?|\$\d+)${PLACEHOLDER_END})((?:Bearer|Basic)\s+)?[^\s"'&,;}]+)|((?:\\?["'])?\s*[:=]\s*)\\"(?!\[redacted\]\\")(?=[^"\\\n]|\\[^"\n])([^"\\\n]*(?:\\(?:[^"\\\n]|\\\\[^\n]|\\[^"\\\n])[^"\\\n]*)*)(\\"|(?=["\\\n]|$)))`;
 // Groups after the name (group 1): 2 separator, 3 and 5 the text inside double and single quotes, 4 and 6 the closing quote or
 // nothing, 7 an opening quote without a closing one, 8 `Bearer `/`Basic `; 9 the separator of a stringified value, 10 its text,
 // 11 its closing `\"` or nothing.
 const keyValuePattern = (name: string, before: string): RegExp => new RegExp(`${before}(${name})${VALUE_TAIL}`, 'gi');
+// The same names as a URL query parameter: right after `?`, `&`, `#` or `&amp;`, with a bare `=` (no `;` alone: `Host=h;Password=x` is
+// no URL). The value ends as `queryValue` says. Runs before `keyValuePattern`, which skips what it masked; masking `[redacted]`
+// again gives `[redacted]`, so no lookahead for it. A `Bearer `/`Basic ` scheme and a placeholder are left to `keyValuePattern`
+// (it keeps them readable).
+const queryPattern = (name: string): RegExp =>
+  new RegExp(String.raw`(?<=[?&#]|&amp;)(${name})=(?!(?:Bearer|Basic)\s|(?:\?|\$\d+)${PLACEHOLDER_END})${queryValue(VALUE_STOPS)}`, 'gi');
 // `password=…`, `token: …`, `"api_key":"…"`, `?signature=…&` — a sensitive key followed by its value. Matches start at a word's
 // beginning only (the lookbehind): otherwise a long word costs quadratic time (a 64 KB string took seconds).
-const KEY_VALUE = keyValuePattern(String.raw`(?:(?:x-)?auth(?![\w-])|[\w-]{0,64}(?:pass(?:word)?|secret|token|authorization|cookie|remember|api[-_]?key|signature|credential|private[-_]?key|app[-_]?(?:previous[-_]?)?keys?|encryption[-_]?key|session[-_]?id|jwt|dsn|recovery|cvv|cvc|card[-_]?number|(?:mfa|2fa|two[-_]?factor|verification|sms|auth)[-_]?code)[\w-]{0,64}|[\w-]{0,64}[-_]t?otp[\w-]{0,64}|[\w-]{0,64}(?-i:[a-z](?:Otp|Totp))[\w-]{0,64}|t?otp[\w-]{0,64})`, String.raw`(?<![\w-])`);
+const KEY_NAMES = String.raw`(?:(?:x-)?auth(?![\w-])|[\w-]{0,64}(?:pass(?:word)?|secret|token|authorization|cookie|remember|api[-_]?key|signature|credential|private[-_]?key|app[-_]?(?:previous[-_]?)?keys?|encryption[-_]?key|session[-_]?id|jwt|dsn|recovery|cvv|cvc|card[-_]?number|(?:mfa|2fa|two[-_]?factor|verification|sms|auth)[-_]?code)[\w-]{0,64}|[\w-]{0,64}[-_]t?otp[\w-]{0,64}|[\w-]{0,64}(?-i:[a-z](?:Otp|Totp))[\w-]{0,64}|t?otp[\w-]{0,64})`;
+const KEY_VALUE = keyValuePattern(KEY_NAMES, String.raw`(?<![\w-])`);
+const KEY_QUERY = queryPattern(KEY_NAMES);
 
 /** Replaces the value `KEY_VALUE` or an added name found, keeping the key, the separator, the quotes and a `Bearer ` scheme. */
 function maskValue(_match: string, key: string, ...groups: (string | undefined)[]): string {
@@ -82,14 +111,15 @@ const BARE_WORD = /(?<![\w/-])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9_-])/g;
 const URL_LIKE = /(?<![\w+.-])[a-z][\w+.-]*:\/\//i;
 // A private key in PEM form — to its end line, or to the end of the text when that is cut off.
 const PEM_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const PARAM_STOPS = String.raw`"'&#`;
 // `?code=…`, `&code=…`, `#code=…`, `;code=…` (an OAuth callback, in a query or a fragment; the `;` of an HTML `&amp;code=…` counts too) and `"code":"…"` (a JSON body):
-// `code` is no secret name in free text, only here. The value runs to what ends a parameter (`&`, `#`, a quote, whitespace) — a comma,
+// `code` is no secret name in free text, only here. The value runs to what ends a parameter (`&`, `#`, a quote, whitespace, a closing tag or a closer, see `VALUE_END`) — a comma,
 // `;` or `}` is part of it, as the URL parser reads it: taking more of a sentence is the safe side. No lookahead for an already masked
 // value: `state=[redacted]abc` must not keep `abc`, and masking `[redacted]` again gives `[redacted]`.
-const CODE_PARAM = /([?&#;]code=)[^\s"'&#]+/gi;
+const CODE_PARAM = new RegExp(String.raw`([?&#;]code=)${queryValue(PARAM_STOPS)}`, 'gi');
 // `state=…` in the same places: it ties a browser to a pending sign-in (an OAuth callback or authorize URL), and a reader of the log
 // must not get it. Only as a query parameter — a JSON key or a log field named `state` is ordinary data.
-const STATE_PARAM = /([?&#;]state=)[^\s"'&#]+/gi;
+const STATE_PARAM = new RegExp(String.raw`([?&#;]state=)${queryValue(PARAM_STOPS)}`, 'gi');
 // The names whose value is masked in a query, beyond the sensitive keys: `code` and `state` (see `isSensitiveQueryName`).
 const QUERY_NAME = /^(?:code|state)$/i;
 const CODE_JSON = /("code"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|\d+)/gi;
@@ -161,6 +191,8 @@ function maskText(text: string): string {
     .replace(STATE_PARAM, '$1[redacted]')
     .replace(CODE_JSON, '$1"[redacted]"')
     .replace(URL_PASSWORD, '$1***@')
+    // After the password of a URL: one with a `&secret=` in it (`app:pa&secret=x@db`) must reach `URL_PASSWORD` whole.
+    .replace(KEY_QUERY, '$1=[redacted]')
     .replace(PHC_HASH, '[redacted]')
     .replace(API_TOKEN_WITH_BAR, '$1|[redacted]')
     .replace(API_TOKEN, '$1[redacted]')
@@ -286,6 +318,7 @@ function shapeProblem(source: string): string | undefined {
  */
 export class Redactor {
   readonly #keys = new Set<string>();
+  #query: RegExp | undefined;
   #text: RegExp | undefined;
   // Copies with `g` of the patterns an app or a package added: the `lastIndex` of the caller's object never counts.
   readonly #patterns: RegExp[] = [];
@@ -301,6 +334,7 @@ export class Redactor {
     for (const key of keys) if (key !== '') this.#keys.add(key.toLowerCase());
     const names = [...this.#keys].map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     this.#text = names.length > 0 ? keyValuePattern(`(?:${names.join('|')})`, String.raw`(?<!\w)`) : undefined;
+    this.#query = names.length > 0 ? queryPattern(`(?:${names.join('|')})`) : undefined;
     return this;
   }
 
@@ -375,14 +409,15 @@ export class Redactor {
   }
 
   /**
-   * A query string (without its `?`) masked as text: the core's patterns run with a `?` in front, so the first parameter counts as a
-   * parameter too; the app's names and patterns run on the text without it, as on any text.
+   * A query string (without its `?`) masked as text: the core's patterns and the query pass of the app's names run with a `?` in
+   * front, so the first parameter counts as a parameter too; the rest of the app's names and its patterns run on the text without
+   * it, as on any text.
    * @internal
    */
   queryText(query: string): string {
     try {
-      const masked = redactText(`?${query}`);
-      return this.#finish(masked.startsWith('?') ? masked.slice(1) : masked);
+      const masked = this.#queried(redactText(`?${query}`));
+      return this.#finish(masked.startsWith('?') ? masked.slice(1) : masked, false);
     } catch (error) {
       if (error instanceof RangeError) return REDACTED;
       throw error;
@@ -442,9 +477,15 @@ export class Redactor {
     return masked;
   }
 
+  /** The added names as URL query parameters (see `queryPattern`). */
+  #queried(masked: string): string {
+    return this.#query ? masked.replace(this.#query, '$1=[redacted]') : masked;
+  }
+
   /** What the app adds to a text the core has masked: the added names' values and patterns' matches, cut at {@link MAX_ENTRY_BYTES}. */
-  #finish(masked: string): string {
-    return truncate(this.#appPatterns(this.#text ? masked.replace(this.#text, maskValue) : masked));
+  #finish(masked: string, query = true): string {
+    const queried = query ? this.#queried(masked) : masked;
+    return truncate(this.#appPatterns(this.#text ? queried.replace(this.#text, maskValue) : queried));
   }
 
   /**

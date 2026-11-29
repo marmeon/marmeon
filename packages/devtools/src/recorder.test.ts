@@ -68,7 +68,7 @@ class ResetMail implements Mailable {
     return { to: 'ada@example.com', subject: 'Reset your password' };
   }
   content() {
-    return html`<a href="http://localhost/reset-password/${this.#token}?email=ada%40example.com">Reset</a> <a href="http://localhost/verify/1?expires=99&signature=sig-a1b2c3d4">Verify</a>`;
+    return html`<a href="http://localhost/reset-password/${this.#token}?email=ada%40example.com">Reset</a> <a href="http://localhost/verify/1?expires=99&signature=sig-a1b2c3d4">Verify</a></p><p><a href="http://localhost/notes/7/shared?expires=99&signature=sig-visible9">http://localhost/notes/7/shared?expires=99&signature=sig-visible9</a></p><p style="color:#888">Sent by Notes</p>`;
   }
 }
 
@@ -359,6 +359,19 @@ describe('what the recorder keeps', () => {
       expect(tester!.assertRecorded('request', (request) => request.route === 'login').content.input).toEqual({ email: 'ada@example.com', password: '[redacted]', _token: '[redacted]' });
       const all = JSON.stringify(tester!.entries());
       expect(all).not.toMatch(/hunter-2|csrf-value|\$argon2id\$/);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('mails with a signed link written as visible text: the link masked, the markup and the parenthesis after it kept', async () => {
+    const { app, tester, kernel } = await boot({ NODE_ENV: 'test' }, { test: true });
+    try {
+      await kernel.request('/reset-password/xcTSGsRRdFsBwbUDGMbH_yNyUBMgdklqlolrXjzXiiI');
+      const mail = tester!.assertRecorded('mail', (content) => content.subject === 'Reset your password');
+      expect(mail.content.html).toContain('<a href="http://localhost/notes/7/shared?expires=99&signature=[redacted]">http://localhost/notes/7/shared?expires=99&signature=[redacted]</a></p><p style="color:#888">Sent by Notes</p>');
+      expect(mail.content.text).toContain('Verify (http://localhost/verify/1?expires=99&signature=[redacted])\n\nhttp://localhost/notes/7/shared?expires=99&signature=[redacted]\n\nSent by Notes');
+      expect(JSON.stringify(mail.content)).not.toContain('sig-visible9');
     } finally {
       await app.shutdown();
     }
