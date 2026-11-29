@@ -84,9 +84,9 @@ up once the app has booted, so a failed boot (1) comes first. A few commands hav
 |---|---|
 | `make:event` without a name, or with a name that is no `PascalCase`; `make:controller` without `--module` | `make:event --module=billing` when the module does not exist; a file the generator would write exists and `--force` is missing |
 | `make:docker --caddy --nginx` | `make:docker` when its files exist, without `--force` |
-| `start --workers=abc`, `schedule:work --stop-timeout=x`, `queue:work --sleep=x` | A server that cannot start, a job that fails |
+| `start --workers=abc`, `schedule:work --stop-timeout=x`, `queue:work --sleep=x`, a blank number such as `queue:work --sleep=` or `queue:prune-failed --hours=` | A server that cannot start, a job that fails |
 | `schedule:test` without a task name or with an unknown one | `schedule:test` of a task that fails |
-| `migrate --wait=soon`, `migrate --interrupted=maybe`, `publish` with two packages, `uploads:prune --hours=soon` | `migrate` that cannot take the lock |
+| `migrate --wait=soon`, `migrate --interrupted=maybe`, `publish` with two packages, `uploads:prune --hours=soon`, `uploads:prune --hours=`, `migrate --wait=` | `migrate` that cannot take the lock |
 | `auth:end-sessions` without an identifier | `auth:end-sessions <identifier>` without `--force`, `migrate:fresh` without `--force` on a protected environment, `uploads:prune --hours=0` without `--force`: the arguments are well formed, the state decides |
 
 ## Machine-readable output

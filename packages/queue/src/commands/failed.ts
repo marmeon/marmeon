@@ -174,7 +174,8 @@ export class QueuePruneFailedCommand {
 
   async handle({ options, output }: CommandInput): Promise<number> {
     const hours = options.hours === undefined ? 168 : Number(options.hours);
-    if (!Number.isFinite(hours) || hours < 0) {
+    // A blank value is `Number('') === 0`: `--hours=` would delete every failed job.
+    if ((typeof options.hours === 'string' && options.hours.trim() === '') || !Number.isFinite(hours) || hours < 0) {
       throw new CommandArgumentsError('--hours must be a number ≥ 0.');
     }
     const removed = await this.#connections.failed().prune(this.#clock.now() - hours * 3_600_000);

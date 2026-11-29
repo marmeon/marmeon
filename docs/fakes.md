@@ -75,7 +75,7 @@ its composed message and, for a queued one, its queue options:
 
 `sent(Mail, filter)` and `queued(Mail, filter)` return the records themselves. `assertSent()` on a mail that was queued fails, and
 its message says the mail was queued. The fake does not put queued mails on the queue: with `mail: 'real'` they go through the
-queue and its `marmeon.mail` job like in production. The [mail](mail.md) page covers writing mails.
+queue and its `marmeon.mail` job like in production. The fake refuses a `delay` the way the real queue does: one that is not a span of time, is negative or is above 2,147,483,647 seconds. `queue()` throws. The [mail](mail.md) page covers writing mails.
 
 The fake dispatches no `MailSent`: no transport takes its mails. A listener of that event is tested with `mail: 'real'` and `MAIL_DRIVER=array`, or
 by building the event with `new MailSent({ … })` ([mail](mail.md#knowing-when-a-mail-went-out)).
@@ -214,7 +214,7 @@ it('notifies the person a note is shared with, once', async () => {
 A recipient is `{ type, id }`. `sent(Notification, recipient, match)` returns the records. The fake records `send()` and
 `sendNow()` alike. `deliver()` delivers each recorded notification once, oldest first, as a worker would: the database channel
 writes its row and the mail channel queues its mail on the mail fake, and the [chat channel](#chat) records its message on `app.chat`. It resolves with each notification's id and outcome. Inside
-a transaction a notification is recorded with the commit. With `notifications: 'real'`, `send()` queues a job, and
+a transaction a notification is recorded with the commit. A `send()` with a `delay` that the real queue refuses throws on the fake too: the same span rules as for a mail. With `notifications: 'real'`, `send()` queues a job, and
 `app.queue.work()` delivers it. The [notifications](notifications.md) page covers notifications.
 
 ## Chat

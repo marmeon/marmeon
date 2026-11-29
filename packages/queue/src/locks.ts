@@ -2,7 +2,7 @@ import type { Cache, Lock } from '@marmeon/cache';
 import { durationToSeconds, type Duration, type StandardSchemaV1 } from '@marmeon/core';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobMiddleware, JobStatics, SchemaOutput, UniqueDispatchOptions } from './job.ts';
-import { JobKeyLockError, QueueError, type JobRegistry } from './registry.ts';
+import { JobKeyLockError, MAX_DELAY_SECONDS, QueueError, type JobRegistry } from './registry.ts';
 
 // Unique jobs, `withoutOverlapping` and `job.once`: locks and markers in the app's cache (@marmeon/cache, an
 // optional peer — loaded where it is used). Every lock expires, so a crashed worker never blocks a key for good.
@@ -26,7 +26,9 @@ function spanOf(value: Duration): number {
 
 function seconds(value: Duration, what: string): number {
   const result = spanOf(value);
-  if (!Number.isFinite(result) || result <= 0) throw new QueueError(`${what} must be seconds > 0 (or a duration), not ${JSON.stringify(value)}.`);
+  if (!Number.isFinite(result) || result <= 0 || result > MAX_DELAY_SECONDS) {
+    throw new QueueError(`${what} must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${JSON.stringify(value)}.`);
+  }
   return result;
 }
 
@@ -182,9 +184,9 @@ export async function runOnce(cache: CacheSource, key: string, fn: () => unknown
 
 /** Options of {@link withoutOverlapping}. */
 export interface WithoutOverlappingOptions {
-  /** How long until the job runs again when another holds the key (seconds or a duration, default 5). Each wait is an attempt: give the job `tries`. On `sync` the job fails with a `QueueError`. */
+  /** How long until the job runs again when another holds the key (seconds or a duration, at most 2147483647 seconds, about 68 years — more throws a `QueueError` when `withoutOverlapping()` is called; default 5). Each wait is an attempt: give the job `tries`. On `sync` the job fails with a `QueueError`. */
   readonly releaseAfter?: Duration;
-  /** How long the lock holds at most (seconds or a duration; default: the connection's `retryAfterSeconds`, taken again with each renewal of the claim — see `docs/queues.md#timeouts-and-retryafterseconds`). A value you give is not renewed. */
+  /** How long the lock holds at most (seconds or a duration, at most 2147483647 seconds — more throws a `QueueError` when `withoutOverlapping()` is called; default: the connection's `retryAfterSeconds`, taken again with each renewal of the claim — see `docs/queues.md#timeouts-and-retryafterseconds`). A value you give is not renewed. */
   readonly expiresAfter?: Duration;
   /** Share the key with other jobs (default: per job — `stats:1` of one job does not block `stats:1` of another). */
   readonly shared?: boolean;
@@ -205,7 +207,7 @@ export function withoutOverlapping<J extends { readonly schema: StandardSchemaV1
   options: WithoutOverlappingOptions = {},
 ): JobMiddleware<SchemaOutput<J['schema']>> {
   const releaseAfter = options.releaseAfter === undefined ? 5 : spanOf(options.releaseAfter);
-  if (!(releaseAfter >= 0)) throw new QueueError(`withoutOverlapping(): releaseAfter must be seconds ≥ 0 (or a duration), not ${JSON.stringify(options.releaseAfter)}.`);
+  if (!(releaseAfter >= 0 && releaseAfter <= MAX_DELAY_SECONDS)) throw new QueueError(`withoutOverlapping(): releaseAfter must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${JSON.stringify(options.releaseAfter)}.`);
   const expiresAfter = options.expiresAfter === undefined ? undefined : seconds(options.expiresAfter, 'withoutOverlapping(): expiresAfter');
   return {
     async handle(context, next) {

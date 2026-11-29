@@ -1,13 +1,21 @@
 import { AssertionError } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { afterCommit, Application, inTransaction, type Container } from '@marmeon/core';
+import { afterCommit, Application, inTransaction, type Container, type Duration } from '@marmeon/core';
 import { channels } from '@marmeon/core/diagnostics';
 import { trace } from '@marmeon/core/internal';
 import type { AnyRecipient, NotificationClass, NotificationData, RecipientRef, Recipients } from './notification.ts';
 import { checkSend, NotificationDeliverer, sendMessage, type DeliveryOutcome, type Notifications, type SendOptions } from './notifications.ts';
 import { NotificationRegistry, RecipientRegistry } from './registry.ts';
 import { validate } from './validate.ts';
+import { importQueueInternal } from './optional.ts';
+
+/** The real queue's own check of a delay — its message and its limit —, skipped where @marmeon/queue is not installed (the fake needs it for nothing else). */
+async function checkDelay(delay: Duration | undefined): Promise<void> {
+  if (delay === undefined) return;
+  const queue = await importQueueInternal();
+  queue?.delaySeconds(delay);
+}
 
 /** A notification the fake recorded — for one recipient. */
 export interface SentNotification<N extends NotificationClass = NotificationClass> {
@@ -30,7 +38,7 @@ export type NotificationMatch<N extends NotificationClass> = Partial<Notificatio
 /**
  * Records notifications instead of delivering them — `@marmeon/testing` puts it in place of `Notifications`
  * (`app.notifications`). Every send is still checked as for real (a bad send fails the test), and inside a transaction
- * it is recorded with the commit — never after a rollback. See `docs/fakes.md#notifications`.
+ * it is recorded with the commit — never after a rollback. A `send()` with a `delay` the real queue refuses (not a span, negative, above 2147483647 seconds) throws here too. See `docs/fakes.md#notifications`.
  */
 export class NotificationFake implements Notifications {
   readonly #container: Container;
@@ -105,6 +113,7 @@ export class NotificationFake implements Notifications {
     const list = (Array.isArray(recipient) ? recipient : [recipient]) as readonly AnyRecipient[];
     const json = await checkSend(this.#container.make(NotificationRegistry), this.#container.make(RecipientRegistry), notification, list, data);
     const value = await validate(notification.schema, json, `${notification.name} (${notification.notification})`);
+    if (!now) await checkDelay(options.delay ?? undefined);
     const transaction = inTransaction();
     const entries = list.map((one) => ({ notification, recipient: { type: one.type, id: one.id }, data: value as never, id: randomUUID(), now, options, inTransaction: transaction }));
     // Like the real thing: a notification sent in a transaction exists with its commit, and not after a rollback.

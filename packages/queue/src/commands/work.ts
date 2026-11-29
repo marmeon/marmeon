@@ -14,7 +14,10 @@ function number(input: CommandInput, name: string, fallback?: number): number | 
   const raw = input.options[name];
   if (raw === undefined) return fallback;
   const value = Number(raw);
-  if (typeof raw !== 'string' || !Number.isFinite(value) || value < 0) throw new CommandArgumentsError(`--${name} must be a number ≥ 0, not ${String(raw)}.`);
+  // A blank value is `Number('') === 0`: `--sleep=` would poll at full speed and `--max-time=` would end the worker at once.
+  if (typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(value) || value < 0) {
+    throw new CommandArgumentsError(`--${name} must be a number ≥ 0, not ${String(raw)}.`);
+  }
   return value;
 }
 

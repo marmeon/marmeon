@@ -278,6 +278,21 @@ describe('queued listeners', () => {
       static readonly queue = { backoff: [10, { days: 30_000 }] };
       handle(): void {}
     }
+    class FarDelay {
+      static readonly listener = 'shop.far-delay';
+      static readonly queue = { delay: { days: 30_000 } };
+      handle(): void {}
+    }
+    class NegativeDelay {
+      static readonly listener = 'shop.negative-delay';
+      static readonly queue = { delay: -1 };
+      handle(): void {}
+    }
+    class WordDelay {
+      static readonly listener = 'shop.word-delay';
+      static readonly queue = { delay: '5m' };
+      handle(): void {}
+    }
     class Typo {
       static readonly listener = 'shop.typo';
       static readonly queue = { aftercommit: false };
@@ -317,6 +332,10 @@ describe('queued listeners', () => {
     );
     await expect(fails([listen(OrderShipped, BadTries as never)])).rejects.toThrow(QueueSetupError);
     await expect(fails([listen(OrderShipped, FarBackoff as never)])).rejects.toThrow('[marmeon:Q4] FarBackoff (static queue): backoff must be seconds ≥ 0 and at most 2147483647 — a number');
+    const delay = '[marmeon:Q4] %s (static queue): delay must be seconds ≥ 0 and at most 2147483647 — a number or a duration like { minutes: 5 }.';
+    await expect(fails([listen(OrderShipped, FarDelay as never)])).rejects.toThrow(delay.replace('%s', 'FarDelay'));
+    await expect(fails([listen(OrderShipped, NegativeDelay as never)])).rejects.toThrow(delay.replace('%s', 'NegativeDelay'));
+    await expect(fails([listen(OrderShipped, WordDelay as never)])).rejects.toThrow(delay.replace('%s', 'WordDelay'));
     await expect(fails([listen(OrderShipped, Typo as never)])).rejects.toThrow('[marmeon:Q4] Typo (static queue): unknown setting "aftercommit"');
     await expect(fails([listen(OrderShipped, StillAfterCommit as never)])).rejects.toThrow(
       '[marmeon:Q4] StillAfterCommit (static queue): afterCommit is always on: queued listeners join the transaction — remove it.',

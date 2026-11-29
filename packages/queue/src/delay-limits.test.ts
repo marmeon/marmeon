@@ -4,10 +4,12 @@ import { Connections, DatabaseServiceProvider } from '@marmeon/database';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import { migrate, silent } from './__fixtures__/targets.ts';
+import { exponentialBackoff } from './backoff.ts';
 import { availableAtOf } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueFake } from './fake.ts';
 import { Queue, QueueServiceProvider, type JobContext } from './index.ts';
+import { runOnce, uniqueRecord, withoutOverlapping } from './locks.ts';
 import { QueueManager } from './queue.ts';
 import { JobRegistry, MAX_DELAY_SECONDS, QueueError, QueueSetupError } from './registry.ts';
 import { JobRunner } from './runner.ts';
@@ -210,5 +212,52 @@ describe('availableAtOf', () => {
     expect(availableAtOf(1000, -5)).toBe(1000);
     expect(availableAtOf(1000, -1e20)).toBe(1000);
     expect(availableAtOf(1000, 1.5)).toBe(2500);
+  });
+});
+
+describe('a span of the queue above the longest wait', () => {
+  it('refuses an exponentialBackoff() list whose waits reach more than the longest wait, at the definition', () => {
+    const reach = (last: number) => `exponentialBackoff(): the waits reach ${last} seconds, more than 2147483647 — give a shorter first wait, a smaller max or a smaller factor.`;
+    expect(() => exponentialBackoff(MAX_DELAY_SECONDS + 1, { max: MAX_DELAY_SECONDS + 1 })).toThrow(reach(MAX_DELAY_SECONDS + 1));
+    expect(() => exponentialBackoff({ days: 30_000 }, { max: { days: 30_001 } })).toThrow(QueueError);
+    expect(() => exponentialBackoff(1, { max: MAX_DELAY_SECONDS + 1, factor: 1e6 })).toThrow(reach(MAX_DELAY_SECONDS + 1));
+    expect(exponentialBackoff(MAX_DELAY_SECONDS, { max: MAX_DELAY_SECONDS })).toEqual([MAX_DELAY_SECONDS]);
+    expect(exponentialBackoff(1, { max: MAX_DELAY_SECONDS }).at(-1)).toBe(MAX_DELAY_SECONDS);
+  });
+
+  it('accepts an exponentialBackoff() whose max is above the longest wait but never reached', () => {
+    expect(exponentialBackoff(10, { factor: 1, max: { days: 30_000 } })).toHaveLength(32);
+    expect(exponentialBackoff(10, { factor: 1, max: { days: 30_000 } }).every((wait) => wait === 10)).toBe(true);
+    expect(Math.max(...(exponentialBackoff(10, { factor: 1.5, max: { days: 36_500 } }) as number[]))).toBeLessThanOrEqual(MAX_DELAY_SECONDS);
+  });
+
+  it.each([
+    ['one second above', MAX_DELAY_SECONDS + 1],
+    ['30000 days', { days: 30_000 }],
+  ])('refuses a unique dispatch whose uniqueFor is %s, and queues nothing', async (_label, uniqueFor) => {
+    await using application = await app();
+    const queue = application.container.make(Queue);
+    await expect(queue.dispatch(FineJob, {}, { unique: 'k', uniqueFor })).rejects.toThrow(`uniqueFor must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not`);
+    expect(await queue.size()).toBe(0);
+    expect(uniqueRecord(FineJob, { unique: 'k', uniqueFor: MAX_DELAY_SECONDS }, application.container.make(JobRegistry)).for).toBe(MAX_DELAY_SECONDS);
+  });
+
+  it('refuses job.once({ for }) above the longest span before it touches the cache', async () => {
+    const cache = () => Promise.reject(new Error('the cache must not be asked'));
+    await expect(runOnce(cache, 'k', () => {}, { for: MAX_DELAY_SECONDS + 1, lockSeconds: 60 })).rejects.toThrow(
+      `job.once(): { for } must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${MAX_DELAY_SECONDS + 1}.`,
+    );
+    await expect(runOnce(cache, 'k', () => {}, { for: { days: 30_000 }, lockSeconds: 60 })).rejects.toBeInstanceOf(QueueError);
+  });
+
+  it('refuses withoutOverlapping() with a releaseAfter or expiresAfter above the longest span when it is called', () => {
+    expect(() => withoutOverlapping('k', { releaseAfter: MAX_DELAY_SECONDS + 1 })).toThrow(
+      `withoutOverlapping(): releaseAfter must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${MAX_DELAY_SECONDS + 1}.`,
+    );
+    expect(() => withoutOverlapping('k', { releaseAfter: { days: 30_000 } })).toThrow(QueueError);
+    expect(() => withoutOverlapping('k', { expiresAfter: MAX_DELAY_SECONDS + 1 })).toThrow(
+      `withoutOverlapping(): expiresAfter must be seconds > 0 and at most ${MAX_DELAY_SECONDS} (or a duration), not ${MAX_DELAY_SECONDS + 1}.`,
+    );
+    expect(() => withoutOverlapping('k', { releaseAfter: MAX_DELAY_SECONDS, expiresAfter: MAX_DELAY_SECONDS })).not.toThrow();
   });
 });

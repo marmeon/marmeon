@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import type { JobContext } from './job.ts';
 import { RECORD_OPTIONS, type Queue } from './queue.ts';
 import { JobEvent } from './events.ts';
-import { backoffSeconds, MAX_DELAY_SECONDS, QueueError, QueueSetupError } from './registry.ts';
+import { backoffSeconds, MAX_DELAY_SECONDS, QueueError, QueueSetupError, spanSeconds } from './registry.ts';
 import { JobPayloadError, schemaMismatch, TARGET_UNKNOWN, toJson } from './runner.ts';
 
 /** `auth.registered` — like a job's name. */
@@ -109,7 +109,13 @@ function checkListenerOptions(listener: QueuedListenerClass): void {
   for (const key of ['queue', 'connection'] as const) {
     if (options[key] !== undefined && (typeof options[key] !== 'string' || options[key] === '')) throw new QueueSetupError(withCode('Q4', `${label}: ${key} must be a name, not ${JSON.stringify(options[key])}.`));
   }
-  const { tries, backoff } = options;
+  const { tries, backoff, delay } = options;
+  if (delay !== undefined) {
+    const seconds = spanSeconds(delay);
+    if (seconds === undefined || seconds < 0 || seconds > MAX_DELAY_SECONDS) {
+      throw new QueueSetupError(withCode('Q4', `${label}: delay must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} — a number or a duration like { minutes: 5 }.`));
+    }
+  }
   if (tries !== undefined && (!Number.isInteger(tries) || tries < 1)) throw new QueueSetupError(withCode('Q4', `${label}: tries must be a whole number ≥ 1, not ${String(tries)}.`));
   if (backoff !== undefined && backoffSeconds(backoff) === undefined) {
     throw new QueueSetupError(withCode('Q4', `${label}: backoff must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));

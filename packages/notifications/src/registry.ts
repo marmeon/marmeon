@@ -88,7 +88,10 @@ export function checkNotificationClass(notification: NotificationClass, source: 
         throw new NotificationSetupError(withCode('Q6', `${label} (static queue): unknown setting "${key}" — it takes queue, connection, delay, tries and backoff.`));
       }
     }
-    const { tries, backoff } = options;
+    const { tries, backoff, delay } = options;
+    if (delay !== undefined && !isSpan(delay)) {
+      throw new NotificationSetupError(withCode('Q6', `${label} (static queue): delay must be seconds ≥ 0 and at most ${LONGEST_WAIT} — a number or a duration like { minutes: 5 }.`));
+    }
     if (tries !== undefined && (!Number.isInteger(tries) || (tries as number) < 1)) throw new NotificationSetupError(withCode('Q6', `${label} (static queue): tries must be a whole number ≥ 1, not ${String(tries)}.`));
     if (backoff !== undefined && backoffSeconds(backoff) === undefined) {
       throw new NotificationSetupError(withCode('Q6', `${label} (static queue): backoff must be seconds ≥ 0 and at most ${LONGEST_WAIT} — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));
@@ -131,6 +134,16 @@ export class RecipientRegistry {
 
 /** The longest wait the queue holds, in seconds: the queue refuses more. @marmeon/queue is an optional peer, so the number is repeated here. */
 const LONGEST_WAIT = 2_147_483_647;
+
+/** Whether `value` is a span of 0 to {@link LONGEST_WAIT} seconds: a number or a duration. */
+function isSpan(value: unknown): boolean {
+  try {
+    const seconds = durationToSeconds(value as Duration);
+    return Number.isFinite(seconds) && seconds >= 0 && seconds <= LONGEST_WAIT;
+  } catch {
+    return false;
+  }
+}
 
 /** The seconds before each retry, or `undefined` when `backoff` is not a duration or a list of them (or one is negative or above 2147483647). */
 export function backoffSeconds(backoff: unknown): number[] | undefined {

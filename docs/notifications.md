@@ -100,7 +100,7 @@ export class NoteSharedNotification implements Notification<'user'> {
 - **`via(recipient, data)`** returns the channels for this recipient, and may be `async`.
 - **A method per channel**: `toDatabase()` for `database`, `toMail()` for `mail` and `toChat()` for `chat`.
 - **`static database`** checks what the database channel stores. Only the fields it describes are kept.
-- **`static queue`** picks the queue, `connection`, `delay`, `tries` and `backoff` of the notification's job. A `backoff` is seconds or a duration, or a list of them: `[10, { minutes: 1 }]`; each entry is at most 2,147,483,647 seconds, or the start stops with Q6. Its mail goes to
+- **`static queue`** picks the queue, `connection`, `delay`, `tries` and `backoff` of the notification's job. A `delay` is seconds or a duration, from 0 to 2,147,483,647 seconds, or the start stops with Q6. A `backoff` is seconds or a duration, or a list of them: `[10, { minutes: 1 }]`; each entry is at most 2,147,483,647 seconds, or the start stops with Q6. Its mail goes to
   the same queue and connection, with the mail's own retries. Without `tries` the job tries three times, 10 seconds and then a
   minute apart. The job has 60 seconds; a delivery that needs longer is work for a job of its own with a `timeout`.
 
@@ -166,7 +166,7 @@ Inject `Notifications`:
 
 | Method | What it does |
 | --- | --- |
-| `send(recipient, Notification, data, { delay }?)` | Checks now, and queues one job per recipient. `delay` is seconds, or a [`Duration`](time.md#spans-of-time). The `sync` queue connection delivers without it and logs one warning per notification. |
+| `send(recipient, Notification, data, { delay }?)` | Checks now, and queues one job per recipient. `delay` is seconds, or a [`Duration`](time.md#spans-of-time), at most 2,147,483,647 seconds (more is a `QueueError`). The `sync` queue connection delivers without it and logs one warning per notification. |
 | `sendNow(recipient, Notification, data)` | Delivers in the calling process. |
 
 `send()` takes one recipient or a list. It checks the class, the kinds of recipient and the data at once, so a mistake fails
@@ -357,7 +357,7 @@ Notifications are the app's own data. Unlike the cache, they join the app's tran
 starter kit's `AccountDeleted` event can delete a user's notifications with `deleteAll()` inside the deletion's transaction.
 
 `notifications:prune` deletes, in one statement, the notifications read more than 30 days ago. `--days` changes the age, and
-unread ones go only with `--unread-days`. Schedule it:
+unread ones go only with `--unread-days`. A blank `--days=` or `--unread-days=` is a wrong call (exit code 2), not 0 days. Schedule it:
 
 ```ts title="modules/system/schedule.ts"
 import { defineSchedule } from '@marmeon/scheduler';

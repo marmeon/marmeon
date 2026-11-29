@@ -13,6 +13,7 @@ import { NotificationDeliverer, Notifications, NotificationSender, type QueueNot
 import { backoffSeconds, NotificationRegistry, NotificationSetupError, RecipientRegistry } from './registry.ts';
 import { NOTIFICATION_STORE_DRIVERS, NOTIFICATION_STORE_FEATURE, NOTIFICATIONS_COLUMNS, NOTIFICATIONS_TABLE, NotificationStore } from './store.ts';
 import { withCode } from '@marmeon/core/internal';
+import { importOptional } from './optional.ts';
 
 export type {
   AnyRecipient,
@@ -73,16 +74,6 @@ export function notificationsTableConnection(container: Resolver): string {
 type QueueModule = typeof import('@marmeon/queue') & typeof import('@marmeon/queue/internal');
 type MailModule = typeof import('@marmeon/mail');
 type I18nModule = typeof import('@marmeon/i18n');
-
-/** An optional peer — undefined when it is not installed. */
-async function importOptional<T>(load: () => Promise<T>, name: string): Promise<T | undefined> {
-  try {
-    return await load();
-  } catch (error) {
-    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && String((error as Error).message).includes(name)) return undefined;
-    throw error;
-  }
-}
 
 /**
  * Registers `Notifications` (`send` through the queue, `sendNow`), the `Inbox`, the channels `database` and — with
