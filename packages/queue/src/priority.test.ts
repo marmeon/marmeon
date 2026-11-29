@@ -1,13 +1,14 @@
 import { CacheServiceProvider } from '@marmeon/cache';
 import { Clock, createApplication, Logger, type Application, type ModuleDefinition, type ServiceProviderClass } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, DatabaseServiceProvider } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import { migrate, silent } from './__fixtures__/targets.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
 import { QueueConnections } from './connections.ts';
 import type { QueueDriver, QueueDriverFactory } from './driver.ts';
+import { PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueFake } from './fake.ts';
 import { Queue, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
@@ -330,10 +331,10 @@ describe('a driver that does not order by priority', () => {
 
   it('is refused by the database connection, and the jobs table stays empty', async () => {
     await using app = await boot([], { QUEUE_DRIVER: 'database' });
-    await migrate(app.container.make(Connections));
+    await migrate(app.container.make(Connections), { priorities: false });
     const queue = app.container.make(Queue);
     const name = app.container.make(QueueConnections).default;
-    const message = `The database queue connection "${name}" does not order jobs by priority.`;
+    const message = `The jobs table of the "${name}" queue connection ${PRIORITY_COLUMN_MISSING}`;
     await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(message);
     await expect(queue.bulk([[NoteJob, note('a')], [NoteJob, note('b')]], { priority: -1 })).rejects.toThrow(message);
     await expect(queue.chain([[NoteJob, note('a')], [NoteJob, note('b')]], { priority: -1 })).rejects.toThrow(message);
@@ -341,6 +342,34 @@ describe('a driver that does not order by priority', () => {
     expect(await queue.size()).toBe(0);
     await queue.dispatch(NoteJob, note('b'), { unique: 'k' });
     expect(await queue.size()).toBe(1);
+  });
+});
+
+describe('a priority on the database connection', () => {
+  it('is taken once the jobs table has the column, and the worker runs the jobs by it', async () => {
+    handled.length = 0;
+    await using app = await boot([], { QUEUE_DRIVER: 'database' });
+    await migrate(app.container.make(Connections));
+    const queue = app.container.make(Queue);
+    await queue.dispatch(NoteJob, note('plain'));
+    await queue.dispatch(NoteJob, note('urgent'), { priority: -3 });
+    await queue.bulk([[NoteJob, note('bulk 1')], [NoteJob, note('bulk 2')]], { priority: 4 });
+    await queue.chain([[NoteJob, note('chain 1')], [NoteJob, note('chain 2')]], { priority: -1 });
+    const connections = app.container.make(QueueConnections);
+    await connections.worker(connections.default, 10).run({ queues: ['default'], stopWhenEmpty: true });
+    expect(handled).toEqual(['urgent', 'chain 1', 'chain 2', 'plain', 'bulk 1', 'bulk 2']);
+  });
+
+  it('is refused with what to run while the jobs table lacks the column — and the queue notices a migration only after a restart', async () => {
+    await using app = await boot([], { QUEUE_DRIVER: 'database' });
+    const connections = app.container.make(Connections);
+    await migrate(connections, { priorities: false });
+    const queue = app.container.make(Queue);
+    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no priority column yet: run marmeon make:queue-table .*marmeon migrate\./);
+    await sql`alter table jobs add column priority integer not null default 0`.execute(connections.get());
+    // Asked once, kept: this process still counts the table as it found it.
+    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no priority column yet/);
+    expect(await queue.size()).toBe(0);
   });
 });
 
@@ -381,12 +410,75 @@ describe('queue:retry', () => {
   });
 });
 
+describe('a column priority of the app\'s own', () => {
+  it('is not used for ordering: a dispatch with a priority is refused, and jobs without one still run', async () => {
+    handled.length = 0;
+    await using app = await boot([], { QUEUE_DRIVER: 'database' });
+    const connections = app.container.make(Connections);
+    await migrate(connections, { priorities: false });
+    await sql`alter table jobs add column priority varchar(20)`.execute(connections.get());
+    const queue = app.container.make(Queue);
+    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no priority column yet/);
+    await queue.dispatch(NoteJob, note('b'));
+    const queues = app.container.make(QueueConnections);
+    await queues.worker(queues.default, 10).run({ queues: ['default'], stopWhenEmpty: true });
+    expect(handled).toEqual(['b']);
+  });
+});
+
+describe('a chain on the database connection without the priority column', () => {
+  it('runs every link through the worker', async () => {
+    handled.length = 0;
+    await using app = await boot([], { QUEUE_DRIVER: 'database' });
+    await migrate(app.container.make(Connections), { priorities: false });
+    await app.container.make(Queue).chain([[NoteJob, note('link 1')], [NoteJob, note('link 2')], [NoteJob, note('link 3')]]);
+    const connections = app.container.make(QueueConnections);
+    await connections.worker(connections.default, 10).run({ queues: ['default'], stopWhenEmpty: true });
+    expect(handled).toEqual(['link 1', 'link 2', 'link 3']);
+  });
+});
+
+describe('queue:retry on the database connection', () => {
+  const lines = () => {
+    const out: string[] = [];
+    return { out, output: { success: (line: string) => out.push(line), error: (line: string) => out.push(`error: ${line}`), warn: () => {}, line: () => {} } };
+  };
+  const retryOn = async (priorities: boolean) => {
+    await using app = await boot([], { QUEUE_DRIVER: 'database' });
+    await migrate(app.container.make(Connections), { priorities });
+    const connections = app.container.make(QueueConnections);
+    const record = { v: 1, uuid: 'retry-me', job: 'test.note', data: { text: 'again' }, tries: 1, backoff: [], dispatchedAt: 1, priority: -4 };
+    await connections.failed().record({ uuid: 'retry-me', connection: connections.default, queue: 'default', job: 'test.note', payload: JSON.stringify(record), exception: 'x', failedAt: 1 });
+    const { out, output } = lines();
+    const code = await app.container.make(QueueRetryCommand).handle({ root: tempDir('marmeon-queue-priority-'), args: ['retry-me'], options: {}, output } as never);
+    const rows = await sql<{ payload: string; priority: number | string | null }>`select payload, ${priorities ? sql`priority` : sql`null`} as priority from jobs`.execute(app.container.make(Connections).get());
+    return { code, out, rows: rows.rows, failed: await connections.failed().find('retry-me') };
+  };
+
+  it('keeps the priority of the job in the table when the jobs table has the column', async () => {
+    const { code, rows, failed } = await retryOn(true);
+    expect(code).toBe(0);
+    expect(failed).toBeUndefined();
+    expect(rows.map((row) => Number(row.priority))).toEqual([-4]);
+    expect(JSON.parse(rows[0]!.payload)).toMatchObject({ priority: -4 });
+  });
+
+  it('stays failed, with what to run, when the jobs table has no column', async () => {
+    const { code, out, rows, failed } = await retryOn(false);
+    expect(code).toBe(1);
+    expect(out.join('\n')).toContain(`The jobs table of the "database" queue connection ${PRIORITY_COLUMN_MISSING}`);
+    expect(rows).toEqual([]);
+    expect(failed).toBeDefined();
+  });
+});
+
 describe('the queue fake', () => {
   it('refuses a priority on a connection that does not order by it, exactly like the real queue, and records nothing', async () => {
     await using app = await boot([], { QUEUE_DRIVER: 'database' });
+    await migrate(app.container.make(Connections), { priorities: false });
     const fake = new QueueFake(app.container);
     const name = app.container.make(QueueConnections).default;
-    const message = `The database queue connection "${name}" does not order jobs by priority.`;
+    const message = `The jobs table of the "${name}" queue connection ${PRIORITY_COLUMN_MISSING}`;
     const real = await app.container.make(Queue).dispatch(NoteJob, note('a'), { priority: 1 }).catch((error: unknown) => error);
     expect((real as Error).message).toBe(message);
     await expect(fake.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(message);

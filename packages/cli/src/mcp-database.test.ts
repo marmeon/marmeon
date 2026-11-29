@@ -44,7 +44,7 @@ describe('database in an app', { timeout: 120_000 }, () => {
     expect(Object.keys(document)[0]).toBe('format');
     expect(document).toMatchObject({ format: 1, database: true, connection: 'default', driver: 'sqlite', total: expect.any(Number), truncated: false, warnings: [] });
     expect(document.server).toMatch(/^SQLite \d/);
-    expect(document.tables).toContainEqual({ name: 'migrations', schema: null, columns: 5, rows: 3 });
+    expect(document.tables).toContainEqual({ name: 'migrations', schema: null, columns: 5, rows: 4 });
     for (const table of document.tables) expect(Object.keys(table).sort()).toEqual(['columns', 'name', 'rows', 'schema']);
     expect(Object.keys(document).sort()).toEqual(['connection', 'database', 'driver', 'format', 'server', 'tables', 'total', 'truncated', 'warnings']);
     expect(JSON.parse(result.content[0].text)).toEqual(document);

@@ -53,13 +53,21 @@ export type QueueConfig = ConfigOf<typeof QueueConfig>;
  * failed jobs kept in the database) stops the migration with what to do, instead of creating the table where nothing looks.
  */
 export function queueTablesConnection(container: Resolver): string {
+  const jobs = queueJobsConnection(container);
   const config = container.make(QueueConfig);
-  const database = config.connections.database;
-  const jobs = database && 'connection' in database ? database.connection : 'default';
   if (config.failed.driver === 'database' && config.failed.connection !== jobs) {
     throw new Error(
       `The migration of make:queue-table creates jobs and failed_jobs on one connection, QUEUE_DATABASE_CONNECTION (${jobs}) — but QUEUE_FAILED_CONNECTION is ${config.failed.connection}. Split it: this migration keeps jobs with connection: '${jobs}', a migration of its own creates failed_jobs with connection: '${config.failed.connection}' — or let both use one connection.`,
     );
   }
   return jobs;
+}
+
+/**
+ * The connection of the `jobs` table alone — `QUEUE_DATABASE_CONNECTION` — for a migration that changes only that table, whatever
+ * `QUEUE_FAILED_CONNECTION` says. See `docs/queues.md#drivers`.
+ */
+export function queueJobsConnection(container: Resolver): string {
+  const database = container.make(QueueConfig).connections.database;
+  return database && 'connection' in database ? database.connection : 'default';
 }

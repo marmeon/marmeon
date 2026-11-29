@@ -3,7 +3,7 @@ import { Application, Clock, durationToSeconds, ErrorReports, EventDispatcher, L
 import { collectDrivers } from '@marmeon/core/internal';
 import { QueueConfig } from './config.ts';
 import type { FailedJobStore, FailedJobStoreFactory, QueueConnection, QueueDriver, QueueDriverFactory } from './driver.ts';
-import { DATABASE_QUEUE_DRIVERS, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_DATABASE_DRIVER, QUEUE_DATABASE_DRIVER, type DatabaseQueueConnection } from './drivers/database.ts';
+import { DATABASE_QUEUE_DRIVERS, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_DATABASE_DRIVER, JOBS_TABLE, PRIORITY_COLUMN, QUEUE_DATABASE_DRIVER, type DatabaseQueueConnection } from './drivers/database.ts';
 import { NullFailedJobStore } from './drivers/memory.ts';
 import { RedisQueueDriver } from './drivers/redis.ts';
 import type { JobEvent } from './events.ts';
@@ -236,7 +236,7 @@ export class QueueConnections {
 
   async #database(connection: string, feature: { readonly what: string; readonly instead: string }): Promise<DatabaseQueueConnection> {
     const { Connections } = await importDatabase(feature.what);
-    const { requireDriver } = await import('@marmeon/database/internal');
+    const { requireDriver, tableHasColumn } = await import('@marmeon/database/internal');
     const connections = this.#container.make(Connections);
     // The driver first: a connection that cannot run the queue's SQL is never opened.
     const driver = requireDriver(connections.options(connection).driver, DATABASE_QUEUE_DRIVERS, feature);
@@ -245,6 +245,7 @@ export class QueueConnections {
       driver,
       inTransaction: () => connections.inTransaction(connection),
       transaction: (work) => connections.transaction(() => work(), { connection }),
+      hasPriority: () => tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer'),
     };
   }
 }

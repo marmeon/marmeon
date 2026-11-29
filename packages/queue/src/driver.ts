@@ -118,7 +118,7 @@ export interface QueueDriver {
   push(queue: string, payload: string, delaySeconds: number, options?: PushOptions): Promise<string>;
   /**
    * Resolves exactly `true` when the driver takes the jobs of one queue by `priority`, lower first, before their order of arrival. A priority orders
-   * the jobs within one queue only: `reserve` still takes the queues in the order given, and `reserveAny` picks its queue as it always did. Without this
+   * the jobs within one queue only: `reserve` still takes the queues in the order given, and `reserveAny` picks its queue by when the queue's head became due. Without this
    * method, or when it resolves anything but `true`, a dispatch with a priority other than 0 is refused with a `QueueError`.
    * See `docs/queues.md#priorities`.
    */
@@ -138,9 +138,9 @@ export interface QueueDriver {
   reserve(queues: readonly string[]): Promise<ReservedJob | undefined>;
   /**
    * Claims a job of any queue but those in `except` — every queue taken fairly: what `queue:work` without `--queue` (or
-   * the `*` of `--queue=mail,*`) asks for. The `database` driver takes the oldest due job of all queues in one statement, `redis`
+   * the `*` of `--queue=mail,*`) asks for. The `database` driver takes the oldest due job of all queues in one statement (with priorities: the head of each queue, the one that became due first), `redis`
    * goes round its queues (the one after the queue it took from last comes first). The same claim as `reserve` otherwise:
-   * atomic, counts the attempt, takes expired claims again. A driver that orders by `priority` picks the queue as before and the lowest priority within it.
+   * atomic, counts the attempt, takes expired claims again. A driver that orders by `priority` takes within each queue the lowest priority first, and picks the queue by when its head became due.
    * Optional: without it the worker goes round `queues()` itself.
    */
   reserveAny?(except?: readonly string[]): Promise<ReservedJob | undefined>;

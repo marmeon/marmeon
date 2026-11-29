@@ -30,7 +30,7 @@ export class JobClaimLostError extends Error {
 export interface WorkOptions {
   /**
    * Which queues, and how. Missing, empty or `['*']`: **every queue, fairly** — the driver's `reserveAny` (the database:
-   * the oldest due job of all queues; Redis: the queues in turn). A list is a **strict** priority: a job of the first is taken
+   * the oldest due job of all queues, or with priorities the head of each queue that became due first; Redis: the queues in turn). A list is a **strict** priority: a job of the first is taken
    * before any of the second (`['mail', 'default']`). `*` in a list stands for every queue the list does not name, taken fairly
    * at its place: `['mail', '*']` takes `mail` first, then the rest.
    */

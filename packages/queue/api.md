@@ -413,6 +413,8 @@ export declare class Worker {
 }
 // exponentialBackoff
 export declare function exponentialBackoff(first: Duration, options?: ExponentialBackoffOptions): readonly Duration[];
+// queueJobsConnection
+export declare function queueJobsConnection(container: Resolver): string;
 // queueTablesConnection
 export declare function queueTablesConnection(container: Resolver): string;
 // withoutOverlapping

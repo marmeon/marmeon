@@ -1,0 +1,59 @@
+import { join } from 'node:path';
+import { sql } from 'kysely';
+import { describe, expect, it } from 'vitest';
+import { Connections } from './connections.ts';
+import { defineMigration } from './migrations/migration.ts';
+import { runMigration } from './migrations/run.ts';
+import { tableHasColumn } from './schema-columns.ts';
+import { drivers, freshConnections, silent } from './__fixtures__/databases.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
+
+describe.each(drivers)('tableHasColumn on %s', (driver) => {
+  it('answers from the migrations of a managed connection, and says no to a column or a table they do not have', async () => {
+    const { connections, close } = await freshConnections(driver);
+    try {
+      await runMigration(
+        connections,
+        defineMigration({
+          up: (schema) =>
+            schema.create('things', (table) => {
+              table.id();
+              table.integer('rank').default(0);
+            }),
+          down: (schema) => schema.drop('things'),
+        }),
+      );
+      expect(await tableHasColumn(connections, 'default', 'things', 'rank')).toBe(true);
+      expect(await tableHasColumn(connections, 'default', 'things', 'priority')).toBe(false);
+      expect(await tableHasColumn(connections, 'default', 'others', 'rank')).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  it('reads the catalog of a connection another tool manages, loading it on the first question', async () => {
+    const { connections, close } = await freshConnections(driver, { managed: false });
+    try {
+      await sql`create table things (id integer primary key, rank integer not null default 0, label varchar(20))`.execute(connections.get());
+      expect(await tableHasColumn(connections, 'default', 'things', 'rank')).toBe(true);
+      expect(await tableHasColumn(connections, 'default', 'things', 'rank', 'integer')).toBe(true);
+      expect(await tableHasColumn(connections, 'default', 'things', 'label', 'integer')).toBe(false);
+      expect(await tableHasColumn(connections, 'default', 'things', 'rank', 'integer')).toBe(true);
+      expect(await tableHasColumn(connections, 'default', 'things', 'rank', 'boolean')).toBe(false);
+      expect(await tableHasColumn(connections, 'default', 'things', 'priority')).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('tableHasColumn', () => {
+  it('throws when the metadata cannot be loaded, instead of answering false', async () => {
+    const connections = new Connections({ connections: { default: { driver: 'sqlite', database: join(tempDir('marmeon-schema-columns-'), 'missing', 'app.sqlite'), managed: false } }, root: '/', logger: silent });
+    try {
+      await expect(tableHasColumn(connections, 'default', 'jobs', 'priority')).rejects.toThrow();
+    } finally {
+      await connections.destroy().catch(() => {});
+    }
+  });
+});

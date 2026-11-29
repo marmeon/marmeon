@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTestApp, type TestApp } from '@marmeon/testing';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import definition from '../../bootstrap/app.ts';
 
@@ -98,6 +98,51 @@ it.each(MAKE_COMMANDS)('%s: its make command writes the same bytes as publish, t
   // A second run writes nothing, and ends well.
   expect((await app.command(command, { root: made })).code).toBe(0);
   expect(files(made)).toHaveLength(files(published).length);
+});
+
+// The priority column of the queue is a second migration of @marmeon/queue. An app that published the first one with `publish` sees the
+// check ask for the second; an app that wrote its tables with `make:queue-table` records nothing, so the check has nothing to ask of it.
+describe('the second migration of @marmeon/queue', () => {
+  const queueApp = (): string => {
+    const root = tempDir('marmeon-queue-priority-publish-');
+    const name = '@marmeon/queue';
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { [name]: 'workspace:*' } }));
+    mkdirSync(join(root, 'node_modules/@marmeon'), { recursive: true });
+    symlinkSync(realpathSync(join(fileURLToPath(new URL('../..', import.meta.url)), 'node_modules', name)), join(root, 'node_modules', name));
+    return root;
+  };
+  const added = (root: string) => readdirSync(join(root, 'modules/system/migrations')).filter((file) => file.endsWith('_add_priority_to_jobs_table.ts'));
+
+  it('is missing, by name, for an app that recorded the first with publish', async () => {
+    const root = queueApp();
+    expect((await app.command('publish', { root, args: ['@marmeon/queue'] })).code).toBe(0);
+    // An app whose record and files hold the first migration alone.
+    const manifestPath = join(root, 'marmeon-stubs.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { sets: Record<string, { files: Record<string, unknown> }> };
+    for (const path of Object.keys(manifest.sets['@marmeon/queue:stubs/migrations']!.files)) {
+      if (path.endsWith('_add_priority_to_jobs_table.ts')) delete manifest.sets['@marmeon/queue:stubs/migrations']!.files[path];
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    for (const file of added(root)) unlinkSync(join(root, 'modules/system/migrations', file));
+    expect(added(root)).toEqual([]);
+
+    const checked = await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true, module: 'system' } });
+    expect(checked.code).toBe(1);
+    expect(checked.lines).toEqual(['✗ @marmeon/queue lacks 1: add_priority_to_jobs_table — marmeon publish @marmeon/queue writes it']);
+    // publish writes the missing one alone, behind the files of the app.
+    expect((await app.command('publish', { root, args: ['@marmeon/queue'], options: { module: 'system' } })).code).toBe(0);
+    expect(added(root)).toHaveLength(1);
+    expect((await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true, module: 'system' } })).code).toBe(0);
+  });
+
+  it('is nothing the check asks of an app that wrote its queue tables with make:queue-table, which records nothing', async () => {
+    const root = queueApp();
+    expect((await app.command('make:queue-table', { root })).code).toBe(0);
+    expect(added(root)).toHaveLength(1);
+    expect(existsSync(join(root, 'marmeon-stubs.json'))).toBe(false);
+    expect(await app.command('publish', { root, options: { check: true } })).toMatchObject({ code: 0, lines: ['✓ Every package you publish from has its migrations in your app'] });
+    expect(await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true } })).toMatchObject({ code: 0, lines: ['✓ Every migration of @marmeon/queue is in your app'] });
+  });
 });
 
 // In an app that has the tables it ends with 0 and writes nothing, though this app installs the packages by workspace:*.

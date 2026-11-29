@@ -8,10 +8,13 @@ import { parseRecord, storedPriority } from '../runner.ts';
 /** The migration `make:queue-table` copies — a real file, so the driver tests run exactly what apps get. */
 export const QUEUE_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000000_create_jobs_table.ts', import.meta.url);
 
-/** `marmeon make:queue-table [--module=system]`: the migration of `jobs` and `failed_jobs` into an app module. */
+/** The migration that adds `priority` to `jobs` — the second file `make:queue-table` copies, for an app that has the first. */
+export const QUEUE_PRIORITY_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000001_add_priority_to_jobs_table.ts', import.meta.url);
+
+/** `marmeon make:queue-table [--module=system]`: the migrations of `jobs` and `failed_jobs` (and their priority column) that an app module lacks. */
 export class MakeQueueTableCommand {
   static command = 'make:queue-table';
-  static description = 'Create the migration for the database queue (jobs, failed_jobs)';
+  static description = 'Create the migrations for the database queue (jobs, failed_jobs, the priority of jobs) that the app lacks';
   static usage = '[--module=system]';
   static options = { module: { type: 'string', short: 'm' } } as const;
 

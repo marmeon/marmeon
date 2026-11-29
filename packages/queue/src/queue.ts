@@ -3,6 +3,7 @@ import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
 import { followsTransaction, guardedLog, messageBase, startedByReporter, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
 import type { JobRecord, QueueDriver, UniqueRecord } from './driver.ts';
+import { PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { releaseUnique, uniqueLock, uniqueRecord, type CacheSource } from './locks.ts';
@@ -121,10 +122,12 @@ export interface QueueManagerDependencies {
 
 /**
  * Refuses a priority other than 0 for a driver that does not order by it: `priorities()` must resolve exactly `true`. The one rule
- * of the queue, the fake and `queue:retry`; `kind` is the connection's driver (`database`, `redis`, `custom`). @internal
+ * of the queue, the fake and `queue:retry`; `kind` is the connection's driver (`database`, `redis`, `custom`). A `database` connection
+ * whose jobs table lacks the column says what to run. @internal
  */
 export async function assertPriority(priority: number, kind: string, name: string, driver: QueueDriver): Promise<void> {
-  if (priority !== 0 && (await driver.priorities?.()) !== true) throw new QueueError(`The ${kind} queue connection "${name}" does not order jobs by priority.`);
+  if (priority === 0 || (await driver.priorities?.()) === true) return;
+  throw new QueueError(kind === 'database' ? `The jobs table of the "${name}" queue connection ${PRIORITY_COLUMN_MISSING}` : `The ${kind} queue connection "${name}" does not order jobs by priority.`);
 }
 
 /** A job checked and ready to queue: its record and that record as stored. */
