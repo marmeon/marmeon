@@ -47,6 +47,29 @@ describe('the time of masking hostile input', () => {
     }
   });
 
+  it('masks a query value full of brackets in linear time — the closers look back to the previous bracket or whitespace only', () => {
+    // 100 000 to 400 000 characters: a lookbehind that read back to the start of the run from every `)` or `>` would take n² steps.
+    const inputs = [
+      `?password=${')'.repeat(200_000)}`,
+      `?password=${'a)'.repeat(100_000)}`,
+      `(https://h/?token=${'a)'.repeat(100_000)}`,
+      `(https://h/?token=${'(https://x)'.repeat(30_000)}`,
+      `<https://h/?token=${'a>'.repeat(100_000)}`,
+      `?password=${'<a>'.repeat(60_000)}`,
+      `?code=${')'.repeat(200_000)}`,
+      `?password=${'<'.repeat(200_000)}`,
+      `?password=${'='.repeat(100_000)})`,
+      `password=${')'.repeat(200_000)}`,
+      '?token=x)&'.repeat(40_000),
+      '&amp;token=</a>'.repeat(20_000),
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      new Redactor({ keys: ['pin'] }).text(input);
+      expect(performance.now() - started, input.slice(0, 20)).toBeLessThan(100);
+    }
+  });
+
   it('masks values in quotes in time that does not grow with the square of the input — an unterminated value, many keys', () => {
     // 200 000 to 390 000 characters: a quoted value that is searched for its closing quote from every key would take seconds.
     const redactor = new Redactor({ keys: ['iban'] });

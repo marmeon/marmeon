@@ -807,3 +807,150 @@ describe('Redactor: the patterns of an app', () => {
     expect(new Redactor().log({ note: 'key wa_live_x' })).toEqual({ note: 'key wa_live_x' });
   });
 });
+
+describe('redactText: where an unquoted value ends', () => {
+  const URL = 'http://localhost:3000/notes/7/shared?expires=1796040000';
+  const TAIL = '</a></p><p style="color:#888">Sent by Notes</p>';
+  const added = new Redactor({ keys: ['pin', 'iban'] });
+  const both = (text: string): string[] => [redactText(text), added.text(text)];
+
+  it('keeps a closing tag after a signed link written as visible text (the href and the text copy)', () => {
+    const out = redactText(`<a href="${URL}&amp;signature=abc123">${URL}&amp;signature=abc123${TAIL}`);
+    expect(out).toBe(`<a href="${URL}&amp;signature=[redacted]">${URL}&amp;signature=[redacted]${TAIL}`);
+  });
+
+  it('keeps the closing parenthesis of `label (href)` at the end of a line, of the text or before a tag', () => {
+    expect(redactText(`Open the note (${URL}&signature=abc123)`)).toBe(`Open the note (${URL}&signature=[redacted])`);
+    expect(redactText(`Open (${URL}&signature=abc123)\n\nSent by Notes`)).toBe(`Open (${URL}&signature=[redacted])\n\nSent by Notes`);
+    expect(redactText(`<p>Open (${URL}&amp;signature=abc123)</p>`)).toBe(`<p>Open (${URL}&amp;signature=[redacted])</p>`);
+  });
+
+  it('keeps the closing angle bracket of `<href>`', () => {
+    expect(redactText(`<${URL}&signature=abc123>`)).toBe(`<${URL}&signature=[redacted]>`);
+    expect(redactText(`See <${URL}&signature=abc123> now`)).toBe(`See <${URL}&signature=[redacted]> now`);
+  });
+
+  it('over-redacts a link followed directly by punctuation or text, never leaving a tail', () => {
+    expect(redactText(`(${URL}&signature=x).`)).toBe(`(${URL}&signature=[redacted]`);
+    expect(redactText(`Verify (${URL}&signature=x)Sent by`)).toBe(`Verify (${URL}&signature=[redacted] by`);
+    expect(redactText('callback (https://app.test/cb?code=ab)cd&state=s1)')).toBe('callback (https://app.test/cb?code=[redacted]&state=[redacted])');
+    expect(redactText('(https://app.test/cb?code=ab)cd')).toBe('(https://app.test/cb?code=[redacted]');
+  });
+
+  it.each([
+    ['password=</x>secret', 'password=[redacted]'],
+    ['password=?</secret', 'password=[redacted]'],
+    ['password=$1</secret', 'password=[redacted]'],
+    ['password=ab</cd', 'password=[redacted]'],
+    ['Authorization: Bearer abc</x>def', 'Authorization: Bearer [redacted]'],
+    ['api_key=ab</c', 'api_key=[redacted]'],
+    ['(password=pa)ss', '(password=[redacted]'],
+    ['retrying (password=hunter)2)', 'retrying (password=[redacted]'],
+    ['<password=pa>ss', '<password=[redacted]'],
+    ['password: (a:b)c', 'password: [redacted]'],
+    ['secret: <a:b>c', 'secret: [redacted]'],
+    ['{password: (a=b)SECRETTAIL}', '{password: [redacted]}'],
+    ['Authorization: Bearer (a:b)c', 'Authorization: Bearer [redacted]'],
+    ['Host=h;Password=ab</cd', 'Host=h;Password=[redacted]'],
+    ['password=pa)ss', 'password=[redacted]'],
+    ['password=pa)', 'password=[redacted]'],
+    ['password=)abc', 'password=[redacted]'],
+    ['password=pa<ss', 'password=[redacted]'],
+    ['password=pa<br>x', 'password=[redacted]'],
+    ['password=x=(abc)', 'password=[redacted]'],
+    ['password=(a:b)c', 'password=[redacted]'],
+    ['password=x(a:b)c', 'password=[redacted]'],
+    ['password=<a:b>c', 'password=[redacted]'],
+    ['password=a>(b:c)d', 'password=[redacted]'],
+    ['token=a>b', 'token=[redacted]'],
+    ['?token=</a>', '?token=[redacted]'],
+    ['x?password=pa)ss&a=1', 'x?password=[redacted]&a=1'],
+    ['x?authorization=Bearer abc</c', 'x?authorization=Bearer [redacted]'],
+  ])('fails closed: %s is masked whole, to the exact text', (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+    expect(added.text(input)).toBe(expected);
+  });
+
+  it.each([
+    ['pin=ab</cd', 'pin=[redacted]'],
+    ['(iban=DE12)345', '(iban=[redacted]'],
+    ['iban: (a:b)c', 'iban: [redacted]'],
+    ['pin=</x>secret', 'pin=[redacted]'],
+  ])('fails closed for an added key: %s', (input, expected) => {
+    expect(added.text(input)).toBe(expected);
+  });
+
+  it('masks the password of a URL before any query pass looks at it', () => {
+    expect(redactText('postgres://app:pa&secret=x@db/app')).toBe('postgres://app:***@db/app');
+    expect(redactText('postgres://app:p?pass=x@db/app')).toBe('postgres://app:***@db/app');
+    expect(redactText('https://h:8080?code=a@b')).toBe('https://h:8080?code=[redacted]');
+    expect(redactText('http://localhost:3000?code=ab@cd&state=s')).toBe('http://localhost:3000?code=[redacted]&state=[redacted]');
+    expect(redactText('https://h:443#code=x@y')).toBe('https://h:443#code=[redacted]');
+    expect(redactText('postgres://u:p@h/db?password=x</a>')).toBe('postgres://u:***@h/db?password=[redacted]</a>');
+  });
+
+  it('masks an added key in a URL query like a core name, also behind a shape pattern', () => {
+    const token = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+    expect(added.text('<a>http://h/cb?pin=abc</a>')).toBe('<a>http://h/cb?pin=[redacted]</a>');
+    expect(added.text('(https://h/?pin=ab)')).toBe('(https://h/?pin=[redacted])');
+    expect(added.text(`?pin=${token}.tail2`)).toBe('?pin=[redacted]');
+    expect(redactText(`?token=${token}.tail2`)).toBe('?token=[redacted]');
+    expect(added.text('?pin=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk')).toBe('?pin=[redacted]');
+    expect(added.queryText(`a=1&pin=${token}.tail2`)).toBe('a=1&pin=[redacted]');
+    expect(added.queryText(`pin=${token}.t2&x=1`)).toBe('pin=[redacted]&x=1');
+    expect(redactText('?token=[redacted]tail')).toBe('?token=[redacted]');
+    const once = added.text(`?pin=${token}.tail2&token=x</a>`);
+    expect(added.text(once)).toBe(once);
+  });
+
+  it('ends a closer only at an opener that opens a URL, and an angle closer only before whitespace, a quote, `<` or the end', () => {
+    expect(redactText('(a:x?token=ab) y')).toBe('(a:x?token=[redacted] y');
+    expect(redactText('<https://h/?token=ab>cd')).toBe('<https://h/?token=[redacted]');
+    expect(redactText('<a:x?token=ab> y')).toBe('<a:x?token=[redacted] y');
+  });
+
+  it('takes the first character of a code and a state as value, whatever it is', () => {
+    expect(redactText('?code=</a>')).toBe('?code=[redacted]');
+    expect(redactText('?state=)x')).toBe('?state=[redacted]');
+  });
+
+  it('pins what a query over-redacts: the rest of the run up to the next end', () => {
+    // As before this change: a `code` in a URL's password ends it early.
+    expect(redactText('postgres://app:pa&code=x@db/app')).toBe('postgres://app:pa&code=[redacted]');
+    expect(redactText('?password=ab</cd')).toBe('?password=[redacted]</cd');
+    expect(redactText('(https://h/?token=a</b)')).toBe('(https://h/?token=[redacted]</b)');
+  });
+
+  it('masks every probe whole: the name and the separator stay, the rest is [redacted]', () => {
+    expect(both('password=</x>secret')).toEqual(['password=[redacted]', 'password=[redacted]']);
+    expect(both('pin=ab</cd')[1]).toBe('pin=[redacted]');
+    expect(both('(iban=DE12)345')[1]).toBe('(iban=[redacted]');
+    expect(redactText('retrying (password=hunter)2)')).toBe('retrying (password=[redacted]');
+    expect(redactText('Authorization: Bearer abc</x>def')).toBe('Authorization: Bearer [redacted]');
+    expect(redactText('Authorization: Bearer (a:b)c')).toBe('Authorization: Bearer [redacted]');
+    expect(redactText('secret: <a:b>c')).toBe('secret: [redacted]');
+    expect(redactText('{password: (a=b)SECRETTAIL}')).toBe('{password: [redacted]}');
+    expect(redactText('Host=h;Password=ab</cd')).toBe('Host=h;Password=[redacted]');
+    expect(redactText('?token=</a>')).toBe('?token=[redacted]');
+    expect(redactText('x?authorization=Bearer abc</c')).toBe('x?authorization=Bearer [redacted]');
+  });
+
+  it('ends the value of a query at a closing tag and keeps a comma in code and state', () => {
+    expect(redactText('<a>http://h/cb?code=abc</a>')).toBe('<a>http://h/cb?code=[redacted]</a>');
+    expect(redactText('<a>http://h/cb?a=1&amp;token=abc</a>')).toBe('<a>http://h/cb?a=1&amp;token=[redacted]</a>');
+    expect(redactText('(http://h/cb?a=1&amp;state=xyz)')).toBe('(http://h/cb?a=1&amp;state=[redacted])');
+    expect(redactText('<http://h/cb?code=abc>')).toBe('<http://h/cb?code=[redacted]>');
+    expect(redactText('http://h/cb?code=ab,cd)e')).toBe('http://h/cb?code=[redacted]');
+    expect(redactText('http://h/cb?state=pa)ss')).toBe('http://h/cb?state=[redacted]');
+  });
+
+  it('masks a placeholder followed by more value, and keeps one that is the whole value', () => {
+    expect(redactText('password=?)secret')).toBe('password=[redacted]');
+    expect(redactText('password=?<secret')).toBe('password=[redacted]');
+    expect(redactText('password=$1</td>')).toBe('password=[redacted]');
+    expect(redactText('password = ?')).toBe('password = ?');
+    expect(redactText('(password = ?)')).toBe('(password = ?)');
+    expect(redactText('password=$1, other=2')).toBe('password=$1, other=2');
+    expect(redactText('/x?token=?&a=1')).toBe('/x?token=?&a=1');
+  });
+});
