@@ -30,7 +30,8 @@ export class CachePruneCommand {
 /**
  * `marmeon cache:clear`: empties the cache — every entry, never a lock (a lock belongs to whoever holds it). Also gone:
  * rate-limit counters, `job.once` markers and the scheduler's last tick — e.g. after `migrate:fresh`, when ids start
- * over and old markers would match new records.
+ * over and old markers would match new records. After `marmeon queue:restart` has run, it also makes every queue worker end after its running
+ * jobs; see `docs/queues.md#restarting-workers`.
  */
 export class CacheClearCommand {
   static command = 'cache:clear';

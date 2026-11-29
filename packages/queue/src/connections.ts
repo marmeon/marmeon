@@ -35,8 +35,8 @@ export const importDatabase = (what = 'QUEUE_DRIVER=database') =>
 export const importEncryption = (what = 'An encrypted job (static encrypted)') =>
   importOptional(() => import('@marmeon/encryption'), '@marmeon/encryption', what, 'marmeon add encryption (or pnpm add -E @marmeon/encryption@<version of your app>)');
 export const importRedis = () => importOptional(() => import('@marmeon/redis'), '@marmeon/redis', 'QUEUE_DRIVER=redis', 'marmeon add redis (or pnpm add -E @marmeon/redis@<version of your app>)');
-export const importCache = () =>
-  importOptional(() => import('@marmeon/cache'), '@marmeon/cache', 'Unique jobs, withoutOverlapping and job.once', 'marmeon add cache (or pnpm add -E @marmeon/cache@<version of your app>)');
+export const importCache = (what = 'Unique jobs, withoutOverlapping and job.once') =>
+  importOptional(() => import('@marmeon/cache'), '@marmeon/cache', what, 'marmeon add cache (or pnpm add -E @marmeon/cache@<version of your app>)');
 
 /**
  * The queue's connections, built on first use: a driver per connection, the failed-job store, and workers for
@@ -170,11 +170,11 @@ export class QueueConnections {
     return this.#runner;
   }
 
-  /** @internal The app's cache (@marmeon/cache) — for unique jobs, `withoutOverlapping` and `job.once`. */
-  async cache(): Promise<Cache> {
-    const { Cache } = await importCache();
+  /** @internal The app's cache (@marmeon/cache) — for unique jobs, `withoutOverlapping` and `job.once`; `what` and `keeps` name another use in the messages that say it is missing. */
+  async cache(what = 'Unique jobs, withoutOverlapping and job.once', keeps = 'keep their locks'): Promise<Cache> {
+    const { Cache } = await importCache(what);
     if (!this.#container.has(Cache)) {
-      throw new QueueSetupError(withCode('Q4', 'Unique jobs, withoutOverlapping and job.once keep their locks in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).'));
+      throw new QueueSetupError(withCode('Q4', `${what} ${keeps} in the app's cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).`));
     }
     return this.#container.make(Cache);
   }

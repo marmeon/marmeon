@@ -12,6 +12,7 @@ import {
   redisConnections,
   REDIS_URL,
   startDispatcher,
+  startRestart,
   startWorker,
   type SharedTarget,
   type WorkerProcess,
@@ -244,6 +245,34 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
       expect((await fixture.handled()).map((row) => `${row.n}:${row.event}`)).toEqual(['1:started', '1:done']);
       // The slow job is acknowledged (gone); the other was never claimed.
       expect(await fixture.jobs()).toEqual([{ attempts: 0, reserved: false }]);
+      expect(await fixture.failed()).toEqual([]);
+    });
+  });
+
+  it('lets a one-at-a-time worker finish its running job after queue:restart from another process, claims no second job, and exits with 0', { timeout: 60_000 }, async () => {
+    await withFixture(kind, async (fixture) => {
+      const worker = fixture.worker(['--concurrency=1', '--stop-timeout=3', '--sleep=0.05'], fixture.retryAfterSeconds(200));
+      // A job that has run: the worker is up and has had its first look at the cache.
+      await fixture.driver.push('default', record('fixture.record', { n: 0 }), 0);
+      await fixture.until(async () => (await fixture.handled('done')).length === 1);
+      // The running job lasts until the test releases it, and a second job waits behind it.
+      await fixture.driver.push('default', record('fixture.held', { n: 1 }), 0);
+      await fixture.until(async () => (await fixture.handled('started')).some((row) => row.n === 1));
+      await fixture.driver.push('default', record('fixture.record', { n: 2 }), 0);
+      const restart = startRestart(fixture.target);
+      fixture.workers.push(restart);
+      expect(await restart.exited()).toBe(0);
+      // The worker has seen the signal while its job still runs, and has not claimed the second job.
+      await worker.waitFor(/queue:restart was asked for/, 30_000);
+      expect(worker.child.exitCode, 'the worker is still busy with its job').toBeNull();
+      expect((await fixture.handled()).filter((row) => row.n === 2)).toEqual([]);
+      await sql`insert into handled (uuid, n, attempt, pid, event) values ('release', ${-1001}, ${0}, ${0}, 'release')`.execute(fixture.connections.get());
+      expect(await worker.exited(30_000)).toBe(0);
+      expect(worker.lines.some((line) => /Worker stopped \(restart\)/.test(line))).toBe(true);
+      const rows = await fixture.handled();
+      expect(rows.filter((row) => row.n === 1).map((row) => row.event), 'the running job was acknowledged').toEqual(['started', 'done']);
+      expect(rows.filter((row) => row.n === 2), 'the second job never started').toEqual([]);
+      expect(await fixture.jobs(), 'and still waits, untouched').toEqual([{ attempts: 0, reserved: false }]);
       expect(await fixture.failed()).toEqual([]);
     });
   });
