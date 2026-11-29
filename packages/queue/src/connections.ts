@@ -213,6 +213,21 @@ export class QueueConnections {
     });
   }
 
+  /**
+   * @internal The pool of the database connection a queue connection keeps its jobs on, for the warning of `queue:work --concurrency`:
+   * `sqlite` (one connection, statements one after the other) or `pgsql` with the size of its pool (`poolMax`); `undefined` for Redis, a
+   * custom driver, and a database driver the queue does not run on.
+   */
+  async poolLimit(connection: string): Promise<{ readonly driver: 'sqlite' | 'pgsql'; readonly limit: number; readonly database: string } | undefined> {
+    const options = this.options(connection);
+    if (options.driver !== 'database') return undefined;
+    const { Connections } = await importDatabase();
+    const database = this.#container.make(Connections).options(options.connection);
+    if (database.driver === 'sqlite') return { driver: 'sqlite', limit: 1, database: options.connection };
+    // 10 is the pool's size without a `poolMax` (see postgres.ts); the app's own connections always carry one (DB_POOL_MAX).
+    return database.driver === 'pgsql' ? { driver: 'pgsql', limit: database.poolMax ?? 10, database: options.connection } : undefined;
+  }
+
   async #database(connection: string, feature: { readonly what: string; readonly instead: string }): Promise<DatabaseQueueConnection> {
     const { Connections } = await importDatabase(feature.what);
     const { requireDriver } = await import('@marmeon/database/internal');

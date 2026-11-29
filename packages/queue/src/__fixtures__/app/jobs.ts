@@ -71,6 +71,25 @@ export class GateJob {
   }
 }
 
+/** Takes `ms` (ignoring its signal), then records itself. Its timeout is 1.9 s, within the retryAfterSeconds of 3 other tests use; a test sets FIXTURE_PATIENT_TIMEOUT for a longer one. */
+export class PatientJob {
+  static readonly job = 'fixture.patient';
+  static readonly schema = v.object({ n: v.number(), ms: v.number() });
+  static readonly timeout = Number(process.env.FIXTURE_PATIENT_TIMEOUT ?? 1.9);
+
+  readonly #db: Database;
+
+  constructor(db: Database) {
+    this.#db = db;
+  }
+
+  async handle(payload: JobPayload<typeof PatientJob>, job: JobContext): Promise<void> {
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'started')`.execute(this.#db);
+    await sleep(payload.ms);
+    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+  }
+}
+
 /** On its first attempt it never finishes and ignores `job.signal` (a hung SMTP call); later attempts finish at once. */
 export class StubbornJob {
   static readonly job = 'fixture.stubborn';
@@ -177,7 +196,7 @@ export class MailOnceJob {
   }
 }
 
-export const fixtureJobs = [RecordJob, SlowJob, GateJob, StubbornJob, UserJob, GuardedJob, UnguardedJob, MailOnceJob];
+export const fixtureJobs = [RecordJob, SlowJob, GateJob, StubbornJob, PatientJob, UserJob, GuardedJob, UnguardedJob, MailOnceJob];
 
 /**
  * `marmeon fixture:dispatch --count=20 [--unique=key] [--n=1]`: dispatches `fixture.record` jobs at once — after printing

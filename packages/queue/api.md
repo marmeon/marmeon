@@ -368,6 +368,7 @@ export interface WithoutOverlappingOptions {
 export interface WorkOptions {
     readonly queues?: readonly string[];
     readonly sleep?: Duration;
+    readonly concurrency?: number;
     readonly maxJobs?: number;
     readonly maxTime?: Duration;
     readonly stopWhenEmpty?: boolean;
@@ -620,6 +621,7 @@ export interface UniqueDispatchOptions extends Omit<DispatchOptions, 'unique'> {
 export interface WorkOptions {
     readonly queues?: readonly string[];
     readonly sleep?: Duration;
+    readonly concurrency?: number;
     readonly maxJobs?: number;
     readonly maxTime?: Duration;
     readonly stopWhenEmpty?: boolean;
@@ -695,7 +697,8 @@ marmeon queue:retry <id…|all>
 marmeon queue:size [queue…] [--connection=database|redis]
 --connection (string)
 // queue:work
-marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty]
+marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--sleep=1] [--stop-timeout=10] [--stop-when-empty]
+--concurrency (string)
 --connection (string)
 --max-jobs (string)
 --max-time (string)

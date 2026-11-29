@@ -7,7 +7,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, type Migration } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { migrate, silent } from '../__fixtures__/targets.ts';
 import { QueueConnections } from '../connections.ts';
 import { Queue, QueueConfig, QueueServiceProvider } from '../index.ts';
@@ -142,6 +142,105 @@ describe('the queue commands', () => {
       const { input: run } = input('/tmp', [], { queue: value, 'stop-when-empty': true });
       await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: message.slice(2) });
     }
+  });
+
+  it('queue:work refuses a --concurrency that is not a whole number ≥ 1 as a wrong call', async () => {
+    await using application = await app();
+    for (const value of ['0', '1.5', 'many', '', '-2']) {
+      const { input: run } = input('/tmp', [], { concurrency: value, 'stop-when-empty': true });
+      await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--concurrency must be a whole number ≥ 1, not ${value}.` });
+    }
+  });
+
+  it('queue:work --concurrency names the number in its start line, and warns on SQLite that its one connection runs the statements one after the other', async () => {
+    await using application = await app();
+    const queue = application.container.make(Queue);
+    await queue.dispatch(PingJob, { n: 1 });
+    const { input: run, lines } = input('/tmp', [], { concurrency: '4', 'stop-when-empty': true });
+    expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
+    expect(lines[0]).toMatch(/^Processing jobs of the database connection: every queue \(oldest first\) — 4 jobs at a time — in /);
+    expect(lines.filter((line) => line.startsWith('! '))).toEqual([expect.stringMatching(/^! --concurrency=4 on SQLite: the database connection "default" is one connection/)]);
+    expect(await application.container.make(QueueConnections).driver('database').size('default')).toBe(0);
+
+    // Without the flag, or with 1: no mention, no warning.
+    const plain = input('/tmp', [], { concurrency: '1', 'stop-when-empty': true });
+    await application.container.make(QueueWorkCommand).handle(plain.input);
+    expect(plain.lines).toEqual([expect.stringMatching(/^Processing jobs of the database connection: every queue \(oldest first\) — in /)]);
+  });
+
+  it('QueueConnections.poolLimit: the pool of Postgres, one for SQLite, nothing for Redis', async () => {
+    await using sqlite = await app();
+    expect(await sqlite.container.make(QueueConnections).poolLimit('database')).toEqual({ driver: 'sqlite', limit: 1, database: 'default' });
+    // No connection is opened to read the pool's size: the app only has to register.
+    await using pg = await createApplication(
+      { root: '/tmp', discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, QueueServiceProvider], modules: [] },
+      { phase: 'build', env: { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: 'postgres://u:p@127.0.0.1:1/none', DB_POOL_MAX: '4', NODE_ENV: 'test' } },
+    );
+    expect(await pg.container.make(QueueConnections).poolLimit('database')).toEqual({ driver: 'pgsql', limit: 4, database: 'default' });
+    expect(await pg.container.make(QueueConnections).poolLimit('redis')).toBeUndefined();
+  });
+
+  describe('queue:work with a pool to warn about', () => {
+    type Pool = Awaited<ReturnType<QueueConnections['poolLimit']>>;
+    const runWith = async (pool: () => Promise<Pool>, concurrency: string, run: () => Promise<unknown> = async () => ({ processed: 0, failed: 0, released: 0, reason: 'empty' })) => {
+      await using application = await app();
+      const ran: unknown[] = [];
+      const connections = {
+        default: 'database',
+        options: () => ({ driver: 'database' }),
+        worker: () => ({ run: async (options: unknown) => (ran.push(options), run()) }),
+        poolLimit: pool,
+      } as unknown as QueueConnections;
+      const { input: call, lines } = input('/tmp', [], { concurrency });
+      const outcome: { code?: number; error?: unknown } = await new QueueWorkCommand(connections, silent, application).handle(call).then(
+        (code) => ({ code }),
+        (error: unknown) => ({ error }),
+      );
+      return { ...outcome, lines: lines.filter((line) => line.startsWith('! ')), ran };
+    };
+    const pgsql = (limit: number) => async (): Promise<Pool> => ({ driver: 'pgsql', limit, database: 'default' });
+
+    it('warns, in these words, when --concurrency reaches the pool of the queue\'s database connection', async () => {
+      const { lines, code, ran } = await runWith(pgsql(4), '4');
+      expect(lines).toEqual([
+        '! --concurrency=4 is not below the pool of the queue\'s database connection "default" (4; poolMax, DB_POOL_MAX for the default connection): the jobs and the worker\'s claims wait for a free connection. Raise the pool above the concurrency.',
+      ]);
+      expect([code, ran]).toMatchObject([0, [{ concurrency: 4 }]]);
+    });
+
+    it('is silent below the pool, for no pool at all, and for a pool that cannot be read — and the worker still runs', async () => {
+      const cases: [() => Promise<Pool>, string][] = [
+        [pgsql(4), '3'],
+        [async () => undefined, '2'],
+        [async (): Promise<Pool> => Promise.reject(new Error('no database package')), '2'],
+      ];
+      for (const [pool, concurrency] of cases) {
+        const { lines, code, ran } = await runWith(pool, concurrency);
+        expect([lines, code, ran.length]).toEqual([[], 0, 1]);
+      }
+    });
+
+    it('speaks of the pool, not of SQLite, for a Postgres pool of one', async () => {
+      const { lines } = await runWith(pgsql(1), '2');
+      expect(lines).toEqual([expect.stringMatching(/^! --concurrency=2 is not below the pool of the queue's database connection "default" \(1; poolMax/)]);
+      expect(lines[0]).not.toMatch(/SQLite/);
+    });
+
+    it('ends the process after the shutdown with code 1 when the worker throws, and passes the error on', async () => {
+      vi.useFakeTimers();
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+      try {
+        const failure = new Error('driver down');
+        const { error } = await runWith(async () => undefined, '1', () => Promise.reject(failure));
+        expect(error).toBe(failure);
+        expect(exit).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(exit).toHaveBeenCalledWith(1);
+      } finally {
+        exit.mockRestore();
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('queue:work lock-name warning', () => {

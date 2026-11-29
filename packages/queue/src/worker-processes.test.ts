@@ -212,6 +212,27 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
     });
   });
 
+  it('with --concurrency=2 ends a worker whose job ignores its timeout (70) after giving the other running job back with its attempt', { timeout: 60_000 }, async () => {
+    await withFixture(kind, async (fixture) => {
+      await fixture.driver.push('default', record('fixture.stubborn', { n: 1 }), 0);
+      await fixture.driver.push('default', record('fixture.patient', { n: 2, ms: 60_000 }, { tries: 1 }), 0);
+      const worker = fixture.worker(['--concurrency=2', '--stop-timeout=0.3', '--sleep=0.05'], { ...fixture.retryAfterSeconds(20), FIXTURE_PATIENT_TIMEOUT: '6' });
+      // Both run next to each other; the stubborn one is given up on after its timeout (1 s) and the grace period (0.3 s).
+      await fixture.until(async () => (await fixture.handled('started')).length === 2);
+      // The exit comes from the stuck path: the neighbour's own stop timeout (0.3 s) ends first, far before the deadline (19 s) of the stuck claim,
+      // and before the neighbour's own timeout (6 s).
+      expect(await worker.exited(15_000)).toBe(70);
+      expect(worker.lines.join('\n')).toMatch(/fixture\.stubborn ignored its timeout of 1s/);
+      expect(worker.lines.join('\n')).toMatch(/Released fixture\.patient: the worker is stopping/);
+      // The stuck job keeps its claim (back after retryAfterSeconds); the other is back at once, its single try not used up.
+      expect((await fixture.jobs()).sort((a, b) => a.attempts - b.attempts)).toEqual([
+        { attempts: 0, reserved: false },
+        { attempts: 1, reserved: true },
+      ]);
+      expect(await fixture.failed()).toEqual([]);
+    });
+  });
+
   it('on SIGTERM finishes and acknowledges the running job, claims no other, and exits with 0', { timeout: 60_000 }, async () => {
     await withFixture(kind, async (fixture) => {
       await fixture.driver.push('default', record('fixture.slow', { n: 1, ms: 600 }), 0);

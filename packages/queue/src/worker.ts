@@ -28,18 +28,24 @@ export interface WorkOptions {
   readonly queues?: readonly string[];
   /** How long to wait when no job is available (seconds or a duration, default 1). */
   readonly sleep?: Duration;
-  /** Stop after this many jobs (each processed attempt counts). */
+  /**
+   * How many jobs run at once in this process (whole number ≥ 1, default 1). Claims stay one at a time and in the order of `queues`:
+   * each time a slot is free, the first queue with a job is taken from again — so a lower queue runs next to a higher one that was empty
+   * at the claim. A value that is no whole number ≥ 1 is a `QueueError`. See `docs/queues.md#running-jobs-at-once`.
+   */
+  readonly concurrency?: number;
+  /** Stop after this many jobs (each processed attempt counts). With `concurrency`, the running ones count at claim time: no more attempts are started than this. */
   readonly maxJobs?: number;
-  /** Stop after this long (seconds or a duration; the running job finishes first). */
+  /** Stop after this long (seconds or a duration; the running jobs finish first). */
   readonly maxTime?: Duration;
-  /** Stop as soon as no job is available. */
+  /** Stop when no job is available and none is running (a running one may hand a successor on). */
   readonly stopWhenEmpty?: boolean;
   /**
    * How long a running job may still take after a stop was asked for (SIGTERM; seconds or a duration) — then it is released and the worker
    * stops — and the grace period after a job's timeout before the worker gives up on it (default 10).
    */
   readonly stopTimeout?: Duration;
-  /** Aborted: no new claim; the running job gets `stopTimeout` to finish. */
+  /** Aborted: no new claim; each running job gets `stopTimeout` to finish. */
   readonly signal?: AbortSignal;
   /**
    * How long between two looks (seconds or a duration), while idle, at the queues this worker does not take (default 60; `false`: never). Jobs ready
@@ -50,7 +56,10 @@ export interface WorkOptions {
   readonly watchOtherQueues?: Duration | false;
   /**
    * A job ignored its timeout and the grace period: the worker cannot go on (the job keeps running). `queue:work` logs
-   * and exits the process — the supervisor restarts it, the job returns after `retryAfterSeconds`. Default: throw {@link JobStuckError}.
+   * and exits the process — the supervisor restarts it, the job returns after `retryAfterSeconds`. With `concurrency` above 1 it is called
+   * once the other running jobs have finished or been given back — or at the deadline shortly before the stuck job's claim runs out, if
+   * that comes first. A job still running at that deadline is not given back: it returns after `retryAfterSeconds` and counts that attempt,
+   * so a job with a single try fails on its next run. Called once, with the first stuck job. Default: throw {@link JobStuckError}.
    */
   readonly onStuck?: (job: ReservedJob, error: JobStuckError) => void;
 }
@@ -95,7 +104,14 @@ interface FinalContext {
   readonly stoppedAt: () => number | undefined;
 }
 
-type Outcome = 'processed' | 'released' | 'failed' | 'interrupted';
+type Outcome = 'processed' | 'released' | 'failed' | 'interrupted' | 'returned';
+
+/** What `process()` takes: `interrupt` gives the running attempt back now, before its `stopTimeout` is over. */
+type ProcessOptions = Pick<WorkOptions, 'stopTimeout' | 'signal' | 'onStuck'> & {
+  readonly interrupt?: AbortSignal;
+  /** When the claim was asked for and when it runs out (`performance.now()` scale) — the loop's; without it the claim is not checked. */
+  readonly claim?: { readonly askedAt: number; readonly end: number };
+};
 
 const DEFAULT_STOP_TIMEOUT = 10;
 
@@ -105,6 +121,7 @@ interface WorkSpans {
   readonly maxTime: number | undefined;
   readonly stopTimeout: number;
   readonly watchOtherQueues: number | false;
+  readonly concurrency: number;
 }
 
 function span(value: Duration, name: string, minimum: 'zero' | 'positive'): number {
@@ -124,8 +141,15 @@ function stopTimeoutOf(options: Pick<WorkOptions, 'stopTimeout'>): number {
   return options.stopTimeout === undefined ? DEFAULT_STOP_TIMEOUT : span(options.stopTimeout, 'stopTimeout', 'zero');
 }
 
+function concurrencyOf(options: Pick<WorkOptions, 'concurrency'>): number {
+  const { concurrency = 1 } = options;
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw new QueueError(`concurrency must be a whole number ≥ 1, not ${String(concurrency)}.`);
+  return concurrency;
+}
+
 function workSpans(options: WorkOptions): WorkSpans {
   return {
+    concurrency: concurrencyOf(options),
     sleep: options.sleep === undefined ? 1 : span(options.sleep, 'sleep', 'zero'),
     maxTime: options.maxTime === undefined ? undefined : span(options.maxTime, 'maxTime', 'zero'),
     stopTimeout: stopTimeoutOf(options),
@@ -134,7 +158,7 @@ function workSpans(options: WorkOptions): WorkSpans {
 }
 
 /**
- * Takes jobs off a queue and runs them, one at a time: each attempt in its own container scope, with its log context,
+ * Takes jobs off a queue and runs them, one at a time (or `concurrency` at once): each attempt in its own container scope, with its log context,
  * `job.signal` aborting at the job's timeout. Errors release the job with its backoff (or the `retryDelay` of its class) until its tries are used up, then
  * it is recorded in the failed jobs. A job whose payload cannot run (no job record, a schema it no longer matches, an
  * unreadable ciphertext, no record version) fails at once — retrying cannot fix it. A job this worker cannot read — a newer
@@ -149,6 +173,10 @@ export class Worker {
   readonly #redactor: Redactor;
   /** Jobs this process warned about holding — one line each, not one per pause. */
   readonly #warned = new Set<string>();
+  /** Jobs this process gave back because their claim waited too long — one line each, kept apart from `#warned` (the "Holding" lines). */
+  readonly #warnedWaiting = new Set<string>();
+  /** A `run()` ended with a {@link JobStuckError}: the attempt is still running in this process. */
+  #stuck = false;
 
   /** @internal `QueueConnections.worker()` builds it. */
   constructor(dependencies: WorkerDependencies) {
@@ -156,10 +184,22 @@ export class Worker {
     this.#redactor = dependencies.redactor ?? new Redactor();
   }
 
+  /**
+   * Works until a stop condition. It may settle before every attempt it started has ended: after a {@link JobStuckError} it waits for
+   * the other running jobs only until just before the stuck job's claim runs out, and a worker whose `run()` ended that way refuses
+   * to run again — the stuck attempt is still running in this process, which must end.
+   */
   async run(options: WorkOptions): Promise<WorkResult> {
     const spans = workSpans(options);
+    if (this.#stuck) throw new QueueError('This worker ended with a JobStuckError: the attempt that got stuck is still running in this process, so the process must end. Start the worker in a new process instead of calling run() again.');
     // A boundary: claims, acks and jobs never run inside a transaction of whoever started the worker.
     return outsideTransaction(() => this.#loop(options, spans));
+  }
+
+  /** How close to the end of a claim the worker acts (and how long a claim must have waited to be given back): `retryAfterSeconds / 20`, at least a second. `undefined` without a `retryAfterSeconds`. */
+  #margin(): number | undefined {
+    const { retryAfterSeconds } = this.#deps;
+    return retryAfterSeconds === undefined ? undefined : Math.max(1000, retryAfterSeconds * 50);
   }
 
   async #loop(options: WorkOptions, spans: WorkSpans): Promise<WorkResult> {
@@ -168,44 +208,231 @@ export class Worker {
     const result = (reason: WorkResult['reason']): WorkResult => ({ ...counts, reason });
     const claims = this.#claims(options.queues);
     const others = this.#others(options, spans.watchOtherQueues);
-    for (;;) {
-      if (options.signal?.aborted) return result('stopped');
-      if (options.maxJobs !== undefined && counts.processed >= options.maxJobs) return result('max-jobs');
-      if (spans.maxTime !== undefined && performance.now() - started >= spans.maxTime * 1000) return result('max-time');
-
-      const job = await claims.next();
-      if (!job) {
-        if (options.stopWhenEmpty) return result('empty');
-        await others.look();
-        try {
-          await sleep(spans.sleep * 1000, undefined, { signal: options.signal });
-        } catch {
-          return result('stopped');
+    // Aborted when a slot ends with an error: the other jobs get `stopTimeout` and are given back, like at a stop request.
+    const drain = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, drain.signal]) : drain.signal;
+    // Aborted a little before a stuck job's claim runs out: whatever still runs is given back now, not at the end of its `stopTimeout`.
+    const giveBack = new AbortController();
+    // Aborted once, for good, by a stuck slot, a failure, a failing claim or a stop request: every wait of the loop ends with it, wherever the loop is.
+    const halt = new AbortController();
+    const cleanup = new AbortController();
+    if (options.signal?.aborted) halt.abort();
+    else options.signal?.addEventListener('abort', () => halt.abort(), { once: true, signal: cleanup.signal });
+    // The attempts running now. Claims stay one at a time: only this loop claims, and it claims in the order of `queues` each time a slot is free.
+    // `claimEnd` is when the claim of the slot's job runs out (`performance.now()` scale), counted from before the claim was asked for — the
+    // driver stamps it later, so this is never too late, and no clock of another machine is involved. The loop reads it, so a renewal of claims can move it.
+    interface Slot {
+      claimEnd: number;
+      done: Promise<void>;
+    }
+    const slots = new Set<Slot>();
+    // One per generation: aborted, and replaced, whenever a slot ends or a claim fails. What the loop waits on instead of polling or racing every slot.
+    let slotEnded = new AbortController();
+    const wake = () => {
+      const ended = slotEnded;
+      slotEnded = new AbortController();
+      ended.abort();
+    };
+    /** Resolves when one of `promises` settles, one of `signals` aborts or the loop is halted — and leaves no reaction behind on a signal that stays pending. */
+    const waitFor = (promises: Promise<unknown>[], signals: AbortSignal[] = []): Promise<void> => {
+      const all = [halt.signal, ...signals];
+      if (all.some((signal) => signal.aborted)) return Promise.resolve();
+      return new Promise((resolve) => {
+        const off = new AbortController();
+        const done = () => {
+          off.abort();
+          resolve();
+        };
+        for (const signal of all) signal.addEventListener('abort', done, { once: true, signal: off.signal });
+        for (const promise of promises) promise.then(done, done);
+      });
+    };
+    let interrupted = false;
+    let failure: { readonly job: ReservedJob | undefined; readonly error: unknown } | undefined;
+    // A stuck job is kept apart from other failures: whatever failed first, `onStuck` runs once, with the first stuck job.
+    let stuck: { readonly job: ReservedJob; readonly error: JobStuckError } | undefined;
+    let stuckReported = false;
+    // When the earliest claim of a stuck job runs out, and the timers that act on it.
+    let stuckEnd = Number.POSITIVE_INFINITY;
+    const deadline = Promise.withResolvers<void>();
+    let deadlineTimer: NodeJS.Timeout | undefined;
+    let giveBackTimer: NodeJS.Timeout | undefined;
+    const retry = this.#deps.retryAfterSeconds;
+    const margin = this.#margin() ?? 0;
+    const armStuck = (slot: Slot): void => {
+      stuckEnd = Math.min(stuckEnd, slot.claimEnd);
+      // Siblings get their `stopTimeout`, or less when the stuck job's claim would run out before they are given back.
+      clearTimeout(giveBackTimer);
+      giveBackTimer = setTimeout(() => giveBack.abort(), Math.max(0, Math.min(spans.stopTimeout * 1000, stuckEnd - 2 * margin - performance.now())));
+      // `onStuck` ends the process: it must run before the stuck job's claim can be taken by another worker, whatever the others still do.
+      if (retry === undefined) return;
+      clearTimeout(deadlineTimer);
+      deadlineTimer = setTimeout(deadline.resolve, Math.max(0, stuckEnd - margin - performance.now()));
+    };
+    const start = (job: ReservedJob, askedAt: number): void => {
+      // `onStuck` is not passed: it ends the process, and the jobs next to this one would die with their attempts still counted.
+      const slot: Slot = { claimEnd: retry === undefined ? Number.POSITIVE_INFINITY : askedAt + retry * 1000, done: Promise.resolve() };
+      slot.done = this.process(job, {
+        ...(options.stopTimeout === undefined ? {} : { stopTimeout: options.stopTimeout }),
+        signal,
+        interrupt: giveBack.signal,
+        ...(retry === undefined ? {} : { claim: { askedAt, end: slot.claimEnd } }),
+      }).then(
+        (outcome) => {
+          slots.delete(slot);
+          if (outcome === 'interrupted') interrupted = true;
+          else if (outcome !== 'returned') {
+            counts.processed++;
+            if (outcome === 'failed') counts.failed++;
+            if (outcome === 'released') counts.released++;
+          }
+          wake();
+        },
+        (error: unknown) => {
+          slots.delete(slot);
+          if (error instanceof JobStuckError) {
+            this.#stuck = true;
+            stuck ??= { job, error };
+            armStuck(slot);
+          } else failure ??= { job, error };
+          drain.abort();
+          halt.abort();
+          wake();
+        },
+      );
+      slots.add(slot);
+    };
+    // The claim in flight, and whether it found no job. It is not abandoned when the loop stops: a job it returns late is given back, not run.
+    let inflight: Promise<void> | undefined;
+    let idle = false;
+    const claim = (): void => {
+      const askedAt = performance.now();
+      inflight = claims
+        .next()
+        .then(
+          async (job) => {
+            idle = job === undefined;
+            if (!job) return;
+            if (failure || stuck || options.signal?.aborted) await this.#giveBack(job, 'the worker was stopping');
+            else start(job, askedAt);
+          },
+          (error: unknown) => {
+            failure ??= { job: undefined, error };
+            drain.abort();
+            halt.abort();
+            wake();
+          },
+        )
+        .finally(() => {
+          inflight = undefined;
+        });
+    };
+    /**
+     * The end of a run: what it rejects with, and `onStuck` — once, whichever of the two ways to the end gets here first. With `onStuck` ending
+     * the process, the other jobs have finished or are back in the queue with their attempts given back, unless the deadline came first.
+     */
+    const finish = (): WorkResult => {
+      if (stuck) {
+        if (failure && stuck.error.cause === undefined) stuck.error.cause = failure.error;
+        if (!stuckReported) {
+          stuckReported = true;
+          options.onStuck?.(stuck.job, stuck.error);
         }
-        continue;
+        throw stuck.error;
       }
-      const outcome = await this.process(job, options);
-      if (outcome === 'interrupted') return result('interrupted');
-      counts.processed++;
-      if (outcome === 'failed') counts.failed++;
-      if (outcome === 'released') counts.released++;
+      if (failure) throw failure.error;
+      return result(interrupted ? 'interrupted' : 'stopped');
+    };
+
+    const main = async (): Promise<WorkResult> => {
+      for (;;) {
+        if (failure || stuck || options.signal?.aborted) break;
+        if (inflight) {
+          // A failing slot, a stop request or a stuck job ends this wait; the claim stays in flight (it may hang behind the failed one's lock).
+          await waitFor([inflight], [slotEnded.signal]);
+          continue;
+        }
+        const closed =
+          options.maxJobs !== undefined && counts.processed + slots.size >= options.maxJobs
+            ? 'max-jobs'
+            : spans.maxTime !== undefined && performance.now() - started >= spans.maxTime * 1000
+              ? 'max-time'
+              : undefined;
+        if (closed) {
+          // No new claim; what runs ends normally.
+          if (slots.size === 0) return result(closed);
+          await waitFor([], [slotEnded.signal]);
+          continue;
+        }
+        if (slots.size >= spans.concurrency) {
+          await waitFor([], [slotEnded.signal]);
+          continue;
+        }
+        if (!idle) {
+          claim();
+          continue;
+        }
+        // Nothing to claim. A running job may still hand a successor on, so it is waited for before the queue counts as empty.
+        idle = false;
+        if (options.stopWhenEmpty) {
+          if (slots.size === 0) return result('empty');
+          await waitFor([], [slotEnded.signal]);
+          continue;
+        }
+        // A slot that ends during the look wakes the pause too: both wait on the generation taken here.
+        const generation = slotEnded.signal;
+        await waitFor([others.look()], [generation]);
+        const woken = new AbortController();
+        const pause = sleep(spans.sleep * 1000, undefined, { signal: woken.signal }).catch(() => {});
+        await waitFor([pause], [generation]);
+        woken.abort();
+      }
+
+      // A stop request or a failure: no new claims; every running job gets its `stopTimeout` at the same time. A claim in flight is waited for
+      // as long as that (and, with a stuck job, no longer than the deadline): it may hang, and what it returns late is given back.
+      if (failure || stuck) drain.abort();
+      const claimWait = inflight && bounded(inflight, spans.stopTimeout * 1000);
+      await Promise.race([Promise.all([...[...slots].map((slot) => slot.done), claimWait]), deadline.promise]);
+      return finish();
+    };
+
+    try {
+      // The deadline ends the run wherever the loop is. `halt` already wakes every wait of the loop; this stays as a second way, so a wait added
+      // later without `halt` cannot keep `onStuck` from running.
+      return await Promise.race([main(), deadline.promise.then(finish)]);
+    } finally {
+      clearTimeout(deadlineTimer);
+      clearTimeout(giveBackTimer);
+      cleanup.abort();
+    }
+  }
+
+  /** A job claimed too late to run (a failure or a stop came meanwhile): back at once, its attempt given back. A release that fails is logged, nothing more. */
+  async #giveBack(reserved: ReservedJob, why: string): Promise<void> {
+    try {
+      await this.#deps.driver.release(reserved, 0, { refund: true });
+    } catch (error) {
+      guardedLog(() => this.#deps.logger.warn(`Could not give back job ${reserved.id} of the ${reserved.queue} queue (${why}): ${this.#message(error)} It runs again after retryAfterSeconds.`, { queue: reserved.queue }));
     }
   }
 
   /** @internal Runs one claimed job to its outcome; `work()` and the test queue call it. */
-  async process(reserved: ReservedJob, options: Pick<WorkOptions, 'stopTimeout' | 'signal' | 'onStuck'> = {}): Promise<Outcome> {
+  async process(reserved: ReservedJob, options: ProcessOptions = {}): Promise<Outcome> {
     // When the stop was asked for: from then on the attempt and a final `failed()` share one `stopTimeout`.
     let stoppedAt: number | undefined = options.signal?.aborted ? performance.now() : undefined;
     const tracking = new AbortController();
     options.signal?.addEventListener('abort', () => (stoppedAt ??= performance.now()), { once: true, signal: tracking.signal });
     try {
       return await this.#process(reserved, options, () => stoppedAt);
+    } catch (error) {
+      if (error instanceof JobStuckError) options.onStuck?.(reserved, error);
+      throw error;
     } finally {
       tracking.abort();
     }
   }
 
-  async #process(reserved: ReservedJob, options: Pick<WorkOptions, 'stopTimeout' | 'signal' | 'onStuck'>, stoppedAt: () => number | undefined): Promise<Outcome> {
+  async #process(reserved: ReservedJob, options: ProcessOptions, stoppedAt: () => number | undefined): Promise<Outcome> {
     const stopTimeout = stopTimeoutOf(options);
     const { runner } = this.#deps;
     const prepared = await runner.prepare(reserved.payload).catch((error: unknown): Prepared => ({ kind: 'poison', record: undefined, reason: `The record could not be prepared: ${this.#message(error)}` }));
@@ -227,6 +454,21 @@ export class Worker {
     // The job's identity is bound, not passed: a call's context cannot carry the framework's `job`, `jobId` and `attempt`.
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
     const base = { queue: reserved.queue };
+    // A claim that waited (behind another job's transaction, for a pool connection) may be about to run out: the attempt could still be running
+    // when another worker takes the job. Back with the attempt given back, and a pause so the jobs behind it are taken first. A claim that did
+    // not wait always runs — the start check covers it.
+    const margin = this.#margin();
+    if (options.claim && margin !== undefined) {
+      const now = performance.now();
+      const needed = (timeoutOf(prepared.job) + stopTimeout) * 1000 + margin;
+      if (now - options.claim.askedAt >= margin && options.claim.end - now <= needed) {
+        await this.#deps.driver.release(reserved, 1, { refund: true });
+        if (!this.#warnedWaitingAbout(record.uuid)) {
+          guardedLog(() => logger.warn(`Gave ${record.job} back without running it: its claim waited ${Math.round((now - options.claim!.askedAt) / 1000)}s and has ${Math.round((options.claim!.end - now) / 1000)}s left, but the job may take its timeout plus the stop timeout (${Math.round((needed - margin) / 1000)}s) and the worker keeps a margin of ${Math.round(margin / 1000)}s. It runs again in 1s; if this repeats, claiming is too slow — see docs/queues.md#running-jobs-at-once.`, base));
+        }
+        return 'returned';
+      }
+    }
     logger.info(`Processing ${record.job}`, base);
     await this.#emit(new JobProcessing({ ...this.#about(reserved, record), attempt: reserved.attempts }));
     // A job unique until processing: a new one with its key may be queued from now on.
@@ -424,13 +666,13 @@ export class Worker {
 
   /**
    * One attempt, bounded: at the job's timeout `job.signal` aborts; a job that settles within the grace period after
-   * that ends normally (an error from the abort counts as a failed attempt). One that does not is stuck — see `onStuck`.
+   * that ends normally (an error from the abort counts as a failed attempt). One that does not is stuck: it throws {@link JobStuckError}.
    * A stop request gives the job `stopTimeout` seconds, then the attempt is interrupted.
    */
   async #attempt(
     reserved: ReservedJob,
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    options: Pick<WorkOptions, 'signal' | 'onStuck'>,
+    options: Pick<ProcessOptions, 'signal' | 'interrupt'>,
     grace: number,
   ): Promise<{ kind: 'done'; requested: Requested | undefined } | { kind: 'error'; error: unknown } | { kind: 'interrupted' }> {
     const timeout = timeoutOf(prepared.job);
@@ -461,21 +703,24 @@ export class Worker {
       elapsed ? ({ kind: 'interrupted' } as const) : undefined,
     );
 
+    // The worker needs the claim of a stuck job's neighbours back before that claim runs out: no more waiting for `grace`.
+    const givenBack = stopRequested(options.interrupt, timers.signal).then((requested) => (requested ? ({ kind: 'interrupted' } as const) : undefined));
+
     try {
       type First = Awaited<typeof running> | { kind: 'stuck' } | { kind: 'interrupted' };
       const first = await Promise.race<First>([
         running,
         stuck.then((value) => value ?? never<First>()),
         stopped.then((value) => value ?? never<First>()),
+        givenBack.then((value) => value ?? never<First>()),
       ]);
       if (first.kind === 'stuck') {
         const error = new JobStuckError(
           `${prepared.record.job} ignored its timeout of ${timeout}s and did not stop within ${grace}s more (job.signal aborted). ` +
             `Node cannot cancel a running promise, so this worker must end; the job runs again once retryAfterSeconds is over (attempt ${reserved.attempts} of ${prepared.record.tries}).`,
         );
-        // A sink that fails must not keep onStuck from running, nor the run from ending with this error.
+        // A sink that fails must not keep onStuck from running (`process()` calls it), nor the run from ending with this error.
         guardedLog(() => this.#deps.logger.child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts }).error(error.message));
-        if (options.onStuck) options.onStuck(reserved, error);
         throw error;
       }
       if (first.kind === 'interrupted') abort.abort(new JobTimeoutError('the worker is stopping'));
@@ -526,6 +771,14 @@ export class Worker {
     };
     await (record ? this.#deps.runner.unrunnable(record, attempt, error, release) : release());
     return 'released';
+  }
+
+  /** Whether this process gave `id` back for a claim that waited already; remembers it. Same bound as `#warnedAbout`. */
+  #warnedWaitingAbout(id: string): boolean {
+    const known = this.#warnedWaiting.delete(id);
+    this.#warnedWaiting.add(id);
+    if (this.#warnedWaiting.size > 1000) this.#warnedWaiting.delete(this.#warnedWaiting.values().next().value!);
+    return known;
   }
 
   /** Whether this process warned about `id` already; remembers it. The newest thousand are kept, the oldest forgotten. */
@@ -658,6 +911,17 @@ function stopRequested(signal: AbortSignal | undefined, cancel: AbortSignal): Pr
     const onCancel = () => done(false);
     signal.addEventListener('abort', onStop, { once: true });
     cancel.addEventListener('abort', onCancel, { once: true });
+  });
+}
+
+/** `promise`, or the end of `ms`, whichever comes first (a promise that never rejects). */
+function bounded(promise: Promise<void>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    void promise.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
   });
 }
 
