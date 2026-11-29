@@ -176,7 +176,7 @@ belongs to the framework, stop the app at the start.
 | `job` | required | The stable name the queue stores. Never derived from the class name, so renaming the class breaks no waiting job. |
 | `schema` | required | The payload's schema. Checked at the dispatch and again before `handle()` runs. |
 | `tries` | `1` | Attempts in all. `1` means no retry. |
-| `backoff` | `0` | The wait before the next attempt: one value, or one per retry, such as `[10, { minutes: 1 }, 300]`. A number is seconds. The last repeats. |
+| `backoff` | `0` | The wait before the next attempt: one value, or one per retry, such as `[10, { minutes: 1 }, 300]`. A number is seconds, at most 2,147,483,647. The last repeats. |
 | `jitter` | none | Takes off up to this share of each wait after a failed attempt, at random: `0.2` waits 80 to 100 percent. A number above `0` and up to `1`. See [Backoff](#backoff). |
 | `retryDelay` | none | A function `(attempt, error)` that returns the wait after a failed attempt. See [Backoff](#backoff). |
 | `retryFor` | none | The longest a job keeps retrying from its dispatch: seconds, or a duration such as `{ minutes: 10 }`. See [Limits by time and by errors](#limits-by-time-and-by-errors). |
@@ -229,7 +229,7 @@ export class SendRemindersController extends Controller {
 
 | Option | What it does |
 | --- | --- |
-| `delay` | A [`Duration`](time.md#spans-of-time), seconds or an object such as `{ minutes: 5 }`, before the job may run. The `sync` connection runs the job without it and logs a warning; see [Drivers](#drivers). |
+| `delay` | A [`Duration`](time.md#spans-of-time), seconds or an object such as `{ minutes: 5 }`, before the job may run, at most 2,147,483,647 seconds (about 68 years); more is a `QueueError`. The `sync` connection runs the job without it and logs a warning; see [Drivers](#drivers). |
 | `queue` | The queue's name. Without it the connection's default queue, `default` unless configured. |
 | `connection` | The queue connection. Without it `QUEUE_DRIVER`. |
 
@@ -482,7 +482,7 @@ A job can also end an attempt on its own:
 | Call | What happens |
 | --- | --- |
 | `job.discard(reason)` | The job ends without a retry and without a failed entry. For a record that is gone. |
-| `job.release(delay)` | The job goes back to the queue, to run again after `delay`, a [`Duration`](time.md#spans-of-time). The attempt counts, so a release on the last attempt fails the job. On the `sync` connection the job then fails with a `QueueError`. |
+| `job.release(delay)` | The job goes back to the queue, to run again after `delay`, a [`Duration`](time.md#spans-of-time) of at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` in the attempt, which then retries as for any other error. The attempt counts, so a release on the last attempt fails the job. On the `sync` connection the job then fails with a `QueueError`. |
 | `job.fail(reason)` | The job fails now, without further attempts. |
 
 Some jobs can never succeed, and they fail at once, after one attempt:
@@ -537,6 +537,8 @@ static retryDelay(_attempt: number, error: Error) {
 
 A `retryDelay` that throws, or returns a promise or something that is no span of seconds of at least `0`, logs a warning and the job waits as its `backoff` says.
 The warning masks secrets in the error text.
+
+A wait is at most 2,147,483,647 seconds (about 68 years). An entry of `backoff` above that stops the start with [Q4](errors.md#server-error-codes). A `retryDelay` that returns more logs a warning, and the job waits as its `backoff` says. A stored `backoff` above the limit, written by an older release or another writer, is cut to it, with one warning per job and worker process.
 
 The list in `backoff` is stored with the job, so a worker of an older release applies it. `jitter` and `retryDelay` are read from
 the class: an older worker ignores them and waits as the stored list says.

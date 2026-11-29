@@ -1,6 +1,6 @@
 import { AssertionError } from 'node:assert';
 import { isDeepStrictEqual } from 'node:util';
-import { afterCommit, durationToSeconds, inTransaction, TransactionFinishedError, type Container, type Duration } from '@marmeon/core';
+import { afterCommit, inTransaction, TransactionFinishedError, type Container, type Duration } from '@marmeon/core';
 import { describeDestination } from './destination.ts';
 import { ChatDeliveryError, ChatError } from './errors.ts';
 import { normalizeMessage, type ChatContent, type ChatDestination, type ChatMessage } from './message.ts';
@@ -138,10 +138,10 @@ export class ChatFake implements ChatNotifier {
         throw new ChatError('chat.queue() needs @marmeon/queue (marmeon add queue; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or post now: chat.send().');
       }
     });
-    const module = (await importQueue())!;
     if (options.delay !== undefined) {
-      // a delay that is no span of time at all is a `TypeError` of `durationToSeconds`, as in the real queue
-      if (durationToSeconds(options.delay) < 0) throw new module.QueueError(`A delay must be seconds ≥ 0 (or a duration), not ${JSON.stringify(options.delay)}.`);
+      // The real queue's own check: its message and its limit, a `TypeError` for what is no span of time at all.
+      const { delaySeconds } = await import('@marmeon/queue/internal');
+      delaySeconds(options.delay);
     }
     const recorded: RecordedChatMessage = Object.freeze({ to, content, queued: true, options: recordedOptions(options), inTransaction: inOpenTransaction() });
     await afterCommit(() => {
