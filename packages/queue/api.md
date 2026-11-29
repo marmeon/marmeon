@@ -382,6 +382,7 @@ export interface WorkOptions {
     readonly concurrency?: number;
     readonly maxJobs?: number;
     readonly maxTime?: Duration;
+    readonly block?: Duration;
     readonly stopWhenEmpty?: boolean;
     readonly stopOnRestart?: boolean;
     readonly memory?: number;
@@ -640,6 +641,7 @@ export interface WorkOptions {
     readonly concurrency?: number;
     readonly maxJobs?: number;
     readonly maxTime?: Duration;
+    readonly block?: Duration;
     readonly stopWhenEmpty?: boolean;
     readonly stopOnRestart?: boolean;
     readonly memory?: number;
@@ -717,7 +719,8 @@ marmeon queue:retry <id…|all>
 marmeon queue:size [queue…] [--connection=database|redis]
 --connection (string)
 // queue:work
-marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--memory=MB] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]
+marmeon queue:work [--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--memory=MB] [--sleep=1] [--block=S] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]
+--block (string)
 --concurrency (string)
 --connection (string)
 --max-jobs (string)

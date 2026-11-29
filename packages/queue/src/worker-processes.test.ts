@@ -421,5 +421,37 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
   });
 });
 
+describe.runIf(Boolean(REDIS_URL))('queue:work --block on redis', () => {
+  it('takes a pushed job at once although --sleep is 30 seconds, and ends on SIGTERM while it waits', { timeout: 60_000 }, async () => {
+    await withFixture('redis', async (fixture) => {
+      const worker = fixture.worker(['--block=30', '--sleep=30', '--stop-timeout=3']);
+      await worker.waitFor(/^Processing jobs of the /);
+      await fixture.driver.push('default', record('fixture.record', { n: 1 }), 0);
+      await fixture.until(async () => (await fixture.handled('done')).length === 1);
+      // The worker is idle in its wait once it pops this fixture's own wake marker: only BZPOPMIN removes the marker, and the key lies under
+      // the fixture's prefix, so no other client of the server can take it. With nothing due, the driver looks again and blocks again at
+      // once, with no claim between, so the next push can reach the worker only by waking it.
+      const { target } = fixture;
+      if (target.kind !== 'redis') throw new Error('this suite runs on redis');
+      const redis = redisConnections(target.url, target.prefix);
+      try {
+        const marker = redis.get().key('queues-wake:default');
+        await redis.get().command(['ZADD', marker, String(Date.now() + 600_000), 'w']);
+        await fixture.until(async () => (await redis.get().command<string | null>(['ZSCORE', marker, 'w'])) === null);
+      } finally {
+        await redis.close();
+      }
+      await fixture.driver.push('default', record('fixture.record', { n: 2 }), 0);
+      // Well inside the test's budget, and far inside the 30 seconds of --sleep and --block.
+      await fixture.until(async () => (await fixture.handled('done')).length === 2, 5000);
+      expect(worker.child.exitCode, 'the worker is still running').toBeNull();
+      worker.child.kill('SIGTERM');
+      expect(await worker.exited(5000)).toBe(0);
+      expect(worker.lines.some((line) => /Worker stopped \(stopped\)/.test(line))).toBe(true);
+      expect(await fixture.jobs()).toEqual([]);
+    });
+  });
+});
+
 if (!PGSQL_URL) describe.skip('queue:work processes on pgsql (set MARMEON_TEST_PGSQL_URL: pnpm test:pgsql)', () => it('runs', () => {}));
 if (!REDIS_URL) describe.skip('queue:work processes on redis (set MARMEON_TEST_REDIS_URL: pnpm test:redis)', () => it('runs', () => {}));
