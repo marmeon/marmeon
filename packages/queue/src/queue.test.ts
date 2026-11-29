@@ -10,7 +10,7 @@ import { Connections, DatabaseServiceProvider, sql, TransactionFinishedError } f
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import { createPinoLogger } from '@marmeon/log';
 import * as v from 'valibot';
-import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { migrate, silent } from './__fixtures__/targets.ts';
 import { checkTimeouts, QueueConnections } from './connections.ts';
 import type { JobRecord, QueueDriver } from './driver.ts';
@@ -302,14 +302,15 @@ class SyncThrowingJob {
   }
 }
 
-/** A timeout longer than a Node timer holds. */
+/** A timeout longer than a Node timer holds; it waits for the abort. */
 class SyncLongJob {
   static readonly job = 'test.sync-long';
   static readonly schema = v.object({});
   static readonly timeout = { days: 30 };
 
   async handle(_payload: unknown, job: JobContext): Promise<void> {
-    await sleep(30);
+    synced.reached = true;
+    await new Promise((resolve) => job.signal.addEventListener('abort', resolve, { once: true }));
     synced.aborted = job.signal.aborted;
   }
 }
@@ -547,11 +548,20 @@ describe('dispatching', () => {
       expect(synced.abortEvents).toBe(0);
     });
 
-    it('arms no timer for a timeout longer than a Node timer holds, so the job is not aborted at once', async () => {
+    it('aborts the signal of a timeout longer than a Node timer holds at its time, not at once and not never', async () => {
       // Its own module: a worker refuses to start with a job whose timeout outlasts `retryAfterSeconds`.
       await using application = await app({ env: { QUEUE_DRIVER: 'sync' }, modules: [{ name: 'long', jobs: [SyncLongJob] }] });
-      await application.container.make(Queue).dispatch(SyncLongJob, {});
-      expect(synced.aborted).toBe(false);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      onTestFinished(() => void vi.useRealTimers());
+      const day = 24 * 60 * 60 * 1000;
+      const dispatched = application.container.make(Queue).dispatch(SyncLongJob, {});
+      await vi.waitFor(() => expect(synced.reached).toBe(true));
+      vi.advanceTimersByTime(29 * day);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(synced.aborted, 'still running after 29 days').toBeUndefined();
+      vi.advanceTimersByTime(day + 1000);
+      await dispatched;
+      expect(synced.aborted).toBe(true);
     });
   });
 

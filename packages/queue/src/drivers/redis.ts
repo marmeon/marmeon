@@ -1,6 +1,7 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
 import { QueueError } from '../registry.ts';
+import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
 import { withReleaseFields, type QueueCounts, type QueuedPush, type QueueDriver, type QueueWaitOptions, type ReleaseOptions, type ReservedJob } from '../driver.ts';
 
 /**
@@ -348,15 +349,16 @@ export class RedisQueueDriver implements QueueDriver {
    */
   async wait(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void> {
     if (queues !== undefined) for (const queue of queues) assertQueueName(queue);
-    const deadline = performance.now() + Math.min(options.seconds * 1000, MAX_TIMER);
     const { seconds, signal } = options;
     if (!(seconds > 0) || signal?.aborted) return;
+    // `seconds` may be `Infinity` from a caller of its own: the wait then lasts the longest a timer holds, and the loop asks again.
+    const span = timerSpan(Math.min(seconds * 1000, MAX_TIMER_MS));
+    const deadline = performance.now() + span;
     // `halt` ends the preparation (connect, registry, what is due, the id) at the caller's abort or at the time.
     const halt = new AbortController();
     const onHalt = () => halt.abort();
     signal?.addEventListener('abort', onHalt, { once: true });
-    const timer = setTimeout(onHalt, Math.min(seconds * 1000, MAX_TIMER));
-    timer.unref();
+    const timer = longTimeout(onHalt, span, { unref: true });
     const work = this.#watch(queues, deadline, halt.signal, signal);
     // Settled by the halt whatever the work is doing; the work ends in the background.
     work.catch(() => {});
@@ -364,7 +366,7 @@ export class RedisQueueDriver implements QueueDriver {
     try {
       await Promise.race([work, halted]);
     } finally {
-      clearTimeout(timer);
+      timer.clear();
       signal?.removeEventListener('abort', onHalt);
     }
   }
@@ -379,7 +381,7 @@ export class RedisQueueDriver implements QueueDriver {
     if (halt.aborted) return;
     const watched = queues ?? (await this.#registry(redis));
     if (halt.aborted) return;
-    if (watched.length === 0) return sleep(deadline - performance.now(), halt);
+    if (watched.length === 0) return sleep(deadline - performance.now(), halt, { unref: true });
     const keys = watched.map((queue) => this.#keys(redis, queue));
     const markers = keys.map(({ marker }) => marker);
     const due = keys.flatMap(({ list, delayed, reserved }) => [list, delayed, reserved]);
@@ -426,7 +428,7 @@ export class RedisQueueDriver implements QueueDriver {
     let settled = false;
     let discard = false;
     let onAbort: (() => void) | undefined;
-    let hung: NodeJS.Timeout | undefined;
+    let hung: { clear(): void } | undefined;
     // Before the pop is sent, a halt leaves the connection in an unknown state (the question may never be answered): it is dropped.
     const dropOnHalt = () => {
       discard = true;
@@ -438,7 +440,7 @@ export class RedisQueueDriver implements QueueDriver {
       const id = Number(await blocking.command(['CLIENT', 'ID']));
       halt.removeEventListener('abort', dropOnHalt);
       if (halt.aborted) return undefined;
-      const remaining = Math.min(deadline - performance.now(), dueAt === undefined ? Number.POSITIVE_INFINITY : dueAt - this.#clock.now(), MAX_TIMER - POP_GRACE);
+      const remaining = Math.min(deadline - performance.now(), dueAt === undefined ? Number.POSITIVE_INFINITY : dueAt - this.#clock.now(), MAX_TIMER_MS - POP_GRACE);
       if (!(remaining > 0)) return undefined;
       // Never 0 (which would block forever): at least a millisecond.
       const milliseconds = Math.max(1, Math.ceil(remaining));
@@ -453,12 +455,15 @@ export class RedisQueueDriver implements QueueDriver {
       };
       abort?.addEventListener('abort', onAbort, { once: true });
       // The server ends the pop at its timeout; one that is not over a moment later is stuck.
-      hung = setTimeout(() => {
-        if (settled) return;
-        discard = true;
-        void blocking.destroy().catch(() => {});
-      }, Math.min(milliseconds + POP_GRACE, MAX_TIMER));
-      hung.unref();
+      hung = longTimeout(
+        () => {
+          if (settled) return;
+          discard = true;
+          void blocking.destroy().catch(() => {});
+        },
+        milliseconds + POP_GRACE,
+        { unref: true },
+      );
       let popped: Awaited<typeof pop>;
       try {
         popped = await pop;
@@ -475,7 +480,7 @@ export class RedisQueueDriver implements QueueDriver {
       throw error;
     } finally {
       settled = true;
-      clearTimeout(hung);
+      hung?.clear();
       halt.removeEventListener('abort', dropOnHalt);
       if (onAbort) abort?.removeEventListener('abort', onAbort);
       if (discard) void blocking.destroy().catch(() => {});
@@ -532,9 +537,6 @@ export function parseMember(value: string): { id: string; attempts: number; payl
   return { id: value.slice(0, first), attempts: Number(value.slice(first + 1, second)), payload: value.slice(second + 1) };
 }
 
-/** The longest a timer runs: a larger delay overflows the Node timer. A pop is held to it less `POP_GRACE`, so its guard timer fits and the loop asks Redis again. */
-const MAX_TIMER = 2 ** 31 - 1;
-
 /**
  * How long after its timeout (ms) a blocking pop may still be open before its connection counts as stuck. Only for a half-open socket:
  * a server that stalls (a large script, a snapshot) must not cost a healthy connection, nor a marker.
@@ -549,26 +551,10 @@ async function unblock(redis: RedisConnection, id: number, settled: () => boolea
   try {
     for (let attempt = 0; attempt < UNBLOCK_ATTEMPTS && !settled(); attempt++) {
       if (Number(await redis.command(['CLIENT', 'UNBLOCK', id])) === 1) return true;
-      await sleep(25);
+      await sleep(25, undefined, { unref: true });
     }
   } catch {
     return false;
   }
   return settled();
-}
-
-/** Resolves after `milliseconds`, or at once when `signal` aborts. */
-function sleep(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, Math.min(milliseconds, MAX_TIMER));
-    // The shutdown of a process that only sleeps here is not held up by the timer.
-    timer.unref();
-    signal?.addEventListener('abort', done, { once: true });
-  });
 }

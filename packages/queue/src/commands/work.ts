@@ -5,6 +5,7 @@ import { QueueConnections } from '../connections.ts';
 import { lockNamePairs } from '../job-lock-names.ts';
 import type { JobClass } from '../job.ts';
 import { JobRegistry, nameOf, QueueSetupError } from '../registry.ts';
+import { longTimeout } from '../timers.ts';
 
 /** Exit code of a worker that had to give up on a job that ignored its timeout (the supervisor restarts it). */
 export const EXIT_STUCK = 70;
@@ -14,6 +15,17 @@ function number(input: CommandInput, name: string, fallback?: number): number | 
   if (raw === undefined) return fallback;
   const value = Number(raw);
   if (typeof raw !== 'string' || !Number.isFinite(value) || value < 0) throw new CommandArgumentsError(`--${name} must be a number ≥ 0, not ${String(raw)}.`);
+  return value;
+}
+
+/** `--stop-timeout`: seconds from 0 to 24 days, the same bound as `schedule:work`. */
+function stopTimeoutOf(input: CommandInput): number {
+  const raw = input.options['stop-timeout'];
+  if (raw === undefined) return 10;
+  const value = Number(raw);
+  if (typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(value) || value < 0 || value > 2_073_600) {
+    throw new CommandArgumentsError(`--stop-timeout must be a number of seconds from 0 to 2073600 (24 days), not ${String(raw)}.`);
+  }
   return value;
 }
 
@@ -97,7 +109,7 @@ export class QueueWorkCommand {
       this.#logger.info(`${signal} received: no new jobs; the running ones have ${stopTimeout}s to finish`);
       stop.abort();
       // A shutdown that hangs anyway (a stuck release) still ends — after the time one provider's `shutdown()` may take, so a stuck one does not cut off the providers after it.
-      setTimeout(() => process.exit(1), (stopTimeout + 10) * 1000 + this.#app.shutdownTimeoutMs).unref();
+      longTimeout(() => process.exit(1), (stopTimeout + 10) * 1000 + this.#app.shutdownTimeoutMs, { unref: true });
     };
     process.on('SIGINT', onSignal).on('SIGTERM', onSignal);
 
@@ -178,7 +190,7 @@ export class QueueWorkCommand {
   #setup(input: CommandInput) {
     const { options } = input;
     const connection = typeof options.connection === 'string' ? options.connection : this.#connections.default;
-    const stopTimeout = number(input, 'stop-timeout', 10)!;
+    const stopTimeout = stopTimeoutOf(input);
     let queues: string[] | undefined;
     if (options.queue !== undefined) {
       queues = typeof options.queue === 'string' ? options.queue.split(',').map((queue) => queue.trim()).filter(Boolean) : [];

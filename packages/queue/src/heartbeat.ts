@@ -1,4 +1,5 @@
 import type { QueueDriver, ReservedJob } from './driver.ts';
+import { longTimeout } from './timers.ts';
 
 export interface ClaimKeeperOptions {
   /** Seconds a claim holds after a renewal — the connection's `retryAfterSeconds`. */
@@ -21,44 +22,6 @@ export interface ClaimKeeperOptions {
 /** How often a claim is renewed: a third of its span, so two renewals can fail in a row before it runs out. */
 export function heartbeatInterval(retryAfterSeconds: number): number {
   return (retryAfterSeconds * 1000) / 3;
-}
-
-/** The longest delay `setTimeout` takes: a longer one fires after a millisecond. */
-const MAX_TIMEOUT = 2 ** 31 - 1;
-
-/**
- * A timer for any span — armed again in pieces of at most {@link MAX_TIMEOUT} until `ms` have passed. It keeps the process alive, unless
- * `unref` is set: a renewal must not, a wait the worker's exit code depends on must.
- */
-export function longTimeout(fn: () => void, ms: number, { unref = false }: { readonly unref?: boolean } = {}): { clear(): void } {
-  const end = performance.now() + ms;
-  let timer: NodeJS.Timeout | undefined;
-  const arm = (): void => {
-    const left = end - performance.now();
-    if (left <= 0) return fn();
-    timer = setTimeout(arm, Math.min(left, MAX_TIMEOUT));
-    if (unref) timer.unref();
-  };
-  // At least one tick: `fn` never runs inside the call that arms it.
-  timer = setTimeout(arm, Math.max(0, Math.min(ms, MAX_TIMEOUT)));
-  if (unref) timer.unref();
-  return { clear: () => clearTimeout(timer) };
-}
-
-/** Resolves `true` after `ms` (any span), `false` when `cancel` aborts first — which also ends the timer. */
-export function pause(ms: number, cancel: AbortSignal): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (cancel.aborted) return resolve(false);
-    const stop = (): void => {
-      timer.clear();
-      resolve(false);
-    };
-    const timer = longTimeout(() => {
-      cancel.removeEventListener('abort', stop);
-      resolve(true);
-    }, ms);
-    cancel.addEventListener('abort', stop, { once: true });
-  });
 }
 
 /**

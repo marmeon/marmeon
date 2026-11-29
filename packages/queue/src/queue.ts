@@ -8,6 +8,7 @@ import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass,
 import { releaseUnique, uniqueLock, uniqueRecord, type CacheSource } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { cipherContext, delaySeconds, isEncryptedJob, nextInChain, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
+import { longTimeout } from './timers.ts';
 import { JobTimeoutError } from './worker.ts';
 
 /**
@@ -417,17 +418,13 @@ export class QueueManager implements Queue {
   }
 }
 
-/** The longest delay a Node timer holds: a longer one fires after 1 ms. */
-const MAX_TIMER_MS = 2 ** 31 - 1;
-
 /**
  * Runs `fn` with a signal that aborts with a `JobTimeoutError` after `seconds`; the timer ends with the call. Nothing
  * is raced: a job that ignores the signal is waited for. With `wrap`, an error thrown after the abort carries the timeout.
- * A timeout beyond the longest timer never aborts.
  */
 async function withTimeout<T>(seconds: number, message: string, fn: (signal: AbortSignal) => Promise<T>, wrap = false): Promise<T> {
   const abort = new AbortController();
-  const timer = seconds * 1000 > MAX_TIMER_MS ? undefined : setTimeout(() => abort.abort(new JobTimeoutError(message)), seconds * 1000);
+  const timer = longTimeout(() => abort.abort(new JobTimeoutError(message)), seconds * 1000);
   try {
     return await fn(abort.signal);
   } catch (error) {
@@ -436,7 +433,7 @@ async function withTimeout<T>(seconds: number, message: string, fn: (signal: Abo
     }
     throw error;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    timer.clear();
   }
 }
 
