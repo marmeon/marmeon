@@ -1,7 +1,7 @@
 import { defaultTitle, scriptJson, type TitleRegistry } from '@marmeon/http/client/adapter';
 import type { TitleTemplate } from '@marmeon/http/client';
 import { Children, cloneElement, createContext, isValidElement, useContext, useEffect, useState, type ReactElement, type ReactNode } from 'react';
-import { headTags, mergeHead, type HeadEntry, type HeadFields, type HeadLanguages, type HeadRegistry } from './head-fields.ts';
+import { absoluteResolver, headTags, mergeHead, type HeadEntry, type HeadFields, type HeadLanguages, type HeadRegistry } from './head-fields.ts';
 
 export { defaultTitle } from '@marmeon/http/client/adapter';
 export type { TitleTemplate } from '@marmeon/http/client';
@@ -25,9 +25,23 @@ interface HeadContextValue {
   titles?: TitleRegistry;
   /** Only in the browser: who keeps the fields' tags. */
   fields?: HeadRegistry;
+  /** The function of `useAbsoluteUrl()`, made once per app — per render on the server. */
+  absolute?: (value: string) => string | null;
 }
 
 export const HeadContext = createContext<HeadContextValue>({ template: defaultTitle });
+
+/** Outside the app there is no base: a full URL passes, a relative one is `null`. It never warns, so it holds no state. */
+const WITHOUT_BASE = absoluteResolver(undefined);
+
+/**
+ * An address made absolute by the rule of `<Head canonical>`: against the origin of `APP_URL`, never the request's host — the
+ * same value on the server and in the browser. `null` for a relative address without `APP_URL`, for a path that names
+ * another host, or for a scheme other than http(s). For the addresses inside `<Head jsonLd>`. See docs/seo.md#addresses-in-a-block.
+ */
+export function useAbsoluteUrl(): (value: string) => string | null {
+  return useContext(HeadContext).absolute ?? WITHOUT_BASE;
+}
 
 /** The props of {@link Head}: the page's title and meta fields, and extra head elements as `children`. */
 export interface HeadProps extends HeadFields {

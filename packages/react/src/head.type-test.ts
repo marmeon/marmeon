@@ -1,5 +1,6 @@
 // Type guarantees of the `jsonLd` blocks of <Head> — checked by `tsc` (pnpm build / typecheck), never run.
 import type { HeadFields, JsonLd, JsonLdNode } from './head-fields.ts';
+import type { useAbsoluteUrl } from './head.tsx';
 
 const organization: JsonLdNode = { '@type': 'Organization', '@id': 'https://example.com/#org', name: 'Shop' };
 
@@ -18,3 +19,10 @@ export const noType: JsonLd = { name: 'x' };
 
 // @ts-expect-error — a `Date` is not JSON
 export const withDate: JsonLd = { '@graph': [{ '@type': 'Event', startDate: new Date() }] };
+
+declare const absolute: ReturnType<typeof useAbsoluteUrl>;
+
+export const item: JsonLd = { '@type': 'ListItem', item: absolute('/a') };
+
+// @ts-expect-error — null when the address cannot be made absolute
+export const href: string = absolute('/a');

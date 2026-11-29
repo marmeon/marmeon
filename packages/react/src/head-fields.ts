@@ -117,13 +117,26 @@ export function mergeHead(entries: readonly HeadEntry[]): HeadEntry {
   return merged;
 }
 
+/** The origin of an `http:` or `https:` URL, else undefined: the rule of the origin the server writes into the first document. */
+export function httpOrigin(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const { origin, protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:' ? origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const HAS_SCHEME = /^[a-z][a-z\d+.-]*:/i;
+
 /**
  * A URL as the head states it: made absolute against the origin of `base` (the server: `APP_URL`, never the request; the browser: its
  * origin), `http(s)` only. Anything else is dropped, with `warn` saying why (development).
  */
-export function absoluteUrl(value: string, base: string | undefined, warn?: (message: string) => void): string | undefined {
+export function absoluteUrl(value: string, base: string | undefined, warn?: (message: string) => void, subject = '<Head>'): string | undefined {
   const drop = (why: string) => {
-    warn?.(`[marmeon] <Head> dropped "${value}": ${why}`);
+    warn?.(`[marmeon] ${subject} dropped "${value}": ${why}`);
     return undefined;
   };
   let origin: string | undefined;
@@ -137,11 +150,39 @@ export function absoluteUrl(value: string, base: string | undefined, warn?: (mes
     const url = new URL(value, origin);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return drop('only http(s) URLs belong in the head.');
     // `//host/x` and `/\host/x` have no scheme but name another host: a path stays on the app's origin.
-    if (!/^[a-z][a-z\d+.-]*:/i.test(value.trim()) && url.origin !== origin) return drop("a path without a scheme must stay on the app's own origin.");
+    if (!HAS_SCHEME.test(value.trim()) && url.origin !== origin) return drop("a path without a scheme must stay on the app's own origin.");
     return url.href;
   } catch {
-    return drop(origin === undefined ? "it is relative and the app's URL (APP_URL) is not set." : 'it is not a URL.');
+    return drop(origin === undefined ? "it is relative and the app's URL (APP_URL) is not set or is no http(s) URL." : 'it is not a URL.');
   }
+}
+
+/**
+ * The function of `useAbsoluteUrl()`: `absoluteUrl()` against `base`, `null` for what it drops. `warn` (development) hears each
+ * dropped value once, and a missing base once for all values.
+ */
+export function absoluteResolver(base: string | undefined, warn?: (message: string) => void): (value: string) => string | null {
+  const said = new Set<string>();
+  const once = (key: string, message: string) => {
+    if (said.has(key)) return;
+    said.add(key);
+    warn?.(message);
+  };
+  return (value) => {
+    if (warn === undefined) return absoluteUrl(value, base) ?? null;
+    let missing = false;
+    const result = absoluteUrl(
+      value,
+      base,
+      (message) => {
+        if (base === undefined && !HAS_SCHEME.test(value.trim())) missing = true;
+        else once(value, message);
+      },
+      'useAbsoluteUrl()',
+    );
+    if (missing) once('', '[marmeon] useAbsoluteUrl() returns null for a relative address: the app\'s URL (APP_URL) is not set or is no http(s) URL. See docs/seo.md#addresses-in-a-block.');
+    return result ?? null;
+  };
 }
 
 /**

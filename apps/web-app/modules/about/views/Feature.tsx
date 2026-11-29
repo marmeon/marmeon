@@ -1,5 +1,5 @@
 import type { PageProps } from '@marmeon/http';
-import { Head, Link, useRoute, useTranslation } from '@marmeon/react';
+import { Head, Link, useAbsoluteUrl, useRoute, useTranslation } from '@marmeon/react';
 import type { ShowFeatureController } from '../controllers/ShowFeatureController.ts';
 import { LanguageSwitch } from '../../../layouts/LanguageSwitch.tsx';
 
@@ -7,6 +7,7 @@ import { LanguageSwitch } from '../../../layouts/LanguageSwitch.tsx';
 export default function Feature({ feature }: PageProps<ShowFeatureController>) {
   const t = useTranslation('about');
   const route = useRoute();
+  const absolute = useAbsoluteUrl();
   const path = route('about.features.show', { feature: feature.slug });
   return (
     <main>
@@ -18,6 +19,7 @@ export default function Feature({ feature }: PageProps<ShowFeatureController>) {
         jsonLd={{
           '@context': 'https://schema.org',
           '@type': 'TechArticle',
+          url: absolute(path),
           headline: t(`features.${feature.slug}.title`),
           description: t(`features.${feature.slug}.summary`),
           dateModified: feature.updatedAt,

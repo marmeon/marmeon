@@ -8,7 +8,7 @@ import { isDevelopment, type TitleTemplate } from '@marmeon/http/client';
 import { MarmeonApp, loadLayerStack } from './app.tsx';
 import { SSR_ERROR_DIGEST } from './fallbacks.tsx';
 import { createHeadCollector, markServerTag, renderHead, type HeadCollector } from './head.tsx';
-import { languagesOf, type HeadLanguages } from './head-fields.ts';
+import { httpOrigin, languagesOf, type HeadLanguages } from './head-fields.ts';
 import type { LayerFrame } from './layer.tsx';
 import { viewName, type DefaultLayout, type ResolvePage } from './pages.ts';
 import { loadView } from './views.ts';
@@ -45,7 +45,12 @@ export function createSsrRenderer(resolve: ResolvePage, { title = defaultTitle, 
   const head = (collector: HeadCollector, nonce?: string, urls?: { appUrl?: string; warn?: (message: string) => void; languages?: HeadLanguages }) =>
     renderHead(collector, title, (tag) => renderToStaticMarkup(markServerTag(nonce ? withNonce(tag, nonce) : tag)), { ...urls, nonce });
 
-  return async (page, { complete = false, onError, onWarning, signal, resolveIsland, resolveDeferred, nonce, placeholder, appUrl } = {}) => {
+  return async (page, { complete = false, onError, onWarning, signal, resolveIsland, resolveDeferred, nonce, placeholder, appUrl: configuredUrl } = {}) => {
+    // The browser reads the same origin from the first document, which carries none for a value that is no http(s) URL.
+    const appUrl = httpOrigin(configuredUrl);
+    if (configuredUrl && appUrl === undefined && isDevelopment()) {
+      onWarning?.(`[marmeon] The app's URL (APP_URL) "${configuredUrl}" is not an http(s) URL: relative addresses in the head and of useAbsoluteUrl() are left out.`);
+    }
     const languages = languagesOf(page);
     const urls = { ...(appUrl ? { appUrl } : {}), ...(languages ? { languages } : {}), ...(isDevelopment() && onWarning ? { warn: onWarning } : {}) };
     // A deep link's layers render with the page, in the shell: the layer stack and their views are loaded first.
@@ -81,6 +86,8 @@ export function createSsrRenderer(resolve: ResolvePage, { title = defaultTitle, 
         routes={routes}
         layout={layout}
         headCollector={collector}
+        appUrl={appUrl}
+        warn={isDevelopment() ? onWarning : undefined}
         messages={messages}
         initialCatalog={catalog}
         ssr={ssr}
