@@ -106,6 +106,23 @@ export function delaySeconds(delay: Duration | undefined): number {
   return seconds;
 }
 
+/** The lowest and highest priority a job is dispatched with. */
+export const PRIORITY_LIMIT = 1000;
+
+/** A priority as dispatched: a whole number from -1000 to 1000, 0 when none is given. Throws a {@link QueueError} for anything else. */
+export function priorityOf(priority: unknown): number {
+  if (priority === undefined) return 0;
+  if (typeof priority !== 'number' || !Number.isInteger(priority) || Math.abs(priority) > PRIORITY_LIMIT) {
+    throw new QueueError(`A priority must be a whole number from -${PRIORITY_LIMIT} to ${PRIORITY_LIMIT}, not ${typeof priority === 'number' ? String(priority) : `a value of type ${priority === null ? 'null' : typeof priority}`}.`);
+  }
+  return priority;
+}
+
+/** The priority a stored record carries: a whole number from -1000 to 1000 but 0; anything else is no priority. */
+export function storedPriority(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value !== 0 && Math.abs(value) <= PRIORITY_LIMIT ? value : undefined;
+}
+
 /** A queued job, ready to run — or why it cannot. */
 export type Prepared =
   | { readonly kind: 'ready'; readonly record: JobRecord; readonly job: JobClass; readonly payload: unknown }
@@ -499,6 +516,7 @@ function readV1(record: Record<string, unknown>, depth = 0): ReadResult {
   }
   const unique = uniqueOf(record.unique);
   const { exceptions } = record;
+  const priority = storedPriority(record.priority);
   return {
     kind: 'record',
     record: {
@@ -512,6 +530,8 @@ function readV1(record: Record<string, unknown>, depth = 0): ReadResult {
       dispatchedAt: typeof record.dispatchedAt === 'number' ? record.dispatchedAt : 0,
       ...(timeOf(record.availableAt) === undefined ? {} : { availableAt: timeOf(record.availableAt)! }),
       ...(typeof exceptions === 'number' && Number.isSafeInteger(exceptions) && exceptions >= 0 ? { exceptions } : {}),
+      // Anything but a whole number in range is dropped: the job then queues with no priority, never at a made-up place.
+      ...(priority === undefined ? {} : { priority }),
       ...(unique ? { unique } : {}),
       ...(chain ? { chain } : {}),
       ...(typeof record.requestId === 'string' ? { requestId: record.requestId } : {}),

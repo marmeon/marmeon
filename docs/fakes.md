@@ -171,10 +171,10 @@ a dispatch is recorded with the commit, and a rollback records nothing. That hol
 | `assertListenerQueued(Listener, match)` | A [queued listener](events.md#queued-listeners) was queued. |
 | `assertListenerNotQueued(Listener, match)` | It was not. |
 
-`dispatched(Job, match)` returns the dispatches themselves, with their payload, id, queue, connection, `delaySeconds`, `inTransaction`, unique key (`unique.key`, `unique.forSeconds`, `unique.until`) and the `chain` of jobs after it. `inTransaction` is `true` for a job dispatched inside `connections.transaction()` or through `queue.using(trx)`. Both are recorded with the commit, so a job whose transaction rolls back is never recorded; only a transaction nothing reports on records at once (see above). `pending()` lists
+`dispatched(Job, match)` returns the dispatches themselves, with their payload, id, queue, connection, `delaySeconds`, `priority` (0 when none), `inTransaction`, unique key (`unique.key`, `unique.forSeconds`, `unique.until`) and the `chain` of jobs after it. `inTransaction` is `true` for a job dispatched inside `connections.transaction()` or through `queue.using(trx)`. Both are recorded with the commit, so a job whose transaction rolls back is never recorded; only a transaction nothing reports on records at once (see above). `pending()` lists
 the jobs still waiting, `failed()` the jobs `work()` recorded as failed, and `size(queue)` counts a queue. A unique job takes its
 lock in the app's cache as on a real queue, so a second dispatch with the same key is not recorded until `work()` ran the first.
-The [queues](queues.md) page covers jobs.
+The [queues](queues.md) page covers jobs. The fake refuses a `priority` other than 0 exactly as your configured connection does: a connection whose driver does not order by priority throws the same `QueueError`, and nothing is recorded.
 
 ## Notifications
 

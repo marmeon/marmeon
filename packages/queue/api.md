@@ -27,6 +27,7 @@ export interface DispatchOptions {
     readonly delay?: Duration;
     readonly queue?: string;
     readonly connection?: string;
+    readonly priority?: number;
     readonly unique?: undefined;
 }
 // DispatchResult
@@ -165,6 +166,7 @@ export interface JobRecord {
     readonly dispatchedAt: number;
     readonly availableAt?: number;
     readonly exceptions?: number;
+    readonly priority?: number;
     readonly unique?: UniqueRecord;
     readonly chain?: readonly JobRecord[];
     readonly requestId?: string;
@@ -212,6 +214,10 @@ export declare class JobTimeoutError extends Error {
 export type PendingJobs<J extends readonly JobClass[]> = {
     readonly [K in keyof J]: readonly [job: J[K] & CheckJob<J[K]>, payload: JobInput<J[K]>];
 };
+// PushOptions
+export interface PushOptions {
+    readonly priority?: number;
+}
 // Queue
 export interface Queue {
     dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(job: J & CheckJob<J>, payload: JobInput<J>, options?: O): Promise<DispatchResult<O>>;
@@ -272,7 +278,8 @@ export interface QueueCounts {
 }
 // QueueDriver
 export interface QueueDriver {
-    push(queue: string, payload: string, delaySeconds: number): Promise<string>;
+    push(queue: string, payload: string, delaySeconds: number, options?: PushOptions): Promise<string>;
+    priorities?(): Promise<boolean>;
     pushMany?(entries: readonly QueuedPush[]): Promise<void>;
     reserve(queues: readonly string[]): Promise<ReservedJob | undefined>;
     reserveAny?(except?: readonly string[]): Promise<ReservedJob | undefined>;
@@ -343,6 +350,7 @@ export interface QueuedJob {
 export interface QueuedPush {
     readonly queue: string;
     readonly payload: string;
+    readonly priority?: number;
     readonly delaySeconds: number;
 }
 // ReleaseOptions
@@ -458,6 +466,7 @@ export interface DispatchedJob<J extends JobClass = JobClass> {
     readonly queue: string | undefined;
     readonly connection: string | undefined;
     readonly delaySeconds: number;
+    readonly priority: number;
     readonly inTransaction: boolean;
     readonly unique: DispatchedUnique | undefined;
     readonly chain: readonly {
@@ -524,6 +533,7 @@ export interface DispatchOptions {
     readonly delay?: Duration;
     readonly queue?: string;
     readonly connection?: string;
+    readonly priority?: number;
     readonly unique?: undefined;
 }
 // DispatchResult

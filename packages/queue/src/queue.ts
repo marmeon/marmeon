@@ -7,7 +7,7 @@ import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } fro
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { releaseUnique, uniqueLock, uniqueRecord, type CacheSource } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
-import { cipherContext, delaySeconds, isEncryptedJob, nextInChain, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
+import { cipherContext, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
 import { longTimeout } from './timers.ts';
 import { JobTimeoutError } from './worker.ts';
 
@@ -119,6 +119,14 @@ export interface QueueManagerDependencies {
   readonly redactor?: Redactor;
 }
 
+/**
+ * Refuses a priority other than 0 for a driver that does not order by it: `priorities()` must resolve exactly `true`. The one rule
+ * of the queue, the fake and `queue:retry`; `kind` is the connection's driver (`database`, `redis`, `custom`). @internal
+ */
+export async function assertPriority(priority: number, kind: string, name: string, driver: QueueDriver): Promise<void> {
+  if (priority !== 0 && (await driver.priorities?.()) !== true) throw new QueueError(`The ${kind} queue connection "${name}" does not order jobs by priority.`);
+}
+
 /** A job checked and ready to queue: its record and that record as stored. */
 interface Prepared {
   readonly record: JobRecord;
@@ -151,7 +159,7 @@ export class QueueManager implements Queue {
 
   async #dispatch(job: JobClass, payload: unknown, options: DispatchOptions | UniqueDispatchOptions, traceparent?: string): Promise<string | undefined> {
     const unique = options.unique === undefined ? undefined : uniqueRecord(job, options as UniqueDispatchOptions, this.#deps.registry);
-    const prepared = await prepareRecord(this.#deps, job, payload, { ...recordOptionsOf(options), ...(unique ? { unique } : {}), ...(traceparent ? { traceparent } : {}) });
+    const prepared = await prepareRecord(this.#deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(unique ? { unique } : {}), ...(traceparent ? { traceparent } : {}) });
     if (!unique) return (await this.#push([prepared], options))[0]!;
     return this.#pushUnique(prepared as Prepared & { record: { unique: UniqueRecord } }, options);
   }
@@ -159,7 +167,7 @@ export class QueueManager implements Queue {
   bulk<const J extends readonly JobClass[]>(jobs: PendingJobs<J>, options: BatchOptions = {}): Promise<string[]> {
     if ((options as { unique?: unknown }).unique !== undefined) throw new QueueError('bulk() queues no unique jobs — dispatch them one by one.');
     const pending = jobs as unknown as readonly PendingJob[];
-    const run = (traceparent?: string) => this.#prepareAll(pending, traceparent).then((prepared) => this.#push(prepared, options as DispatchOptions));
+    const run = (traceparent?: string) => this.#prepareAll(pending, traceparent, (options as DispatchOptions).priority).then((prepared) => this.#push(prepared, options as DispatchOptions));
     if (!this.#deps.app || !dispatches.hasSubscribers) return run();
     const message = this.#message('bulk', pending, options as DispatchOptions);
     return trace(dispatches, message, () => run(message.traceparent), (ended, ids) => {
@@ -171,7 +179,7 @@ export class QueueManager implements Queue {
     if ((options as { unique?: unknown }).unique !== undefined) return Promise.reject(new QueueError('chain() takes no unique key — a chain is queued as it is.'));
     const pending = jobs as unknown as readonly PendingJob[];
     const run = async (traceparent?: string) => {
-      const { first, ids } = await prepareChain(this.#deps, pending, traceparent);
+      const { first, ids } = await prepareChain(this.#deps, pending, traceparent, (options as DispatchOptions).priority);
       await this.#push([first], options as DispatchOptions);
       return ids;
     };
@@ -239,9 +247,9 @@ export class QueueManager implements Queue {
     return driver.using(this.#transaction);
   }
 
-  #prepareAll(jobs: readonly PendingJob[], traceparent?: string): Promise<Prepared[]> {
+  #prepareAll(jobs: readonly PendingJob[], traceparent?: string, priority?: number): Promise<Prepared[]> {
     // Every payload is checked before the first is queued: a bad one queues none.
-    return Promise.all(jobs.map(([job, payload]) => prepareRecord(this.#deps, job, payload, traceparent ? { traceparent } : {})));
+    return Promise.all(jobs.map(([job, payload]) => prepareRecord(this.#deps, job, payload, { ...(traceparent ? { traceparent } : {}), priority })));
   }
 
   /**
@@ -256,6 +264,11 @@ export class QueueManager implements Queue {
     }
     // Where afterRollback() would throw for a finished transaction: before the lock is taken, so a refused dispatch holds nothing.
     inTransaction();
+    // A refused dispatch holds no lock: the driver is asked before the key is taken.
+    delaySeconds(options.delay);
+    const name = options.connection ?? this.#deps.default;
+    const connection = this.#connection(name);
+    if (connection.driver !== 'sync') await assertPriority(priorityOf(options.priority), connection.driver, name, this.#driver(name));
     const lock = uniqueLock(await this.#cache(), record);
     let taken: boolean;
     try {
@@ -285,6 +298,7 @@ export class QueueManager implements Queue {
     const connection = this.#connection(name);
     const queue = options.queue ?? connection.queue;
     const delay = delaySeconds(options.delay);
+    const priority = priorityOf(options.priority);
     const ids = prepared.map(({ record }) => record.uuid);
     const queued = () => Promise.all(prepared.map(({ record }) => this.#emit(new JobQueued({ connection: name, queue, job: record.job, jobId: record.uuid, delaySeconds: delay }))));
 
@@ -312,11 +326,12 @@ export class QueueManager implements Queue {
     }
 
     const driver = this.#driver(name);
+    await assertPriority(priority, connection.driver, name, driver);
     const availableAt = this.#deps.clock.now() + Math.round(delay * 1000);
     const push = async () => {
-      const entries = prepared.map(({ record }) => ({ queue, payload: JSON.stringify({ ...record, availableAt }), delaySeconds: delay }));
+      const entries = prepared.map(({ record }) => ({ queue, payload: JSON.stringify({ ...record, availableAt }), delaySeconds: delay, ...(priority === 0 ? {} : { priority }) }));
       if (entries.length > 1 && driver.pushMany) await driver.pushMany(entries);
-      else for (const entry of entries) await driver.push(entry.queue, entry.payload, entry.delaySeconds);
+      else for (const entry of entries) await driver.push(entry.queue, entry.payload, entry.delaySeconds, priority === 0 ? undefined : { priority });
     };
     // Explicitly through a transaction (`using(trx)`), or joining the ambient one: part of it. Inside a transaction the
     // driver cannot join (another database connection, redis): after the commit.
@@ -442,9 +457,10 @@ export async function prepareChain(
   deps: Parameters<typeof prepareRecord>[0],
   jobs: readonly PendingJob[],
   traceparent?: string,
+  priority?: number,
 ): Promise<{ first: Prepared; ids: string[] }> {
   if (jobs.length === 0) throw new QueueError('chain() needs at least one job.');
-  const links = await Promise.all(jobs.map(([job, payload]) => prepareRecord(deps, job, payload, traceparent ? { traceparent } : {})));
+  const links = await Promise.all(jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...(traceparent ? { traceparent } : {}), priority })));
   const [head, ...rest] = links.map(({ record }) => record);
   const record: JobRecord = rest.length > 0 ? { ...head!, chain: rest } : head!;
   return { first: { record, serialized: JSON.stringify(record) }, ids: links.map(({ record }) => record.uuid) };
@@ -455,7 +471,7 @@ export async function prepareRecord(
   deps: { readonly registry: JobRegistry; readonly cipher: () => Promise<PayloadCipher>; readonly clock: Clock },
   job: JobClass,
   payload: unknown,
-  extra: RecordOptions & { readonly unique?: UniqueRecord; readonly traceparent?: string } = {},
+  extra: RecordOptions & { readonly unique?: UniqueRecord; readonly traceparent?: string; readonly priority?: number } = {},
 ): Promise<{ record: JobRecord; serialized: string }> {
   if (typeof job !== 'function' || typeof job.job !== 'string') throw new QueueError(`Only job classes can be dispatched (a class with static job and static schema), not ${String(job)}.`);
   if (!deps.registry.has(job)) {
@@ -469,6 +485,7 @@ export async function prepareRecord(
   // What a worker will see: the JSON of the payload — checked now, so a Date or a class instance fails here, not there.
   const json = toJson(job, payload);
   await validatePayload(job, json, 'dispatch');
+  const priority = priorityOf(extra.priority);
   const uuid = crypto.randomUUID();
   // Where it comes from: the request's id always — in a job, the request that job came from —, the trace context
   // when a tracer gave one at dispatch.
@@ -485,6 +502,7 @@ export async function prepareRecord(
     tries: extra.tries ?? triesOf(job),
     backoff: extra.backoff ? [...extra.backoff] : backoffOf(job),
     dispatchedAt: deps.clock.now(),
+    ...(priority === 0 ? {} : { priority }),
     ...(extra.unique ? { unique: extra.unique } : {}),
     ...(requestId === undefined ? {} : { requestId }),
     ...(extra.traceparent === undefined ? {} : { traceparent: extra.traceparent }),

@@ -1,5 +1,5 @@
 import { SystemClock, type Clock } from '@marmeon/core';
-import type { FailedJob, FailedJobStore, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob } from '../driver.ts';
+import type { FailedJob, FailedJobStore, PushOptions, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob } from '../driver.ts';
 import { availableAtOf, withReleaseFields } from '../driver.ts';
 
 interface Entry {
@@ -9,6 +9,7 @@ interface Entry {
   attempts: number;
   reservedAt: number | undefined;
   availableAt: number;
+  readonly priority: number;
 }
 
 /**
@@ -26,26 +27,35 @@ export class MemoryQueueDriver implements QueueDriver {
     this.#retryAfterSeconds = options.retryAfterSeconds ?? 90;
   }
 
-  async push(queue: string, payload: string, delaySeconds: number): Promise<string> {
+  async push(queue: string, payload: string, delaySeconds: number, options: PushOptions = {}): Promise<string> {
     const availableAt = availableAtOf(this.#clock.now(), delaySeconds);
     const id = String(this.#next++);
-    this.#entries.push({ id, queue, payload, attempts: 0, reservedAt: undefined, availableAt });
+    this.#entries.push({ id, queue, payload, attempts: 0, reservedAt: undefined, availableAt, priority: options.priority ?? 0 });
     return id;
+  }
+
+  async priorities(): Promise<boolean> {
+    return true;
   }
 
   async pushMany(entries: readonly QueuedPush[]): Promise<void> {
     for (const { delaySeconds } of entries) availableAtOf(0, delaySeconds);
-    for (const { queue, payload, delaySeconds } of entries) await this.push(queue, payload, delaySeconds);
+    for (const { queue, payload, delaySeconds, priority } of entries) await this.push(queue, payload, delaySeconds, priority === undefined ? undefined : { priority });
   }
 
+  /**
+   * The first of `queues` that has a claimable job (due, or with an expired claim) gives it: the one with the lowest priority, among equals the
+   * order of arrival. A priority orders the jobs of one queue; the order of `queues` decides between queues.
+   */
   async reserve(queues: readonly string[]): Promise<ReservedJob | undefined> {
     const now = this.#clock.now();
     for (const queue of queues) {
-      const entry = this.#entries.find(
-        (candidate) =>
-          candidate.queue === queue &&
-          (candidate.reservedAt === undefined ? candidate.availableAt <= now : candidate.reservedAt <= now - this.#retryAfterSeconds * 1000),
-      );
+      // Entries are kept in the order of arrival, so the first of the lowest priority is the oldest of it.
+      let entry: Entry | undefined;
+      for (const candidate of this.#entries) {
+        if (candidate.queue !== queue || (entry !== undefined && candidate.priority >= entry.priority)) continue;
+        if (candidate.reservedAt === undefined ? candidate.availableAt <= now : candidate.reservedAt <= now - this.#retryAfterSeconds * 1000) entry = candidate;
+      }
       if (!entry) continue;
       entry.attempts += 1;
       entry.reservedAt = now;
@@ -54,14 +64,26 @@ export class MemoryQueueDriver implements QueueDriver {
     return undefined;
   }
 
-  /** Like the database driver: an expired claim first, else the job that became due first (then the older one) — of any queue but `except`. */
+  /**
+   * An expired claim first (the oldest claim, then the job that became due first), as before. Otherwise each queue (but those in `except`) offers its
+   * head, the due job with the lowest priority — then the earliest due, then the oldest — and the head that became due first, then the oldest, is
+   * handed out. With every priority 0 that is the job that became due first; a job with a high number never keeps a queue from being asked.
+   */
   async reserveAny(except: readonly string[] = []): Promise<ReservedJob | undefined> {
     const now = this.#clock.now();
     const candidates = this.#entries.filter((entry) => !except.includes(entry.queue));
     const expired = candidates.filter((entry) => entry.reservedAt !== undefined && entry.reservedAt <= now - this.#retryAfterSeconds * 1000);
-    const due = candidates.filter((entry) => entry.reservedAt === undefined && entry.availableAt <= now);
     // Stable sorts: entries are kept in the order they were pushed (the id's order).
-    const entry = expired.sort((a, b) => a.reservedAt! - b.reservedAt! || a.availableAt - b.availableAt)[0] ?? due.sort((a, b) => a.availableAt - b.availableAt)[0];
+    let entry = expired.sort((a, b) => a.reservedAt! - b.reservedAt! || a.availableAt - b.availableAt)[0];
+    if (!entry) {
+      const heads = new Map<string, Entry>();
+      for (const candidate of candidates) {
+        if (candidate.reservedAt !== undefined || candidate.availableAt > now) continue;
+        const head = heads.get(candidate.queue);
+        if (!head || candidate.priority < head.priority || (candidate.priority === head.priority && candidate.availableAt < head.availableAt)) heads.set(candidate.queue, candidate);
+      }
+      entry = [...heads.values()].sort((a, b) => a.availableAt - b.availableAt || this.#entries.indexOf(a) - this.#entries.indexOf(b))[0];
+    }
     if (!entry) return undefined;
     entry.attempts += 1;
     entry.reservedAt = now;
@@ -72,7 +94,7 @@ export class MemoryQueueDriver implements QueueDriver {
     // Every delay is checked before the claim goes: a refused successor leaves the job claimed.
     for (const { delaySeconds } of next) availableAtOf(0, delaySeconds);
     if (!this.#remove(job)) return false;
-    for (const push of next) await this.push(push.queue, push.payload, push.delaySeconds);
+    for (const push of next) await this.push(push.queue, push.payload, push.delaySeconds, push.priority === undefined ? undefined : { priority: push.priority });
     return true;
   }
 
@@ -115,8 +137,8 @@ export class MemoryQueueDriver implements QueueDriver {
   }
 
   /** Every job waiting or running, oldest first (for the fake's inspection). */
-  entries(): readonly { readonly id: string; readonly queue: string; readonly payload: string; readonly attempts: number; readonly reserved: boolean; readonly availableAt: number }[] {
-    return this.#entries.map((entry) => ({ id: entry.id, queue: entry.queue, payload: entry.payload, attempts: entry.attempts, reserved: entry.reservedAt !== undefined, availableAt: entry.availableAt }));
+  entries(): readonly { readonly id: string; readonly queue: string; readonly payload: string; readonly attempts: number; readonly reserved: boolean; readonly availableAt: number; readonly priority: number }[] {
+    return this.#entries.map((entry) => ({ id: entry.id, queue: entry.queue, payload: entry.payload, attempts: entry.attempts, reserved: entry.reservedAt !== undefined, availableAt: entry.availableAt, priority: entry.priority }));
   }
 
   #claimed(job: ReservedJob): Entry | undefined {

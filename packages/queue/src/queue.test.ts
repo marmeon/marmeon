@@ -1668,7 +1668,7 @@ describe('the version of the job record', () => {
     const files = fixtures('job-record');
     expect(files.map(({ name }) => name)).toContain('v1.json');
     for (const { name, text } of files) expect(parseRecord(text), name).toMatchObject({ kind: 'record', record: { v: 1 } });
-    const parsed = (name: string) => (parseRecord(files.find((file) => file.name === name)!.text) as { record: { chain?: unknown[]; unique?: unknown; encrypted?: true; fromReporter?: true; exceptions?: number } }).record;
+    const parsed = (name: string) => (parseRecord(files.find((file) => file.name === name)!.text) as { record: { chain?: unknown[]; unique?: unknown; encrypted?: true; fromReporter?: true; exceptions?: number; priority?: number } }).record;
     expect(parsed('v1-chain.json').chain).toHaveLength(2);
     expect(parsed('v1-unique.json').unique).toMatchObject({ until: 'processing' });
     expect(parsed('v1-encrypted.json').encrypted).toBe(true);
@@ -1676,15 +1676,17 @@ describe('the version of the job record', () => {
     expect(parsed('v1.json')).not.toHaveProperty('fromReporter');
     expect(parsed('v1-exceptions.json')).toMatchObject({ exceptions: 1 });
     expect(parsed('v1.json')).not.toHaveProperty('exceptions');
+    expect(parsed('v1-priority.json')).toMatchObject({ priority: -5 });
+    expect(parsed('v1.json')).not.toHaveProperty('priority');
 
     await using application = await app();
     const { driver, failed, worker: w } = worker(application);
     for (const { text } of files) await driver.push('default', text, 0);
-    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 8, failed: 0, released: 0 });
+    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 9, failed: 0, released: 0 });
     expect(await failed.all()).toEqual([]);
     expect(driver.entries()).toEqual([]);
     expect(application.seen.entries.map(({ payload }) => payload)).toEqual(
-      expect.arrayContaining([{ userId: 7 }, { userId: 1 }, { userId: 2 }, { userId: 3 }, { userId: 4 }, { userId: 5 }, { email: 'ada@example.com', token: 'reset-token' }]),
+      expect.arrayContaining([{ userId: 7 }, { userId: 1 }, { userId: 2 }, { userId: 3 }, { userId: 4 }, { userId: 5 }, { userId: 6 }, { email: 'ada@example.com', token: 'reset-token' }]),
     );
   });
 
