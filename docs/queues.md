@@ -275,6 +275,7 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | `--queue` | every queue | The queues to take, in strict order. |
 | `--concurrency` | `1` | How many jobs run at once in this worker. |
 | `--sleep` | `1` | Seconds to wait when no job is ready. |
+| `--block` | off | Seconds to wait for a push when no job is ready, instead of sleeping `--sleep`. A number above 0, for a driver that can wait (`redis`); see [Waiting for a push](#waiting-for-a-push). |
 | `--max-jobs` | none | Stop after this many attempts. With `--concurrency`, no more are claimed than this count, running ones included. |
 | `--max-time` | none | Stop after this many seconds, after the running jobs. |
 | `--memory` | none | Stop once the worker's resident memory reaches this many megabytes, after the running jobs. A number above 0; see [Restarting workers](#restarting-workers). |
@@ -282,8 +283,8 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout. |
 | `--no-heartbeat` | off | Do not renew the claims of running jobs; see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds). |
 
-The flags take seconds, except `--memory`, which takes megabytes. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`
-and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`, `memory` in megabytes and `stopOnRestart`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout, { heartbeat })`. `{ heartbeat: false }` is `--no-heartbeat`.
+The flags take seconds, except `--memory`, which takes megabytes. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`,
+`block` and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`, `memory` in megabytes and `stopOnRestart`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout, { heartbeat })`. `{ heartbeat: false }` is `--no-heartbeat`.
 
 ### Which queues a worker takes
 
@@ -375,6 +376,16 @@ The workers and the command have to share one cache:
 The read is a convenience, not a protection. A worker that cannot read the cache logs one warning and goes on working. A worker of an app without `@marmeon/cache` or its provider logs only at debug level and does not watch the key; `queue:restart` refuses there. The first value a worker reads becomes its base, unless it is a time between the worker's start and now, which is a signal written while it booted or while the cache was down and ends it. A writer whose clock is ahead of the worker's by more than a second only sets the base and gets a warning naming the gap, so it costs about one extra graceful restart per worker. Keep the clocks of your servers synchronised (NTP). Clearing the cache with `cache:clear` removes the key; if `queue:restart` had written it, that counts as a change.
 
 `--memory=<MB>` ends a worker the same way once `process.memoryUsage.rss()` reaches that many megabytes, checked at the same places. It logs a warning and exits with code 0, and the reason in the final line is `memory`. It does not make a leaking job smaller; it bounds how long a leak can grow before the supervisor starts a fresh process. `marmeon queue:work --max-time` bounds a worker by its age in the same way.
+
+### Waiting for a push
+
+An idle worker sleeps `--sleep` seconds and asks again. With `--block=<seconds>` it asks the queue driver to wake it instead: the worker takes a job pushed to its queues as soon as it can be claimed, and still looks after `--block` seconds at the latest, and never later than `--max-time`. The `redis` driver can wait; with the `database` driver, or a custom driver without `wait`, `marmeon queue:work` refuses to start (exit code 2), and `worker.run({ block })` throws a `QueueError`. A `--stop-when-empty` worker never waits: an empty queue ends it.
+
+```sh
+pnpm marmeon queue:work --connection=redis --block=30
+```
+
+A waiting worker holds one more Redis connection, and an unbroken wait can hold two. The wait needs `BZPOPMIN` and `CLIENT ID` besides the queue's own commands. It uses `CLIENT UNBLOCK` (ACL categories `@admin` and `@dangerous`) and `PING` to reuse its connection; without them it still works and drops the connection instead (details under [The queue's blocking wait](redis.md#the-queues-blocking-wait)). A stop request or a finished job ends the wait at once. A restart signal and the `--memory` limit are noticed within about a second, whatever `--block` says. A job that already waits ends the wait at once. Two pushes can wait up to `--block` seconds: one from a process that writes no wake marker (such as an app release without it during a rolling deploy), and one on a queue that is new since the wait began (only for a worker that takes every queue). If the driver's `wait` fails, or runs more than a second past its time and is aborted, the worker logs one warning per run and sleeps `--sleep` for that round; the next idle round tries `wait` again. Without `--block`, nothing changes.
 
 ### Order within a queue
 

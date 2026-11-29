@@ -47,6 +47,11 @@ export interface WorkOptions {
   readonly maxJobs?: number;
   /** Stop after this long (seconds or a duration; the running jobs finish first). */
   readonly maxTime?: Duration;
+  /**
+   * Wait in the driver's `wait` for a push in an idle round instead of sleeping `sleep` (seconds or a duration > 0, else a `QueueError`), at most this
+   * long, never past `maxTime`; off by default. A driver without `wait` is a `QueueError`. See `docs/queues.md#waiting-for-a-push`.
+   */
+  readonly block?: Duration;
   /** Stop when no job is available and none is running (a running one may hand a successor on). */
   readonly stopWhenEmpty?: boolean;
   /**
@@ -157,6 +162,8 @@ const DEFAULT_STOP_TIMEOUT = 10;
 interface WorkSpans {
   readonly sleep: number;
   readonly maxTime: number | undefined;
+  /** How long an idle round waits for a push, in seconds; `undefined`: it sleeps. */
+  readonly block: number | undefined;
   readonly stopTimeout: number;
   readonly watchOtherQueues: number | false;
   readonly concurrency: number;
@@ -169,6 +176,8 @@ export const RESTART_KEY = 'queue:restart';
 /** How often a worker looks at {@link RESTART_KEY} at most, and how long a read may take before it is given up on (milliseconds). */
 const RESTART_READ_EVERY_MS = 1000;
 const RESTART_READ_TIMEOUT_MS = 5000;
+/** How far past its `seconds` a driver's `wait` may run before the worker gives up on it (milliseconds). */
+const WAIT_OVERRUN_MS = 1000;
 /** How many reads that were given up on may still be pending before no new one starts. */
 const RESTART_READS_LEFT_PENDING = 3;
 /** How far ahead of this machine's clock a time in `queue:restart` still counts as a signal rather than a writer whose clock runs ahead (milliseconds). */
@@ -210,6 +219,7 @@ function workSpans(options: WorkOptions): WorkSpans {
     concurrency: concurrencyOf(options),
     sleep: options.sleep === undefined ? 1 : span(options.sleep, 'sleep', 'zero'),
     maxTime: options.maxTime === undefined ? undefined : span(options.maxTime, 'maxTime', 'zero'),
+    block: options.block === undefined ? undefined : span(options.block, 'block', 'positive'),
     stopTimeout: stopTimeoutOf(options),
     watchOtherQueues: options.watchOtherQueues === undefined ? 60 : options.watchOtherQueues === false ? false : span(options.watchOtherQueues, 'watchOtherQueues', 'positive'),
   };
@@ -249,6 +259,7 @@ export class Worker {
    */
   async run(options: WorkOptions): Promise<WorkResult> {
     const spans = workSpans(options);
+    if (spans.block !== undefined && typeof this.#deps.driver.wait !== 'function') throw new QueueError('block needs a queue driver that can wait for a push, such as redis: this driver has no wait().');
     if (this.#stuck) throw new QueueError('This worker ended with a JobStuckError: the attempt that got stuck is still running in this process, so the process must end. Start the worker in a new process instead of calling run() again.');
     // A boundary: claims, acks and jobs never run inside a transaction of whoever started the worker.
     return outsideTransaction(() => this.#loop(options, spans));
@@ -499,6 +510,55 @@ export class Worker {
       return result(interrupted ? 'interrupted' : 'stopped');
     };
 
+    let blockWarned = false;
+    /** An idle round that waits for a push: `true` when the driver's `wait` ran to its end or was cut short, `false` when it failed (the caller naps). */
+    const blockForPush = async (generation: AbortSignal): Promise<boolean> => {
+      const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime - (performance.now() - started) / 1000;
+      const seconds = Math.min(spans.block!, left);
+      // Nothing left of `maxTime`: the loop ends the run at its next turn.
+      if (seconds <= 0) return true;
+      const named = options.queues ?? [];
+      const every = named.length === 0 || named.includes('*');
+      // A stop request, a failure, a freed slot or a restart ends the wait at once, as it ends a nap.
+      // Aborted only when the wait overran its time by more than a second: the driver is told to let go of what it holds. Never after a regular end.
+      const overran = new AbortController();
+      const ends = AbortSignal.any([halt.signal, generation, endingSet.signal, overran.signal]);
+      let failed = false;
+      const warnOnce = (what: string): void => {
+        failed = true;
+        if (blockWarned) return;
+        blockWarned = true;
+        guardedLog(() => this.#deps.logger.warn(`The queue driver ${what} This round sleeps ${spans.sleep}s instead; the next idle round waits again (logged once per run).`));
+      };
+      const waiting = Promise.resolve()
+        .then(() => this.#deps.driver.wait!(every ? undefined : named, { seconds, signal: ends }))
+        .catch((error: unknown) => {
+          // A driver that rejects because it was told to end is no failure.
+          if (!ends.aborted) warnOnce(`could not wait for a push: ${this.#message(error)}`);
+        });
+      // The worker bounds the wait itself: one that hangs past its time (a long poll on a half-open socket) would hold the worker, `maxTime` and all, for good.
+      const until = performance.now() + seconds * 1000 + WAIT_OVERRUN_MS;
+      let over = false;
+      void waiting.then(() => void (over = true));
+      // The look at the cache and at the memory goes on while the wait blocks, about once a second.
+      const looking = watching || spans.memoryBytes !== undefined;
+      while (!over) {
+        const piece = new AbortController();
+        const remaining = until - performance.now();
+        await waitFor([waiting, pause(looking ? Math.min(remaining, RESTART_READ_EVERY_MS) : remaining, piece.signal)], [generation, endingSet.signal]);
+        piece.abort();
+        if (over || generation.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
+        if (performance.now() >= until) {
+          overran.abort();
+          warnOnce(`did not end its wait within its time (${seconds}s and a second more).`);
+          break;
+        }
+        lookForEnd();
+      }
+      // Not awaited when the loop left early: the wait already holds `ends`, and a driver that ignores it must not keep a stop request waiting.
+      return !failed;
+    };
+
     const main = async (): Promise<WorkResult> => {
       for (;;) {
         if (failure || stuck || options.signal?.aborted) break;
@@ -543,6 +603,14 @@ export class Worker {
         // A slot that ends during the look wakes the pause too: both wait on the generation taken here.
         const generation = slotEnded.signal;
         await waitFor([others.look()], [generation, endingSet.signal]);
+        // With `block`, the driver's `wait` replaces the nap; when it fails, this round naps as usual.
+        let napNeeded = true;
+        if (spans.block !== undefined) {
+          napNeeded = !(await blockForPush(generation));
+          // A `wait` that resolves at once (a fake, a driver that cannot block) must not spin on microtasks: timers, the restart look and signals need a turn.
+          if (!napNeeded) await new Promise((resolve) => setImmediate(resolve));
+        }
+        if (!napNeeded) continue;
         const woken = new AbortController();
         let napped = false;
         const napping = sleep(spans.sleep * 1000, undefined, { signal: woken.signal }).then(

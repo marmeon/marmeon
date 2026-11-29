@@ -174,6 +174,44 @@ describe('the queue commands', () => {
     await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--memory must be a number of megabytes > 0, not ${value}.` });
   });
 
+  it('queue:work refuses --block on a connection whose driver cannot wait, as a wrong call (exit 2)', async () => {
+    await using application = await app();
+    const { input: run } = input('/tmp', [], { connection: 'database', block: '5', 'stop-when-empty': true });
+    await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({
+      name: 'CommandArgumentsError',
+      message: '--block needs a queue driver that can wait for a push, such as redis: the "database" connection uses the database driver, which cannot.',
+    });
+  });
+
+  it('queue:work passes --block on to the worker as seconds, and nothing without the flag', async () => {
+    await using application = await app();
+    const connections = application.container.make(QueueConnections);
+    const real = connections.driver('database');
+    vi.spyOn(connections, 'driver').mockReturnValue({ ...real, wait: async () => {} } as never);
+    const run = vi.fn(async (_options: unknown) => ({ processed: 0, released: 0, failed: 0, reason: 'stopped' }));
+    vi.spyOn(connections, 'worker').mockReturnValue({ run } as never);
+    await application.container.make(QueueWorkCommand).handle(input('/tmp', [], { block: '5' }).input);
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ block: 5 }));
+    await application.container.make(QueueWorkCommand).handle(input('/tmp', [], {}).input);
+    expect(run.mock.lastCall![0]).not.toHaveProperty('block');
+  });
+
+  it('queue:work --block on the sync connection says what the connection is, as it does without the flag', async () => {
+    await using application = await app({ env: { QUEUE_DRIVER: 'sync' } });
+    const plain = input('/tmp', [], {});
+    const blocked = input('/tmp', [], { block: '5' });
+    expect(await application.container.make(QueueWorkCommand).handle(plain.input)).toBe(1);
+    expect(await application.container.make(QueueWorkCommand).handle(blocked.input)).toBe(1);
+    expect(blocked.lines).toEqual(plain.lines);
+    expect(blocked.lines[0]).toContain('nothing for a worker to do');
+  });
+
+  it.each(['0', 'abc', '', '-5', 'NaN'])('queue:work refuses --block=%j as a wrong call', async (value) => {
+    await using application = await app();
+    const { input: run } = input('/tmp', [], { block: value });
+    await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--block must be a number of seconds > 0, not ${value}.` });
+  });
+
   it('queue:work without --queue (or with --queue=*) takes every queue, oldest first; --queue only narrows it down', async () => {
     await using application = await app();
     const queue = application.container.make(Queue);

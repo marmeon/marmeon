@@ -185,7 +185,7 @@ The `wait` of the queue driver blocks with `BZPOPMIN` on a connection of its own
 opens one such connection for each wait at the same time and keeps it open for the next. Its commands are `BZPOPMIN`, `CLIENT ID`, `CLIENT UNBLOCK`, `PING`, `SMEMBERS` (the queues of the registry, when `wait` watches every queue) and the queue's scripts (`EVALSHA`, `EVAL`). `CLIENT UNBLOCK` is in the ACL categories `@admin` and `@dangerous`. Without `CLIENT ID`, `wait` rejects. Without `PING`, a connection that answered with a server error is closed instead of reused. A `wait` that runs out of its time needs no `CLIENT UNBLOCK`: it resolves at its time and lets its pop end on the server a moment later. A caller that waits again at once therefore opens a second connection, so a caller that waits all the time holds up to two (count them for `maxclients`). Without
 `CLIENT UNBLOCK`, an aborted `wait` still ends at once, and its connection is dropped instead of reused. When the app shuts down, a connection that still blocks in a pop is dropped after a short moment, so the shutdown does not wait for `seconds`. The `wait` that was running then rejects.
 
-`queue:work` polls and does not call `wait`; code that runs a driver itself can.
+`queue:work` calls `wait` with `--block`, and polls without it; see [Waiting for a push](queues.md#waiting-for-a-push). Code that runs a driver itself can call `wait` too.
 
 ## What is not supported
 

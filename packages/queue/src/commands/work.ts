@@ -26,6 +26,15 @@ function memory(input: CommandInput): number | undefined {
   return value;
 }
 
+/** `--block`: seconds, a number > 0. */
+function block(input: CommandInput): number | undefined {
+  const raw = input.options.block;
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (typeof raw !== 'string' || raw.trim() === '' || !Number.isFinite(value) || value <= 0) throw new CommandArgumentsError(`--block must be a number of seconds > 0, not ${String(raw)}.`);
+  return value;
+}
+
 /** `--concurrency`: a whole number ≥ 1. */
 function concurrency(input: CommandInput): number {
   const raw = input.options.concurrency;
@@ -44,7 +53,7 @@ function concurrency(input: CommandInput): number {
 export class QueueWorkCommand {
   static command = 'queue:work';
   static description = 'Process jobs from the queue';
-  static usage = '[--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--memory=MB] [--sleep=1] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]';
+  static usage = '[--connection=database|redis] [--queue=mail,default] [--concurrency=N] [--max-jobs=N] [--max-time=S] [--memory=MB] [--sleep=1] [--block=S] [--stop-timeout=10] [--stop-when-empty] [--no-heartbeat]';
   static options = {
     connection: { type: 'string' },
     queue: { type: 'string' },
@@ -53,6 +62,7 @@ export class QueueWorkCommand {
     'max-time': { type: 'string' },
     memory: { type: 'string' },
     sleep: { type: 'string' },
+    block: { type: 'string' },
     'stop-timeout': { type: 'string' },
     'stop-when-empty': { type: 'boolean' },
     'no-heartbeat': { type: 'boolean' },
@@ -79,7 +89,7 @@ export class QueueWorkCommand {
       output.error(error.message);
       return 1;
     }
-    const { connection, stopTimeout, queues, worker, sleep, maxJobs, maxTime, memory: memoryMb, concurrency: jobsAtOnce } = setup;
+    const { connection, stopTimeout, queues, worker, sleep, block: blockSeconds, maxJobs, maxTime, memory: memoryMb, concurrency: jobsAtOnce } = setup;
 
     const stop = new AbortController();
     const onSignal = (signal: NodeJS.Signals) => {
@@ -104,6 +114,7 @@ export class QueueWorkCommand {
         result = await worker.run({
           ...(queues ? { queues } : {}),
           sleep,
+          ...(blockSeconds !== undefined ? { block: blockSeconds } : {}),
           concurrency: jobsAtOnce,
           ...(maxJobs !== undefined ? { maxJobs } : {}),
           ...(maxTime !== undefined ? { maxTime } : {}),
@@ -176,8 +187,12 @@ export class QueueWorkCommand {
       // `--queue=*` alone is no list: every queue, the same as without --queue.
       if (queues.length === 1 && queues[0] === '*') queues = undefined;
     }
+    const blockSeconds = block(input);
     const worker = this.#connections.worker(connection, stopTimeout, { heartbeat: options['no-heartbeat'] !== true });
-    return { connection, stopTimeout, queues, worker, sleep: number(input, 'sleep', 1)!, maxJobs: number(input, 'max-jobs'), maxTime: number(input, 'max-time'), memory: memory(input), concurrency: concurrency(input) };
+    if (blockSeconds !== undefined && typeof this.#connections.driver(connection).wait !== 'function') {
+      throw new CommandArgumentsError(`--block needs a queue driver that can wait for a push, such as redis: the "${connection}" connection uses the ${this.#connections.options(connection).driver} driver, which cannot.`);
+    }
+    return { connection, stopTimeout, queues, worker, sleep: number(input, 'sleep', 1)!, block: blockSeconds, maxJobs: number(input, 'max-jobs'), maxTime: number(input, 'max-time'), memory: memory(input), concurrency: concurrency(input) };
   }
 }
 
