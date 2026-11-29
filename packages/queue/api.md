@@ -270,6 +270,7 @@ export interface QueueDriver {
     release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
     fail(job: ReservedJob): Promise<boolean>;
     extend?(job: ReservedJob): Promise<boolean>;
+    wait?(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void>;
     size(queue: string): Promise<number>;
     counts?(queue: string): Promise<QueueCounts>;
     queues(): Promise<string[]>;
@@ -316,6 +317,11 @@ export declare class QueueServiceProvider implements ServiceProvider {
 // QueueSetupError
 export declare class QueueSetupError extends Error {
     name: string;
+}
+// QueueWaitOptions
+export interface QueueWaitOptions {
+    readonly seconds: number;
+    readonly signal?: AbortSignal;
 }
 // QueuedJob
 export interface QueuedJob {

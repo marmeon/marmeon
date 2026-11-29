@@ -1,6 +1,6 @@
 import { createApplication, env, type Logger } from '@marmeon/core';
-import { describe, expect, it } from 'vitest';
-import { defineRedisScript, describeRedisUrl, RedisConnections } from './connections.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { defineRedisScript, describeRedisUrl, RedisConnection, RedisConnections } from './connections.ts';
 import { defineRedisConnection, RedisConfig, RedisServiceProvider } from './index.ts';
 
 /** Redis runs when `MARMEON_TEST_REDIS_URL` is set (`docker compose up -d`, then `pnpm test:redis`). */
@@ -26,6 +26,28 @@ describe('describeRedisUrl', () => {
 });
 
 describe('RedisConnections without a server', () => {
+  it('refuses to duplicate a closed connection, so nothing opens after the shutdown', async () => {
+    const redis = connections('x:', 'redis://127.0.0.1:1');
+    const connection = redis.get();
+    await redis.close();
+    expect(() => connection.duplicate()).toThrow(/closed/);
+  });
+
+  it('forgets a duplicate once it is closed, so shutdown does not close it again and the list does not grow', async () => {
+    const close = vi.spyOn(RedisConnection.prototype, 'closeWithin');
+    try {
+      const redis = connections('x:', 'redis://127.0.0.1:1');
+      const duplicate = redis.get().duplicate();
+      await duplicate.close();
+      expect(close).toHaveBeenCalledTimes(1);
+      await redis.close();
+      // Shutdown closed the default connection only: the closed duplicate was no longer tracked.
+      expect(close).toHaveBeenCalledTimes(2);
+    } finally {
+      close.mockRestore();
+    }
+  });
+
   it('loads its client at the start without connecting — node-redis comes with this package, the app installs nothing else', async () => {
     const redis = connections('x:', 'redis://127.0.0.1:1');
     await expect(redis.verify()).resolves.toBeUndefined();
@@ -121,6 +143,41 @@ describe('RedisConnections without a server', () => {
 });
 
 describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
+  const blockedFlag = async (redis: RedisConnections, id: number) => (await redis.get().command<string>(['CLIENT', 'LIST', 'ID', id])).match(/flags=(\S*)/)?.[1] ?? '';
+
+  it('shuts down while a duplicate waits in a blocking pop, without waiting for it', async () => {
+    const redis = connections();
+    const duplicate = redis.get().duplicate();
+    const id = Number(await duplicate.command(['CLIENT', 'ID']));
+    const pop = duplicate.command(['BLPOP', redis.get().key('blocked'), 30]);
+    pop.catch(() => {});
+    await vi.waitFor(async () => expect(await blockedFlag(redis, id)).toContain('b'));
+    // A graceful close would wait for the pop: the test times out first.
+    await redis.close();
+    await expect(pop).rejects.toThrow();
+  }, 10_000);
+
+  it('gives a duplicate a moment to finish its command at shutdown', async () => {
+    const redis = connections();
+    const pusher = connections();
+    try {
+      await pusher.get().command(['PING']);
+      const duplicate = redis.get().duplicate();
+      const id = Number(await duplicate.command(['CLIENT', 'ID']));
+      const key = redis.get().key('blocked');
+      const pop = duplicate.command(['BLPOP', key, 0]);
+      pop.catch(() => {});
+      await vi.waitFor(async () => expect(await blockedFlag(redis, id)).toContain('b'), { interval: 5 });
+      // An answer that arrives while the shutdown drains is delivered; a shutdown that cut at once would reject the pop.
+      const closing = redis.close();
+      await pusher.get().command(['LPUSH', key, 'v']);
+      await closing;
+      expect(await pop).toEqual([key, 'v']);
+    } finally {
+      await pusher.close();
+    }
+  }, 10_000);
+
   it('runs raw commands, opened on the first one', async () => {
     const redis = connections();
     const connection = redis.get();

@@ -35,6 +35,7 @@ export type {
   QueueDriverFactory,
   QueuedJob,
   QueuedPush,
+  QueueWaitOptions,
   ReleaseOptions,
   ReservedJob,
   UniqueRecord,

@@ -62,7 +62,8 @@ export class RedisConnection {
   readonly #load: () => Promise<ClientModule>;
   readonly #logger: Logger;
   readonly #redactor: Redactor;
-  readonly #track: (connection: RedisConnection) => void;
+  readonly #track: (connection: RedisConnection) => () => void;
+  #untrack: (() => void) | undefined;
   #client: Promise<Client> | undefined;
   #closed = false;
 
@@ -70,7 +71,7 @@ export class RedisConnection {
   constructor(
     name: string,
     options: RedisConnectionOptions,
-    internals: { load: () => Promise<ClientModule>; logger: Logger; redactor: Redactor; track: (connection: RedisConnection) => void },
+    internals: { load: () => Promise<ClientModule>; logger: Logger; redactor: Redactor; track: (connection: RedisConnection) => () => void },
   ) {
     this.name = name;
     this.prefix = options.prefix;
@@ -104,11 +105,12 @@ export class RedisConnection {
 
   /**
    * A second connection to the same Redis, with the same prefix — for what blocks a socket: `SUBSCRIBE`, blocking pops.
-   * Closed with the others on shutdown.
+   * Closed with the others on shutdown; throws once this connection is closed.
    */
   duplicate(): RedisConnection {
+    if (this.#closed) throw new Error(`The Redis connection "${this.name}" is closed; it cannot be duplicated.`);
     const copy = new RedisConnection(this.name, this.#options, { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: this.#track });
-    this.#track(copy);
+    copy.#untrack = this.#track(copy);
     return copy;
   }
 
@@ -126,15 +128,43 @@ export class RedisConnection {
 
   /** Closes the socket (waits for replies in flight). Later commands throw. */
   async close(): Promise<void> {
+    await this.closeWithin(Number.POSITIVE_INFINITY);
+  }
+
+  /**
+   * @internal Closes the socket: waits at most `milliseconds` for replies in flight, then drops them (a command still waiting
+   * rejects). 0 closes without waiting — for a connection that blocks on a command nobody will answer in time. A connection that is still connecting is waited for first.
+   */
+  async closeWithin(milliseconds: number): Promise<void> {
     this.#closed = true;
+    // A closed duplicate leaves the shutdown's list: a caller that opens and closes duplicates does not grow it.
+    this.#untrack?.();
     const client = await this.#client?.catch(() => undefined);
     this.#client = undefined;
     if (!client) return;
+    const destroy = () => {
+      try {
+        client.destroy();
+      } catch {
+        // Already gone.
+      }
+    };
+    if (milliseconds <= 0) return destroy();
+    let timer: NodeJS.Timeout | undefined;
+    const patience = Number.isFinite(milliseconds) ? new Promise<void>((resolve) => (timer = setTimeout(resolve, milliseconds))) : undefined;
     try {
-      await client.close();
+      await Promise.race([client.close(), ...(patience ? [patience] : [])]);
     } catch {
-      client.destroy();
+      // Closed badly: dropped below.
+    } finally {
+      clearTimeout(timer);
+      destroy();
     }
+  }
+
+  /** @internal Closes without waiting for replies in flight (see {@link closeWithin}). */
+  destroy(): Promise<void> {
+    return this.closeWithin(0);
   }
 
   #connect(): Promise<Client> {
@@ -179,6 +209,9 @@ export class RedisConnection {
     return client;
   }
 }
+
+/** How long shutdown waits for a duplicate's replies in flight before it drops the socket (ms). */
+const DUPLICATE_DRAIN = 250;
 
 /** For messages: the URL with its password masked. */
 export function describeRedisUrl(url: string): string {
@@ -226,7 +259,11 @@ export class RedisConnections {
     if (this.#closed) throw new Error(`The Redis connections are closed (the application shut down); cannot use "${name}".`);
     let connection = this.#instances.get(name);
     if (!connection) {
-      connection = new RedisConnection(name, this.options(name), { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: (copy) => this.#duplicates.add(copy) });
+      connection = new RedisConnection(name, this.options(name), { load: this.#load, logger: this.#logger, redactor: this.#redactor, track: (copy) => {
+          this.#duplicates.add(copy);
+          return () => void this.#duplicates.delete(copy);
+        },
+      });
       this.#instances.set(name, connection);
     }
     return connection;
@@ -261,12 +298,16 @@ export class RedisConnections {
     await this.#load();
   }
 
-  /** @internal Closes every opened connection, duplicates included. Later `get()` calls throw. */
+  /**
+   * @internal Closes every opened connection, duplicates included. Later `get()` calls throw. A duplicate gets a moment to finish
+   * what it waits for, then is dropped: one that blocks on a pop would hold the shutdown until the pop ends.
+   */
   async close(): Promise<void> {
     this.#closed = true;
-    const connections = [...this.#instances.values(), ...this.#duplicates];
+    const connections = [...this.#instances.values()];
+    const duplicates = [...this.#duplicates];
     this.#instances.clear();
     this.#duplicates.clear();
-    await Promise.all(connections.map((connection) => connection.close()));
+    await Promise.all([...connections.map((connection) => connection.close()), ...duplicates.map((connection) => connection.closeWithin(DUPLICATE_DRAIN))]);
   }
 }
