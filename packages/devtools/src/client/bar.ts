@@ -6,7 +6,7 @@
 import type { DevtoolsFeature } from '@marmeon/http/client/adapter';
 import type { Layer, Navigator, Region, TimelineEntry } from '@marmeon/http/client/adapter';
 import type { PageObject } from '@marmeon/http/protocol';
-import type { AnyEntry, RequestEntryContent } from '../entry.ts';
+import type { AnyEntry, Entry, EntryContents, EntryType, RequestEntryContent } from '../entry.ts';
 import { h, json, jsonBytes, size, STYLES, type Child } from './dom.ts';
 
 export const TABS = ['visits', 'page', 'layers', 'optimistic', 'server', 'ssr'] as const;
@@ -59,6 +59,8 @@ function readState(win: Window): StoredState {
   }
 }
 
+/** The keys of an entry's content a line can show: text, numbers, flags, lists of text. */
+type Shown<T extends EntryType> = { [K in keyof EntryContents[T] & string]-?: EntryContents[T][K] extends string | number | boolean | readonly string[] | undefined ? K : never }[keyof EntryContents[T] & string];
 /** `0.16 ms`, `12 ms`. */
 // oxlint-disable-next-line regexp/no-super-linear-move -- the text is toFixed(2) of a duration, a few characters
 const ms = (value: number) => `${value < 10 ? value.toFixed(2).replace(/\.?0+$/, '') : Math.round(value)} ms`;
@@ -489,13 +491,15 @@ export class DevtoolsBar {
   }
 
   #server(record: ServerRecord): Node {
-    const byType = (type: AnyEntry['type']) => record.entries.filter((entry) => entry.type === type);
-    const requests = byType('request') as (AnyEntry & { content: RequestEntryContent })[];
-    const section = (title: string, items: readonly AnyEntry[], line: (entry: AnyEntry) => Child) =>
+    const byType = <T extends EntryType>(type: T) => record.entries.filter((entry): entry is Extract<AnyEntry, { type: T }> => entry.type === type);
+    const requests = byType('request');
+    const section = <T extends EntryType>(title: string, items: readonly Entry<T>[], line: (entry: Entry<T>) => Child) =>
       items.length === 0 ? null : [h('h3', {}, `${title} (${items.length})`), h('table', {}, h('tbody', {}, items.map((entry) => h('tr', {}, h('td', { class: 'mono' }, line(entry))))))];
-    const text = (entry: AnyEntry, fields: readonly string[]) =>
+    // `fields` are checked against the entry's own content type: a name it does not have is a compile error.
+    const text = <T extends EntryType>(entry: Entry<T>, fields: readonly Shown<T>[]) =>
       fields
-        .map((field) => [field, (entry.content as unknown as Record<string, unknown>)[field]] as const)
+        .map((field) => [field, entry.content[field] as unknown] as const)
+        .map(([field, value]) => [field, Array.isArray(value) ? value.join(', ') : value] as const)
         .filter(([, value]) => value !== undefined && value !== '')
         .map(([field, value]) => (field === 'durationMs' && typeof value === 'number' ? ms(value) : String(value)))
         .join(' · ');
@@ -518,9 +522,9 @@ export class DevtoolsBar {
       section('Queries', byType('query'), (entry) => text(entry, ['durationMs', 'sql'])),
       section('Log', byType('log'), (entry) => text(entry, ['level', 'message'])),
       section('Events', byType('event'), (entry) => text(entry, ['name'])),
-      section('Jobs', byType('job'), (entry) => text(entry, ['job', 'status', 'durationMs', 'attempt'])),
+      section('Jobs', byType('job'), (entry) => text(entry, ['name', 'status', 'durationMs', 'attempt'])),
       section('Mails', byType('mail'), (entry) => text(entry, ['mailable', 'subject'])),
-      section('Notifications', byType('notification'), (entry) => text(entry, ['notification', 'channel'])),
+      section('Notifications', byType('notification'), (entry) => text(entry, ['notification', 'channels'])),
       section('Live', byType('live'), (entry) => text(entry, ['channel'])),
       section('Exceptions', byType('exception'), (entry) => text(entry, ['class', 'message'])),
     );

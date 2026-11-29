@@ -248,7 +248,7 @@ request, and a red dot after a failed request or a hydration error. A click or `
 | Page | The page on screen and each layer: component, route, controller, query, and every prop with its size and how it arrived. |
 | Layers & regions | The stack of layers and the islands of each, with their status. |
 | Optimistic | Each optimistic change of an action: what it changed and how it ended. |
-| Server | What the server recorded for a request: queries, log entries, events, jobs, mails. |
+| Server | What the server recorded for a request: the request line, then its queries, log entries, events, jobs, mails, notifications, live hints and exceptions. |
 | SSR | The server rendering of the document, and the hydration errors React recovered from. |
 
 The component and the controller have an "open in editor" link through Vite. The bar exists only under the Vite dev server: it

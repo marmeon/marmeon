@@ -10,6 +10,7 @@ import { Navigator } from '@marmeon/http/client/adapter';
 import { LOCATION_HEADER, PAGE_HEADER, REGION_HEADER, RELOAD_HEADER, type PageObject, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevtoolsBar, SHORTCUT, STATE_KEY } from './bar.ts';
+import type { AnyEntry } from '../entry.ts';
 import { installDevtoolsHook } from './hook.ts';
 
 const CANARY = 'CANARY-signed-in';
@@ -33,9 +34,15 @@ async function server(input: string, init: RequestInit = {}): Promise<Response> 
       batches: ['b1'],
       entries: [
         { id: 'e1', type: 'request', at: 1, batch: 'b1', requestId, tags: [], content: { method: 'GET', url: '/users/1', path: '/users/1', route: 'users.show', routePath: '/users/:user', controller: 'ShowUserController', status: 200, durationMs: 12, inProcess: false, headers: {}, query: {}, ssr: { component: 'users/Show', durationMs: 7, complete: true }, page: { kind: 'page', component: 'users/Show', props: {}, bytes: 0, shared: ['auth'], optional: ['stats'] } } },
-        { id: 'e2', type: 'query', at: 2, batch: 'b1', requestId, tags: [], content: { connection: 'default', sql: 'select * from "users" where "id" = ?', durationMs: 0.4 } },
-        { id: 'e3', type: 'job', at: 3, batch: 'b2', requestId, tags: [], content: { job: 'marmeon.listener', status: 'done', durationMs: 5, attempt: 1 } },
-      ],
+        { id: 'e2', type: 'query', at: 2, batch: 'b1', requestId, tags: [], content: { connection: 'default', driver: 'sqlite', sql: 'select * from "users" where "id" = ?', parameters: [1], sensitive: false, durationMs: 0.4, slow: false } },
+        { id: 'e3', type: 'job', at: 3, batch: 'b2', requestId, tags: [], content: { name: 'marmeon.listener', queue: 'default', connection: 'sync', status: 'done', durationMs: 5, attempt: 1 } },
+        { id: 'e4', type: 'notification', at: 4, batch: 'b2', requestId, tags: [], content: { notification: 'WelcomeNotification', id: 'n1', recipient: { type: 'user', id: 1 }, queued: false, channels: ['mail', 'database'] } },
+        { id: 'e5', type: 'mail', at: 5, batch: 'b2', requestId, tags: [], content: { mailable: 'WelcomeMail', mode: 'send', to: ['ada@app.test'], cc: [], bcc: [], subject: 'Welcome', attachments: [] } },
+        { id: 'e6', type: 'event', at: 6, batch: 'b2', requestId, tags: [], content: { name: 'user.registered', class: 'UserRegistered', payload: {}, listeners: [] } },
+        { id: 'e7', type: 'log', at: 7, batch: 'b2', requestId, tags: [], content: { level: 'warn', message: 'slow cache', context: {} } },
+        { id: 'e8', type: 'live', at: 8, batch: 'b2', requestId, tags: [], content: { channel: 'users.1', only: null } },
+        { id: 'e9', type: 'exception', at: 9, batch: 'b2', requestId, tags: [], content: { class: 'TypeError', message: 'boom', in: 'request', solutions: [] } },
+      ] satisfies readonly AnyEntry[],
     });
   }
   if (url.pathname === '/_marmeon/devtools/api/source') return json({ file: '/app/modules/users/controllers/ShowUserController.ts', display: 'modules/users/controllers/ShowUserController.ts', line: 7, editor: '/__open-in-editor?file=x' });
@@ -157,6 +164,15 @@ describe('the in-page bar on a plain-DOM adapter', () => {
     expect(requests.some((request) => request.url.startsWith('/_marmeon/devtools/api/requests/req-'))).toBe(true);
     expect(text()).toContain('select * from "users" where "id" = ?');
     expect(text()).toContain('Jobs (1)');
+    const lines = (title: string) => [...bar.root.querySelectorAll('h3')].find((h) => h.textContent?.startsWith(title))?.nextElementSibling?.textContent;
+    expect(lines('Jobs')).toBe('marmeon.listener · done · 5 ms · 1');
+    expect(lines('Notifications')).toBe('WelcomeNotification · mail, database');
+    expect(lines('Queries')).toBe('0.4 ms · select * from "users" where "id" = ?');
+    expect(lines('Mails')).toBe('WelcomeMail · Welcome');
+    expect(lines('Events')).toBe('user.registered');
+    expect(lines('Log')).toBe('warn · slow cache');
+    expect(lines('Live')).toBe('users.1');
+    expect(lines('Exceptions')).toBe('TypeError · boom');
     expect(text()).toContain('ShowUserController');
     stop();
   });
