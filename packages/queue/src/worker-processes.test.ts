@@ -428,12 +428,16 @@ describe.runIf(Boolean(REDIS_URL))('queue:work --block on redis', () => {
       await worker.waitFor(/^Processing jobs of the /);
       await fixture.driver.push('default', record('fixture.record', { n: 1 }), 0);
       await fixture.until(async () => (await fixture.handled('done')).length === 1);
-      // The worker is idle in its wait once a connection of the server is blocked (flag `b`) in BZPOPMIN; a pooled one that only ran it before is not. The suites never run at the same time, so no other client does.
+      // The worker is idle in its wait once it pops this fixture's own wake marker: only BZPOPMIN removes the marker, and the key lies under
+      // the fixture's prefix, so no other client of the server can take it. With nothing due, the driver looks again and blocks again at
+      // once, with no claim between, so the next push can reach the worker only by waking it.
       const { target } = fixture;
       if (target.kind !== 'redis') throw new Error('this suite runs on redis');
       const redis = redisConnections(target.url, target.prefix);
       try {
-        await fixture.until(async () => (await redis.get().command<string>(['CLIENT', 'LIST'])).split('\n').some((line) => /\bflags=\w*b\w*\b/.test(line) && /\bcmd=bzpopmin\b/.test(line)));
+        const marker = redis.get().key('queues-wake:default');
+        await redis.get().command(['ZADD', marker, String(Date.now() + 600_000), 'w']);
+        await fixture.until(async () => (await redis.get().command<string | null>(['ZSCORE', marker, 'w'])) === null);
       } finally {
         await redis.close();
       }
