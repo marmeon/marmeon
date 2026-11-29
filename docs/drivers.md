@@ -102,6 +102,7 @@ What a driver must guarantee:
   driver sees only ciphertext and stores it as it is. The record inside carries a version the worker checks, never the driver. It is the JSON of a `JobRecord` (`@marmeon/queue`), a [stored format](releases.md#stored-and-wire-formats): a driver writes `availableAt` and leaves every other field as it is.
 - **`release` with `refund` gives the attempt back.** The next claim carries the same `attempts`. A driver that ignores it uses up the attempts of every job held during a deploy or stopped with its worker, so a job with few tries fails.
 - **`ack(job, next)` queues `next` in the same atomic step.**
+- **`extend` renews only the claim it is given.** It matches the token (`attempts`) like `ack`, `release` and `fail`, and never brings back a job that was acknowledged, failed or released: a driver that writes the claim without checking that it still exists runs finished jobs again.
 - **`release` may carry `availableAt`.** `release(job, delaySeconds, { availableAt })` gives the time the job can be claimed again (epoch
   ms). Write it, in epoch ms, into the stored payload's `availableAt` field, so a worker
   that cannot read the record yet counts how long it waited from there. A driver that ignores the option leaves the payload as it
@@ -113,6 +114,7 @@ What happens without an optional member:
 | --- | --- |
 | `reserveAny` | A worker without `--queue` goes round `queues()` and reserves from each queue itself. |
 | `pushMany` | `queue.bulk()` calls `push` for each job in turn; a failure midway leaves the earlier jobs queued. With it, the driver queues the jobs of one `bulk()` in one go, in the order given, as a unit where its store can (a database transaction; a Redis script runs without interleaving). |
+| `extend` | A claim holds `retryAfterSeconds` from when it was made: a job's `timeout` plus `--stop-timeout` must stay below it, which `queue:work` checks at its start. With it, `extend(job)` renews the claim from now, only the claim it is given (its token `attempts`, as `ack`, `release` and `fail`), and never brings back a job that was acknowledged, failed or released. It returns `false` when another worker holds the job or the job left the queue, and may also return `false` once the claim expired, though nobody took the job yet; only `true` means the claim is held. |
 | `counts` | The devtools show the size of a queue, not its split into ready, delayed and reserved jobs. |
 | `using` | `queue.using(trx)` refuses with an error: the driver cannot write into a database transaction. |
 | `joinsTransaction` | A dispatch inside a transaction waits for the outermost commit, and is dropped on a rollback. The job never exists before the data it depends on does. |

@@ -262,6 +262,7 @@ export interface QueueDriver {
     ack(job: ReservedJob, next?: readonly QueuedPush[]): Promise<boolean>;
     release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
     fail(job: ReservedJob): Promise<boolean>;
+    extend?(job: ReservedJob): Promise<boolean>;
     size(queue: string): Promise<number>;
     counts?(queue: string): Promise<QueueCounts>;
     queues(): Promise<string[]>;

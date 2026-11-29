@@ -86,6 +86,13 @@ export class MemoryQueueDriver implements QueueDriver {
     return this.#remove(job);
   }
 
+  async extend(job: ReservedJob): Promise<boolean> {
+    const entry = this.#claimed(job);
+    if (!entry) return false;
+    entry.reservedAt = this.#clock.now();
+    return true;
+  }
+
   async size(queue: string): Promise<number> {
     return this.#entries.filter((entry) => entry.queue === queue).length;
   }

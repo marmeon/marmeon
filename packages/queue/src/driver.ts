@@ -62,13 +62,13 @@ export interface QueueCounts {
 /**
  * The contract of a queue driver: `sync` runs at once, `database` keeps jobs in the `jobs` table, `redis` in
  * lists. A claim must be atomic across processes — two workers never hold the same job at once — and counts the
- * attempt. `ack`, `release` and `fail` act only on the claim they are given: if the claim expired (after `retryAfterSeconds`)
+ * attempt. `ack`, `release`, `fail` and `extend` act only on the claim they are given: if the claim expired (after `retryAfterSeconds`)
  * and another worker holds the job now, they change nothing and return false. A driver that expects `retryAfterSeconds` to guard
  * its claims must honour it in `reserve`: a claim older than `retryAfterSeconds` is taken again — a driver that ignores it runs a
  * job twice while the first worker still holds it. The payload arrives as the queue stores it, already encrypted for an
  * encrypted job. Packages and apps bring their own: see `docs/drivers.md#queue-drivers-and-failed-job-stores`.
  *
- * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `using` and `joinsTransaction`
+ * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `using` and `joinsTransaction`
  * decide what a dispatch inside a database transaction does — without them the job is held until the outermost commit and dropped on a rollback, and `queue.using(trx)` refuses.
  */
 export interface QueueDriver {
@@ -107,6 +107,15 @@ export interface QueueDriver {
   release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
   /** Leaves the queue for good — the worker has recorded it in the failed jobs first. */
   fail(job: ReservedJob): Promise<boolean>;
+  /**
+   * Renews the claim of `job`: it holds another `retryAfterSeconds` from now. `false` when another worker holds the job or the job
+   * left the queue; it may also be `false` once the claim expired, though nobody took the job yet. Only `true` means the claim is
+   * held. It acts only on the claim it is given (its token, `attempts`), and never brings back a job that was acknowledged, failed
+   * or released. A caller never renews a claim it released: a refunded claim carries the token of the next one. Optional: without it
+   * a claim holds `retryAfterSeconds` from when it was made, and a job's `timeout` plus the worker's stop timeout must stay below it.
+   * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
+   */
+  extend?(job: ReservedJob): Promise<boolean>;
   /** Jobs waiting, delayed or running on `queue`. */
   size(queue: string): Promise<number>;
   /**

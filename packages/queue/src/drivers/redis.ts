@@ -53,6 +53,7 @@ interface Scripts {
   readonly reserveAny: RedisScript;
   readonly ack: RedisScript;
   readonly release: RedisScript;
+  readonly extend: RedisScript;
   readonly size: RedisScript;
 }
 let scripts: Promise<Scripts> | undefined;
@@ -107,6 +108,16 @@ return 1`,
       `if redis.call('zrem', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('zadd', KEYS[2], ARGV[2], ARGV[3])
 return 1`,
+    ),
+    // KEYS: reserved. ARGV: the claimed member, the new claim expiry (ms). Renewed only while this exact member is still claimed
+    // (no `ZADD XX CH`: an unchanged score would not count as changed).
+    extend: defineRedisScript(
+      'queue.extend',
+      `if redis.call('zscore', KEYS[1], ARGV[1]) then
+  redis.call('zadd', KEYS[1], ARGV[2], ARGV[1])
+  return 1
+end
+return 0`,
     ),
     // KEYS: list, delayed, reserved.
     size: defineRedisScript('queue.size', `return redis.call('llen', KEYS[1]) + redis.call('zcard', KEYS[2]) + redis.call('zcard', KEYS[3])`),
@@ -277,6 +288,12 @@ export class RedisQueueDriver implements QueueDriver {
     assertQueueName(job.queue);
     const redis = await this.#connection();
     return Number(await redis.command(['ZREM', this.#keys(redis, job.queue).reserved, member(job)])) === 1;
+  }
+
+  async extend(job: ReservedJob): Promise<boolean> {
+    assertQueueName(job.queue);
+    const [redis, { extend }] = await Promise.all([this.#connection(), loadScripts()]);
+    return Number(await redis.run(extend, [this.#keys(redis, job.queue).reserved], [member(job), this.#clock.now() + this.#retryAfterSeconds * 1000])) === 1;
   }
 
   async size(queue: string): Promise<number> {
