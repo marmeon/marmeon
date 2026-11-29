@@ -444,6 +444,57 @@ describe('waiting on a redis queue without a server', () => {
     abort.abort();
   });
 
+  it('keeps the guard of a pop within the timer bound and leaves the connection open during a long wait', async () => {
+    const maxTimer = 2 ** 31 - 1;
+    const spy = vi.spyOn(globalThis, 'setTimeout');
+    const { connection, calls } = waitingStub({ pop: () => new Promise(() => {}) });
+    const abort = new AbortController();
+    try {
+      const waited = new RedisQueueDriver(connection, { retryAfterSeconds: 90 }).wait!(['a'], { seconds: 30 * 24 * 3600, signal: abort.signal });
+      await vi.waitFor(() => expect(calls.pops).toHaveLength(1));
+      const delays = spy.mock.calls.map(([, delay]) => Number(delay ?? 0));
+      const seen = delays.filter((delay) => delay > maxTimer);
+      expect(seen).toEqual([]);
+      // The server ends the pop a grace before the guard fires.
+      expect(Number(calls.pops[0]!.at(-1)) * 1000 + 5000).toBeLessThanOrEqual(maxTimer);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(calls.closed).toBe(0);
+      abort.abort();
+      await waited;
+    } finally {
+      abort.abort();
+      spy.mockRestore();
+    }
+  });
+
+  it('ends every pop with the wait when the wait is longer than a timer runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      let pending = 0;
+      const { connection, calls } = waitingStub({
+        pop: (args) => (pending++, new Promise((resolve) => setTimeout(() => (pending--, resolve(null)), Number(args.at(-1)) * 1000))),
+      });
+      const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+      const waited = { done: false };
+      void driver.wait!(['a'], { seconds: 30 * 24 * 3600 }).then(() => (waited.done = true));
+      await vi.advanceTimersByTimeAsync(2 ** 31);
+      expect(waited.done).toBe(true);
+      // One pop up to the timer bound less the grace, one for the rest of the wait.
+      expect(calls.pops).toHaveLength(2);
+      // Together the pops stay within the time to the halt; none is left blocked on the server to take a later marker.
+      const asked = calls.pops.reduce((sum, args) => sum + Number(args.at(-1)) * 1000, 0);
+      expect(asked).toBeLessThanOrEqual(2 ** 31 - 1 + 1000);
+      expect(pending).toBe(0);
+      const next = { done: false };
+      void driver.wait!(['a'], { seconds: 1 }).then(() => (next.done = true));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(next.done).toBe(true);
+      expect(calls.duplicates).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])('refuses a delay of %s before anything is written', async (delaySeconds) => {
     const { connection, calls } = waitingStub();
     const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
