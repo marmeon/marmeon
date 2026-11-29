@@ -5,6 +5,9 @@ import { NotificationStore } from './store.ts';
 /** The migration `make:notifications-table` copies — a real file, so the tests run exactly what apps get. */
 export const NOTIFICATIONS_MIGRATION = new URL('../stubs/migrations/0001_01_01_000000_create_notifications_table.ts', import.meta.url);
 
+/** A value given with no digits (`--days=`, or only spaces): `Number()` makes it 0. */
+const blank = (value: unknown): boolean => typeof value === 'string' && value.trim() === '';
+
 /** `marmeon make:notifications-table [--module=system]`: the migration of `notifications` into an app module. */
 export class MakeNotificationsTableCommand {
   static command = 'make:notifications-table';
@@ -48,10 +51,11 @@ export class PruneNotificationsCommand {
   async handle({ options, output }: CommandInput): Promise<number> {
     const days = options.days === undefined ? 30 : Number(options.days);
     const unreadDays = options['unread-days'] === undefined ? undefined : Number(options['unread-days']);
-    if (!Number.isFinite(days) || days < 0) {
+    // A blank value is `Number('') === 0`: `--days=` would delete every read notification.
+    if (blank(options.days) || !Number.isFinite(days) || days < 0) {
       throw new CommandArgumentsError(`--days must be a number ≥ 0 (notifications read longer ago than that are deleted), not ${String(options.days)}.`);
     }
-    if (unreadDays !== undefined && (!Number.isFinite(unreadDays) || unreadDays < 0)) {
+    if (unreadDays !== undefined && (blank(options['unread-days']) || !Number.isFinite(unreadDays) || unreadDays < 0)) {
       throw new CommandArgumentsError(`--unread-days must be a number ≥ 0 (unread notifications older than that are deleted), not ${String(options['unread-days'])}.`);
     }
     const now = this.#clock.now();

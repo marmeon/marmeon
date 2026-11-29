@@ -23,6 +23,7 @@ import { compose } from './mailer.ts';
 import { ArrayTransport, LogTransport, SmtpTransport } from './transports.ts';
 import { fromDefaultWarning, LOG_MAILER_WARNING } from './config.ts';
 import { MailFake } from './fake.ts';
+import * as optional from './optional.ts';
 import { textFromHtml, withoutTags } from './html.ts';
 
 class WelcomeMail implements Mailable {
@@ -487,6 +488,46 @@ describe('mailer.send() and transport options', () => {
   });
 });
 
+describe('importOptional', () => {
+  const notFound = (name: string, from = '/app/dist/fake.js') => Object.assign(new Error(`Cannot find package '${name}' imported from ${from}`), { code: 'ERR_MODULE_NOT_FOUND' });
+
+  it('is undefined only when the queue package itself is not installed', async () => {
+    const absent = (specifier: string) => {
+      throw notFound(specifier);
+    };
+    expect(await optional.importOptional(() => Promise.reject(notFound(optional.QUEUE_PACKAGE)), optional.QUEUE_PACKAGE, absent)).toBeUndefined();
+  });
+
+  it('rethrows a module missing inside an installed package, and any other failure', async () => {
+    const inside = notFound('left-pad', '/app/node_modules/@marmeon/queue/dist/runner.js');
+    // The real resolver: @marmeon/queue is installed here, so a missing dependency of its own is not "the queue is absent".
+    await expect(optional.importOptional(() => Promise.reject(inside), optional.QUEUE_PACKAGE)).rejects.toBe(inside);
+    await expect(optional.importQueueInternal()).resolves.toHaveProperty('delaySeconds');
+    await expect(optional.importOptional(() => Promise.reject(new Error('boom')), optional.QUEUE_PACKAGE)).rejects.toThrow('boom');
+  });
+
+  it('rethrows when the resolver fails for another reason than a missing package', async () => {
+    const original = notFound('left-pad');
+    const odd = () => {
+      throw Object.assign(new Error('not exported'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    };
+    await expect(optional.importOptional(() => Promise.reject(original), optional.QUEUE_PACKAGE, odd)).rejects.toBe(original);
+  });
+
+  it.each([
+    ['importQueueInternal', optional.importQueueInternal],
+    ['importQueue', optional.importQueue],
+  ])('%s looks for the queue package, and nothing else, when its import fails', async (_name, find) => {
+    const asked: string[] = [];
+    const resolve = (specifier: string) => {
+      asked.push(specifier);
+      throw notFound(specifier);
+    };
+    expect(await find(() => Promise.reject(notFound(optional.QUEUE_PACKAGE)) as never, resolve)).toBeUndefined();
+    expect(asked).toEqual(['@marmeon/queue']);
+  });
+});
+
 describe('MailFake', () => {
   it('records mailables, composes them (a broken template fails), and asserts', async () => {
     const mail = new MailFake();
@@ -505,6 +546,49 @@ describe('MailFake', () => {
       }
     }
     await expect(mail.send(new Broken())).rejects.toThrow('template broke');
+  });
+
+  it.each([
+    ['above the longest wait', 2_147_483_648, 'A delay must be seconds from 0 to 2147483647 (or a duration), not'],
+    ['of 30000 days', { days: 30_000 }, 'A delay must be seconds from 0 to 2147483647 (or a duration), not'],
+    ['negative', -1, 'A delay must be seconds from 0 to 2147483647 (or a duration), not'],
+    ['not a number', Number.NaN, 'Not a span of time: NaN'],
+  ])('refuses a queued mail whose delay is %s, as the real queue does, and records nothing', async (_label, delay, message) => {
+    const mail = new MailFake();
+    await expect(mail.queue(new WelcomeMail('Ada'), { delay })).rejects.toThrow(message);
+    mail.assertNothingQueued();
+    await mail.queue(new WelcomeMail('Ada'), { delay: 2_147_483_647 });
+    await mail.queue(new WelcomeMail('Ada'), { delay: { minutes: 5 } });
+    mail.assertQueuedCount(WelcomeMail, 2);
+  });
+
+  it('refuses a delay of null like the real queue: it is no span of time', async () => {
+    const mail = new MailFake();
+    await expect(mail.queue(new WelcomeMail('Ada'), { delay: null as never })).rejects.toThrow('Not a span of time');
+    mail.assertNothingQueued();
+  });
+
+  it('lets the compose error come before a refused delay', async () => {
+    class Broken implements Mailable {
+      envelope() {
+        return { to: 'a@b.test', subject: 'x' };
+      }
+      content(): MailContent {
+        throw new Error('template broke');
+      }
+    }
+    const mail = new MailFake();
+    await expect(mail.queue(new Broken(), { delay: -1 })).rejects.toThrow('template broke');
+    mail.assertNothingQueued();
+  });
+
+  it('takes any delay where @marmeon/queue is not installed: there is no queue to refuse it', async () => {
+    const absent = vi.spyOn(optional, 'importQueueInternal').mockResolvedValue(undefined);
+    const mail = new MailFake();
+    await mail.queue(new WelcomeMail('Ada'), { delay: -1 });
+    mail.assertQueuedCount(WelcomeMail, 1);
+    expect(absent).toHaveBeenCalledOnce();
+    absent.mockRestore();
   });
 });
 

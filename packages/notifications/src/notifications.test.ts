@@ -4,7 +4,7 @@ import { Connections, DatabaseServiceProvider, InvalidCursorError, sql } from '@
 import { Encrypter } from '@marmeon/encryption';
 import { Queue } from '@marmeon/queue';
 import * as v from 'valibot';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivers, Faxed, KEY, Members, notificationApp, OrderShipped, ShippedMail, silent, Welcome, type TestApp } from './__fixtures__/app.ts';
 import { Inbox, notificationData } from './inbox.ts';
 import { NotificationFake } from './fake.ts';
@@ -14,6 +14,7 @@ import { PruneNotificationsCommand } from './commands.ts';
 import { NotificationServiceProvider } from './index.ts';
 import { backoffSeconds, NotificationSetupError } from './registry.ts';
 import { NotificationStore } from './store.ts';
+import * as optional from './optional.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const ada = { type: 'member', id: 1 } as const;
@@ -267,6 +268,26 @@ describe.each(drivers)('notifications on %s', (driver) => {
       await expect(start([{ name: 'a', recipients: { member: Members } }, { name: 'b', recipients: { member: OtherMembers } }])).rejects.toThrow(/Two resolvers find "member" recipients: Members \(module a\) and OtherMembers \(module b\)/);
     });
 
+    it('takes the delay of a notification as a span of 0 to 2147483647 seconds, and fails the start for anything else', async () => {
+      const root = tempDir('marmeon-notification-delay-');
+      const start = (queue: unknown) => {
+        class Delayed extends Welcome {
+          static readonly queue = queue as never;
+        }
+        return createApplication(
+          { root, discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules: [{ name: 'a', notifications: [Delayed] }] },
+          { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY }, override: (c) => c.instance(Logger, silent) },
+        );
+      };
+      await (await start({ delay: 0 })).shutdown();
+      await (await start({ delay: { minutes: 5 } })).shutdown();
+      await (await start({ delay: 2_147_483_647 })).shutdown();
+      const refusal = 'Delayed (static queue): delay must be seconds ≥ 0 and at most 2147483647 — a number or a duration like { minutes: 5 }.';
+      for (const delay of [2_147_483_648, { days: 30_000 }, -1, Number.NaN, Number.POSITIVE_INFINITY, '5m']) {
+        await expect(start({ delay }), String(delay)).rejects.toThrow(`[marmeon:Q6] ${refusal}`);
+      }
+    });
+
     it('takes the backoff of a notification as seconds or durations, and fails the start for anything else', async () => {
       const start = (queue: unknown) => {
         class Backed extends Welcome {
@@ -411,7 +432,52 @@ describe.each(drivers)('notifications on %s', (driver) => {
       expect((await rows(application)).map((row) => row.id).sort()).toEqual([lateRead, recentRead, unread].sort());
       await expect(command.handle({ args: [], options: { days: 'x' }, output: output().output } as never)).rejects.toMatchObject({ name: 'CommandArgumentsError' });
       await expect(command.handle({ args: [], options: { 'unread-days': 'x' }, output: output().output } as never)).rejects.toMatchObject({ name: 'CommandArgumentsError' });
+      // A blank value is not 0 days: it would delete every read (or unread) notification.
+      for (const blank of ['', '  ']) {
+        await expect(command.handle({ args: [], options: { days: blank }, output: output().output } as never)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: expect.stringContaining('--days must be a number ≥ 0') });
+        await expect(command.handle({ args: [], options: { 'unread-days': blank }, output: output().output } as never)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: expect.stringContaining('--unread-days must be a number ≥ 0') });
+      }
+      expect((await rows(application)).map((row) => row.id).sort()).toEqual([lateRead, recentRead, unread].sort());
     });
+  });
+});
+
+describe('importOptional', () => {
+  const notFound = (name: string, from = '/app/dist/fake.js') => Object.assign(new Error(`Cannot find package '${name}' imported from ${from}`), { code: 'ERR_MODULE_NOT_FOUND' });
+
+  it('is undefined only when the queue package itself is not installed', async () => {
+    const absent = (specifier: string) => {
+      throw notFound(specifier);
+    };
+    expect(await optional.importOptional(() => Promise.reject(notFound(optional.QUEUE_PACKAGE)), optional.QUEUE_PACKAGE, absent)).toBeUndefined();
+  });
+
+  it('rethrows a module missing inside an installed package, and any other failure', async () => {
+    const inside = notFound('left-pad', '/app/node_modules/@marmeon/queue/dist/runner.js');
+    // The real resolver: @marmeon/queue is installed here, so a missing dependency of its own is not "the queue is absent".
+    await expect(optional.importOptional(() => Promise.reject(inside), optional.QUEUE_PACKAGE)).rejects.toBe(inside);
+    await expect(optional.importQueueInternal()).resolves.toHaveProperty('delaySeconds');
+    await expect(optional.importOptional(() => Promise.reject(new Error('boom')), optional.QUEUE_PACKAGE)).rejects.toThrow('boom');
+  });
+
+  it('rethrows when the resolver fails for another reason than a missing package', async () => {
+    const original = notFound('left-pad');
+    const odd = () => {
+      throw Object.assign(new Error('not exported'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    };
+    await expect(optional.importOptional(() => Promise.reject(original), optional.QUEUE_PACKAGE, odd)).rejects.toBe(original);
+  });
+
+  it.each([
+    ['importQueueInternal', optional.importQueueInternal],
+  ])('%s looks for the queue package, and nothing else, when its import fails', async (_name, find) => {
+    const asked: string[] = [];
+    const resolve = (specifier: string) => {
+      asked.push(specifier);
+      throw notFound(specifier);
+    };
+    expect(await find(() => Promise.reject(notFound(optional.QUEUE_PACKAGE)) as never, resolve)).toBeUndefined();
+    expect(asked).toEqual(['@marmeon/queue']);
   });
 });
 
@@ -434,6 +500,38 @@ describe('NotificationFake', () => {
     expect((await fake.deliver()).map((entry) => entry.outcome)).toEqual(['delivered', 'delivered']);
     expect(await rows(application)).toHaveLength(2);
     expect(await fake.deliver()).toEqual([]);
+  });
+
+  it.each([
+    ['above the longest wait', 2_147_483_648, 'A delay must be seconds from 0 to 2147483647 (or a duration), not'],
+    ['of 30000 days', { days: 30_000 }, 'A delay must be seconds from 0 to 2147483647 (or a duration), not'],
+    ['negative', -1, 'A delay must be seconds from 0 to 2147483647 (or a duration), not'],
+    ['not a number', Number.NaN, 'Not a span of time: NaN'],
+  ])('refuses a send whose delay is %s, as the real queue does, and records nothing', async (_label, delay, message) => {
+    const application = await app('sqlite');
+    const fake = new NotificationFake(application.container);
+    await expect(fake.send(ada, OrderShipped, { orderId: 'o-9' }, { delay })).rejects.toThrow(message);
+    fake.assertNothingSent();
+    await fake.send(ada, OrderShipped, { orderId: 'o-9' }, { delay: 2_147_483_647 });
+    await fake.send(ada, OrderShipped, { orderId: 'o-9' }, { delay: { minutes: 5 } });
+    fake.assertSentTimes(ada, OrderShipped, 2);
+  });
+
+  it('takes a delay of null like the real sender: it falls back to the notification\'s own', async () => {
+    const application = await app('sqlite');
+    const fake = new NotificationFake(application.container);
+    await fake.send(ada, OrderShipped, { orderId: 'o-9' }, { delay: null as never });
+    fake.assertSentTimes(ada, OrderShipped, 1);
+  });
+
+  it('takes any delay where @marmeon/queue is not installed: there is no queue to refuse it', async () => {
+    const application = await app('sqlite');
+    const absent = vi.spyOn(optional, 'importQueueInternal').mockResolvedValue(undefined);
+    const fake = new NotificationFake(application.container);
+    await fake.send(ada, OrderShipped, { orderId: 'o-9' }, { delay: -1 });
+    fake.assertSentTimes(ada, OrderShipped, 1);
+    expect(absent).toHaveBeenCalledOnce();
+    absent.mockRestore();
   });
 
   it('records a send inside a transaction with its commit — nothing after a rollback', async () => {

@@ -19,7 +19,8 @@ const wait = { ...force, wait: { type: 'string' } } as const;
  */
 async function underLock(migrator: Migrator, { options, output }: CommandInput, work: () => Promise<number>): Promise<number> {
   const seconds = options.wait === undefined ? undefined : Number(options.wait);
-  if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 0)) {
+  // A blank value is `Number('') === 0`: `--wait=` would not wait at all instead of the 60 seconds.
+  if (seconds !== undefined && ((typeof options.wait === 'string' && options.wait.trim() === '') || !Number.isInteger(seconds) || seconds < 0)) {
     throw new CommandArgumentsError('--wait must be a whole number of seconds, 0 or more.');
   }
   migrator.lockWith({

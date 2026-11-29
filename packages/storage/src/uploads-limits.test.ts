@@ -305,6 +305,14 @@ describe('temporary uploads: what may wait unsent', () => {
     disk.assertCount(0);
   });
 
+  it.each(['', '  '])('uploads:prune refuses --hours=%j: a blank value is not 0 hours, which with --force would delete every upload', async (hours) => {
+    const command = new PruneUploadsCommand({} as never, new TestClock(), { lifetimeMinutes: 120 } as never);
+    await expect(command.handle({ options: { hours, force: true }, args: [], output: {} } as never)).rejects.toMatchObject({
+      name: 'CommandArgumentsError',
+      message: `--hours must be a number ≥ 0 (uploads made longer ago than that are deleted), not ${hours}.`,
+    });
+  });
+
   it('files of 0 bytes still run into the byte limits: each open upload counts for at least 64 KiB', async () => {
     const service = uploads({ maxOpenBytes: 3 * 64 * 1024 });
     for (let index = 0; index < 3; index++) await service.target(request('a', 0));

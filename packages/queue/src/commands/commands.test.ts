@@ -174,6 +174,20 @@ describe('the queue commands', () => {
     await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--memory must be a number of megabytes > 0, not ${value}.` });
   });
 
+  it.each([
+    ['sleep', '', 'a number'],
+    ['sleep', '  ', 'a number'],
+    ['sleep', '-1', 'a number'],
+    ['max-time', '', 'a number'],
+    ['max-time', ' ', 'a number'],
+    ['max-jobs', '', 'a number'],
+    ['max-jobs', ' ', 'a number'],
+  ])('queue:work refuses --%s=%j as a wrong call: a blank value is not 0', async (name, value, kind) => {
+    await using application = await app();
+    const { input: run } = input(tempDir('marmeon-queue-blank-'), [], { [name]: value, 'stop-when-empty': true });
+    await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--${name} must be ${kind} ≥ 0, not ${value}.` });
+  });
+
   it('queue:work refuses --block on a connection whose driver cannot wait, as a wrong call (exit 2)', async () => {
     await using application = await app();
     const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { connection: 'database', block: '5', 'stop-when-empty': true });
@@ -556,6 +570,10 @@ describe('the queue commands', () => {
     await expect(application.container.make(QueueRetryCommand).handle(input(tempDir('marmeon-queue-commands-')).input)).rejects.toMatchObject({ ...refused, message: expect.stringContaining('Pass the ids') });
     await expect(application.container.make(QueueForgetCommand).handle(input(tempDir('marmeon-queue-commands-')).input)).rejects.toMatchObject({ ...refused, message: expect.stringContaining('Pass the id') });
     await expect(application.container.make(QueuePruneFailedCommand).handle(input(tempDir('marmeon-queue-commands-'), [], { hours: 'x' }).input)).rejects.toMatchObject({ ...refused, message: '--hours must be a number ≥ 0.' });
+    // A blank value is not 0 hours: it would delete every failed job.
+    for (const hours of ['', '  ']) {
+      await expect(application.container.make(QueuePruneFailedCommand).handle(input(tempDir('marmeon-queue-blank-'), [], { hours }).input)).rejects.toMatchObject({ ...refused, message: '--hours must be a number ≥ 0.' });
+    }
   });
 
   it('refuses to retry a failed job of a record without a version, and keeps it for reading', async () => {

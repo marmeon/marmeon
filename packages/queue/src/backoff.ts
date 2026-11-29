@@ -18,7 +18,7 @@ export interface ExponentialBackoffOptions {
  * The waits of a job that retries with growing pauses — for `static backoff`: `exponentialBackoff(10)` is
  * `[10, 20, 40, …, 3600]`, ending with the first wait of at least `max` (cut to `max`), at most 32 entries long. The queue
  * stores the list as it is (seconds), so every worker applies the same pauses. It throws a `QueueError` for a first wait of 0 or
- * less, a `factor` below 1, a `max` below the first wait, and a first wait above the default `max` of one hour when you give no
+ * less, a `factor` below 1, a `max` below the first wait, a list whose waits reach more than 2147483647 seconds (about 68 years; give a shorter first wait, a smaller `max` or a smaller `factor`), and a first wait above the default `max` of one hour when you give no
  * `max`. See `docs/queues.md#backoff`.
  *
  * ```ts
@@ -43,6 +43,9 @@ export function exponentialBackoff(first: Duration, options: ExponentialBackoffO
     waits.push(wait);
     wait *= factor;
   }
+  // The waits only grow: the last one is the longest.
+  const last = waits[waits.length - 1]!;
+  if (last > MAX_DELAY_SECONDS) throw new QueueError(`exponentialBackoff(): the waits reach ${last} seconds, more than ${MAX_DELAY_SECONDS} — give a shorter first wait, a smaller max or a smaller factor.`);
   return waits;
 }
 

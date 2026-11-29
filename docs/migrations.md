@@ -323,7 +323,7 @@ back in line. With `NODE_ENV=development`, `migrate` and `migrate:fresh` stop be
 Run migrations with these commands. `Migrator` is the class behind them: its `status()`, `changed()`, `missing()`, `projection()` and `files()` read and are public, but the methods that run migrations are internal and may change.
 To test a migration a generator wrote, run the commands in a test app: see [testing a generated migration](database-testing.md#testing-a-generated-migration).
 
-`migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` take `--wait=<seconds>` (default 60): how long to wait for another migration to end, see [one migration at a time](#one-migration-at-a-time).
+`migrate`, `migrate:rollback`, `migrate:reset` and `migrate:fresh` take `--wait=<seconds>` (default 60, a whole number; a blank `--wait=` is refused, not 0): how long to wait for another migration to end, see [one migration at a time](#one-migration-at-a-time).
 
 A rollback needs the file of every migration it undoes. One whose file is gone stops it before the first rollback, with an error that names the migration. Before the first rollback, `migrate:rollback` and `migrate:reset` also check the `down()` of every migration they undo for what the driver cannot do (such as a `notNull()` on SQLite), so a refused plan undoes nothing (on MySQL what depends on the tables is checked right before each `down()`, see [what MySQL refuses](#what-mysql-refuses-before-a-migration-runs)).
 
