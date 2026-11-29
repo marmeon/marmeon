@@ -52,8 +52,8 @@ export class InfrastructureDriver implements Driver {
   /** Postgres: the pool of its own, created on first use. */
   readonly #pool: (() => MarmeonDriver) | undefined;
   readonly #usage: InfrastructureUsage;
-  /** Connections handed out from the pool of its own (the others go back to the main driver). */
-  readonly #own = new WeakSet<DatabaseConnection>();
+  /** Connections handed out from the pool of its own, with the pool that issued each: they go back there even after the connections are closed (the others go back to the main driver). */
+  readonly #own = new WeakMap<DatabaseConnection, MarmeonDriver>();
 
   constructor(options: {
     main: MarmeonDriver;
@@ -77,7 +77,7 @@ export class InfrastructureDriver implements Driver {
       const pool = this.#pool();
       await pool.init();
       const connection = await pool.acquireConnection();
-      this.#own.add(connection);
+      this.#own.set(connection, pool);
       return connection;
     }
     // One physical connection for everyone: never while a transaction of this call chain holds it.
@@ -90,9 +90,10 @@ export class InfrastructureDriver implements Driver {
   }
 
   async releaseConnection(connection: DatabaseConnection): Promise<void> {
-    if (this.#own.has(connection)) {
+    const pool = this.#own.get(connection);
+    if (pool) {
       this.#own.delete(connection);
-      await this.#pool!().releaseConnection(connection);
+      await pool.releaseConnection(connection);
       return;
     }
     await this.#main.releaseDetached(connection);
