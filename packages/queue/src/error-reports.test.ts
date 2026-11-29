@@ -9,6 +9,7 @@ import { QueueConnections } from './connections.ts';
 import { QueueFake } from './fake.ts';
 import { JobPayloadError } from './runner.ts';
 import { Queue, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 const SECRET = 'payload-secret-77';
@@ -127,7 +128,7 @@ class ReportingProvider {
 async function boot(env: Record<string, string> = {}): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   const application = await createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ReportingProvider], modules: [{ name: 'test', jobs: [BrokenJob, GivesUpJob, AlertJob, FollowUpJob, SecretJob, MismatchJob, DroppedJob, PrefsJob] }] },
+    { root: tempDir('marmeon-queue-error-reports-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ReportingProvider], modules: [{ name: 'test', jobs: [BrokenJob, GivesUpJob, AlertJob, FollowUpJob, SecretJob, MismatchJob, DroppedJob, PrefsJob] }] },
     { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test', LOG_LEVEL: 'silent', ...env }, override: (container) => void (container.instance(Clock, clock), container.instance(Logger, capture)) },
   );
   await migrate(application.container.make(Connections));

@@ -13,6 +13,7 @@ import { JobRegistry, QueueError, QueueSetupError } from './registry.ts';
 import { runOnce } from './locks.ts';
 import { JobRunner } from './runner.ts';
 import { Worker } from './worker.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
@@ -73,7 +74,7 @@ class SingleBackoffJob {
 
 async function app(): Promise<Application> {
   const application = await createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [LongJob, QuickJob, RetryingJob, SingleBackoffJob] }] },
+    { root: tempDir('marmeon-queue-spans-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [LongJob, QuickJob, RetryingJob, SingleBackoffJob] }] },
     {
       env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory' },
       override: (container) => {

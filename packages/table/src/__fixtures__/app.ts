@@ -12,6 +12,7 @@ import { rules as r } from '@marmeon/validation';
 import { action, bulk, column, defineTable, exportCsv, filter, DataTables, TableServiceProvider, type DataTable, type TableContext, type TableExportInfo } from '../index.ts';
 import { EmailPolicy, MemberPolicy } from './policies.ts';
 import { openRoutes } from '../test-helpers/open-routes.ts';
+import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import './schema.ts';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`). */
@@ -1058,7 +1059,7 @@ export async function tableApp(driver: TestDriver, options: { readonly translato
   const recorder = new Recorder();
   const application = await createApplication({
     // A test that runs startServer needs a root of its own, with the files of a build.
-    root: options.root ?? '/tmp',
+    root: options.root ?? tempDir('marmeon-table-app-'),
     discover: false,
     providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, DatabaseServiceProvider, TableServiceProvider],
     modules: [defineModule({ name: 'table-test', routes })],

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { Members, silent, Welcome } from './__fixtures__/app.ts';
 import { NOTIFICATIONS_MIGRATION } from './commands.ts';
 import { NotificationServiceProvider } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 /** A notification that only sends mail: nothing of it reaches the table. */
 class MailOnly {
@@ -25,7 +26,7 @@ class MailOnly {
 describe('the notifications table', () => {
   const env = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' };
   const open = (modules: ModuleDefinition[]) =>
-    createApplication({ root: '/tmp', discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules }, { env, override: (container) => container.instance(Logger, silent) });
+    createApplication({ root: tempDir('marmeon-notifications-tables-'), discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules }, { env, override: (container) => container.instance(Logger, silent) });
   const shop = [{ name: 'shop', notifications: [Welcome], recipients: { member: Members } }];
 
   it('is a table readiness waits for when a notification has `static database` — one that only sends mail needs none', async () => {

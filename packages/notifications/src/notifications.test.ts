@@ -14,6 +14,7 @@ import { PruneNotificationsCommand } from './commands.ts';
 import { NotificationServiceProvider } from './index.ts';
 import { backoffSeconds, NotificationSetupError } from './registry.ts';
 import { NotificationStore } from './store.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const ada = { type: 'member', id: 1 } as const;
 const alan = { type: 'member', id: 2 } as const;
@@ -250,7 +251,7 @@ describe.each(drivers)('notifications on %s', (driver) => {
 
     it('fails the start for a notification without a name, a name used twice, two resolvers of one kind', async () => {
       const start = (modules: Parameters<typeof createApplication>[0]['modules']) =>
-        createApplication({ root: '/tmp', discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules }, { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY }, override: (c) => c.instance(Logger, silent) });
+        createApplication({ root: tempDir('marmeon-notifications-notifications-'), discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules }, { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY }, override: (c) => c.instance(Logger, silent) });
       class Nameless {
         static readonly schema = OrderShipped.schema;
         via() {
@@ -272,7 +273,7 @@ describe.each(drivers)('notifications on %s', (driver) => {
           static readonly queue = queue as never;
         }
         return createApplication(
-          { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules: [{ name: 'a', notifications: [Backed] }] },
+          { root: tempDir('marmeon-notifications-notifications-'), discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules: [{ name: 'a', notifications: [Backed] }] },
           { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY }, override: (c) => c.instance(Logger, silent) },
         );
       };
@@ -451,7 +452,7 @@ describe('NotificationFake', () => {
 describe('without a queue in the app', () => {
   it('says what send() needs (sendNow does not need it)', async () => {
     const application = await createApplication({
-      root: '/tmp',
+      root: tempDir('marmeon-notifications-notifications-'),
       discover: false,
       providers: [DatabaseServiceProvider, NotificationServiceProvider],
       modules: [{ name: 'shop', notifications: [Welcome], recipients: { member: Members } }],

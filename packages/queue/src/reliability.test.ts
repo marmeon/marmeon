@@ -22,6 +22,7 @@ import {
   type JobContext,
   type JobPayload,
 } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Unique jobs, chains, job.once, withoutOverlapping and job events — on every driver that
 // keeps jobs (database on SQLite and Postgres, redis), with the cache the app would use there.
@@ -166,7 +167,7 @@ async function withApp(kind: SharedTarget['kind'], test: (app: TestApp) => Promi
   const seen = new Seen();
   const clock = new TestClock();
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-queue-reliability-'),
     discover: false,
     providers: [DatabaseServiceProvider, RedisServiceProvider, CacheServiceProvider, QueueServiceProvider],
     modules: [{ name: 'test', jobs: [NoteJob, MailJob, OnceJob, GuardedJob, DoomedJob], listeners: [listen(JobEvent, RecordJobEvents)] }],

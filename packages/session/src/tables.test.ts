@@ -6,11 +6,12 @@ import { describe, expect, it } from 'vitest';
 import { silent } from './__fixtures__/stores.ts';
 import { SESSIONS_MIGRATION } from './commands/make-session-table.ts';
 import { SessionServiceProvider } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 describe('the table readiness waits for', () => {
   const required = async (env: Record<string, string>) => {
     await using application = await createApplication(
-      { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, SessionServiceProvider] },
+      { root: tempDir('marmeon-session-tables-'), discover: false, providers: [DatabaseServiceProvider, SessionServiceProvider] },
       { env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', ...env }, override: (container) => container.instance(Logger, silent) },
     );
     return application.container.make(SchemaRequirements).all().map((requirement) => requirement.table);

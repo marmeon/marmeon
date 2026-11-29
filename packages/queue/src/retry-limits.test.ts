@@ -12,6 +12,7 @@ import { JobOnceBusyError } from './locks.ts';
 import { checkJobClass, JobRegistry, QueueSetupError } from './registry.ts';
 import { JobRunner, parseRecord } from './runner.ts';
 import { Worker } from './worker.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 /** What `handle()` does on each attempt, front to back: `throw`, `busy`, `ok`, `hang`, `abort` (waits for its timeout) or `release:<seconds>`. */
 const script: string[] = [];
@@ -89,7 +90,7 @@ async function app(): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   clock.freeze();
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-queue-retry-limits-'),
     discover: false,
     providers: [DatabaseServiceProvider, QueueServiceProvider],
     modules: [{ name: 'test', jobs }],
