@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, queueKinds, queueUnderTest, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
 import type { ReservedJob } from '../driver.ts';
 import { MAX_DELAY_SECONDS, QueueError } from '../registry.ts';
+import { MemoryQueueDriver } from './memory.ts';
 import { claimAnyStatement, claimByIdStatement, claimFallbackStatement, DatabaseQueueDriver, FAIR_CLAIM_INDEX, PICK_ATTEMPTS, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX } from './database.ts';
 
 async function withQueue(kind: (typeof queueKinds)[number], test: (queue: QueueUnderTest) => Promise<void>, options: { retryAfterSeconds?: number; priorities?: boolean } = {}): Promise<void> {
@@ -603,6 +604,89 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
     });
   });
 
+  it('clear: removes waiting, delayed and released jobs of one queue, keeps every claim — also an expired one — and counts them', async () => {
+    await withQueue(kind, async ({ driver, clock }) => {
+      clock.freeze();
+      await driver.push('mail', 'dead', 0);
+      const dead = (await driver.reserve(['mail']))!;
+      clock.travel({ seconds: 60 });
+      await driver.push('mail', 'live', 0);
+      const live = (await driver.reserve(['mail']))!;
+      expect(live.payload).toBe('live');
+      // Released while the first claim is still live, so each reserve takes the job just pushed.
+      await driver.push('mail', 'released later', 0);
+      await driver.release((await driver.reserve(['mail']))!, 60);
+      await driver.push('mail', 'released now', 0);
+      await driver.release((await driver.reserve(['mail']))!, 0);
+      // 91 seconds after the first claim (retryAfterSeconds is 90), 31 after the second.
+      clock.travel({ seconds: 31 });
+      await driver.push('mail', 'waiting', 0);
+      await driver.push('mail', 'later', 60);
+      await driver.push('default', 'other', 0);
+      await driver.push('default', 'other later', 60);
+      // A release with no delay is ready on database and memory, and waits in redis' delayed set until the next claim moves it.
+      const before = await driver.counts!('mail');
+      expect({ waiting: before.ready + before.delayed, reserved: before.reserved }).toEqual({ waiting: 4, reserved: 2 });
+      // released now, released later, waiting, later: four; both claims stay, the expired one too.
+      expect(await driver.clear!('mail')).toBe(4);
+      expect(await driver.counts!('mail')).toEqual({ ready: 0, delayed: 0, reserved: 2 });
+      expect(await driver.size('default')).toBe(2);
+      expect(await driver.clear!('mail')).toBe(0);
+      expect(await driver.clear!('nothing')).toBe(0);
+      expect(await driver.ack(dead)).toBe(true);
+      expect(await driver.ack(live)).toBe(true);
+      expect(await driver.size('mail')).toBe(0);
+    });
+  });
+
+  it('clear: keeps a claim long expired, which the next reserve takes back', async () => {
+    await withQueue(kind, async ({ driver, clock }) => {
+      clock.freeze();
+      await driver.push('mail', 'dead', 0);
+      await driver.reserve(['mail']);
+      clock.travel({ seconds: 3600 });
+      expect(await driver.clear!('mail')).toBe(0);
+      const again = (await driver.reserve(['mail']))!;
+      expect(again.payload).toBe('dead');
+      expect(again.attempts).toBe(2);
+    });
+  });
+
+  it('clear: removes the unclaimed jobs of every priority, waiting and delayed, and keeps the claimed ones of every priority', async () => {
+    await withQueue(kind, async ({ driver, clock }) => {
+      clock.freeze();
+      // A delayed job keeps its priority in its record (redis reads it there when the job is due).
+      const record = (label: string, priority = 0) => JSON.stringify({ label, ...(priority === 0 ? {} : { priority }) });
+      const push = (queue: string, label: string, delay: number, priority = 0) => driver.push(queue, record(label, priority), delay, priority === 0 ? undefined : { priority });
+      await push('mail', 'claimed urgent', 0, -7);
+      const urgent = (await driver.reserve(['mail']))!;
+      await push('mail', 'claimed plain', 0);
+      const plain = (await driver.reserve(['mail']))!;
+      expect([urgent.payload, plain.payload].map((payload) => (JSON.parse(payload) as { label: string }).label)).toEqual(['claimed urgent', 'claimed plain']);
+      await push('mail', 'plain', 0);
+      await push('mail', 'urgent', 0, -3);
+      await push('mail', 'late', 0, 4);
+      await push('mail', 'delayed plain', 60);
+      await push('mail', 'delayed urgent', 60, -2);
+      await push('mail', 'delayed late', 60, 9);
+      // Due, but not claimed yet: redis still holds it in the delayed set, the others count it as ready.
+      await push('mail', 'due urgent', 5, -1);
+      clock.travel({ seconds: 6 });
+      await push('default', 'other urgent', 0, -3);
+      await push('default', 'other late', 60, 4);
+      expect(await driver.size('mail')).toBe(9);
+      expect(await driver.clear!('mail')).toBe(7);
+      expect(await driver.counts!('mail')).toEqual({ ready: 0, delayed: 0, reserved: 2 });
+      expect(await driver.reserve(['mail'])).toBeUndefined();
+      clock.travel({ seconds: 60 });
+      expect(await driver.reserve(['mail'])).toBeUndefined();
+      expect(await driver.size('default')).toBe(2);
+      expect(await driver.ack(urgent)).toBe(true);
+      expect(await driver.ack(plain)).toBe(true);
+      expect(await driver.size('mail')).toBe(0);
+    });
+  });
+
   it('reserveAny: takes every queue fairly — a mail job behind a full default queue is not starved', async () => {
     await withQueue(kind, async ({ driver, clock }) => {
       clock.freeze();
@@ -695,6 +779,27 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
       await failed.record({ ...base, uuid: 'c', failedAt: 4000 });
       expect(await failed.flush()).toBe(1);
       expect(await failed.all()).toEqual([]);
+    });
+  });
+});
+
+describe('the memory queue driver, asked to clear a long queue', () => {
+  it('compacts in place, without spreading every entry into one call', async () => {
+    const driver = new MemoryQueueDriver();
+    for (let i = 0; i < 250_000; i++) await driver.push('b', 'x', 0);
+    for (let i = 0; i < 5; i++) await driver.push('a', 'x', 0);
+    expect(await driver.clear('a')).toBe(5);
+    expect(await driver.size('b')).toBe(250_000);
+  });
+});
+
+describe('the redis queue driver, asked to clear a queue named like a key of another queue', () => {
+  it.skipIf(!queueKinds.includes('redis'))('refuses x:delayed and x:reserved, and touches nothing', async () => {
+    await withQueue('redis', async ({ driver }) => {
+      await driver.push('x', 'a', 60);
+      await expect(driver.clear!('x:delayed')).rejects.toThrow(/ends in ":delayed"/);
+      await expect(driver.clear!('x:reserved')).rejects.toThrow(/ends in ":reserved"/);
+      expect(await driver.size('x')).toBe(1);
     });
   });
 });

@@ -160,6 +160,7 @@ interface Scripts {
   readonly nextDue: RedisScript;
   readonly wake: RedisScript;
   readonly size: RedisScript;
+  readonly clear: RedisScript;
 }
 let scripts: Promise<Scripts> | undefined;
 
@@ -260,6 +261,13 @@ return earliest`,
 return 1`),
     // KEYS: list, delayed, reserved, priority set.
     size: defineRedisScript('queue.size', `return redis.call('llen', KEYS[1]) + redis.call('zcard', KEYS[2]) + redis.call('zcard', KEYS[3]) + redis.call('zcard', KEYS[4])`),
+    // KEYS: list, delayed, priority set. Drops the waiting jobs of every priority and the delayed jobs, never a claimed one (the reserved set
+    // stays untouched, also its expired claims); returns how many. One script, so no claim runs between the count and the unlink. The queue's
+    // index entry and wake marker stay: a worker the marker wakes finds nothing and waits again.
+    clear: defineRedisScript('queue.clear', `${GUARD}refuse(KEYS[1], 'list', KEYS[2], 'zset', KEYS[3], 'zset')
+local count = redis.call('llen', KEYS[1]) + redis.call('zcard', KEYS[2]) + redis.call('zcard', KEYS[3])
+redis.call('unlink', KEYS[1], KEYS[2], KEYS[3])
+return count`),
   }));
   return scripts;
 }
@@ -602,6 +610,13 @@ export class RedisQueueDriver implements QueueDriver {
     const [redis, { size }] = await Promise.all([this.#connection(), loadScripts()]);
     const keys = this.#keys(redis, queue);
     return Number(await redis.run(size, [keys.list, keys.delayed, keys.reserved, keys.priority]));
+  }
+
+  async clear(queue: string): Promise<number> {
+    assertQueueName(queue);
+    const [redis, { clear }] = await Promise.all([this.#connection(), loadScripts()]);
+    const keys = this.#keys(redis, queue);
+    return Number(await redis.run(clear, [keys.list, keys.delayed, keys.priority]));
   }
 
   async counts(queue: string): Promise<QueueCounts> {

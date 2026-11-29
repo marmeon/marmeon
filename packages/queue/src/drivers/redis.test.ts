@@ -1505,6 +1505,20 @@ describe('the priority set of a redis queue', () => {
       });
     });
 
+    it.each(['the list', 'the priority set', 'the delayed set'] as Kind[])('removes nothing when clear finds %s of another type', async (kind) => {
+      await withRedis(async (context) => {
+        const { driver, clock } = context;
+        clock.freeze();
+        await driver.push('b', record({}, 'b plain'), 0);
+        await driver.push('b', record({ priority: 7 }, 'b high'), 0, { priority: 7 });
+        await driver.push('b', record({}, 'b delayed'), 5);
+        await ruin(context, wrong('b')[kind]);
+        const before = await dump(context);
+        await expect(driver.clear!('b')).rejects.toThrow(refused);
+        expect(await dump(context)).toEqual(before);
+      });
+    });
+
     it.each(forRelease)('keeps the claim when a release finds %s of another type', async (kind) => {
       await withRedis(async (context) => {
         await context.driver.push('a', record({}, 'seed'), 0);
@@ -1516,6 +1530,25 @@ describe('the priority set of a redis queue', () => {
         await context.command('DEL', context.key(wrong('a')[kind]));
         expect(await context.driver.release(seed, 0)).toBe(true);
       });
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('clear empties the priority set and leaves the claimed set as it was', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await driver.push('c', record({ priority: -4 }, 'claimed'), 0, { priority: -4 });
+      const claimed = (await driver.reserve(['c']))!;
+      await driver.push('c', record({ priority: -4 }, 'urgent'), 0, { priority: -4 });
+      await driver.push('c', record({ priority: 6 }, 'late'), 0, { priority: 6 });
+      await driver.push('c', record({}, 'plain'), 0);
+      const reserved = await command('ZRANGE', key('queues:c:reserved'), 0, -1, 'WITHSCORES');
+      const marker = await command('ZRANGE', key('queues-wake:c'), 0, -1, 'WITHSCORES');
+      expect(await driver.clear!('c')).toBe(3);
+      expect(await command('EXISTS', key('queues-priority:c'), key('queues:c'), key('queues:c:delayed'))).toBe(0);
+      expect(await command('ZRANGE', key('queues:c:reserved'), 0, -1, 'WITHSCORES')).toEqual(reserved);
+      // The index entry and the wake marker stay.
+      expect(await command('SISMEMBER', key('queues'), 'c')).toBe(1);
+      expect(await command('ZRANGE', key('queues-wake:c'), 0, -1, 'WITHSCORES')).toEqual(marker);
+      expect(await driver.ack(claimed)).toBe(true);
     });
   });
 

@@ -125,6 +125,16 @@ export class MemoryQueueDriver implements QueueDriver {
     return this.#entries.filter((entry) => entry.queue === queue).length;
   }
 
+  async clear(queue: string): Promise<number> {
+    let kept = 0;
+    for (const entry of this.#entries) {
+      if (entry.queue !== queue || entry.reservedAt !== undefined) this.#entries[kept++] = entry;
+    }
+    const removed = this.#entries.length - kept;
+    this.#entries.length = kept;
+    return removed;
+  }
+
   async counts(queue: string): Promise<QueueCounts> {
     const now = this.#clock.now();
     const entries = this.#entries.filter((entry) => entry.queue === queue);

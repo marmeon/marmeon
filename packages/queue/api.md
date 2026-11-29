@@ -291,6 +291,7 @@ export interface QueueDriver {
     fail(job: ReservedJob): Promise<boolean>;
     extend?(job: ReservedJob): Promise<boolean>;
     wait?(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void>;
+    clear?(queue: string): Promise<number>;
     size(queue: string): Promise<number>;
     counts?(queue: string): Promise<QueueCounts>;
     queues(): Promise<string[]>;
@@ -801,6 +802,10 @@ export interface WorkResult {
 // make:queue-table
 marmeon make:queue-table [--module=system]
 --module (string, short m)
+// queue:clear
+marmeon queue:clear [queue] [--connection=database|redis] [--force]
+--connection (string)
+--force (boolean)
 // queue:failed
 marmeon queue:failed
 // queue:flush

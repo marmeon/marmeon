@@ -761,7 +761,7 @@ runs is watched after the next restart. Nothing is watched with any other `NODE_
 ### Where the app is protected
 
 Outside development and tests the app is protected: in production, whatever `APP_ENV` names it, and when `NODE_ENV` is not set
-at all. There `migrate`, `migrate:rollback`, `migrate:reset`, `migrate:fresh` and `db:seed` refuse to run without `--force`. Each
+at all. There `migrate`, `migrate:rollback`, `migrate:reset`, `migrate:fresh` and `db:seed` refuse to run without `--force`, and so do [`queue:clear`](queues.md#clearing-a-queue) and [`search:flush`](full-text-search.md#rebuilding-and-flushing). Each
 command first names the environment it assumed, here on a staging server:
 
 ```text

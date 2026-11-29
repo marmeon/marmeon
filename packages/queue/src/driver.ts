@@ -110,7 +110,7 @@ export interface QueueWaitOptions {
  * job twice while the first worker still holds it. The payload arrives as the queue stores it, already encrypted for an
  * encrypted job. Packages and apps bring their own: see `docs/drivers.md#queue-drivers-and-failed-job-stores`.
  *
- * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `wait` lets a caller wait for a job instead of sleeping and asking again; `priorities` says whether the driver orders jobs by their priority; `using` and `joinsTransaction`
+ * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `wait` lets a caller wait for a job instead of sleeping and asking again; `priorities` says whether the driver orders jobs by their priority; `clear` removes the waiting and delayed jobs of a queue, never a claimed one (`queue:clear`); `using` and `joinsTransaction`
  * decide what a dispatch inside a database transaction does — without them the job is held until the outermost commit and dropped on a rollback, and `queue.using(trx)` refuses.
  */
 export interface QueueDriver {
@@ -174,6 +174,11 @@ export interface QueueDriver {
    * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
    */
   wait?(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void>;
+  /**
+   * Removes the jobs that wait or are delayed on `queue` and returns how many. A claimed job stays, also one whose claim expired; a job that a claim already moved back to waiting counts as waiting. Optional: without
+   * it `queue:clear` refuses. See `docs/queues.md#clearing-a-queue`.
+   */
+  clear?(queue: string): Promise<number>;
   /** Jobs waiting, delayed or running on `queue`. */
   size(queue: string): Promise<number>;
   /**
