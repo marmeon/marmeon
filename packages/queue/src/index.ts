@@ -18,6 +18,8 @@ import { isEncryptedJob } from './runner.ts';
 import { withCode } from '@marmeon/core/internal';
 
 export { QueueConfig, queueTablesConnection } from './config.ts';
+export { exponentialBackoff } from './backoff.ts';
+export type { ExponentialBackoffOptions } from './backoff.ts';
 export { QueueHealthCheck } from './health.ts';
 export { QueueConnections } from './connections.ts';
 export type {

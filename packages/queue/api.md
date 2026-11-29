@@ -33,6 +33,11 @@ export interface DispatchOptions {
 export type DispatchResult<O> = O extends {
     readonly unique: string;
 } ? string | undefined : string;
+// ExponentialBackoffOptions
+export interface ExponentialBackoffOptions {
+    readonly factor?: number;
+    readonly max?: Duration;
+}
 // FailedJob
 export interface FailedJob {
     readonly uuid: string;
@@ -181,6 +186,8 @@ export interface JobStatics {
     readonly schema: StandardSchemaV1;
     readonly tries?: number;
     readonly backoff?: Duration | readonly Duration[];
+    readonly jitter?: number;
+    readonly retryDelay?: (attempt: number, error: Error) => Duration | undefined;
     readonly timeout?: Duration;
     readonly encrypted?: boolean;
     readonly middleware?: readonly JobMiddleware[];
@@ -375,6 +382,8 @@ export declare class Worker {
     #private;
     run(options: WorkOptions): Promise<WorkResult>;
 }
+// exponentialBackoff
+export declare function exponentialBackoff(first: Duration, options?: ExponentialBackoffOptions): readonly Duration[];
 // queueTablesConnection
 export declare function queueTablesConnection(container: Resolver): string;
 // withoutOverlapping
@@ -555,6 +564,8 @@ export interface JobStatics {
     readonly schema: StandardSchemaV1;
     readonly tries?: number;
     readonly backoff?: Duration | readonly Duration[];
+    readonly jitter?: number;
+    readonly retryDelay?: (attempt: number, error: Error) => Duration | undefined;
     readonly timeout?: Duration;
     readonly encrypted?: boolean;
     readonly middleware?: readonly JobMiddleware[];

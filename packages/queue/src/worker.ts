@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { durationToSeconds, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
 import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
-import { backoffDelay, type FailedJobStore, type JobRecord, type QueueDriver, type ReservedJob } from './driver.ts';
+import { retryDelayOf } from './backoff.ts';
+import type { FailedJobStore, JobRecord, QueueDriver, ReservedJob } from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
 import { QueueError, timeoutOf } from './registry.ts';
@@ -134,7 +135,7 @@ function workSpans(options: WorkOptions): WorkSpans {
 
 /**
  * Takes jobs off a queue and runs them, one at a time: each attempt in its own container scope, with its log context,
- * `job.signal` aborting at the job's timeout. Errors release the job with its backoff until its tries are used up, then
+ * `job.signal` aborting at the job's timeout. Errors release the job with its backoff (or the `retryDelay` of its class) until its tries are used up, then
  * it is recorded in the failed jobs. A job whose payload cannot run (no job record, a schema it no longer matches, an
  * unreadable ciphertext, no record version) fails at once — retrying cannot fix it. A job this worker cannot read — a newer
  * record version, a job it does not know, a payload its schema rejects (a rolling deploy: the worker is older or newer than the
@@ -539,9 +540,12 @@ export class Worker {
     const { record } = prepared;
     const context = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
     if (reserved.attempts < record.tries) {
-      const delay = backoffDelay(record.backoff, reserved.attempts);
+      const child = () => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
+      const delay = retryDelayOf(prepared.job, record, reserved.attempts, error, (problem, cause) =>
+        guardedLog(() => child().warn(`Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${this.#message(cause)}`}`, context)),
+      );
       await this.#deps.driver.release(reserved, delay, { availableAt: this.#deps.clock.now() + Math.round(delay * 1000) });
-      guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts }).warn(`Attempt ${reserved.attempts} of ${record.tries} of ${record.job} failed, again in ${delay}s: ${this.#message(error)}`, context));
+      guardedLog(() => child().warn(`Attempt ${reserved.attempts} of ${record.tries} of ${record.job} failed, again in ${delay}s: ${this.#message(error)}`, context));
       await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: delay, reason, ...(ms === undefined ? {} : { ms }) }));
       return 'released';
     }

@@ -177,6 +177,8 @@ belongs to the framework, stop the app at the start.
 | `schema` | required | The payload's schema. Checked at the dispatch and again before `handle()` runs. |
 | `tries` | `1` | Attempts in all. `1` means no retry. |
 | `backoff` | `0` | The wait before the next attempt: one value, or one per retry, such as `[10, { minutes: 1 }, 300]`. A number is seconds. The last repeats. |
+| `jitter` | none | Takes off up to this share of each wait after a failed attempt, at random: `0.2` waits 80 to 100 percent. A number above `0` and up to `1`. See [Backoff](#backoff). |
+| `retryDelay` | none | A function `(attempt, error)` that returns the wait after a failed attempt. See [Backoff](#backoff). |
 | `timeout` | `60` | How long an attempt may take before `job.signal` aborts: seconds, or a duration such as `{ minutes: 2 }`. |
 | `encrypted` | `false` | Encrypts the payload in the queue. |
 | `middleware` | none | Job middleware that runs around each attempt. |
@@ -195,7 +197,8 @@ A job payload is stored as JSON — its schema must describe JSON (strings, numb
 A `handle()` whose payload type differs from the schema's output is a compile error too.
 
 `tries` and `backoff` are stored with each job at its dispatch. A job that waits through a deploy keeps the policy it was
-dispatched with, even when a worker of the new version does not know the class yet.
+dispatched with, even when a worker of the new version does not know the class yet. `jitter` and `retryDelay` are not stored: the
+worker reads them from its own class.
 
 ## Dispatching jobs
 
@@ -365,10 +368,10 @@ package stops the app at its start, with what to do.
 | --- | --- | --- |
 | `database` | The `jobs` table. | The default. No extra service, and a dispatch is part of the app's transaction. |
 | `redis` | Lists and sorted sets in Redis. | Many jobs, in an app that runs Redis anyway. |
-| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries` and `backoff`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
+| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries`, `backoff`, `jitter` and `retryDelay`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
 
-A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, `tries` and
-`backoff`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. A timeout longer than 2,147,483.647 seconds (about 24.8 days, the longest a Node timer holds) never aborts the signal on `sync`. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
+A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, `tries`,
+`backoff`, `jitter` and `retryDelay`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. A timeout longer than 2,147,483.647 seconds (about 24.8 days, the longest a Node timer holds) never aborts the signal on `sync`. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
 notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken and a chat webhook that answers
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with
@@ -410,7 +413,7 @@ without its optional members.
 
 ## Retries and failures
 
-A job that throws is attempted again after its `backoff`, until it has used its `tries`. Then it **fails**: it goes to the failed
+A job that throws is attempted again after its `backoff` (or the wait that its `retryDelay` returns), until it has used its `tries`. Then it **fails**: it goes to the failed
 jobs, with its id, connection, queue, name, payload, the redacted error and the time. A job that fails for good is also handed to
 the [error reporters](errors.md#reporting) of the app (`source` `job`), with its name, id, queue, connection and attempt, never
 its payload. An attempt that will run again is only logged. A job that a reporter queued is logged but not reported when it fails,
@@ -439,6 +442,48 @@ The framework's own jobs are held the same way: a queued listener or notificatio
 notification whose data its schema rejects.
 See [Deploying while jobs wait](#deploying-while-jobs-wait). A job claimed more often than its `tries`, because its worker died
 each time, fails instead of coming back forever.
+
+### Backoff
+
+`backoff` lists the wait before each retry. The last entry repeats. `exponentialBackoff()` builds a growing list for you:
+
+```ts
+import { exponentialBackoff } from '@marmeon/queue';
+import { rules as r } from '@marmeon/validation';
+
+export class SendInvoiceJob {
+  static readonly job = 'billing.send-invoice';
+  static readonly schema = r.object({ invoiceId: r.number() });
+  static readonly tries = 8;
+  static readonly backoff = exponentialBackoff(10, { max: { minutes: 10 } });   // 10, 20, 40, 80, 160, 320, 600
+  static readonly jitter = 0.2;
+}
+```
+
+The first argument is the first wait. `factor` (default `2`, at least `1`) multiplies each wait, and `max` (default one hour) caps
+the list: it ends with the first wait that reaches `max`, cut to `max`, and has at most 32 entries. A first wait above one hour needs
+a `max` of its own, because the default is one hour. A first wait of `0` or less, a `factor` below `1` and a `max` below the first
+wait throw a `QueueError` when the class is loaded. The last entry repeats, so `tries = 8` waits seven times, the last time 10 minutes. The list is stored with each job like any other `backoff`.
+
+`jitter` spreads retries so that jobs that failed together do not come back together. A wait of 60 seconds with `jitter = 0.2`
+becomes a random wait between 48 and 60 seconds. It applies to retries after an error, not to `job.release()` and not to a job
+that waits for a busy lock.
+
+`retryDelay(attempt, error)` decides the wait from your code. It gets the number of the attempt that failed, from 1, and its error.
+Return seconds or a duration, or `undefined` to use `backoff`. Return the wait at once: a promise is refused. `jitter` shortens
+what `retryDelay` returns too, so leave it off for a wait that the server sets, such as `Retry-After`.
+
+```ts
+static retryDelay(_attempt: number, error: Error) {
+  return error instanceof RateLimited ? Math.min(3600, Math.max(1, Math.ceil(error.retryAfterSeconds))) : undefined;
+}
+```
+
+A `retryDelay` that throws, or returns a promise or something that is no span of seconds of at least `0`, logs a warning and the job waits as its `backoff` says.
+The warning masks secrets in the error text.
+
+The list in `backoff` is stored with the job, so a worker of an older release applies it. `jitter` and `retryDelay` are read from
+the class: an older worker ignores them and waits as the stored list says.
 
 ### When a job fails for good
 
@@ -568,7 +613,7 @@ resolves with the ids of all of them.
 Job middleware runs around each attempt. `withoutOverlapping()` lets no two attempts with the same key run at once, on any worker:
 
 ```ts title="modules/user-profile/jobs/RebuildMemberStatsJob.ts"
-import { withoutOverlapping, type JobPayload } from '@marmeon/queue';
+import { exponentialBackoff, withoutOverlapping, type JobPayload } from '@marmeon/queue';
 import { rules as r } from '@marmeon/validation';
 import { MemberStats } from '../MemberStats.ts';
 
@@ -576,6 +621,8 @@ export class RebuildMemberStatsJob {
   static readonly job = 'user-profile.rebuild-member-stats';
   static readonly schema = r.object({});
   static readonly tries = 5;
+  static readonly backoff = exponentialBackoff(5, { max: 60 });
+  static readonly jitter = 0.2;
   static readonly timeout = 30;
   static readonly middleware = [withoutOverlapping('member-stats', { releaseAfter: 5 })];
 
