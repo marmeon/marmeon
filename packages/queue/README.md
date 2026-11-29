@@ -12,8 +12,7 @@ needs `@marmeon/redis`, which brings the Redis client: `pnpm add -E @marmeon/red
 ## A first job
 
 ```ts title="modules/user-profile/jobs/RebuildMemberStatsJob.ts"
-import { Limit } from '@marmeon/cache';
-import { exponentialBackoff, rateLimited, withoutOverlapping, type JobPayload } from '@marmeon/queue';
+import { exponentialBackoff, withoutOverlapping, type JobPayload } from '@marmeon/queue';
 import { rules as r } from '@marmeon/validation';
 import { MemberStats } from '../MemberStats.ts';
 
@@ -25,7 +24,7 @@ export class RebuildMemberStatsJob {
   static readonly jitter = 0.2;
   static readonly maxExceptions = 2;
   static readonly timeout = 30;
-  static readonly middleware = [rateLimited(Limit.perMinute(1)), withoutOverlapping('member-stats', { releaseAfter: 5 })];
+  static readonly middleware = [withoutOverlapping('member-stats', { releaseAfter: 5 })];
 
   readonly #stats: MemberStats;
 

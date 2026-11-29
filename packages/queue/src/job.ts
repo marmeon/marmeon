@@ -189,7 +189,7 @@ export type DispatchResult<O> = O extends { readonly unique: string } ? string |
  * A unique job: while one with this key waits (or runs), dispatching another is a no-op — `dispatch()` resolves
  * `undefined` instead of an id. The key is held by a lock in the app's cache (`cache.lock`, @marmeon/cache), taken
  * at the dispatch — outside any transaction, so other processes see it at once — and freed again when a transaction
- * around the dispatch rolls back (`afterRollback`), when the worker starts the job (`uniqueUntil: 'processing'`) or
+ * around the dispatch rolls back (`afterRollback`), when the job's `handle()` is about to run (`uniqueUntil: 'processing'`: an attempt that a middleware holds back keeps the key) or
  * when the job leaves the queue (`'done'`, the default: processed, failed, discarded).
  *
  * ```ts
@@ -201,6 +201,6 @@ export interface UniqueDispatchOptions extends Omit<DispatchOptions, 'unique'> {
   readonly unique: string;
   /** Seconds (or a duration, at most 2147483647 seconds, about 68 years; more is a `QueueError` at dispatch) the lock holds at most — then a lost or stuck job no longer blocks new ones. Default 3600. */
   readonly uniqueFor?: Duration;
-  /** When the lock is freed: when a worker starts the job (`processing`), or when the job is done (`done`, default). */
+  /** When the lock is freed: when the job really starts, right before its `handle()` runs, after every middleware let it through (`processing`), or when the job is done (`done`, default). */
   readonly uniqueUntil?: 'processing' | 'done';
 }

@@ -21,7 +21,7 @@ export interface DispatchedUnique {
   readonly key: string;
   /** Seconds the lock holds at most. */
   readonly forSeconds: number;
-  /** `processing`: freed when a worker starts the job; `done`: when it leaves the queue. */
+  /** `processing`: freed right before the job's `handle()` runs; `done`: when it leaves the queue. */
   readonly until: 'processing' | 'done';
 }
 

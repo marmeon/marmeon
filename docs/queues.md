@@ -698,13 +698,13 @@ export class RefreshMemberStats {
 }
 ```
 
-Ten registrations in a burst queue one rebuild. The key belongs to the job class: `stats:1` of one job does not block another job.
+Ten registrations in a burst queue one rebuild, however long it waits for a free `withoutOverlapping()` key; the unique key is free once its `handle()` runs. The key belongs to the job class: `stats:1` of one job does not block another job.
 A unique key and a `withoutOverlapping()` key without `shared` are named by the job's name and the key, so `reports` with the key `daily:7` and `reports:daily` with the key `7` would name one lock. The queue refuses such a unique key with a `QueueError` at dispatch: with both jobs registered, `dispatch(ReportsJob, payload, { unique: 'daily:7' })` throws. A `withoutOverlapping()` key of `reports` that continues past `daily:` fails the job at once, without retrying, with the same error: it goes to the failed jobs (on `sync`, the dispatch call throws). Rename one of the jobs so it does not begin with the other's name and a colon, or build the key so it does not start with `daily:`. A rename does not change the stored jobs, so keep the old name registered until its waiting jobs are gone. `queue:work` also warns at its start when two job names meet that way. A job named `<name>:schedule` makes `s.job()` of the job `<name>` fail with a `ScheduleError`, because the unique key of a scheduled job starts with `schedule:`. Rename that job.
 A lock in the app's cache holds the key. It is taken at the dispatch, outside any transaction, so every process sees it at once, and
 it is freed again when the dispatch fails or the transaction around it rolls back. Otherwise it is freed:
 
 - with `uniqueUntil: 'done'`, the default, when the job leaves the queue: processed, failed or discarded,
-- with `uniqueUntil: 'processing'`, when a worker starts the job. A dispatch during the run queues the next one,
+- with `uniqueUntil: 'processing'`, when the job really starts: right before its `handle()` runs, after every middleware let it through. An attempt that a middleware holds back (a `rateLimited()` limit used up, a `withoutOverlapping()` key taken) keeps the key, so a dispatch meanwhile is turned away. A dispatch during the run queues the next one,
 - at the latest after `uniqueFor` seconds, 3600 by default, so a lost job never blocks new ones. `uniqueFor` is at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` at dispatch.
 
 A unique key keeps a second *dispatch* out, not a second *run* of the same job. Workers on several machines need a cache they
@@ -727,8 +727,7 @@ resolves with the ids of all of them.
 Job middleware runs around each attempt. `withoutOverlapping()` lets no two attempts with the same key run at once, on any worker:
 
 ```ts title="modules/user-profile/jobs/RebuildMemberStatsJob.ts"
-import { Limit } from '@marmeon/cache';
-import { exponentialBackoff, rateLimited, withoutOverlapping, type JobPayload } from '@marmeon/queue';
+import { exponentialBackoff, withoutOverlapping, type JobPayload } from '@marmeon/queue';
 import { rules as r } from '@marmeon/validation';
 import { MemberStats } from '../MemberStats.ts';
 
@@ -740,7 +739,7 @@ export class RebuildMemberStatsJob {
   static readonly jitter = 0.2;
   static readonly maxExceptions = 2;
   static readonly timeout = 30;
-  static readonly middleware = [rateLimited(Limit.perMinute(1)), withoutOverlapping('member-stats', { releaseAfter: 5 })];
+  static readonly middleware = [withoutOverlapping('member-stats', { releaseAfter: 5 })];
 
   readonly #stats: MemberStats;
 
@@ -754,7 +753,7 @@ export class RebuildMemberStatsJob {
 }
 ```
 
-`rateLimited(Limit.perMinute(1))` lets one rebuild start a minute, on all workers together: an attempt over it waits until the minute is over and does not use up a try (see [Rate-limited jobs](#rate-limited-jobs)). An attempt that finds the key taken does not run. It goes back to the queue for `releaseAfter`, 5 seconds by default. That counts
+An attempt that finds the key taken does not run. It goes back to the queue for `releaseAfter`, 5 seconds by default. That counts
 as an attempt, so a job with this middleware needs `tries`. Waiting for the key never counts toward `maxExceptions`: two waits do not end the job above, its second thrown error does. See [Limits by time and by errors](#limits-by-time-and-by-errors). The key can depend on the payload:
 `` withoutOverlapping<typeof RebuildStatsJob>((payload) => `stats:${payload.userId}`) ``. The lock expires after `expiresAfter`,
 by default the connection's `retryAfterSeconds`. When the worker renews claims, it takes the lock again with each renewal of the claim, so a long job keeps it. After a worker crashed, the lock ends a moment after the claim, because it is taken after the confirmed renewal and the cache's clock is not the queue's: the job runs again after `retryAfterSeconds`, and waits for the lock only when it is taken back within that moment. If a renewal finds the lock held by another, or the cache fails until the claim would count as lost, the claim is lost (see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds)). An `expiresAfter` you give is not renewed: the lock ends after that span, whatever the job does. With the default span two attempts never run at once; an `expiresAfter` shorter than the attempt lets them. `job.once` holds its lock the same way. `releaseAfter` and `expiresAfter` take seconds or a duration such as `{ minutes: 1 }`, at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` when `withoutOverlapping()` is called. `shared: true` shares the key with other jobs. A shared key is the same lock as the per-job key K of a job J whenever it reads `J:K`: the shared key `stats:1` and the key `1` of the job `stats` are one lock.
@@ -791,7 +790,7 @@ With a list of limits, the shortest window is counted first, and the count stops
 
 An attempt over the limit does not run. It goes back to the queue until the window ends, at least one second, and it does not use up a try: it is not counted in `attempts`, so a job with `tries = 1` can wait for any number of windows. `JobReleased` reports it with `reason: 'rate-limited'`. Waiting ends with `retryFor`, not with `tries`: a job whose next attempt would start after its `retryFor` fails, with an error that names it. A wait never counts toward `maxExceptions`. Errors count as always.
 
-The check fails closed. When the cache throws, or the middleware gets a value that is no `Limit` (a plain object with the same fields, a number, or a `Limit` whose numbers were changed into ones it could not have been made with), the attempt fails with that error and `handle()` does not run. `rateLimited()` needs `@marmeon/cache` and its provider: without them the attempt fails with the `QueueSetupError` that says so. A window is at most 2,147,483,647 seconds. On `sync` a job over its limit fails with a `QueueError`, because nothing runs a job a second time.
+The check fails closed. When the cache throws, or the middleware gets a value that is no `Limit` (a plain object with the same fields, a number, or a `Limit` whose numbers were changed into ones it could not have been made with), the attempt fails with that error and `handle()` does not run. `rateLimited()` needs `@marmeon/cache` and its provider: without them the attempt fails with the `QueueSetupError` that says so. A window is at most 2,147,483,647 seconds. On `sync` a job over its limit makes the dispatch throw a `QueueError` (in a request: the request fails), because nothing runs a job a second time, so rate-limit only jobs that a worker's connection runs.
 
 ### Skipping a job
 
@@ -821,7 +820,7 @@ Every step of a job is an event of the app's event dispatcher:
 | Event | When | Fields besides `connection`, `queue`, `job` and `jobId` |
 | --- | --- | --- |
 | `JobQueued` | The job was queued, after the commit when it was dispatched in a transaction; never for a transaction you began yourself. | `delaySeconds`, as asked |
-| `JobProcessing` | An attempt starts. | `attempt` |
+| `JobProcessing` | An attempt starts, before its middleware runs, so an attempt that a middleware holds back is announced too. | `attempt` |
 | `JobProcessed` | An attempt ran to its end. | `attempt`, `ms`, `discarded` |
 | `JobReleased` | An attempt ended and the job went back to the queue, to run again after `delaySeconds`. | `attempt`, `delaySeconds`, `reason`, `ms` |
 | `JobFailed` | The job failed for good and is in the failed jobs now. The rest of its chain is dropped. | `attempt`, `error` |

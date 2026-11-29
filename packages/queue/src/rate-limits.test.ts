@@ -12,7 +12,7 @@ import { migrate, silent } from './__fixtures__/targets.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { JOB_RELEASE_UNCOUNTED } from './locks.ts';
 import { JobFailed, JobProcessed, JobReleased, type JobEvent } from './events.ts';
-import { Queue, QueueServiceProvider, rateLimited, skipIf, skipUnless, type JobMiddleware, type JobPayload } from './index.ts';
+import { Queue, QueueServiceProvider, rateLimited, skipIf, skipUnless, type JobContext, type JobMiddleware, type JobPayload } from './index.ts';
 import { MAX_DELAY_SECONDS, QueueError, QueueSetupError } from './registry.ts';
 import { QueueConnections } from './connections.ts';
 
@@ -242,7 +242,51 @@ class MutatedJob {
   }
 }
 
-const jobs = [HeartbeatJob, CopiedJob, MultiJob, ReversedJob, TieJob, NoneFirstJob, ReadAheadJob, WideJob, TenJob, MutatedJob, LimitedJob, OneTryJob, WindowJob, ExceptionJob, TwinJob, NoLimitJob, UnlimitedJob, TwoLimitsJob, SkippingJob, AsyncSkippingJob];
+/** Calls the private way back from its own `handle()`, after it started. */
+class RogueJob {
+  static readonly job = 'rate.rogue';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  handle(_payload: unknown, job: JobContext): void {
+    handled.push('rogue');
+    (job as unknown as { [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: string) => void })[JOB_RELEASE_UNCOUNTED](5, 'rate-limited');
+  }
+}
+
+/** Gives the attempt back with a reason the events do not know. */
+const oddReason: JobMiddleware = { handle: async (context) => (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: string) => void })[JOB_RELEASE_UNCOUNTED](5, 'throttled') };
+
+class OddReasonJob {
+  static readonly job = 'rate.odd-reason';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  static readonly middleware = [oddReason];
+  handle(): void {
+    handled.push('odd');
+  }
+}
+
+class EmptyListJob {
+  static readonly job = 'rate.empty-list';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  static readonly middleware = [rateLimited([])];
+  handle(): void {
+    handled.push('empty');
+  }
+}
+
+class HalfJob {
+  static readonly job = 'rate.half';
+  static readonly schema = schema;
+  static readonly tries = 1;
+  static readonly middleware = [rateLimited(Limit.perMinute(0.5))];
+  handle(): void {
+    handled.push('half');
+  }
+}
+
+const jobs = [RogueJob, OddReasonJob, EmptyListJob, HalfJob, HeartbeatJob, CopiedJob, MultiJob, ReversedJob, TieJob, NoneFirstJob, ReadAheadJob, WideJob, TenJob, MutatedJob, LimitedJob, OneTryJob, WindowJob, ExceptionJob, TwinJob, NoLimitJob, UnlimitedJob, TwoLimitsJob, SkippingJob, AsyncSkippingJob];
 
 async function app(env: Record<string, string> = {}, providers: readonly unknown[] = [DatabaseServiceProvider, CacheServiceProvider, QueueServiceProvider]): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
@@ -529,6 +573,49 @@ describe('rateLimited()', () => {
     expect(handled).toEqual([]);
     expect(events.find((event): event is JobFailed => event instanceof JobFailed)?.error).toBeInstanceOf(QueueError);
     expect(await cache.get('queue:rate:rate.mutated/60/')).toBeUndefined();
+  });
+
+  it.each([
+    ['an empty list', 'rate.empty-list'],
+    ['a limit below one attempt', 'rate.half'],
+  ])('fails the attempt for %s, without calling handle(), instead of holding the job for ever', async (_name, job) => {
+    const { application, driver, push, run, events } = await rig();
+    await using _ = application;
+    await push(job, {});
+    expect(await run()).toMatchObject({ released: 0, failed: 1 });
+    expect(handled).toEqual([]);
+    expect(driver.entries()).toEqual([]);
+    expect(events.find((event): event is JobFailed => event instanceof JobFailed)?.error).toBeInstanceOf(QueueError);
+  });
+
+  it.each([
+    ['a function that answers an empty list', () => []],
+    ['a list with a hole', () => Object.assign([Limit.perMinute(1)], { length: 2 })],
+  ])('fails the attempt for %s', async (_name, answer) => {
+    const context = { payload: {}, job: { name: 'x', [JOB_RELEASE_UNCOUNTED]: () => {} }, cache: async () => ({ increment: async () => 1 }) } as never;
+    const given = answer();
+    await expect(rateLimited(given as never).handle(context, async () => {})).rejects.toThrow(QueueError);
+    await expect(rateLimited((() => answer()) as never).handle(context, async () => {})).rejects.toThrow(QueueError);
+  });
+
+  it('refuses the way back once the job has started, and for a reason it does not know', async () => {
+    const { application, driver, push, run, events } = await rig();
+    await using _ = application;
+    await push('rate.rogue', {});
+    expect(await run()).toMatchObject({ released: 0, failed: 1 });
+    expect(events.find((event): event is JobFailed => event instanceof JobFailed)?.error.message).toContain('has started its job');
+    expect(driver.entries()).toEqual([]);
+    await push('rate.odd-reason', {});
+    expect(await run()).toMatchObject({ released: 0, failed: 1 });
+    expect(events.filter((event): event is JobFailed => event instanceof JobFailed).at(-1)?.error.message).toContain("'rate-limited' only");
+    expect(handled).toEqual(['rogue']);
+  });
+
+  it('fails with the message that says so when the job context has no way to give the attempt back', async () => {
+    const context = { payload: {}, job: { name: 'rate.bare' }, cache: async () => ({ increment: async () => 99, ttlSeconds: async () => 30 }) } as never;
+    const error = await rateLimited(Limit.perMinute(1)).handle(context, async () => {}).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(QueueError);
+    expect((error as Error).message).toContain('found no way to give the attempt back');
   });
 
   it('names the kind of a wrong value in its message, never the value', async () => {

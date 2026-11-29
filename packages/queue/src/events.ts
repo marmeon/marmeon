@@ -36,7 +36,7 @@ export class JobQueued extends JobEvent {
   }
 }
 
-/** A worker starts an attempt. */
+/** A worker starts an attempt: before its middleware runs, so a job that a middleware holds back is announced as well. */
 export class JobProcessing extends JobEvent {
   readonly #event = true;
   /** The attempt, from 1. */

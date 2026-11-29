@@ -243,7 +243,7 @@ export class JobRunner {
    */
   run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void> },
   ): Promise<Requested | undefined> {
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#run(prepared, attempt);
     const { record } = prepared;
@@ -304,8 +304,9 @@ export class JobRunner {
   /** The context of one attempt; `request` takes what the job asks for through it (`discard`, `release`, `fail`). */
   #context(
     { record, job }: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void> },
     request: (requested: Requested) => void,
+    running: () => boolean = () => false,
   ): JobContext {
     const context: JobContext = {
       id: record.uuid,
@@ -324,7 +325,12 @@ export class JobRunner {
     // Not in the public type; enumerable, so a middleware's `{ ...context.job }` keeps it.
     return Object.assign(context, {
       [JOB_REGISTRY]: this.#registry,
-      [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: 'rate-limited') => request({ kind: 'release', delay: delaySeconds(delay), uncounted: true, reason }),
+      [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: 'rate-limited') => {
+        // Only a middleware that holds the job back may give the attempt back: not the job (it ran), and no other reason than the one the events name.
+        if (running()) throw new QueueError('An attempt that has started its job cannot be given back without using it up: release it with job.release().');
+        if (reason !== 'rate-limited') throw new QueueError(`An attempt is given back for the reason 'rate-limited' only, not ${JSON.stringify(reason)}.`);
+        request({ kind: 'release', delay: delaySeconds(delay), uncounted: true, reason });
+      },
       ...(attempt.locks ? { [JOB_LOCKS]: attempt.locks } : {}),
     });
   }
@@ -353,13 +359,19 @@ export class JobRunner {
 
   async #run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void> },
   ): Promise<Requested | undefined> {
     const { record, job, payload } = prepared;
     let requested: Requested | undefined;
-    const context = this.#context(prepared, attempt, (request) => {
-      requested ??= request;
-    });
+    let handling = false;
+    const context = this.#context(
+      prepared,
+      attempt,
+      (request) => {
+        requested ??= request;
+      },
+      () => handling,
+    );
     const middleware: readonly JobMiddleware[] = job.middleware ?? [];
     // A job is a boundary: it never runs inside a transaction that was open where it was dispatched or worked on.
     await outsideTransaction(() => runWithJob({ job: record.job, jobId: record.uuid, attempt: attempt.attempt, ...(record.requestId === undefined ? {} : { requestId: record.requestId }), ...(record.fromReporter ? { fromReporter: true as const } : {}) }, async () => {
@@ -373,6 +385,11 @@ export class JobRunner {
         if (attempt.signal.aborted) throw attempt.signal.reason;
         const layer = middleware[index];
         if (!layer) {
+          // The job starts here, after every middleware let it through: what a unique job waits for until `processing`.
+          await attempt.started?.();
+          // The claim may have been lost, or the timeout passed, while `started` waited for the cache: the job never starts then.
+          if (attempt.signal.aborted) throw attempt.signal.reason;
+          handling = true;
           await instance.handle(payload, context);
           return;
         }

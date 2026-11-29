@@ -841,8 +841,6 @@ export class Worker {
     claim.bound?.rearm(limit - (performance.now() - claimedAt));
     try {
       await this.#emit(new JobProcessing({ ...this.#about(reserved, record), attempt: reserved.attempts }));
-      // A job unique until processing: a new one with its key may be queued from now on.
-      await this.#releaseUnique(record, 'processing');
     } finally {
       claim.bound?.clear();
     }
@@ -1076,6 +1074,8 @@ export class Worker {
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: this.#deps.retryAfterSeconds }),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
         ...(claim.locks ? { locks: claim.locks } : {}),
+        // A job unique until processing frees its key when its `handle()` is about to run, not before the middleware: an attempt held back keeps it.
+        started: () => this.#releaseUnique(prepared.record, 'processing'),
       })
       .then(
         (requested) => ({ kind: 'done' as const, requested }),

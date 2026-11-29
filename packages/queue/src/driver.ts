@@ -277,7 +277,7 @@ export interface UniqueRecord {
   readonly key: string;
   /** Seconds the lock holds at most. */
   readonly for: number;
-  /** `processing`: freed when a worker starts the job; `done`: when it leaves the queue (processed, failed, discarded). */
+  /** `processing`: freed right before the job's `handle()` runs; `done`: when it leaves the queue (processed, failed, discarded). */
   readonly until: 'processing' | 'done';
 }
 

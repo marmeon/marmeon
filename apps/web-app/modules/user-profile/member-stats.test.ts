@@ -1,6 +1,6 @@
 import { Registered } from '@marmeon/auth';
+import { Cache } from '@marmeon/cache';
 import { EventRegistry } from '@marmeon/core';
-import { JobReleased } from '@marmeon/queue';
 import { createTestApp } from '@marmeon/testing';
 import { beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -50,25 +50,17 @@ describe('the member numbers snapshot', () => {
     app.queue.assertDispatchedTimes(RebuildMemberStatsJob, 1);
   });
 
-  it('a second rebuild within a minute waits for the minute without using up a try — and runs once it has passed', async () => {
+  it('a burst of registrations keeps ONE rebuild waiting while the rebuild is held back — it does not queue a new one per registration', async () => {
     const app = await createTestApp(application, { database: 'refresh' });
-    const stats = app.make(MemberStats);
-    const released: JobReleased['reason'][] = [];
-    app.make(EventRegistry).listen(JobReleased, (event) => void released.push(event.reason));
-    const before = (await stats.current()).members;
+    // Another worker rebuilds right now: this one finds the key taken and puts the job back for later.
+    const lock = app.make(Cache).lock('queue:overlap:user-profile.rebuild-member-stats:member-stats', 600);
+    expect(await lock.get()).toBe(true);
 
     await register(app, 'one@example.com');
-    expect(await app.queue.work()).toMatchObject({ released: 0, failed: 0 });
-    expect((await stats.current()).members).toBe(before + 1);
-
-    await register(app, 'two@example.com');
     expect(await app.queue.work()).toMatchObject({ released: 1, failed: 0 });
-    expect(released).toEqual(['rate-limited']);
-    expect((await stats.current()).members, 'the snapshot has not moved').toBe(before + 1);
-    expect(app.queue.pending()).toMatchObject([{ attempts: 0 }]);
-
-    app.travel({ seconds: 60 });
-    expect(await app.queue.work()).toMatchObject({ released: 0, failed: 0 });
-    expect((await stats.current()).members).toBe(before + 2);
+    for (const email of ['two@example.com', 'three@example.com', 'four@example.com']) await register(app, email);
+    // The held job keeps its key (uniqueUntil: 'processing' means: until it really starts), so the burst queued nothing more.
+    expect(app.queue.pending().filter((entry) => entry.payload.includes('user-profile.rebuild-member-stats'))).toHaveLength(1);
+    await lock.release();
   });
 });

@@ -31,9 +31,14 @@ export function rateLimited<J extends { readonly schema: StandardSchemaV1 } = { 
       const given = typeof limit === 'function' ? await limit(context.payload) : limit;
       const cache = await context.cache();
       const { limitOf } = await import('@marmeon/cache/internal');
-      const limits = (Array.isArray(given) ? given : [given]).map((value) => {
+      const list = Array.isArray(given) ? Array.from(given as readonly unknown[]) : [given];
+      // No limit at all is `Limit.none()`: an empty list is a mistake, and a hole in a list is not a limit.
+      if (list.length === 0) throw new QueueError(`rateLimited() of ${context.job.name} needs at least one Limit; for no limit, use Limit.none().`);
+      const limits = list.map((value) => {
         const found = limitOf(value);
         if (!found) throw new QueueError(`rateLimited() of ${context.job.name} needs a Limit of @marmeon/cache (\`Limit.perMinute(5).by(key)\`), not ${kindOf(value)}.`);
+        // Fewer than one attempt can never be met: the job would wait for ever with its attempts untouched.
+        if (found.maxAttempts < 1) throw new QueueError(`rateLimited() of ${context.job.name}: a limit allows at least 1 attempt per window, not ${found.maxAttempts}.`);
         if (found.decaySeconds > MAX_DELAY_SECONDS) throw new QueueError(`rateLimited() of ${context.job.name}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`);
         return found;
       });
@@ -54,7 +59,9 @@ export function rateLimited<J extends { readonly schema: StandardSchemaV1 } = { 
         const count = await cache.get<unknown>(counter);
         if (typeof count === 'number' && count >= longer.maxAttempts) wait = Math.max(wait, await remaining(counter, longer.decaySeconds));
       }
-      (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: 'rate-limited') => void })[JOB_RELEASE_UNCOUNTED](Math.max(1, wait), 'rate-limited');
+      const release = (context.job as unknown as { [JOB_RELEASE_UNCOUNTED]?: (delay: number, reason: 'rate-limited') => void })[JOB_RELEASE_UNCOUNTED];
+      if (typeof release !== 'function') throw new QueueError(`rateLimited() of ${context.job.name} found no way to give the attempt back: it runs only inside a worker or the sync connection of the same @marmeon/queue.`);
+      release(Math.max(1, wait), 'rate-limited');
     },
   };
 }
