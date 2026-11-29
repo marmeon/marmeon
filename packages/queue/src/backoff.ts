@@ -1,4 +1,4 @@
-import type { Duration } from '@marmeon/core';
+import type { Duration, DurationParts } from '@marmeon/core';
 import { backoffDelay, type JobRecord } from './driver.ts';
 import type { JobClass } from './job.ts';
 import { QueueError, spanSeconds } from './registry.ts';
@@ -79,12 +79,20 @@ export function retryDelayOf(job: JobClass, record: JobRecord, attempt: number, 
   return Math.round(seconds * (1 - jitter * Math.random()) * 1000) / 1000;
 }
 
-/** A finite number, a plain object of parts or a `Temporal.Duration` — not a Date, a Map or another object that reads as 0. */
+/** The parts of a `Duration` object, bound to the public type: a part added there fails the check below. */
+const PARTS = ['days', 'hours', 'minutes', 'seconds', 'milliseconds'] as const satisfies readonly (keyof DurationParts)[];
+const _allParts: [Exclude<keyof DurationParts, (typeof PARTS)[number]>] extends [never] ? true : never = true;
+void _allParts;
+
+/**
+ * A finite number, a plain object, or an object that reads at least one part (`days` … `milliseconds`) as a number — a class instance
+ * with a getter, a `Temporal.Duration`. Not an array, a Date, a Map or another object that would read as 0. Whether the parts are
+ * valid stays with `spanSeconds`.
+ */
 function isSpan(value: unknown): boolean {
   if (typeof value === 'number') return Number.isFinite(value);
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value) as unknown;
   if (prototype === Object.prototype || prototype === null) return true;
-  const temporal = (globalThis as { Temporal?: { Duration?: abstract new (...args: never[]) => unknown } }).Temporal;
-  return temporal?.Duration !== undefined && value instanceof temporal.Duration;
+  return PARTS.some((part) => typeof (value as Record<string, unknown>)[part] === 'number');
 }

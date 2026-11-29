@@ -207,6 +207,9 @@ describe('the retry wait of a worker', () => {
     ["'x'", () => 'x'],
     ['a Date', () => new Date()],
     ['a Map', () => new Map()],
+    ['a Set', () => new Set([5])],
+    ['an instance without parts', () => new (class {})()],
+    ['an instance whose part is no number', () => new (class { get seconds() { return '30'; } })()],
     ['an array', () => [5]],
     ['null', () => null],
   ])('uses the record and warns exactly once when retryDelay returns %s', async (_name, give) => {
@@ -270,8 +273,11 @@ describe('the retry wait of a worker', () => {
 
   it.each([
     ['a number', () => 7, 7],
+    ['an empty plain object, which the Duration type allows', () => ({}), 0],
     ['a duration object', () => ({ seconds: 1, milliseconds: 500 }), 1.5],
     ['an object without a prototype', () => Object.assign(Object.create(null) as object, { minutes: 1 }), 60],
+    ['a class instance with a getter', () => new (class Cooldown { get seconds() { return 30; } })(), 30],
+    ['a class instance with an own field', () => new (class Pause { seconds = 7; })(), 7],
     ['a Temporal.Duration', () => (globalThis as unknown as { Temporal: { Duration: { from(parts: object): unknown } } }).Temporal.Duration.from({ seconds: 3 }), 3],
   ])('waits what retryDelay returns as %s', async (_name, give, expected) => {
     const warnings: string[] = [];
