@@ -776,6 +776,42 @@ describe('waiting on a redis queue', () => {
     }
   }, 10_000);
 
+  it.skipIf(!REDIS_URL)('renews a claim while a wait of the same driver blocks: the wait holds a connection of its own', async () => {
+    const { target, close } = await queueUnderTest('redis');
+    const redis = redisConnections(REDIS_URL!, target.kind === 'redis' ? target.prefix : '');
+    const abort = new AbortController();
+    const ids: number[] = [];
+    try {
+      const driver = new RedisQueueDriver(recordingIds(redis.get(), ids), { retryAfterSeconds: 90 });
+      await driver.push('work', 'a', 0);
+      const job = await driver.reserve(['work']);
+      expect(job?.payload).toBe('a');
+      const waited = settled(driver.wait!(['idle'], { seconds: 30, signal: abort.signal }));
+      await vi.waitFor(() => expect(ids).toHaveLength(1), { timeout: 5000 });
+      // Only once the pop blocks on the server does a renewal queued behind it on one socket hang. Asked on a connection of its own.
+      const control = redisConnections(REDIS_URL!, '');
+      try {
+        await vi.waitFor(async () => expect(await control.get().command<string>(['CLIENT', 'LIST', 'ID', ids[0]!])).toMatch(/flags=\S*b/), { timeout: 5000 });
+      } finally {
+        await control.close();
+      }
+      const answer = await Promise.race([driver.extend!(job!), pause(3000).then(() => 'blocked' as const)]);
+      expect(answer, 'the renewal answers while the wait blocks').toBe(true);
+      expect(waited(), 'the wait still blocks').toBe(false);
+      abort.abort();
+      await until(waited);
+    } finally {
+      // Ends a wait still blocking after a failed assertion, so the connections can close: a pop that blocks the shared
+      // connection is freed from another one.
+      abort.abort();
+      const rescue = redisConnections(REDIS_URL!, '');
+      for (const id of ids) await rescue.get().command(['CLIENT', 'UNBLOCK', String(id), 'ERROR']).catch(() => {});
+      await rescue.close();
+      await redis.close();
+      await close();
+    }
+  }, 10_000);
+
   it.skipIf(!REDIS_URL)('ends at once on abort, leaves nothing blocked on the server, and lets the connections close', async () => {
     const { target, close } = await queueUnderTest('redis');
     const redis = redisConnections(REDIS_URL!, target.kind === 'redis' ? target.prefix : '');
@@ -953,5 +989,26 @@ describe('waiting on a redis queue', () => {
     } finally {
       await close();
     }
+  });
+});
+
+describe('the renewal of a redis claim', () => {
+  it('runs on the connection that runs every other command, never on a duplicate made for what blocks a socket', async () => {
+    const used: string[] = [];
+    const connection = {
+      key: (name: string) => name,
+      command: async (command: string[]) => void used.push(`command ${command[0]}`),
+      run: async () => {
+        used.push('run');
+        return 1;
+      },
+      duplicate: () => {
+        used.push('duplicate');
+        throw new Error('a renewal must not open a second connection');
+      },
+    } as unknown as RedisConnection;
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    expect(await driver.extend({ id: 'x', queue: 'default', payload: 'p', attempts: 1, reservedAt: 0 })).toBe(true);
+    expect(used).toEqual(['run']);
   });
 });

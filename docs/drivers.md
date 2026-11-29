@@ -96,8 +96,8 @@ What a driver must guarantee:
 - **A claim is atomic.** Two workers never hold one job. `ack`, `release` and `fail` act only on the claim they are given, and
   return `false` when the claim has expired and another worker holds the job.
 - **`retryAfterSeconds` is honoured.** `reserve` takes a job again whose claim is older than `retryAfterSeconds`, and never earlier. The
-  framework checks every job's `timeout` plus the worker's `--stop-timeout` against it when `queue:work` starts, but only the
-  driver can keep a claim from being taken too early. A driver that ignores it runs a job twice.
+  framework checks every job's `timeout` plus the worker's `--stop-timeout` against it when `queue:work` starts (only for a driver
+  without `extend`, or with `--no-heartbeat`), but only the driver can keep a claim from being taken too early. A driver that ignores it runs a job twice.
 - **The payload is opaque.** It arrives as the queue stores it. A job with `static encrypted` is encrypted before `push`, so the
   driver sees only ciphertext and stores it as it is. The record inside carries a version the worker checks, never the driver. It is the JSON of a `JobRecord` (`@marmeon/queue`), a [stored format](releases.md#stored-and-wire-formats): a driver writes `availableAt` and `exceptions` and leaves every other field as it is.
 - **`release` with `refund` gives the attempt back.** The next claim carries the same `attempts`. A driver that ignores it uses up the attempts of every job held during a deploy or stopped with its worker, so a job with few tries fails.
@@ -114,7 +114,7 @@ What happens without an optional member:
 | --- | --- |
 | `reserveAny` | A worker without `--queue` goes round `queues()` and reserves from each queue itself. |
 | `pushMany` | `queue.bulk()` calls `push` for each job in turn; a failure midway leaves the earlier jobs queued. With it, the driver queues the jobs of one `bulk()` in one go, in the order given, as a unit where its store can (a database transaction; a Redis script runs without interleaving). |
-| `extend` | A claim holds `retryAfterSeconds` from when it was made: a job's `timeout` plus `--stop-timeout` must stay below it, which `queue:work` checks at its start. With it, `extend(job)` renews the claim from now, only the claim it is given (its token `attempts`, as `ack`, `release` and `fail`), and never brings back a job that was acknowledged, failed or released. It returns `false` when another worker holds the job or the job left the queue, and may also return `false` once the claim expired, though nobody took the job yet; only `true` means the claim is held. |
+| `extend` | Without it, a claim lasts `retryAfterSeconds` from when it was made, and `queue:work` refuses to start when a job's `timeout` plus `--stop-timeout` is not below it. With it, the worker renews the claim of every running job (see [How the worker renews claims](#how-the-worker-renews-claims)). `extend(job)` renews the claim from now and acts only on the claim it is given (its token `attempts`, as `ack`, `release` and `fail`). It never brings back a job that was acknowledged, failed or released. It returns `true` only when the claim is held; `false` when another worker holds the job or the job left the queue, and it may also return `false` for a claim that expired before anyone took it. |
 | `wait` | A caller that wants a job sleeps and asks again. With it, `wait(queues, { seconds, signal })` resolves when a job may be claimable on one of `queues` (every queue the driver knows when the wait starts, when `queues` is `undefined`), after `seconds` at the latest, or at once when `signal` aborts. It is a hint, never a claim: a job may be gone by the time the caller reserves. It rejects when the driver cannot wait. The `redis` driver sees a job pushed by a process that writes no marker only after `seconds` when the push comes while the wait is blocked (a job that already waits ends the wait at once), and a queue that is new after the wait started only when `queues` is `undefined`; it blocks on a connection of its own, never on the one of its other commands. |
 | `ReleaseOptions.exceptions` | A driver that keeps no count starts it at 1 on every attempt, so a `maxExceptions` of 2 or more ends no job earlier — `tries` stays the limit. A driver that keeps the payload writes the number into its `exceptions` field, like `availableAt`. |
 | `counts` | The devtools show the size of a queue, not its split into ready, delayed and reserved jobs. |
@@ -124,6 +124,22 @@ What happens without an optional member:
 
 `using` and `joinsTransaction` apply to drivers that keep jobs in the app's database. Any other driver leaves them out and gets
 the safe behaviour in the table.
+
+### How the worker renews claims
+
+A driver with `extend` is called by the worker for every job it runs, unless you start it with `--no-heartbeat`.
+
+**When:** The worker calls `extend(job)` every `retryAfterSeconds / 3` seconds, counted from the start of the previous call, and never two calls at once.
+
+**Until:** The worker stops renewing just before it writes the job's outcome (`ack`, `release` or `fail`), waits for a call in flight until the claim would count as lost at the latest, and never calls `extend` again for that claim.
+
+**Locks:** After each `true` the worker also takes the locks of `withoutOverlapping()` and `job.once` again, so they end about with the claim after a crash. A lock another owner holds, or a cache that fails until the claim would count as lost, loses the claim like a `false`.
+
+**An error:** A call that throws, or returns something other than a boolean, is logged and tried again after half an interval.
+
+**A lost claim:** The worker treats the claim as lost when `extend` returns `false`, or when no call returned `true` within two thirds of `retryAfterSeconds` of the claim or of the last `true`. It then aborts `job.signal` and writes nothing for the job. A driver must not return `true` for a claim it cannot vouch for. Because `false` is also the answer for an expired claim nobody took, the worker never assumes who holds the job.
+
+**The start check:** The check of every job's `timeout` at the start does not apply with `extend`. It applies when the worker runs with `--no-heartbeat`, or when `extend` is not a function.
 
 ## Disk drivers
 

@@ -148,7 +148,7 @@ describe('the spans of jobs and workers', () => {
 
   it('takes the stop timeout of a worker for a connection as a duration', async () => {
     await using application = await app();
-    expect(() => application.container.make(QueueConnections).worker('database', { seconds: 10 })).toThrow('test.long (timeout 120s)');
+    expect(() => application.container.make(QueueConnections).worker('database', { seconds: 10 }, { heartbeat: false })).toThrow('test.long (timeout 120s)');
   });
 
   it('refuses a span of the worker that is not a span, before it claims a job', async () => {

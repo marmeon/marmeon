@@ -4,11 +4,12 @@ import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/
 import { retryDelayOf } from './backoff.ts';
 import type { FailedJobStore, JobRecord, QueueDriver, ReservedJob } from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
-import { JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
+import { ClaimKeeper, heartbeatInterval, longTimeout, pause } from './heartbeat.ts';
+import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
 import { QueueError, retryForOf, timeoutOf } from './registry.ts';
 import { CLOCK_SKEW_MS, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Requested } from './runner.ts';
 
-/** A job did not stop within its timeout plus the grace period: Node cannot cancel it, so its worker must end. */
+/** A job did not stop within its timeout plus the grace period, or ignored `job.signal` after its claim was lost: Node cannot cancel it, so its worker must end. */
 export class JobStuckError extends Error {
   override name = 'JobStuckError';
 }
@@ -16,6 +17,14 @@ export class JobStuckError extends Error {
 /** The job's `timeout` is over — the reason `job.signal` carries. */
 export class JobTimeoutError extends Error {
   override name = 'JobTimeoutError';
+}
+
+/**
+ * The reason `job.signal` carries when the worker can no longer vouch for the job's claim: no renewal confirmed it in time, or the driver
+ * reports that it is no longer held (another worker may hold the job). See `docs/queues.md#timeouts-and-retryafterseconds`.
+ */
+export class JobClaimLostError extends Error {
+  override name = 'JobClaimLostError';
 }
 
 export interface WorkOptions {
@@ -56,17 +65,17 @@ export interface WorkOptions {
   readonly watchOtherQueues?: Duration | false;
   /**
    * A job ignored its timeout and the grace period: the worker cannot go on (the job keeps running). `queue:work` logs
-   * and exits the process — the supervisor restarts it, the job returns after `retryAfterSeconds`. With `concurrency` above 1 it is called
+   * and exits the process — the supervisor restarts it, the job returns `retryAfterSeconds` after its last renewal (after the claim without renewals). With `concurrency` above 1 it is called
    * once the other running jobs have finished or been given back — or at the deadline shortly before the stuck job's claim runs out, if
-   * that comes first. A job still running at that deadline is not given back: it returns after `retryAfterSeconds` and counts that attempt,
-   * so a job with a single try fails on its next run. Called once, with the first stuck job. Default: throw {@link JobStuckError}.
+   * that comes first. A job still running at that deadline is not given back: it returns `retryAfterSeconds` after its last renewal and counts that attempt,
+   * so a job with a single try fails on its next run. Also called for a job that ignored `job.signal` after its claim was lost. Called once, with the first stuck job. Default: throw {@link JobStuckError}.
    */
   readonly onStuck?: (job: ReservedJob, error: JobStuckError) => void;
 }
 
 /** What one run of the worker did. */
 export interface WorkResult {
-  /** Attempts that ran to an outcome (processed, released, failed, discarded). */
+  /** Attempts that ran to an outcome (processed, released, failed, discarded) or were dropped after a lost claim. */
   readonly processed: number;
   readonly failed: number;
   readonly released: number;
@@ -82,8 +91,13 @@ export interface WorkerDependencies {
   readonly failed: FailedJobStore;
   readonly clock: Clock;
   readonly logger: Logger;
-  /** Seconds a claim holds on this connection — what `withoutOverlapping` locks for by default. */
+  /** Seconds a claim holds on this connection. */
   readonly retryAfterSeconds?: number;
+  /**
+   * Renew the claim of a running job every `retryAfterSeconds / 3` (`driver.extend`), so a job may run longer than `retryAfterSeconds`. Only with a driver
+   * that has `extend` and a `retryAfterSeconds`; default off here — `QueueConnections.worker()` turns it on. See `docs/queues.md#timeouts-and-retryafterseconds`.
+   */
+  readonly heartbeat?: boolean;
   /** Job events (`JobProcessing`, `JobProcessed`, `JobReleased`, `JobFailed`, `JobQueued` for the next of a chain) — the app's `EventDispatcher`. */
   readonly events?: JobEvents;
   /** What masks a failure's text in the failed jobs and the log — the app's, with the names its packages add (default: the core's list). */
@@ -104,13 +118,25 @@ interface FinalContext {
   readonly stoppedAt: () => number | undefined;
 }
 
-type Outcome = 'processed' | 'released' | 'failed' | 'interrupted' | 'returned';
+/** One job's claim while it runs: the keeper that renews it (none without heartbeat), and what aborts when it is lost. */
+interface Claim {
+  readonly keeper: ClaimKeeper | undefined;
+  readonly lost: AbortController;
+  /** The framework's locks of the attempt, renewed with the claim (none without renewals). */
+  readonly locks: AttemptLocks | undefined;
+  /** The claim gave itself up before the attempt started — said so already. */
+  expired: boolean;
+  /** What bounds the time before the attempt starts: `rearm` moves its end, `clear` ends it. */
+  bound: { rearm(ms: number): void; clear(): void } | undefined;
+}
+
+type Outcome = 'processed' | 'released' | 'failed' | 'interrupted' | 'returned' | 'lost';
 
 /** What `process()` takes: `interrupt` gives the running attempt back now, before its `stopTimeout` is over. */
 type ProcessOptions = Pick<WorkOptions, 'stopTimeout' | 'signal' | 'onStuck'> & {
   readonly interrupt?: AbortSignal;
   /** When the claim was asked for and when it runs out (`performance.now()` scale) — the loop's; without it the claim is not checked. */
-  readonly claim?: { readonly askedAt: number; readonly end: number };
+  readonly claim?: { readonly askedAt: number; readonly end: number; /** The claim was renewed and now runs out at `end` (same scale). */ readonly renewed?: (end: number) => void };
 };
 
 const DEFAULT_STOP_TIMEOUT = 10;
@@ -255,19 +281,19 @@ export class Worker {
     // When the earliest claim of a stuck job runs out, and the timers that act on it.
     let stuckEnd = Number.POSITIVE_INFINITY;
     const deadline = Promise.withResolvers<void>();
-    let deadlineTimer: NodeJS.Timeout | undefined;
-    let giveBackTimer: NodeJS.Timeout | undefined;
+    let deadlineTimer: { clear(): void } | undefined;
+    let giveBackTimer: { clear(): void } | undefined;
     const retry = this.#deps.retryAfterSeconds;
     const margin = this.#margin() ?? 0;
     const armStuck = (slot: Slot): void => {
       stuckEnd = Math.min(stuckEnd, slot.claimEnd);
       // Siblings get their `stopTimeout`, or less when the stuck job's claim would run out before they are given back.
-      clearTimeout(giveBackTimer);
-      giveBackTimer = setTimeout(() => giveBack.abort(), Math.max(0, Math.min(spans.stopTimeout * 1000, stuckEnd - 2 * margin - performance.now())));
+      giveBackTimer?.clear();
+      giveBackTimer = longTimeout(() => giveBack.abort(), Math.min(spans.stopTimeout * 1000, stuckEnd - 2 * margin - performance.now()));
       // `onStuck` ends the process: it must run before the stuck job's claim can be taken by another worker, whatever the others still do.
       if (retry === undefined) return;
-      clearTimeout(deadlineTimer);
-      deadlineTimer = setTimeout(deadline.resolve, Math.max(0, stuckEnd - margin - performance.now()));
+      deadlineTimer?.clear();
+      deadlineTimer = longTimeout(deadline.resolve, stuckEnd - margin - performance.now());
     };
     const start = (job: ReservedJob, askedAt: number): void => {
       // `onStuck` is not passed: it ends the process, and the jobs next to this one would die with their attempts still counted.
@@ -276,7 +302,8 @@ export class Worker {
         ...(options.stopTimeout === undefined ? {} : { stopTimeout: options.stopTimeout }),
         signal,
         interrupt: giveBack.signal,
-        ...(retry === undefined ? {} : { claim: { askedAt, end: slot.claimEnd } }),
+        // `Math.max` is a guard: renewals start one after the other, so their ends only rise.
+        ...(retry === undefined ? {} : { claim: { askedAt, end: slot.claimEnd, renewed: (end: number) => (slot.claimEnd = Math.max(slot.claimEnd, end)) } }),
       }).then(
         (outcome) => {
           slots.delete(slot);
@@ -401,8 +428,8 @@ export class Worker {
       // later without `halt` cannot keep `onStuck` from running.
       return await Promise.race([main(), deadline.promise.then(finish)]);
     } finally {
-      clearTimeout(deadlineTimer);
-      clearTimeout(giveBackTimer);
+      deadlineTimer?.clear();
+      giveBackTimer?.clear();
       cleanup.abort();
     }
   }
@@ -422,31 +449,150 @@ export class Worker {
     let stoppedAt: number | undefined = options.signal?.aborted ? performance.now() : undefined;
     const tracking = new AbortController();
     options.signal?.addEventListener('abort', () => (stoppedAt ??= performance.now()), { once: true, signal: tracking.signal });
+    const claim = this.#keep(reserved, options);
     try {
-      return await this.#process(reserved, options, () => stoppedAt);
+      return await this.#process(reserved, options, () => stoppedAt, claim);
     } catch (error) {
+      // A stuck job sends no more heartbeats: its claim must run out on schedule, `onStuck` ends the process before that.
+      if (error instanceof JobStuckError) claim.keeper?.halt();
       if (error instanceof JobStuckError) options.onStuck?.(reserved, error);
       throw error;
     } finally {
+      claim.bound?.clear();
+      claim.keeper?.halt();
       tracking.abort();
     }
   }
 
-  async #process(reserved: ReservedJob, options: ProcessOptions, stoppedAt: () => number | undefined): Promise<Outcome> {
+  /**
+   * How long a lock of an app's own that guards one attempt holds, without being renewed (`JobMiddlewareContext.holdSeconds`): a claim,
+   * or — with renewals, where an attempt may outlast it — as long as the attempt may run on: its timeout, the grace before the worker gives
+   * up on it, and one claim more. With `concurrency` a stuck job keeps running while its neighbours are given back, until `onStuck` ends the
+   * process shortly before its (renewed) claim runs out — at most `retryAfterSeconds` after the last renewal. The framework's own locks are
+   * renewed with the claim instead (`AttemptLocks`) and take only a claim.
+   */
+  #holdSeconds(prepared: Extract<Prepared, { kind: 'ready' }>, grace: number, retryAfterSeconds: number): number {
+    return this.#heartbeats() ? timeoutOf(prepared.job) + grace + retryAfterSeconds : retryAfterSeconds;
+  }
+
+  /** Whether this worker renews the claims of the jobs it runs: the driver can, the worker was not told otherwise, and the claim has a span. */
+  #heartbeats(): boolean {
+    return this.#deps.heartbeat === true && typeof this.#deps.driver.extend === 'function' && this.#deps.retryAfterSeconds !== undefined;
+  }
+
+  /**
+   * Starts the renewals of one job's claim, if there are any. The keeper starts here, in the worker's own call chain and not inside the
+   * attempt: a transaction the job opens must not carry the renewals (they would sit uncommitted in it and the claim would run out).
+   * It lives until the first outcome is about to be written — not until the handler's promise settles: a handler that ignores its
+   * signal keeps its claim until the worker gives up on it.
+   */
+  #keep(reserved: ReservedJob, options: ProcessOptions): Claim {
+    const lost = new AbortController();
+    const retryAfterSeconds = this.#deps.retryAfterSeconds;
+    if (!this.#heartbeats() || retryAfterSeconds === undefined) return { lost, keeper: undefined, locks: undefined, expired: false, bound: undefined };
+    const locks = new AttemptLocks(lost.signal);
+    let warned = false;
+    const where = `job ${reserved.id} of the ${reserved.queue} queue`;
+    const keeper = outsideTransaction(
+      () =>
+        new ClaimKeeper(this.#deps.driver, reserved, {
+          retryAfterSeconds,
+          since: options.claim?.askedAt ?? performance.now(),
+          onRenewed: (end) => options.claim?.renewed?.(end),
+          renewLocks: () => locks.renew(),
+          onLost: () => lost.abort(new JobClaimLostError(`The claim of ${where} is lost: no renewal confirmed it in time, or the driver reports that it is no longer held (another worker may hold the job). See docs/queues.md#timeouts-and-retryafterseconds.`)),
+          onError: (error) => {
+            const first = !warned;
+            warned = true;
+            // The text is built inside the guard: an error that cannot be turned into text (no prototype) must not end the renewals.
+            guardedLog(() => {
+              const text = `Could not renew the claim of ${where}: ${this.#message(error)} It is tried again shortly; the claim is given up if no renewal succeeds in time.`;
+              return first ? this.#deps.logger.warn(text, { queue: reserved.queue }) : this.#deps.logger.debug(text);
+            });
+          },
+        }),
+    );
+    const claim: Claim = { lost, keeper, locks, expired: false, bound: undefined };
+    // What comes before the attempt has no timeout of its own, and the renewals go on meanwhile: an attempt that does not start in time ends them
+    // and gives the claim up — a hung call must not hold the job for ever. Reading the record may take one claim (`retryAfterSeconds`, from the
+    // claim); after that the listeners of JobProcessing and the cache may take until the job's timeout plus the stop timeout, from the claim.
+    // The bound ends with the decision (`#holds`, `#refundable`), or with the start of the attempt.
+    const claimedAt = options.claim?.askedAt ?? performance.now();
+    let limit = retryAfterSeconds * 1000;
+    let timer: { clear(): void } | undefined;
+    const arm = (ms: number): void => {
+      timer?.clear();
+      timer = longTimeout(
+        () => {
+          claim.expired = true;
+          keeper.expire();
+          guardedLog(() => this.#deps.logger.warn(`Dropped ${where}: it did not start within ${Math.round(limit / 1000)}s of its claim — reading the record, a listener of JobProcessing or the cache hangs. The claim is given up and the job runs again after retryAfterSeconds.`, { queue: reserved.queue }));
+        },
+        ms,
+        { unref: true },
+      );
+    };
+    arm(limit - (performance.now() - claimedAt));
+    claim.bound = {
+      rearm: (ms) => {
+        limit = ms + (performance.now() - claimedAt);
+        arm(ms);
+      },
+      clear: () => timer?.clear(),
+    };
+    return claim;
+  }
+
+  /**
+   * The last check before an outcome is written: the renewals stop and one in flight is waited for, so none can land after a refunding
+   * release (the next claim carries the same token). `false` when the claim is lost — then nothing is written for the job.
+   */
+  async #holds(claim: Claim): Promise<boolean> {
+    // The decision is made: what bounded the time before it has done its work.
+    claim.bound?.clear();
+    if (!claim.keeper) return true;
+    await claim.keeper.stop();
+    return !claim.keeper.lost;
+  }
+
+  /**
+   * Before a refunding release of a claim that waited: waits for a renewal in flight, and says whether the job may be given back. It may not
+   * when the driver answered `false`, or a renewal is still out — it could land after the release. The age of the claim is not judged here
+   * (the caller compares `claim.end` itself): a claim that waited is exactly the one whose deadline has passed.
+   */
+  async #refundable(claim: Claim): Promise<boolean> {
+    claim.bound?.clear();
+    if (!claim.keeper) return true;
+    await claim.keeper.stop({ checkClock: false });
+    return !claim.keeper.refused && !claim.keeper.abandoned;
+  }
+
+  /** The attempt ended without a claim: the worker can no longer vouch for it, so it writes nothing — the job runs again, or already has. */
+  #lost(reserved: ReservedJob, name: string, claim?: Claim, interrupted = false): Outcome {
+    // A claim that gave itself up before the start said so already.
+    if (!claim?.expired) guardedLog(() => this.#deps.logger.warn(`Dropped ${name} (job ${reserved.id} of the ${reserved.queue} queue): its claim is lost, so this worker records nothing for it — the job runs again, or already has.`, { queue: reserved.queue }));
+    // An attempt the worker stopped still runs in this process, as one it gave back would: the run must end as interrupted, so `queue:work` exits once the app is down.
+    return interrupted ? 'interrupted' : 'lost';
+  }
+
+  async #process(reserved: ReservedJob, options: ProcessOptions, stoppedAt: () => number | undefined, claim: Claim): Promise<Outcome> {
     const stopTimeout = stopTimeoutOf(options);
+    const claimedAt = options.claim?.askedAt ?? performance.now();
     const { runner } = this.#deps;
     const prepared = await runner.prepare(reserved.payload).catch((error: unknown): Prepared => ({ kind: 'poison', record: undefined, reason: `The record could not be prepared: ${this.#message(error)}` }));
     const attempt = { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection };
     if (prepared.kind === 'poison') {
+      if (!(await this.#holds(claim))) return this.#lost(reserved, prepared.record?.job ?? prepared.identity?.job ?? '?', claim);
       const error = new Error(prepared.reason);
       const fail = () => this.#fail(reserved, prepared.record, error, ' at once (it cannot run)', undefined, prepared.identity);
       await (prepared.record ? runner.unrunnable(prepared.record, attempt, error, fail) : fail());
       return 'failed';
     }
-    if (prepared.kind === 'foreign') return this.#hold(reserved, prepared, attempt);
+    if (prepared.kind === 'foreign') return this.#hold(reserved, prepared, attempt, claim);
     const { record } = prepared;
     // A job that comes back more often than it may — its worker died during each attempt — fails instead of looping.
     if (reserved.attempts > record.tries) {
+      if (!(await this.#holds(claim))) return this.#lost(reserved, record.job, claim);
       await this.#fail(reserved, record, new Error(`${record.job} has been attempted ${reserved.attempts - 1} times without finishing (its worker stopped during each); it may run ${record.tries}.`), '', undefined, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
       return 'failed';
     }
@@ -454,29 +600,48 @@ export class Worker {
     // The job's identity is bound, not passed: a call's context cannot carry the framework's `job`, `jobId` and `attempt`.
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
     const base = { queue: reserved.queue };
+    // How long the start of the attempt may take, from the claim.
+    const limit = (timeoutOf(prepared.job) + stopTimeout) * 1000;
     // A claim that waited (behind another job's transaction, for a pool connection) may be about to run out: the attempt could still be running
     // when another worker takes the job. Back with the attempt given back, and a pause so the jobs behind it are taken first. A claim that did
     // not wait always runs — the start check covers it.
     const margin = this.#margin();
     if (options.claim && margin !== undefined) {
       const now = performance.now();
-      const needed = (timeoutOf(prepared.job) + stopTimeout) * 1000 + margin;
+      // With renewals the attempt needs only time for the first one; without, the whole attempt must fit into what is left.
+      const needed = claim.keeper ? 2 * heartbeatInterval(this.#deps.retryAfterSeconds!) + margin : (timeoutOf(prepared.job) + stopTimeout) * 1000 + margin;
       if (now - options.claim.askedAt >= margin && options.claim.end - now <= needed) {
+        if (!(await this.#refundable(claim))) return this.#lost(reserved, record.job, claim);
         await this.#deps.driver.release(reserved, 1, { refund: true });
         if (!this.#warnedWaitingAbout(record.uuid)) {
-          guardedLog(() => logger.warn(`Gave ${record.job} back without running it: its claim waited ${Math.round((now - options.claim!.askedAt) / 1000)}s and has ${Math.round((options.claim!.end - now) / 1000)}s left, but the job may take its timeout plus the stop timeout (${Math.round((needed - margin) / 1000)}s) and the worker keeps a margin of ${Math.round(margin / 1000)}s. It runs again in 1s; if this repeats, claiming is too slow — see docs/queues.md#running-jobs-at-once.`, base));
+          const need = claim.keeper
+            ? `the first renewal of the claim needs time to land (${Math.round((needed - margin) / 1000)}s)`
+            : `the job may take its timeout plus the stop timeout (${Math.round((needed - margin) / 1000)}s)`;
+          guardedLog(() => logger.warn(`Gave ${record.job} back without running it: its claim waited ${Math.round((now - options.claim!.askedAt) / 1000)}s and has ${Math.round((options.claim!.end - now) / 1000)}s left, but ${need} and the worker keeps a margin of ${Math.round(margin / 1000)}s. It runs again in 1s; if this repeats, claiming is too slow — see docs/queues.md#running-jobs-at-once.`, base));
         }
         return 'returned';
       }
     }
+    // Lost while the job was being prepared: it never starts.
+    if (claim.keeper?.lost) return this.#lost(reserved, record.job, claim);
     logger.info(`Processing ${record.job}`, base);
-    await this.#emit(new JobProcessing({ ...this.#about(reserved, record), attempt: reserved.attempts }));
-    // A job unique until processing: a new one with its key may be queued from now on.
-    await this.#releaseUnique(record, 'processing');
+    // The attempt may take its timeout plus the stop timeout to start, counted from the claim.
+    claim.bound?.rearm(limit - (performance.now() - claimedAt));
+    try {
+      await this.#emit(new JobProcessing({ ...this.#about(reserved, record), attempt: reserved.attempts }));
+      // A job unique until processing: a new one with its key may be queued from now on.
+      await this.#releaseUnique(record, 'processing');
+    } finally {
+      claim.bound?.clear();
+    }
+    // Lost while the listeners and the cache were called (a claim that lost its renewals, or gave itself up): the job never starts.
+    if (claim.keeper?.lost) return this.#lost(reserved, record.job, claim);
     const started = performance.now();
-    const settled = await this.#attempt(reserved, prepared, options, stopTimeout);
+    const settled = await this.#attempt(reserved, prepared, options, stopTimeout, claim);
     const ms = Math.round(performance.now() - started);
     const context = { ...base, ms };
+    // Every outcome below writes to the driver (release, fail, ack): the renewals end first, and a claim that is lost gets none of them.
+    if (!(await this.#holds(claim))) return this.#lost(reserved, record.job, claim, settled.kind === 'interrupted');
 
     switch (settled.kind) {
       case 'interrupted':
@@ -679,7 +844,11 @@ export class Worker {
     prepared: Extract<Prepared, { kind: 'ready' }>,
     options: Pick<ProcessOptions, 'signal' | 'interrupt'>,
     grace: number,
+    claim: Claim,
   ): Promise<{ kind: 'done'; requested: Requested | undefined } | { kind: 'error'; error: unknown } | { kind: 'interrupted' }> {
+    // Never start a job whose claim is lost, whatever came before: the caller checks too, but a listener or the cache may have taken its time since.
+    // Defensive (fail closed): the check before the call is synchronous, so this cannot be reached today.
+    if (claim.lost.signal.aborted) return { kind: 'error', error: claim.lost.signal.reason };
     const timeout = timeoutOf(prepared.job);
     const abort = new AbortController();
     const timers = new AbortController();
@@ -690,39 +859,55 @@ export class Worker {
         connection: this.#deps.connection,
         signal: abort.signal,
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: this.#deps.retryAfterSeconds }),
+        ...(this.#deps.retryAfterSeconds === undefined ? {} : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
+        ...(claim.locks ? { locks: claim.locks } : {}),
       })
       .then(
         (requested) => ({ kind: 'done' as const, requested }),
         (error: unknown) => ({ kind: 'error' as const, error }),
       );
-    const wait = (ms: number) => sleep(ms, undefined, { signal: timers.signal }).then(
-      () => true,
-      () => false,
-    );
+    const wait = (ms: number) => pause(ms, timers.signal);
     const timedOut = wait(timeout * 1000).then((elapsed) => {
       if (elapsed) abort.abort(new JobTimeoutError(`${prepared.record.job} timed out after ${timeout}s`));
       return elapsed;
     });
-    const stuck = timedOut.then((elapsed) => (elapsed ? wait(grace * 1000) : false)).then((elapsed) => (elapsed ? ({ kind: 'stuck' } as const) : undefined));
+    const stuck = timedOut.then((elapsed) => (elapsed ? wait(grace * 1000) : false)).then((elapsed) => (elapsed ? ({ kind: 'stuck', claimLost: false } as const) : undefined));
     const stopped = stopRequested(options.signal, timers.signal).then((requested) => (requested ? wait(grace * 1000) : false)).then((elapsed) =>
       elapsed ? ({ kind: 'interrupted' } as const) : undefined,
     );
+
+    // A lost claim aborts `job.signal` too. The job gets `grace` to stop, but not past the end of the last confirmed claim (less the loop's margin):
+    // another worker may take the job from then on, and `onStuck` must end this process before.
+    const lost = stopRequested(claim.lost.signal, timers.signal)
+      .then((requested) => {
+        if (!requested) return false;
+        abort.abort(claim.lost.signal.reason);
+        const until = claim.keeper ? claim.keeper.confirmedEnd - (this.#margin() ?? 0) - performance.now() : Number.POSITIVE_INFINITY;
+        return wait(Math.max(0, Math.min(grace * 1000, until)));
+      })
+      .then((elapsed) => (elapsed ? ({ kind: 'stuck', claimLost: true } as const) : undefined));
 
     // The worker needs the claim of a stuck job's neighbours back before that claim runs out: no more waiting for `grace`.
     const givenBack = stopRequested(options.interrupt, timers.signal).then((requested) => (requested ? ({ kind: 'interrupted' } as const) : undefined));
 
     try {
-      type First = Awaited<typeof running> | { kind: 'stuck' } | { kind: 'interrupted' };
+      type First = Awaited<typeof running> | { kind: 'stuck'; claimLost: boolean } | { kind: 'interrupted' };
       const first = await Promise.race<First>([
         running,
         stuck.then((value) => value ?? never<First>()),
+        lost.then((value) => value ?? never<First>()),
         stopped.then((value) => value ?? never<First>()),
         givenBack.then((value) => value ?? never<First>()),
       ]);
       if (first.kind === 'stuck') {
+        // A stuck job sends no more heartbeats, and `onStuck` (which ends the process) must run before its claim runs out.
+        claim.keeper?.halt();
         const error = new JobStuckError(
-          `${prepared.record.job} ignored its timeout of ${timeout}s and did not stop within ${grace}s more (job.signal aborted). ` +
-            `Node cannot cancel a running promise, so this worker must end; the job runs again once retryAfterSeconds is over (attempt ${reserved.attempts} of ${prepared.record.tries}).`,
+          first.claimLost
+            ? `${prepared.record.job} lost its claim and did not stop within ${grace}s of job.signal aborting, or before the claim could be taken by another worker. ` +
+                `Node cannot cancel a running promise, so this worker must end: another worker may run the job now (attempt ${reserved.attempts} of ${prepared.record.tries}).`
+            : `${prepared.record.job} ignored its timeout of ${timeout}s and did not stop within ${grace}s more (job.signal aborted). ` +
+                `Node cannot cancel a running promise, so this worker must end; the job runs again once retryAfterSeconds is over (attempt ${reserved.attempts} of ${prepared.record.tries}).`,
         );
         // A sink that fails must not keep onStuck from running (`process()` calls it), nor the run from ending with this error.
         guardedLog(() => this.#deps.logger.child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts }).error(error.message));
@@ -745,11 +930,13 @@ export class Worker {
    * then it is failed with the reason. It never runs here, and a worker that dies during the wait cannot use up its tries.
    * One without a readable id or time cannot be held (nothing to bound the wait, nothing to key the warning): it fails at once.
    */
-  async #hold(reserved: ReservedJob, prepared: Extract<Prepared, { kind: 'foreign' }>, attempt: { readonly attempt: number; readonly queue: string; readonly connection: string }): Promise<Outcome> {
+  async #hold(reserved: ReservedJob, prepared: Extract<Prepared, { kind: 'foreign' }>, attempt: { readonly attempt: number; readonly queue: string; readonly connection: string }, claim: Claim): Promise<Outcome> {
     const { envelope, record, reason } = prepared;
     const name = envelope.job ?? '?';
     const error = new Error(reason);
     const failNow = async (cause: Error, how: string): Promise<Outcome> => {
+      // A failed job is recorded before the driver is asked, and the record is not tied to the claim: the claim must be held.
+      if (!(await this.#holds(claim))) return this.#lost(reserved, name, claim);
       const fail = () => this.#fail(reserved, record, cause, how, undefined, { ...(envelope.uuid === undefined ? {} : { uuid: envelope.uuid }), job: name }, prepared.issues ? schemaMismatch(name, prepared.issues) : undefined);
       await (record ? this.#deps.runner.unrunnable(record, attempt, cause, fail) : fail());
       return 'failed';
@@ -767,6 +954,8 @@ export class Worker {
       return failNow(new Error(withCode('Q2', `${withoutCode(reason)} No worker could run it within ${FOREIGN_LIMIT_SECONDS / 3600} hours.`)), ' (no worker could run it in time)');
     }
     const delay = Math.min(300, Math.max(15, Math.floor(age / 4)));
+    // Holding gives the attempt back: like a claim that waited, it needs no live claim, only no renewal that could still land after it.
+    if (!(await this.#refundable(claim))) return this.#lost(reserved, name, claim);
     const release = async () => {
       await this.#deps.driver.release(reserved, delay, { refund: true });
       if (!this.#warnedAbout(id)) {
@@ -878,10 +1067,7 @@ export class Worker {
         () => undefined,
         (thrown: unknown) => log(`failed() of ${name} threw: ${this.#message(thrown)}`),
       );
-    const wait = (ms: number) => sleep(ms, undefined, { signal: timers.signal }).then(
-      () => true,
-      () => false,
-    );
+    const wait = (ms: number) => pause(ms, timers.signal);
     const late = wait(timeout * 1000)
       .then((elapsed) => {
         if (elapsed) abort.abort(new JobTimeoutError(`failed() of ${name} timed out after ${timeout}s`));

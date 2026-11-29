@@ -328,7 +328,7 @@ export class AcmeJobsServiceProvider {
   it("refuse a worker for a timeout the connection cannot hold, naming the job's provider", async () => {
     const Slow = jobClass('pkg.slow', { timeout: 100 }, 'SlowJob');
     await using app = await boot([providerOf('SlowProvider', { [providerJobs]: [Slow] })]);
-    expect(() => app.container.make(QueueConnections).worker('memory-x', 10)).toThrow(/pkg\.slow \(timeout 100s, provider SlowProvider\)/);
+    expect(() => app.container.make(QueueConnections).worker('memory-x', 10, { heartbeat: false })).toThrow(/pkg\.slow \(timeout 100s, provider SlowProvider\)/);
   });
 
   it('start when the same class comes from a module and a provider, from one provider twice, or from a parent and its subclass', async () => {
@@ -589,7 +589,7 @@ describe('a registry that is not a JobRegistry, and an application stand-in', ()
         },
       );
     await using app = await run(true);
-    expect(() => app.container.make(QueueConnections).worker('memory-x', 10)).toThrow(/but pkg\.lookalike \(timeout 100s\) may hold it/);
+    expect(() => app.container.make(QueueConnections).worker('memory-x', 10, { heartbeat: false })).toThrow(/but pkg\.lookalike \(timeout 100s\) may hold it/);
     await expect(app.container.make(Queue).dispatch(jobClass('pkg.lookalike', {}, 'Other') as never, {} as never)).rejects.toThrow(
       'Other is named "pkg.lookalike", but that name belongs to LookJob in this app\'s jobs.',
     );

@@ -3,7 +3,7 @@ import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
-import { JOB_REGISTRY, runOnce, type CacheSource } from './locks.ts';
+import { JOB_LOCKS, JOB_REGISTRY, runOnce, type AttemptLocks, type CacheSource } from './locks.ts';
 import { QueueError, timeoutOf, type JobRegistry } from './registry.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
@@ -224,7 +224,7 @@ export class JobRunner {
    */
   run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks },
   ): Promise<Requested | undefined> {
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#run(prepared, attempt);
     const { record } = prepared;
@@ -285,7 +285,7 @@ export class JobRunner {
   /** The context of one attempt; `request` takes what the job asks for through it (`discard`, `release`, `fail`). */
   #context(
     { record, job }: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks },
     request: (requested: Requested) => void,
   ): JobContext {
     const context: JobContext = {
@@ -300,10 +300,10 @@ export class JobRunner {
       release: (delay) => request({ kind: 'release', delay: delaySeconds(delay) }),
       fail: (reason) => request({ kind: 'fail', reason }),
       once: (key, fn, options = {}) =>
-        runOnce(this.#cache, key, fn, { ...(options.for === undefined ? {} : { for: options.for }), lockSeconds: attempt.retryAfterSeconds ?? timeoutOf(job) + 60 }),
+        runOnce(this.#cache, key, fn, { ...(options.for === undefined ? {} : { for: options.for }), lockSeconds: attempt.retryAfterSeconds ?? timeoutOf(job) + 60, ...(attempt.locks ? { locks: attempt.locks } : {}) }),
     };
     // Not in the public type; enumerable, so a middleware's `{ ...context.job }` keeps it.
-    return Object.assign(context, { [JOB_REGISTRY]: this.#registry });
+    return Object.assign(context, { [JOB_REGISTRY]: this.#registry, ...(attempt.locks ? { [JOB_LOCKS]: attempt.locks } : {}) });
   }
 
   /**
@@ -330,7 +330,7 @@ export class JobRunner {
 
   async #run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks },
   ): Promise<Requested | undefined> {
     const { record, job, payload } = prepared;
     let requested: Requested | undefined;
@@ -345,13 +345,16 @@ export class JobRunner {
       const instance = scope.make(job as never) as { handle(payload: unknown, job: JobContext): unknown };
       // The job's middleware, first to last, around handle(): each may run the rest (`next()`) or end the attempt.
       const step = async (index: number): Promise<void> => {
+        // The attempt may have ended meanwhile (its timeout, a stop, a claim lost during the await of a middleware): the next layer, and the
+        // job, never start then. The worker gets this as the attempt's error.
+        if (attempt.signal.aborted) throw attempt.signal.reason;
         const layer = middleware[index];
         if (!layer) {
           await instance.handle(payload, context);
           return;
         }
         let called = false;
-        const middlewareContext: JobMiddlewareContext = { payload, job: context, timeoutSeconds: timeoutOf(job), retryAfterSeconds: attempt.retryAfterSeconds, cache: this.#cache };
+        const middlewareContext: JobMiddlewareContext = { payload, job: context, timeoutSeconds: timeoutOf(job), retryAfterSeconds: attempt.retryAfterSeconds, ...(attempt.holdSeconds === undefined ? {} : { holdSeconds: attempt.holdSeconds }), cache: this.#cache };
         // `timeout` is `timeoutSeconds`: reading it throws instead of giving undefined.
         Object.defineProperty(middlewareContext, 'timeout', {
           get() {

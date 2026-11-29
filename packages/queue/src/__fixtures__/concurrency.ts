@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 import type { ReleaseOptions, ReservedJob } from '../driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from '../drivers/memory.ts';
 import { QueueServiceProvider, type JobContext, type JobPayload } from '../index.ts';
+import type { JobEvents } from '../events.ts';
 import { JobRegistry } from '../registry.ts';
 import { JobRunner } from '../runner.ts';
 import { Worker } from '../worker.ts';
@@ -212,9 +213,9 @@ export class ProbeDriver extends AckFailingDriver {
   }
 }
 
-export async function app(): Promise<Application> {
+export async function app(jobs: readonly (new (...args: never[]) => unknown)[] = []): Promise<Application> {
   const application = await createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [HoldJob, PoliteJob, StuckJob, ShortJob] }] },
+    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [HoldJob, PoliteJob, StuckJob, ShortJob, ...jobs] as never }] },
     {
       env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test' },
       override: (container) => {
@@ -227,11 +228,11 @@ export async function app(): Promise<Application> {
   return application;
 }
 
-export function setup(application: Application, driver: MemoryQueueDriver = new MemoryQueueDriver({ clock: application.container.make(Clock) }), extra: { clock?: Clock; logger?: Logger; retryAfterSeconds?: number } = {}) {
+export function setup(application: Application, driver: MemoryQueueDriver = new MemoryQueueDriver({ clock: application.container.make(Clock) }), extra: { clock?: Clock; logger?: Logger; retryAfterSeconds?: number; heartbeat?: boolean; events?: JobEvents } = {}) {
   const { container } = application;
   const runner = new JobRunner(container, container.make(JobRegistry), async () => container.make((await import('@marmeon/encryption')).Encrypter));
   const failed = new MemoryFailedJobStore();
-  const worker = new Worker({ driver, connection: 'memory', runner, failed, clock: extra.clock ?? container.make(Clock), logger: extra.logger ?? silent, ...(extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }) });
+  const worker = new Worker({ driver, connection: 'memory', runner, failed, clock: extra.clock ?? container.make(Clock), logger: extra.logger ?? silent, ...(extra.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: extra.retryAfterSeconds }), ...(extra.heartbeat === undefined ? {} : { heartbeat: extra.heartbeat }), ...(extra.events ? { events: extra.events } : {}) });
   const push = async (job: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}, queue = 'default') => {
     const record = { v: 1, uuid: crypto.randomUUID(), job, data, tries: 1, backoff: [], dispatchedAt: container.make(Clock).now(), ...extra };
     await driver.push(queue, JSON.stringify(record), 0);

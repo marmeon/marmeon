@@ -279,9 +279,26 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
 
   it('refuses to start when retryAfterSeconds is not longer than a job timeout plus the stop timeout', { timeout: 30_000 }, async () => {
     await withFixture(kind, async (fixture) => {
-      const worker = fixture.worker(['--stop-timeout=1'], fixture.retryAfterSeconds(2));
+      const worker = fixture.worker(['--stop-timeout=1', '--no-heartbeat'], fixture.retryAfterSeconds(2));
       expect(await worker.exited()).toBe(1);
       expect(worker.lines.join('\n')).toMatch(/gives a claimed job 2s \(retryAfterSeconds\).*fixture\.record \(timeout 1s\)/);
+    });
+  });
+
+  it('runs a job whose timeout is longer than retryAfterSeconds exactly once: the worker renews its claim, a second worker never takes it', { timeout: 60_000 }, async () => {
+    await withFixture(kind, async (fixture) => {
+      // The job takes 4.5 s and may take 10 s; a claim holds 2 s.
+      await fixture.driver.push('default', record('fixture.patient', { n: 1, ms: 4500 }, { tries: 3 }), 0);
+      const env = { ...fixture.retryAfterSeconds(2), FIXTURE_PATIENT_TIMEOUT: '10' };
+      const first = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
+      await fixture.until(async () => (await fixture.handled('started')).length === 1);
+      const second = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
+      await fixture.until(async () => (await fixture.handled('done')).length === 1, 15_000);
+      await fixture.until(async () => (await fixture.jobs()).length === 0);
+      expect(await fixture.handled('started'), 'the second worker never took the job').toHaveLength(1);
+      expect(await fixture.failed()).toEqual([]);
+      for (const worker of [first, second]) worker.child.kill('SIGTERM');
+      await Promise.all([first.exited(), second.exited()]);
     });
   });
 
