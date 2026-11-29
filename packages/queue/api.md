@@ -185,7 +185,7 @@ export declare class JobReleased extends JobEvent {
     #private;
     readonly attempt: number;
     readonly delaySeconds: number;
-    readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy';
+    readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy' | 'rate-limited';
     readonly ms: number | undefined;
 }
 // JobStatics
@@ -415,6 +415,24 @@ export declare class Worker {
 export declare function exponentialBackoff(first: Duration, options?: ExponentialBackoffOptions): readonly Duration[];
 // queueTablesConnection
 export declare function queueTablesConnection(container: Resolver): string;
+// rateLimited
+export declare function rateLimited<J extends {
+    readonly schema: StandardSchemaV1;
+} = {
+    readonly schema: StandardSchemaV1;
+}>(limit: Limits | ((payload: SchemaOutput<J['schema']>) => Limits | Promise<Limits>)): JobMiddleware<SchemaOutput<J['schema']>>;
+// skipIf
+export declare function skipIf<J extends {
+    readonly schema: StandardSchemaV1;
+} = {
+    readonly schema: StandardSchemaV1;
+}>(condition: (payload: SchemaOutput<J['schema']>) => boolean | Promise<boolean>): JobMiddleware<SchemaOutput<J['schema']>>;
+// skipUnless
+export declare function skipUnless<J extends {
+    readonly schema: StandardSchemaV1;
+} = {
+    readonly schema: StandardSchemaV1;
+}>(condition: (payload: SchemaOutput<J['schema']>) => boolean | Promise<boolean>): JobMiddleware<SchemaOutput<J['schema']>>;
 // withoutOverlapping
 export declare function withoutOverlapping<J extends {
     readonly schema: StandardSchemaV1;
@@ -426,6 +444,8 @@ export declare function withoutOverlapping<J extends {
 ### Referenced, not exported
 
 ```ts
+// Limits
+type Limits = Limit | readonly Limit[];
 // SchemaInput
 export type SchemaInput<S> = S extends StandardSchemaV1 ? NonNullable<S['~standard']['types']>['input'] : never;
 // SchemaOutput

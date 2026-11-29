@@ -879,8 +879,9 @@ export class Worker {
 
     const requested: Requested | undefined = settled.requested;
     if (requested?.kind === 'release') {
-      // Released on its last attempt (by the job, or a middleware like withoutOverlapping): no attempt is left to run it.
-      if (reserved.attempts >= record.tries) {
+      const uncounted = requested.uncounted === true;
+      // Released on its last attempt (by the job, or a middleware like withoutOverlapping): no attempt is left to run it. A release that does not count never used this one.
+      if (!uncounted && reserved.attempts >= record.tries) {
         await this.#fail(reserved, record, new Error(`${record.job} was released on its last attempt (${reserved.attempts} of ${record.tries}) — give it more tries if it waits for something.`), '', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
         return 'failed';
       }
@@ -889,9 +890,11 @@ export class Worker {
         await this.#fail(reserved, record, new Error(`${record.job} was released, but its retryFor of ${retryFor}s ends before the next attempt.`), '', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
         return 'failed';
       }
-      await this.#deps.driver.release(reserved, requested.delay, { availableAt: this.#deps.clock.now() + Math.round(requested.delay * 1000) });
-      guardedLog(() => logger.info(`Released ${record.job} (by the job), again in ${requested.delay}s`, context));
-      await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: requested.delay, reason: 'job', ms }));
+      const availableAt = this.#deps.clock.now() + Math.round(requested.delay * 1000);
+      // The claim is held here (`#holds`): a refund gives back this attempt of this claim only, the same as for a busy `job.once`.
+      await this.#deps.driver.release(reserved, requested.delay, uncounted ? { refund: true, availableAt } : { availableAt });
+      guardedLog(() => logger.info(`Released ${record.job} (${uncounted ? 'rate limited' : 'by the job'}), again in ${requested.delay}s${uncounted ? ', without using up a try' : ''}`, context));
+      await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: requested.delay, reason: requested.reason ?? 'job', ms }));
       return 'released';
     }
     if (requested?.kind === 'fail') {

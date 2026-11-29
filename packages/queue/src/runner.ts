@@ -3,7 +3,7 @@ import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
-import { JOB_LOCKS, JOB_REGISTRY, runOnce, type AttemptLocks, type CacheSource } from './locks.ts';
+import { JOB_LOCKS, JOB_REGISTRY, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type CacheSource } from './locks.ts';
 import { MAX_DELAY_SECONDS, QueueError, timeoutOf, type JobRegistry } from './registry.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
@@ -159,7 +159,7 @@ export interface RecordIdentity {
 const attempts = channels.tracing('queue.job');
 
 /** The outcome a job chose through its `JobContext`, if any. */
-export type Requested = { readonly kind: 'discard'; readonly reason: string | undefined } | { readonly kind: 'release'; readonly delay: number } | { readonly kind: 'fail'; readonly reason: string | Error };
+export type Requested = { readonly kind: 'discard'; readonly reason: string | undefined } | { readonly kind: 'release'; readonly delay: number; readonly uncounted?: true; readonly reason?: 'rate-limited' } | { readonly kind: 'fail'; readonly reason: string | Error };
 
 /**
  * Turns a queued payload into a job to run, and runs it — shared by the worker and the `sync` connection: the class from
@@ -322,7 +322,11 @@ export class JobRunner {
         runOnce(this.#cache, key, fn, { ...(options.for === undefined ? {} : { for: options.for }), lockSeconds: attempt.retryAfterSeconds ?? timeoutOf(job) + 60, ...(attempt.locks ? { locks: attempt.locks } : {}) }),
     };
     // Not in the public type; enumerable, so a middleware's `{ ...context.job }` keeps it.
-    return Object.assign(context, { [JOB_REGISTRY]: this.#registry, ...(attempt.locks ? { [JOB_LOCKS]: attempt.locks } : {}) });
+    return Object.assign(context, {
+      [JOB_REGISTRY]: this.#registry,
+      [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: 'rate-limited') => request({ kind: 'release', delay: delaySeconds(delay), uncounted: true, reason }),
+      ...(attempt.locks ? { [JOB_LOCKS]: attempt.locks } : {}),
+    });
   }
 
   /**

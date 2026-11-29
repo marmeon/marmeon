@@ -61,6 +61,12 @@ export function keyLockConflict(registry: JobRegistry, job: string, key: string,
  */
 export const JOB_REGISTRY = Symbol.for('marmeon.queue.registry');
 
+/**
+ * @internal Put on the `JobContext` of an attempt by the runner, like {@link JOB_LOCKS}: `(delay, reason) => void` ends the attempt with a release that
+ * does not use up the attempt — a middleware that held the job back (`rateLimited()`) never ran it. An own enumerable symbol property, so a middleware's copy keeps it.
+ */
+export const JOB_RELEASE_UNCOUNTED = Symbol.for('marmeon.queue.release-uncounted');
+
 /** @internal The locks of one attempt that its worker renews together with the claim: the runner puts the registry on the `JobContext`, like {@link JOB_REGISTRY}. */
 export const JOB_LOCKS = Symbol.for('marmeon.queue.locks');
 

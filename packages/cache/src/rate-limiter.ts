@@ -52,6 +52,21 @@ export class Limit {
   }
 }
 
+/**
+ * @internal The numbers of a {@link Limit}, for the queue's `rateLimited()` — `undefined` for anything that is not one, or whose numbers
+ * break the rules of the constructor (an instance changed afterwards): a count that is no positive finite number and not `none()`'s infinity,
+ * a window that is no positive whole number (a `none()` takes 0 as well), a key that is no string. The check is `instanceof` in this package, so a
+ * plain object with the same fields never counts as a limit.
+ */
+export function limitOf(value: unknown): { readonly maxAttempts: number; readonly decaySeconds: number; readonly key: string } | undefined {
+  if (!(value instanceof Limit)) return undefined;
+  const { maxAttempts, decaySeconds, key } = value;
+  if (typeof key !== 'string') return undefined;
+  if (maxAttempts === Number.POSITIVE_INFINITY) return Number.isInteger(decaySeconds) && decaySeconds >= 0 ? { maxAttempts, decaySeconds, key } : undefined;
+  if (!isAttemptCount(maxAttempts) || typeof decaySeconds !== 'number' || !Number.isInteger(decaySeconds) || decaySeconds <= 0) return undefined;
+  return { maxAttempts, decaySeconds, key };
+}
+
 /** A number of attempts a limit can hold: positive and finite. The one rule of `Limit` and `RateLimiter.attempt()`. */
 function isAttemptCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;

@@ -391,6 +391,9 @@ export class QueueManager implements Queue {
         try {
           requested = await withTimeout(timeoutOf(ready.job), `${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.run(ready, { attempt: 1, queue, connection, signal }), true);
           if (requested?.kind === 'fail') throw requested.reason instanceof Error ? requested.reason : new QueueError(`${record.job} failed: ${requested.reason}`);
+          if (requested?.kind === 'release' && requested.reason === 'rate-limited') {
+            throw new QueueError(`${record.job} is over its rate limit, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait for the limit.`);
+          }
           if (requested?.kind === 'release') {
             throw new QueueError(`${record.job} released itself, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to run it again later.`);
           }

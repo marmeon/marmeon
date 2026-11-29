@@ -1,5 +1,6 @@
 import { Registered } from '@marmeon/auth';
 import { EventRegistry } from '@marmeon/core';
+import { JobReleased } from '@marmeon/queue';
 import { createTestApp } from '@marmeon/testing';
 import { beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -47,5 +48,27 @@ describe('the member numbers snapshot', () => {
     fail = false;
     await register(app, 'b@example.com');
     app.queue.assertDispatchedTimes(RebuildMemberStatsJob, 1);
+  });
+
+  it('a second rebuild within a minute waits for the minute without using up a try — and runs once it has passed', async () => {
+    const app = await createTestApp(application, { database: 'refresh' });
+    const stats = app.make(MemberStats);
+    const released: JobReleased['reason'][] = [];
+    app.make(EventRegistry).listen(JobReleased, (event) => void released.push(event.reason));
+    const before = (await stats.current()).members;
+
+    await register(app, 'one@example.com');
+    expect(await app.queue.work()).toMatchObject({ released: 0, failed: 0 });
+    expect((await stats.current()).members).toBe(before + 1);
+
+    await register(app, 'two@example.com');
+    expect(await app.queue.work()).toMatchObject({ released: 1, failed: 0 });
+    expect(released).toEqual(['rate-limited']);
+    expect((await stats.current()).members, 'the snapshot has not moved').toBe(before + 1);
+    expect(app.queue.pending()).toMatchObject([{ attempts: 0 }]);
+
+    app.travel({ seconds: 60 });
+    expect(await app.queue.work()).toMatchObject({ released: 0, failed: 0 });
+    expect((await stats.current()).members).toBe(before + 2);
   });
 });

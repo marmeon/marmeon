@@ -4,6 +4,7 @@ import { HttpServiceProvider } from '@marmeon/http';
 import { createHttpKernel } from '@marmeon/server';
 import { describe, expect, it } from 'vitest';
 import { CacheServiceProvider } from './index.ts';
+import { limitOf } from './internal.ts';
 import { clientKey, Limit, RateLimiter, throttle } from './rate-limiter.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
@@ -238,3 +239,31 @@ describe('throttle()', () => {
     expect(throttle('login').name).toBe('throttle:login');
   });
 });
+
+describe('limitOf', () => {
+  it('reads the numbers of a Limit and its key', () => {
+    expect(limitOf(Limit.perMinute(5).by('user:1'))).toEqual({ maxAttempts: 5, decaySeconds: 60, key: 'user:1' });
+    expect(limitOf(Limit.none())).toEqual({ maxAttempts: Number.POSITIVE_INFINITY, decaySeconds: 0, key: '' });
+  });
+
+  it('is undefined for a plain object with the same fields, and for anything else', () => {
+    expect(limitOf({ maxAttempts: 5, decaySeconds: 60, key: 'x' })).toBeUndefined();
+    expect(limitOf(null)).toBeUndefined();
+    expect(limitOf(undefined)).toBeUndefined();
+    expect(limitOf(5)).toBeUndefined();
+    expect(limitOf('x')).toBeUndefined();
+  });
+
+  it('is undefined for a Limit whose numbers were changed after it was made', () => {
+    expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: Number.NaN }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: '1' as never }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: 0 }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { maxAttempts: -1 }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { decaySeconds: 0 }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { decaySeconds: 1.5 }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { decaySeconds: '60' as never }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.perMinute(5), { key: 1 as never }))).toBeUndefined();
+    expect(limitOf(Object.assign(Limit.none(), { decaySeconds: Number.NaN }))).toBeUndefined();
+  });
+});
+
