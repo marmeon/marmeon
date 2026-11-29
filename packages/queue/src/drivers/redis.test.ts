@@ -122,22 +122,22 @@ describe('the identity of a claimed redis member', () => {
 });
 
 /** A connection that answers what `wait` asks of it, for the cases a real server cannot make happen on cue. */
-function waitingStub(options: { unblock?: (release: (reply: unknown) => void) => unknown; pop?: () => Promise<unknown>; ping?: () => unknown; nextDue?: () => Promise<unknown>; registry?: string[] } = {}) {
-  const calls = { duplicates: 0, closed: 0, runs: 0, pops: [] as string[][], wakes: [] as { keys: readonly string[]; args: readonly (string | number)[] }[] };
+function waitingStub(options: { unblock?: (release: (reply: unknown) => void) => unknown; pop?: (args: string[]) => Promise<unknown>; ping?: () => unknown; nextDue?: () => Promise<unknown>; registry?: string[]; clientId?: () => Promise<number> } = {}) {
+  const calls = { duplicates: 0, closed: 0, runs: 0, unblocks: 0, pops: [] as string[][], wakes: [] as { keys: readonly string[]; args: readonly (string | number)[] }[] };
   let release!: (reply: unknown) => void;
   const popped = new Promise<unknown>((resolve) => (release = resolve));
   const blocking = {
     command: async (args: string[]) => {
-      if (args[0] === 'CLIENT') return 7;
+      if (args[0] === 'CLIENT') return options.clientId ? options.clientId() : 7;
       if (args[0] === 'PING') return options.ping ? options.ping() : 'PONG';
       calls.pops.push(args);
-      return options.pop ? options.pop() : popped;
+      return options.pop ? options.pop(args) : popped;
     },
     destroy: async () => void calls.closed++,
   };
   const connection = {
     key: (name: string) => name,
-    command: async (args: string[]) => (args[0] === 'SMEMBERS' ? (options.registry ?? []) : args[1] === 'UNBLOCK' ? (options.unblock ? options.unblock(release) : (release(null), 1)) : null),
+    command: async (args: string[]) => (args[0] === 'SMEMBERS' ? (options.registry ?? []) : args[1] === 'UNBLOCK' ? (calls.unblocks++, options.unblock ? options.unblock(release) : (release(null), 1)) : null),
     run: async (script: { name: string }, keys: string[], args: (string | number)[]) => {
       calls.runs++;
       if (script.name === 'queue.wake') calls.wakes.push({ keys, args });
@@ -209,21 +209,223 @@ describe('waiting on a redis queue without a server', () => {
     expect(calls.wakes).toEqual([{ keys: ['queues-wake:a'], args: [5] }]);
   });
 
-  it('does not put back a marker it has acted on: the look at what is due came back with nothing', async () => {
+  it('puts nothing back when it returns because a job is claimable: the caller claims, and the claim goes on with the chain', async () => {
+    let asked = 0;
+    const { connection, calls } = waitingStub({
+      pop: () => Promise.resolve(['queues-wake:a', 'w', 5]),
+      nextDue: () => Promise.resolve(asked++ === 0 ? null : '0'),
+    });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    await driver.wait!(['a'], { seconds: 30 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.wakes).toEqual([]);
+  });
+
+  /** Starts a wait and tells, without a long wait of the test itself, whether it ended. */
+  const startWait = (driver: RedisQueueDriver, queues: string[] | undefined, options: { seconds: number; signal?: AbortSignal }) => {
+    const state = { done: false };
+    void driver.wait!(queues, options).then(() => (state.done = true));
+    return state;
+  };
+
+  it('puts a marker back that told of a job due later when the wait ends before it is due', async () => {
+    // Another waiter on the same queue would otherwise not hear of the job before its own time ran out.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const later = Date.now() + 60_000;
+      let pops = 0;
+      const { connection, calls } = waitingStub({
+        pop: (args) => (pops++ === 0 ? Promise.resolve(['queues-wake:a', 'w', later]) : new Promise((resolve) => setTimeout(() => resolve(null), Number(args.at(-1)) * 1000))),
+        nextDue: () => Promise.resolve(String(later)),
+      });
+      const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+      const waited = startWait(driver, ['a'], { seconds: 0.2 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(waited.done).toBe(true);
+      expect(calls.wakes).toEqual([{ keys: ['queues-wake:a'], args: [later] }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends at its time although the connection never comes', async () => {
+    const driver = new RedisQueueDriver(() => new Promise<RedisConnection>(() => {}), { retryAfterSeconds: 90 });
+    const waited = startWait(driver, ['a'], { seconds: 0.1 });
+    await vi.waitFor(() => expect(waited.done).toBe(true), { timeout: 3000 });
+  });
+
+  it('ends at its time although the question what is due never answers, and then sends nothing more', async () => {
+    let answer!: (reply: unknown) => void;
+    const { connection, calls } = waitingStub({ nextDue: () => new Promise((resolve) => (answer = resolve)) });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const waited = startWait(driver, ['a'], { seconds: 0.1 });
+    await vi.waitFor(() => expect(waited.done).toBe(true), { timeout: 3000 });
+    answer(null);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.duplicates).toBe(0);
+    expect(calls.pops).toHaveLength(0);
+  });
+
+  it('ends at its time although a blocking connection never tells its id, and drops that connection', async () => {
+    let asked = 0;
+    const { connection, calls } = waitingStub({ clientId: () => (asked++ === 0 ? new Promise<number>(() => {}) : Promise.resolve(7)) });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const first = startWait(driver, ['a'], { seconds: 0.1 });
+    await vi.waitFor(() => expect(first.done).toBe(true), { timeout: 3000 });
+    await vi.waitFor(() => expect(calls.closed).toBe(1));
+    // Not pooled: the next wait opens another one.
+    const second = startWait(driver, ['a'], { seconds: 0.1 });
+    await vi.waitFor(() => expect(second.done).toBe(true), { timeout: 3000 });
+    expect(calls.duplicates).toBe(2);
+  });
+
+  it('blocks only for the time that is left after it asked what is due', async () => {
+    const { connection, calls } = waitingStub({ nextDue: () => new Promise((resolve) => setTimeout(() => resolve(null), 150)) });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const waited = startWait(driver, ['a'], { seconds: 0.5 });
+    await vi.waitFor(() => expect(waited.done).toBe(true), { timeout: 3000 });
+    expect(calls.pops).toHaveLength(1);
+    // 0.5 seconds minus the 0.15 the question took; the whole 0.5 would be the time worked out before it.
+    expect(Number(calls.pops[0]!.at(-1))).toBeLessThanOrEqual(0.4);
+  });
+
+  it('blocks only for the time that is left after a slow connection told its id', async () => {
+    const { connection, calls } = waitingStub({ clientId: () => new Promise((resolve) => setTimeout(() => resolve(7), 150)) });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const waited = startWait(driver, ['a'], { seconds: 0.5 });
+    await vi.waitFor(() => expect(waited.done).toBe(true), { timeout: 3000 });
+    expect(calls.pops).toHaveLength(1);
+    expect(Number(calls.pops[0]!.at(-1))).toBeLessThanOrEqual(0.4);
+  });
+
+  // The pop ends this long after its timeout; the grace of the driver is 5000 ms.
+  const popEndingAfterTimeout = (extra: number) => (args: string[]) => new Promise((resolve) => setTimeout(() => resolve(null), Number(args.at(-1)) * 1000 + extra));
+  const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+
+  it('does not unblock a pop at the end of its time: it ends on the server, and the connection goes back to the pool', async () => {
+    // No `CLIENT UNBLOCK` permission: an unblock at every end of time would destroy the connection each round.
+    fakeTimers();
+    try {
+      const { connection, calls } = waitingStub({
+        pop: popEndingAfterTimeout(50),
+        unblock: () => {
+          throw new Error('NOPERM');
+        },
+      });
+      const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+      const first = startWait(driver, ['a'], { seconds: 0.1 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(first.done).toBe(true);
+      const second = startWait(driver, ['a'], { seconds: 0.1 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(second.done).toBe(true);
+      expect(calls.unblocks).toBe(0);
+      expect(calls.closed).toBe(0);
+      expect(calls.duplicates).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a connection whose pop ends a little before the grace after its time is over', async () => {
+    fakeTimers();
+    try {
+      const { connection, calls } = waitingStub({ pop: popEndingAfterTimeout(4900) });
+      const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+      startWait(driver, ['a'], { seconds: 0.1 });
+      await vi.advanceTimersByTimeAsync(6000);
+      const second = startWait(driver, ['a'], { seconds: 0.1 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(second.done).toBe(false);
+      expect(calls.closed).toBe(0);
+      // The second wait took the pooled connection.
+      expect(calls.duplicates).toBe(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a connection whose pop is still blocked past the grace after its time, without unblocking it', async () => {
+    fakeTimers();
+    try {
+      const { connection, calls } = waitingStub({ pop: popEndingAfterTimeout(5100) });
+      const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+      const waited = startWait(driver, ['a'], { seconds: 0.1 });
+      await vi.advanceTimersByTimeAsync(5150);
+      expect(waited.done).toBe(true);
+      // The pop is not over yet (it ends 100 ms after the grace): the backstop dropped the connection.
+      expect(calls.closed).toBe(1);
+      expect(calls.unblocks).toBe(0);
+      await vi.advanceTimersByTimeAsync(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not pool a connection whose id question fails after the stop', async () => {
+    let fail!: (error: Error) => void;
+    let asked = 0;
+    const { connection, calls } = waitingStub({ clientId: () => (asked++ === 0 ? new Promise<number>((_, reject) => (fail = reject)) : Promise.resolve(7)) });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const abort = new AbortController();
+    const first = startWait(driver, ['a'], { seconds: 30, signal: abort.signal });
+    await vi.waitFor(() => expect(asked).toBe(1));
+    abort.abort();
+    await vi.waitFor(() => expect(first.done).toBe(true));
+    fail(new Error('The client is closed'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const second = startWait(driver, ['a'], { seconds: 0.1 });
+    await vi.waitFor(() => expect(second.done).toBe(true), { timeout: 3000 });
+    expect(calls.duplicates).toBe(2);
+  });
+
+  it('puts back, per marker key, the earliest score it took', async () => {
+    const base = Date.now() + 60_000;
+    const scores = [['queues-wake:a', base + 5], ['queues-wake:a', base + 10], ['queues-wake:b', base + 7]] as const;
+    let pops = 0;
+    let releaseLast!: (reply: unknown) => void;
+    const { connection, calls } = waitingStub({
+      pop: () => (pops < 3 ? Promise.resolve([scores[pops]![0], 'w', scores[pops++]![1]]) : (pops++, new Promise((resolve) => (releaseLast = resolve)))),
+      unblock: () => (releaseLast(null), 1),
+    });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const abort = new AbortController();
+    const waited = startWait(driver, ['a', 'b'], { seconds: 30, signal: abort.signal });
+    await vi.waitFor(() => expect(pops).toBe(4));
+    abort.abort();
+    await vi.waitFor(() => expect(waited.done).toBe(true));
+    await vi.waitFor(() => expect(calls.wakes).toHaveLength(2));
+    expect(calls.wakes).toEqual(expect.arrayContaining([{ keys: ['queues-wake:a'], args: [base + 5] }, { keys: ['queues-wake:b'], args: [base + 7] }]));
+  });
+
+  it('does not put back a marker that is past once it looked at what is due: it would have been claimable', async () => {
     let pops = 0;
     let releaseSecond!: (reply: unknown) => void;
     const { connection, calls } = waitingStub({
-      pop: () => (pops++ === 0 ? Promise.resolve(['queues-wake:a', 'w', 5]) : new Promise((resolve) => (releaseSecond = resolve))),
+      pop: () => (pops++ === 0 ? Promise.resolve(['queues-wake:a', 'w', Date.now() - 1000]) : new Promise((resolve) => (releaseSecond = resolve))),
       unblock: () => (releaseSecond(null), 1),
     });
     const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
     const abort = new AbortController();
-    const waited = driver.wait!(['a'], { seconds: 30, signal: abort.signal });
+    const waited = startWait(driver, ['a'], { seconds: 30, signal: abort.signal });
     await vi.waitFor(() => expect(pops).toBe(2));
     abort.abort();
-    await waited;
+    await vi.waitFor(() => expect(waited.done).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(calls.wakes).toEqual([]);
+  });
+
+  it('puts back a marker of a job due later, also when it returns because a job of another queue is claimable', async () => {
+    const later = Date.now() + 60_000;
+    let asked = 0;
+    const { connection, calls } = waitingStub({
+      pop: () => Promise.resolve(['queues-wake:b', 'w', later]),
+      nextDue: () => Promise.resolve(asked++ === 0 ? null : '0'),
+    });
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    await driver.wait!(['a', 'b'], { seconds: 30 });
+    await vi.waitFor(() => expect(calls.wakes).toEqual([{ keys: ['queues-wake:b'], args: [later] }]));
   });
 
   it('asks Redis and the timer for no more than they take', async () => {
@@ -620,6 +822,27 @@ describe('waiting on a redis queue', () => {
       await until(waited);
     } finally {
       await control.close();
+      await close();
+    }
+  }, 10_000);
+
+  it.skipIf(!REDIS_URL)('runs out of its time without an unblock: the connection is free and the next wait takes it again', async () => {
+    const { target, close } = await queueUnderTest('redis');
+    const redis = redisConnections(REDIS_URL!, target.kind === 'redis' ? target.prefix : '');
+    try {
+      const ids: number[] = [];
+      const driver = new RedisQueueDriver(recordingIds(redis.get(), ids), { retryAfterSeconds: 90 });
+      await driver.wait!(['default'], { seconds: 1 });
+      const flags = async () => (await redis.get().command<string>(['CLIENT', 'LIST', 'ID', ids[0]!])).match(/flags=(\S*)/)?.[1] ?? '';
+      // The pop ended on the server, so the client is no longer blocked.
+      await vi.waitFor(async () => expect(await flags()).not.toContain('b'), { interval: 5 });
+      await pause(100);
+      await driver.wait!(['default'], { seconds: 1 });
+      // The same connection answered both times: it was not dropped and opened again.
+      expect(ids).toHaveLength(2);
+      expect(ids[1]).toBe(ids[0]);
+    } finally {
+      await redis.close();
       await close();
     }
   }, 10_000);

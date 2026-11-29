@@ -342,87 +342,107 @@ export class RedisQueueDriver implements QueueDriver {
    * claim expired. A push, a release and a claim that leaves jobs behind write the queue's wake marker, which only tells a blocked
    * wait to look again. `queues` undefined watches the queues the registry knows when the wait starts: a queue that is new, or a
    * push by a process that writes no marker while a wait is blocked, is seen at the latest after `seconds`. The blocking pop runs on
-   * a connection of its own (see {@link RedisConnection.duplicate}); an abort ends the wait at once.
+   * a connection of its own (see {@link RedisConnection.duplicate}). The wait resolves at the latest at its time, and at once on an
+   * abort, whatever Redis is doing — a connection that hangs does not hold it. Only the caller's abort unblocks a pop that is
+   * already sent; at the end of the time the pop ends by itself, so the wait needs no `CLIENT UNBLOCK` to run out.
    */
   async wait(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void> {
     if (queues !== undefined) for (const queue of queues) assertQueueName(queue);
     const deadline = performance.now() + options.seconds * 1000;
     const { seconds, signal } = options;
     if (!(seconds > 0) || signal?.aborted) return;
-    const work = this.#watch(queues, deadline, signal);
-    if (!signal) return work;
-    // Settled by the abort whatever the work is doing: a slow connect, the registry, the script. The work ends in the background.
+    // `halt` ends the preparation (connect, registry, what is due, the id) at the caller's abort or at the time.
+    const halt = new AbortController();
+    const onHalt = () => halt.abort();
+    signal?.addEventListener('abort', onHalt, { once: true });
+    const timer = setTimeout(onHalt, Math.min(seconds * 1000, MAX_TIMER));
+    timer.unref();
+    const work = this.#watch(queues, deadline, halt.signal, signal);
+    // Settled by the halt whatever the work is doing; the work ends in the background.
     work.catch(() => {});
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<void>((resolve) => {
-      onAbort = resolve;
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
+    const halted = new Promise<void>((resolve) => halt.signal.addEventListener('abort', () => resolve(), { once: true }));
     try {
-      await Promise.race([work, aborted]);
+      await Promise.race([work, halted]);
     } finally {
-      signal.removeEventListener('abort', onAbort!);
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onHalt);
     }
   }
 
   /**
-   * The work of `wait`. After an abort it opens nothing and sends nothing more: every step looks at the signal first. A marker the
-   * pop took is put back when the abort comes before the next look at what is due: the wake was meant for a waiter that is gone.
+   * The work of `wait`. After a halt it opens nothing and sends nothing more: every step looks at the signal first. A marker the
+   * pop took is put back at every end except in two cases: it is past once what is due has been asked (a job there would have been
+   * claimable), and a marker still unexamined is put back too. The caller's claim goes on with the chain when it returns for a job.
    */
-  async #watch(queues: readonly string[] | undefined, deadline: number, signal: AbortSignal | undefined): Promise<void> {
+  async #watch(queues: readonly string[] | undefined, deadline: number, halt: AbortSignal, abort: AbortSignal | undefined): Promise<void> {
     const [redis, { nextDue, wake }] = await Promise.all([this.#connection(), loadScripts()]);
-    if (signal?.aborted) return;
+    if (halt.aborted) return;
     const watched = queues ?? (await this.#registry(redis));
-    if (signal?.aborted) return;
-    if (watched.length === 0) return sleep(deadline - performance.now(), signal);
+    if (halt.aborted) return;
+    if (watched.length === 0) return sleep(deadline - performance.now(), halt);
     const keys = watched.map((queue) => this.#keys(redis, queue));
     const markers = keys.map(({ marker }) => marker);
     const due = keys.flatMap(({ list, delayed, reserved }) => [list, delayed, reserved]);
-    let held: [string, number | string] | undefined;
-    let failed = false;
+    // Per marker key the earliest score taken: `wake` only moves a marker earlier.
+    const held = new Map<string, number>();
     try {
-      while (!signal?.aborted) {
-        let milliseconds = deadline - performance.now();
+      while (!halt.aborted) {
         // What is claimable is asked of Redis after every wake, never worked out from a marker's score: the pusher's clock may differ.
         const next = await redis.run<string | null>(nextDue, due);
-        if (signal?.aborted) break;
-        held = undefined;
+        if (halt.aborted) break;
+        const now = this.#clock.now();
+        for (const [key, score] of held) if (score <= now) held.delete(key);
         // Redis writes an infinite score as `inf` (nothing is due) or `-inf` (due now, as `migrate` takes it).
         const at = next === '-inf' ? Number.NEGATIVE_INFINITY : Number(next);
-        if (typeof next === 'string' && at < Number.POSITIVE_INFINITY) milliseconds = Math.min(milliseconds, at - this.#clock.now());
-        if (!(milliseconds > 0)) return;
-        const popped = await this.#block(redis, markers, Math.min(milliseconds, MAX_TIMER), signal);
-        if (popped) held = [popped[0], popped[2]];
+        const dueAt = typeof next === 'string' && at < Number.POSITIVE_INFINITY ? at : undefined;
+        if (dueAt !== undefined && dueAt - now <= 0) return;
+        if (!(deadline - performance.now() > 0)) return;
+        const popped = await this.#block(redis, markers, deadline, dueAt, halt, abort);
+        if (popped) held.set(popped[0], Math.min(held.get(popped[0]) ?? Number.POSITIVE_INFINITY, Number(popped[2])));
       }
-    } catch (error) {
-      failed = true;
-      throw error;
     } finally {
-      if (held && (failed || signal?.aborted)) await redis.run(wake, [held[0]], [held[1]]).catch(() => {});
+      for (const [key, score] of held) await redis.run(wake, [key], [score]).catch(() => {});
     }
   }
 
   /**
-   * `BZPOPMIN` on a connection that is not shared; it returns when a marker was taken, the time ran out or the signal aborted. An
-   * abort unblocks the pop (`CLIENT UNBLOCK`, from the normal connection). The connection is pooled again once its pop settled; one that failed its health check, or whose pop could not
-   * be unblocked, is destroyed instead: closing it gracefully would wait for the pop.
+   * `BZPOPMIN` on a connection that is not shared; it returns when a marker was taken or the time ran out. The time it blocks is
+   * worked out here, after the connection answered, from what is left of the wait and of the time until something is due, so the
+   * server ends the pop by itself. The caller's abort unblocks it (`CLIENT UNBLOCK`, from the normal connection); the end of the
+   * wait's time does not. The connection is pooled again once its pop settled; one that failed its health check, that did not
+   * answer before the halt, whose pop could not be unblocked or is still blocked a moment after its time, is destroyed instead:
+   * closing it gracefully would wait for the pop.
    */
-  async #block(redis: RedisConnection, markers: string[], milliseconds: number, signal: AbortSignal | undefined): Promise<[string, string, number | string] | undefined> {
-    if (signal?.aborted) return undefined;
+  async #block(
+    redis: RedisConnection,
+    markers: string[],
+    deadline: number,
+    dueAt: number | undefined,
+    halt: AbortSignal,
+    abort: AbortSignal | undefined,
+  ): Promise<[string, string, number | string] | undefined> {
+    if (halt.aborted) return undefined;
     const blocking = this.#idle.pop() ?? redis.duplicate();
     let settled = false;
     let discard = false;
     let onAbort: (() => void) | undefined;
+    let hung: NodeJS.Timeout | undefined;
+    // Before the pop is sent, a halt leaves the connection in an unknown state (the question may never be answered): it is dropped.
+    const dropOnHalt = () => {
+      discard = true;
+      void blocking.destroy().catch(() => {});
+    };
+    halt.addEventListener('abort', dropOnHalt, { once: true });
     try {
       // Asked every time: a connection that reconnected in the pool has another id.
       const id = Number(await blocking.command(['CLIENT', 'ID']));
-      if (signal?.aborted) {
-        this.#idle.push(blocking);
-        return undefined;
-      }
+      halt.removeEventListener('abort', dropOnHalt);
+      if (halt.aborted) return undefined;
+      const remaining = Math.min(deadline - performance.now(), dueAt === undefined ? Number.POSITIVE_INFINITY : dueAt - this.#clock.now(), MAX_TIMER);
+      if (!(remaining > 0)) return undefined;
       // Never 0 (which would block forever): at least a millisecond.
-      const timeout = String(Math.max(1, Math.ceil(milliseconds)) / 1000);
-      const pop = blocking.command<[string, string, number | string] | null>(['BZPOPMIN', ...markers, timeout]);
+      const milliseconds = Math.max(1, Math.ceil(remaining));
+      const pop = blocking.command<[string, string, number | string] | null>(['BZPOPMIN', ...markers, String(milliseconds / 1000)]);
       onAbort = () => {
         void unblock(redis, id, () => settled).then((unblocked) => {
           // Settled meanwhile: the connection went back to the pool, or was closed there; it is not this handler's to close.
@@ -431,7 +451,14 @@ export class RedisQueueDriver implements QueueDriver {
           void blocking.destroy().catch(() => {});
         });
       };
-      signal?.addEventListener('abort', onAbort, { once: true });
+      abort?.addEventListener('abort', onAbort, { once: true });
+      // The server ends the pop at its timeout; one that is not over a moment later is stuck.
+      hung = setTimeout(() => {
+        if (settled) return;
+        discard = true;
+        void blocking.destroy().catch(() => {});
+      }, milliseconds + POP_GRACE);
+      hung.unref();
       let popped: Awaited<typeof pop>;
       try {
         popped = await pop;
@@ -441,14 +468,16 @@ export class RedisQueueDriver implements QueueDriver {
       return Array.isArray(popped) ? popped : undefined;
     } catch (error) {
       // An error reply of the server leaves a healthy connection; a lost socket does not. A health check tells them apart, no error class.
-      discard = !(await blocking.command(['PING']).then(
+      discard ||= !(await blocking.command(['PING']).then(
         () => true,
         () => false,
       ));
       throw error;
     } finally {
       settled = true;
-      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      clearTimeout(hung);
+      halt.removeEventListener('abort', dropOnHalt);
+      if (onAbort) abort?.removeEventListener('abort', onAbort);
       if (discard) void blocking.destroy().catch(() => {});
       else if (!this.#idle.includes(blocking)) this.#idle.push(blocking);
     }
@@ -505,6 +534,12 @@ export function parseMember(value: string): { id: string; attempts: number; payl
 
 /** The longest a timer runs: a larger delay overflows the Node timer. A pop is held to it as well, so the loop asks Redis again. */
 const MAX_TIMER = 2 ** 31 - 1;
+
+/**
+ * How long after its timeout (ms) a blocking pop may still be open before its connection counts as stuck. Only for a half-open socket:
+ * a server that stalls (a large script, a snapshot) must not cost a healthy connection, nor a marker.
+ */
+const POP_GRACE = 5000;
 
 /** How often `CLIENT UNBLOCK` is sent before a pop counts as stuck: it can reach the server before the pop does. */
 const UNBLOCK_ATTEMPTS = 40;
