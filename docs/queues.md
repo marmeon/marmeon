@@ -309,24 +309,36 @@ Node cannot stop a running promise from outside. A job's `timeout` is therefore 
 2. A job that has not stopped `--stop-timeout` seconds later ends the **worker**, with exit code 70. A supervisor starts a new
    worker, and the job comes back after `retryAfterSeconds`.
 
+This section is about workers. On the `sync` connection `job.signal` aborts at the timeout too, but nothing ends the process; see [Drivers](#drivers).
+
 `retryAfterSeconds`, 90 seconds by default, is how long a claimed job stays with its worker before another worker may take it again. It
 must be longer than every job's `timeout` plus `--stop-timeout`, or a second worker would run a job the first one still runs.
 `queue:work` checks every job of the app at its start and refuses to start with a message that names the jobs and what to change. It also warns about job names that can share a lock (see [Unique jobs](#unique-jobs)).
 
-Every server's clock must be synchronised (NTP). Claims, delays, locks and rate-limit windows of the `database` and `file` stores compare times taken on different machines; a clock ahead by more than `retryAfterSeconds − (timeout + --stop-timeout)` runs a job twice.
+Every server's clock must be synchronised (NTP). With the `database` and `redis` drivers, each worker compares the claims and delays of the queue with its own clock. Locks (`withoutOverlapping()`, unique jobs) and the windows of [rate limiting](rate-limiting.md) live in the app's [cache](cache.md) store: the `database` and `file` cache stores compare times taken on different machines, and the `redis` cache store expires keys by Redis' own clock. A worker whose clock is ahead by more than `retryAfterSeconds − (timeout + --stop-timeout)` takes a job another worker still runs, so the job runs twice.
 
 ### Stopping a worker
 
 On `SIGTERM` or `SIGINT` a worker takes no new job. The running job gets `--stop-timeout` seconds to finish, then it goes back to
 the queue for another worker with its attempt given back (a stop is not the job's failure, so a job with a single try still runs on
 the next worker), and the worker ends with exit code 0. The same goes for a job whose own load gets its worker stopped (a liveness
-probe, memory pressure): each stop gives the attempt back, so such a job comes back until it fits. A second signal does not cut this short. A shutdown that hangs
+probe, memory pressure): each stop gives the attempt back, so such a job comes back until it fits. A stop request does not abort `job.signal`; it aborts when those seconds are over, as the attempt is given back, or at the job's `timeout` if that comes first. A second signal does not cut this short. A shutdown that hangs
 anyway ends the process with exit code 1, `--stop-timeout` plus ten seconds plus `APP_SHUTDOWN_TIMEOUT_SECONDS` (10 by default) after the signal. Give the supervisor a longer grace
 period than `--stop-timeout`, and raise both together for long jobs.
 
 `marmeon make:docker` writes the worker as a container and as a systemd unit that restart it whenever it ends. The
 [deployment](deployment.md#roles-and-processes) page covers the roles. In development `marmeon dev` runs the worker for you, on
 every queue, and restarts it when the code changes. It runs none with `QUEUE_DRIVER=sync`, where a job runs at its dispatch.
+
+### Order within a queue
+
+A queue is no FIFO guarantee. Which job a worker takes next depends on the driver:
+
+- **`database`:** A worker on named queues (`--queue=mail,default`) takes the due job, or a job whose claim expired, with the lowest id of the first queue that has one, so it does not put expired claims first. A retried or released job keeps its id, so once it is due it runs before newer jobs. A worker on every queue does put jobs with an expired claim first, then the due job with the earliest `available_at`, then the lowest id. A retry therefore sorts by the time it became due.
+- **`redis`:** A worker takes the job at the front of the queue's list. A released or retried job waits in the delayed set and goes to the end of the list when it is due, behind the jobs that already wait. A job whose claim expired goes to the end too.
+- **`sync`:** The job runs at its dispatch, so the order is the order of your calls.
+
+Several workers, retries and delays reorder jobs. A job that needs another to finish first belongs in a [chain](#chains), or checks the state itself before it works.
 
 ## Connections and drivers
 
@@ -353,10 +365,10 @@ package stops the app at its start, with what to do.
 | --- | --- | --- |
 | `database` | The `jobs` table. | The default. No extra service, and a dispatch is part of the app's transaction. |
 | `redis` | Lists and sorted sets in Redis. | Many jobs, in an app that runs Redis anyway. |
-| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries` and `backoff`. | Scripts, and tests that want the work done at once. |
+| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries` and `backoff`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
 
 A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, `tries` and
-`backoff`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
+`backoff`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. A timeout longer than 2,147,483.647 seconds (about 24.8 days, the longest a Node timer holds) never aborts the signal on `sync`. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
 notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken and a chat webhook that answers
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with

@@ -20,8 +20,10 @@ export interface JobContext {
   readonly queue: string;
   readonly connection: string;
   /**
-   * Aborts when the job's `timeout` is over (or the worker must stop). Pass it on — `fetch(url, { signal })`,
-   * `db.execute(…, { signal })` — or check `signal.aborted` between steps: Node cannot stop a promise from outside.
+   * Aborts when the job's `timeout` is over; its reason is a `JobTimeoutError`. A stop request does not abort it: a worker
+   * that is asked to stop aborts it after `--stop-timeout` seconds, when the attempt is given back, or at the timeout if that comes first. Pass it on —
+   * `fetch(url, { signal })`, `db.execute(…, { signal })` — or check `signal.aborted` between steps: Node cannot stop a
+   * promise from outside.
    */
   readonly signal: AbortSignal;
   /** Ends the job without retrying and without a failed entry — e.g. its record is gone: `return job.discard('user no longer exists')`. */
@@ -74,7 +76,7 @@ export interface JobStatics {
   readonly tries?: number;
   /** The wait before the next attempt — one value, or one per retry (the last repeats): `[10, { minutes: 1 }, 300]`. Seconds or a duration. Default 0. */
   readonly backoff?: Duration | readonly Duration[];
-  /** How long an attempt may take (seconds or a duration, default 60): then `job.signal` aborts; a job that does not stop ends the worker. */
+  /** How long an attempt may take (seconds or a duration, default 60): then `job.signal` aborts; a job that does not stop ends the worker. On `sync` the signal only aborts: the dispatch waits for the job. */
   readonly timeout?: Duration;
   /** Encrypt the payload in the queue — for payloads with secrets (tokens, signed links). Needs APP_KEY. */
   readonly encrypted?: boolean;

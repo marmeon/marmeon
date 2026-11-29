@@ -6,8 +6,9 @@ import type { JobRecord, QueueDriver, UniqueRecord } from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { releaseUnique, uniqueLock, uniqueRecord, type CacheSource } from './locks.ts';
-import { backoffOf, nameOf, providerSourceOf, QueueError, triesOf, type JobRegistry } from './registry.ts';
+import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { cipherContext, delaySeconds, isEncryptedJob, nextInChain, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
+import { JobTimeoutError } from './worker.ts';
 
 /**
  * Settings of one queued record that the framework's own jobs take from elsewhere — a queued listener's `tries` and
@@ -372,14 +373,14 @@ export class QueueManager implements Queue {
         const started = performance.now();
         let requested;
         try {
-          requested = await runner.run(ready, { attempt: 1, queue, connection, signal: new AbortController().signal });
+          requested = await withTimeout(timeoutOf(ready.job), `${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.run(ready, { attempt: 1, queue, connection, signal }), true);
           if (requested?.kind === 'fail') throw requested.reason instanceof Error ? requested.reason : new QueueError(`${record.job} failed: ${requested.reason}`);
           if (requested?.kind === 'release') {
             throw new QueueError(`${record.job} released itself, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to run it again later.`);
           }
         } catch (error) {
           // The sync connection has one attempt: this is the job's final failure.
-          await runner.failed(ready, { attempt: 1, queue, connection, signal: new AbortController().signal }, error).catch((thrown: unknown) => {
+          await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.failed(ready, { attempt: 1, queue, connection, signal }, error)).catch((thrown: unknown) => {
             guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).error(`failed() of ${record.job} threw: ${this.#redactor.text(thrown instanceof Error ? thrown.message : String(thrown))}`, { queue }));
           });
           await this.#emit(new JobFailed({ ...about, attempt: 1, error: error instanceof Error ? error : new Error(String(error)) }));
@@ -413,6 +414,29 @@ export class QueueManager implements Queue {
     const options = this.#deps.connection(name);
     if (!options) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${this.#deps.connectionNames().join(', ')}.`);
     return options;
+  }
+}
+
+/** The longest delay a Node timer holds: a longer one fires after 1 ms. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Runs `fn` with a signal that aborts with a `JobTimeoutError` after `seconds`; the timer ends with the call. Nothing
+ * is raced: a job that ignores the signal is waited for. With `wrap`, an error thrown after the abort carries the timeout.
+ * A timeout beyond the longest timer never aborts.
+ */
+async function withTimeout<T>(seconds: number, message: string, fn: (signal: AbortSignal) => Promise<T>, wrap = false): Promise<T> {
+  const abort = new AbortController();
+  const timer = seconds * 1000 > MAX_TIMER_MS ? undefined : setTimeout(() => abort.abort(new JobTimeoutError(message)), seconds * 1000);
+  try {
+    return await fn(abort.signal);
+  } catch (error) {
+    if (wrap && abort.signal.aborted && abort.signal.reason instanceof JobTimeoutError && !(error instanceof JobTimeoutError)) {
+      throw new JobTimeoutError(abort.signal.reason.message, { cause: error });
+    }
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
