@@ -146,45 +146,44 @@ function shown(raw: unknown, redactor: Redactor): AnyEntry | undefined {
 
 /** One line for the table: what the entry is about, in at most 100 characters. */
 function summaryOf(entry: AnyEntry): string {
-  const content = entry.content as unknown as Record<string, unknown>;
   const text = (value: unknown): string => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
   let line: string;
   switch (entry.type) {
     case 'request':
-      line = [text(content.method), text(content.path), text(content.status)].join(' ');
+      line = [text(entry.content.method), text(entry.content.path), text(entry.content.status)].join(' ');
       break;
     case 'query':
-      line = text(content.sql);
+      line = text(entry.content.sql);
       break;
     case 'job':
-      line = `${text(content.status)} ${text(content.name)}`;
+      line = `${text(entry.content.status)} ${text(entry.content.name)}`;
       break;
     case 'mail':
-      line = `${text(content.mailable)} ${text(content.subject)}`;
+      line = `${text(entry.content.mailable)} ${text(entry.content.subject)}`;
       break;
     case 'notification':
-      line = text(content.notification);
+      line = text(entry.content.notification);
       break;
     case 'log':
-      line = `${text(content.level)} ${text(content.message)}`;
+      line = `${text(entry.content.level)} ${text(entry.content.message)}`;
       break;
     case 'exception':
-      line = `${text(content.class)}: ${text(content.message)}`;
+      line = `${text(entry.content.class)}: ${text(entry.content.message)}`;
       break;
     case 'schedule':
-      line = `${text(content.task)} ${text(content.outcome)}`;
+      line = `${text(entry.content.task)} ${text(entry.content.outcome)}`;
       break;
     case 'live':
-      line = text(content.channel);
+      line = text(entry.content.channel);
       break;
     case 'event':
-      line = text(content.name);
+      line = text(entry.content.name);
       break;
     case 'command':
-      line = `${text(content.command)} ${text(content.exitCode)}`;
+      line = `${text(entry.content.command)} ${text(entry.content.exitCode)}`;
       break;
     case 'browser':
-      line = `${text(content.level)} ${text(content.message)}`;
+      line = `${text(entry.content.level)} ${text(entry.content.message)}`;
       break;
   }
   const flat = line.replace(/\s+/g, ' ').trim();
