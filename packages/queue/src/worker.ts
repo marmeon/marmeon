@@ -1,13 +1,13 @@
-import { setTimeout as sleep } from 'node:timers/promises';
 import { durationToSeconds, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
 import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
 import { retryDelayOf } from './backoff.ts';
 import type { FailedJobStore, JobRecord, QueueDriver, ReservedJob } from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
-import { ClaimKeeper, heartbeatInterval, longTimeout, pause } from './heartbeat.ts';
+import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
 import { QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
 import { CLOCK_SKEW_MS, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Requested } from './runner.ts';
+import { bounded, longTimeout, pause, sleep } from './timers.ts';
 
 /** A job did not stop within its timeout plus the grace period, or ignored `job.signal` after its claim was lost: Node cannot cancel it, so its worker must end. */
 export class JobStuckError extends Error {
@@ -613,10 +613,7 @@ export class Worker {
         if (!napNeeded) continue;
         const woken = new AbortController();
         let napped = false;
-        const napping = sleep(spans.sleep * 1000, undefined, { signal: woken.signal }).then(
-          () => void (napped = true),
-          () => void (napped = true),
-        );
+        const napping = sleep(spans.sleep * 1000, woken.signal).then(() => void (napped = true));
         // A long `--sleep` does not hold back the look at the cache: the nap is cut into pieces of one read interval.
         while (!napped) {
           const piece = new AbortController();
@@ -1328,18 +1325,6 @@ function stopRequested(signal: AbortSignal | undefined, cancel: AbortSignal): Pr
     const onCancel = () => done(false);
     signal.addEventListener('abort', onStop, { once: true });
     cancel.addEventListener('abort', onCancel, { once: true });
-  });
-}
-
-/** `promise`, or the end of `ms`, whichever comes first (a promise that never rejects). */
-function bounded(promise: Promise<void>, ms: number, unref = false): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    if (unref) timer.unref();
-    void promise.then(() => {
-      clearTimeout(timer);
-      resolve();
-    });
   });
 }
 

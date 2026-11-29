@@ -280,11 +280,11 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | `--max-time` | none | Stop after this many seconds, after the running jobs. |
 | `--memory` | none | Stop once the worker's resident memory reaches this many megabytes, after the running jobs. A number above 0; see [Restarting workers](#restarting-workers). |
 | `--stop-when-empty` | off | Stop when no job is ready and none is running. |
-| `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout. |
+| `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout, from 0 to 2073600 (24 days). |
 | `--no-heartbeat` | off | Do not renew the claims of running jobs; see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds). |
 
 The flags take seconds, except `--memory`, which takes megabytes. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`,
-`block` and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`, `memory` in megabytes and `stopOnRestart`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout, { heartbeat })`. `{ heartbeat: false }` is `--no-heartbeat`.
+`block` and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`, `memory` in megabytes and `stopOnRestart`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout, { heartbeat })`. `worker.run` takes any finite `stopTimeout` of 0 or more; only the `--stop-timeout` flag refuses more than 2073600 seconds. `{ heartbeat: false }` is `--no-heartbeat`.
 
 ### Which queues a worker takes
 
@@ -425,7 +425,7 @@ package stops the app at its start, with what to do.
 | `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
 
 A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, `tries`,
-`backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. A timeout longer than 2,147,483.647 seconds (about 24.8 days, the longest a Node timer holds) never aborts the signal on `sync`. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
+`backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
 notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken and a chat webhook that answers
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with

@@ -249,6 +249,24 @@ describe('the queue commands', () => {
     }
   });
 
+  it('queue:work takes --stop-timeout up to 24 days, as schedule:work does, and refuses more as a wrong call', async () => {
+    await using application = await app();
+    for (const value of ['2073601', '1e10', '-1', 'abc', 'Infinity', '', ' ']) {
+      const { input: run } = input('/tmp', [], { 'stop-timeout': value, 'stop-when-empty': true });
+      await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({
+        name: 'CommandArgumentsError',
+        message: `--stop-timeout must be a number of seconds from 0 to 2073600 (24 days), not ${value}.`,
+      });
+    }
+    const connections = application.container.make(QueueConnections);
+    const run = vi.fn(async (_options: unknown) => ({ processed: 0, released: 0, failed: 0, reason: 'stopped' }));
+    vi.spyOn(connections, 'worker').mockReturnValue({ run } as never);
+    for (const value of ['2073600', '0']) {
+      await application.container.make(QueueWorkCommand).handle(input('/tmp', [], { 'stop-timeout': value }).input);
+      expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ stopTimeout: Number(value) }));
+    }
+  });
+
   it('queue:work refuses a --concurrency that is not a whole number ≥ 1 as a wrong call', async () => {
     await using application = await app();
     for (const value of ['0', '1.5', 'many', '', '-2']) {
