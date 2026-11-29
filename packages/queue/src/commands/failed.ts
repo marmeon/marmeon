@@ -1,8 +1,9 @@
 import { Application, Clock, CommandArgumentsError, escapeControls } from '@marmeon/core';
 import type { CommandInput } from 'marmeon';
 import { QueueConnections } from '../connections.ts';
+import { assertPriority } from '../queue.ts';
 import type { FailedJob } from '../driver.ts';
-import { parseRecord } from '../runner.ts';
+import { parseRecord, storedPriority } from '../runner.ts';
 
 /** The migration `make:queue-table` copies — a real file, so the driver tests run exactly what apps get. */
 export const QUEUE_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000000_create_jobs_table.ts', import.meta.url);
@@ -103,9 +104,22 @@ export class QueueRetryCommand {
       const connection = named.driver !== 'sync' ? job.connection : this.#connections.default;
       // Claimable from now: a worker that cannot read it yet counts the time it is held from here, not from the first dispatch.
       // The count of thrown errors (`maxExceptions`) starts again.
-      const { exceptions: _counted, ...record } = JSON.parse(job.payload) as Record<string, unknown>;
-      const payload = JSON.stringify({ ...record, availableAt: this.#clock.now() });
-      await this.#connections.driver(connection).push(job.queue, payload, 0);
+      // The priority is written back only as it reads (a whole number in range, not 0): a stored value that does not is dropped.
+      const { exceptions: _counted, priority: stored, ...record } = JSON.parse(job.payload) as Record<string, unknown>;
+      const priority = storedPriority(stored);
+      const payload = JSON.stringify({ ...record, ...(priority === undefined ? {} : { priority }), availableAt: this.#clock.now() });
+      const driver = this.#connections.driver(connection);
+      const kind = this.#connections.options(connection).driver;
+      if (priority !== undefined && kind !== 'sync') {
+        try {
+          await assertPriority(priority, kind, connection, driver);
+        } catch (error) {
+          output.error(escapeControls(`The failed job ${job.uuid} has the priority ${priority} and stays failed: ${(error as Error).message}`));
+          code = 1;
+          continue;
+        }
+      }
+      await driver.push(job.queue, payload, 0, priority === undefined ? undefined : { priority });
       await store.forget(job.uuid);
       output.success(escapeControls(`Queued ${job.job} (${job.uuid}) again on ${connection}/${job.queue}`));
     }

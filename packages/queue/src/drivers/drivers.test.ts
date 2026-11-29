@@ -14,6 +14,9 @@ async function withQueue(kind: (typeof queueKinds)[number], test: (queue: QueueU
   }
 }
 
+/** Whether a driver orders by priority: `priorities()` of a driver without it is `undefined`. */
+const ORDERS_BY_PRIORITY: Record<(typeof queueKinds)[number], boolean | undefined> = { memory: true, sqlite: undefined, pgsql: undefined, redis: undefined };
+
 /** The most values a statement binds, per database (the driver packs four to a row). */
 const PARAMETER_LIMIT = { sqlite: 32_766, pgsql: 65_535 } as const;
 
@@ -39,6 +42,53 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
       expect(first?.attempts).toBe(1);
       expect(await driver.reserve(['default'])).toBeUndefined();
       expect(await driver.size('default')).toBe(2);
+    });
+  });
+
+  it('says whether it orders jobs by priority', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      expect(await driver.priorities?.()).toBe(ORDERS_BY_PRIORITY[kind]);
+    });
+  });
+
+  describe.runIf(ORDERS_BY_PRIORITY[kind] === true)('that orders by priority', () => {
+    const labels = (jobs: (ReservedJob | undefined)[]) => jobs.map((job) => job?.payload);
+    const reserveAll = async (driver: QueueUnderTest['driver']) => labels([await driver.reserve(['default']), await driver.reserve(['default']), await driver.reserve(['default']), await driver.reserve(['default'])]);
+
+    it('hands out the lowest priority first, and among equals the oldest', async () => {
+      await withQueue(kind, async ({ driver }) => {
+        await driver.push('default', 'a', 0);
+        await driver.push('default', 'b', 0, { priority: -2 });
+        await driver.push('default', 'c', 0);
+        await driver.push('default', 'd', 0, { priority: -2 });
+        expect(await reserveAll(driver)).toEqual(['b', 'd', 'a', 'c']);
+      });
+    });
+
+    it('takes the priority of the entries of pushMany', async () => {
+      await withQueue(kind, async ({ driver }) => {
+        await driver.pushMany!([
+          { queue: 'default', payload: 'a', delaySeconds: 0 },
+          { queue: 'default', payload: 'b', delaySeconds: 0, priority: -2 },
+          { queue: 'default', payload: 'c', delaySeconds: 0 },
+          { queue: 'default', payload: 'd', delaySeconds: 0, priority: -2 },
+        ]);
+        expect(await reserveAll(driver)).toEqual(['b', 'd', 'a', 'c']);
+      });
+    });
+
+    it('takes the priority of the entries ack(job, next) queues', async () => {
+      await withQueue(kind, async ({ driver }) => {
+        await driver.push('default', 'seed', 0);
+        const seed = await driver.reserve(['default']);
+        await driver.ack(seed!, [
+          { queue: 'default', payload: 'a', delaySeconds: 0 },
+          { queue: 'default', payload: 'b', delaySeconds: 0, priority: -2 },
+          { queue: 'default', payload: 'c', delaySeconds: 0 },
+          { queue: 'default', payload: 'd', delaySeconds: 0, priority: -2 },
+        ]);
+        expect(await reserveAll(driver)).toEqual(['b', 'd', 'a', 'c']);
+      });
     });
   });
 

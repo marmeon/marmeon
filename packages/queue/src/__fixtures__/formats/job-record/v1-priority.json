@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "uuid": "9b4e1f7a-2c68-4d35-8a0e-6f3d5c7b1e24",
+  "job": "test.welcome",
+  "data": {
+    "userId": 6
+  },
+  "tries": 3,
+  "backoff": [],
+  "dispatchedAt": 1790000000000,
+  "priority": -5
+}

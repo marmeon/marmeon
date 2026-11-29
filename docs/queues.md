@@ -232,6 +232,7 @@ export class SendRemindersController extends Controller {
 | `delay` | A [`Duration`](time.md#spans-of-time), seconds or an object such as `{ minutes: 5 }`, before the job may run, at most 2,147,483,647 seconds (about 68 years); more is a `QueueError`. The `sync` connection runs the job without it and logs a warning; see [Drivers](#drivers). |
 | `queue` | The queue's name. Without it the connection's default queue, `default` unless configured. |
 | `connection` | The queue connection. Without it `QUEUE_DRIVER`. |
+| `priority` | A whole number from -1000 to 1000, 0 without it. A lower number runs first within its queue; a driver that does not order by priority refuses another number with a `QueueError`, and `sync` ignores a valid one. See [Priorities](#priorities). |
 
 `bulk([[Job, payload], [Job, payload]])` queues several jobs and resolves with their ids. Every payload is checked before the
 first is queued, so one bad payload queues none. `size(queue?, { connection? })` counts the jobs that wait or run on a queue.
@@ -387,6 +388,25 @@ pnpm marmeon queue:work --connection=redis --block=30
 
 A waiting worker holds one more Redis connection, and an unbroken wait can hold two. The wait needs `BZPOPMIN` and `CLIENT ID` besides the queue's own commands. It uses `CLIENT UNBLOCK` (ACL categories `@admin` and `@dangerous`) and `PING` to reuse its connection; without them it still works and drops the connection instead (details under [The queue's blocking wait](redis.md#the-queues-blocking-wait)). A stop request or a finished job ends the wait at once. A restart signal and the `--memory` limit are noticed within about a second, whatever `--block` says. A job that already waits ends the wait at once. Two pushes can wait up to `--block` seconds: one from a process that writes no wake marker (such as an app release without it during a rolling deploy), and one on a queue that is new since the wait began (only for a worker that takes every queue). If the driver's `wait` fails, or runs more than a second past its time and is aborted, the worker logs one warning per run and sleeps `--sleep` for that round; the next idle round tries `wait` again. Without `--block`, nothing changes.
 
+### Priorities
+
+`priority` puts a job ahead of or behind the other jobs of its queue. It is a whole number from -1000 to 1000, and a lower number runs first, like `nice`. The default is 0. `dispatch()`, `bulk()` and `chain()` take it, and a chain gives it to every link, so a link keeps its place when the one before it is done. A job that you queue again with `queue:retry` keeps it too.
+
+```ts
+await queue.dispatch(SendInvoiceJob, { orderId }, { priority: -10 });   // before the jobs with the default 0
+await queue.dispatch(RebuildStatsJob, { userId }, { priority: 10 });   // after them
+```
+
+A priority orders the jobs within one queue. Across queues the order of `--queue` decides (`--queue=mail,default` takes the first queue that has a job, whatever the priorities of the next), and a worker without `--queue` still takes the jobs of the queues fairly, as it does without a priority. Jobs of the same priority keep the order of the queue (see [Order within a queue](#order-within-a-queue)).
+
+Only a driver that orders jobs by priority takes a number other than 0. A dispatch with another number on a driver that does not fails with a `QueueError` before it queues anything, and so does a number that is not a whole number from -1000 to 1000. A driver of your own opts in with `priorities()`; see [Queue drivers and failed-job stores](drivers.md#queue-drivers-and-failed-job-stores). Without it, [name the queues](#which-queues-a-worker-takes) instead: `--queue=high,default` takes `high` first. `sync` ignores a valid priority, since it runs the job at once, and still refuses one that is not a whole number in range. [The queue fake](fakes.md) refuses a priority exactly as your configured connection does.
+
+`queue:retry` queues a failed job with a priority again only on a connection that orders by priority. On any other it stays failed, and the command exits with 1.
+
+The built-in drivers:
+
+- **`memory`:** It orders by priority, and the queue fake uses it. With `--queue`, the first queue that has a job gives the one with the lowest priority, among equals the one that arrived first; an expired claim competes there at its own priority. A worker without `--queue` takes an expired claim first. Otherwise every queue offers its lowest priority, the due job that has waited longest among those, and the worker takes the offer that became due first. With every priority at 0 that is the job that became due first, and a job with a high number never keeps another queue from being taken.
+
 ### Order within a queue
 
 A queue is no FIFO guarantee. Which job a worker takes next depends on the driver:
@@ -394,6 +414,8 @@ A queue is no FIFO guarantee. Which job a worker takes next depends on the drive
 - **`database`:** A worker on named queues (`--queue=mail,default`) takes the due job, or a job whose claim expired, with the lowest id of the first queue that has one, so it does not put expired claims first. A retried or released job keeps its id, so once it is due it runs before newer jobs. A worker on every queue does put jobs with an expired claim first, then the due job with the earliest `available_at`, then the lowest id. A retry therefore sorts by the time it became due.
 - **`redis`:** A worker takes the job at the front of the queue's list. A released or retried job waits in the delayed set and goes to the end of the list when it is due, behind the jobs that already wait. A job whose claim expired goes to the end too.
 - **`sync`:** The job runs at its dispatch, so the order is the order of your calls.
+
+Where a driver orders by [priority](#priorities), a job with a lower number comes before every job of its queue with a higher one, and the driver's own order, as above, decides among jobs of one priority.
 
 Several workers, retries and delays reorder jobs. A job that needs another to finish first belongs in a [chain](#chains), or checks the state itself before it works.
 
@@ -422,9 +444,9 @@ package stops the app at its start, with what to do.
 | --- | --- | --- |
 | `database` | The `jobs` table. | The default. No extra service, and a dispatch is part of the app's transaction. |
 | `redis` | Lists and sorted sets in Redis. | Many jobs, in an app that runs Redis anyway. |
-| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
+| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, a valid `priority`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
 
-A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, `tries`,
+A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, a valid `priority`, `tries`,
 `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
 notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken and a chat webhook that answers
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
@@ -644,6 +666,8 @@ be held and fails at once. Watch `queue:failed` after a deploy.
 `queue:retry` refuses every failed job whose record this release cannot read at all, as one without a version, with a chain that has
 a broken link, or that is no job record: queued again, it would fail the same way. Retry a job that failed because it waited too
 long once a worker that can read it is running. The devtools show no payload for such a record, and no retry command.
+
+A failed job that has a [priority](#priorities) is queued again only on a connection that orders by it. On any other the job stays failed and the command exits with 1.
 
 The version only grows with a change that an older worker would misread, such as a field that restricts the job. Fields a worker
 does not know are ignored, and a new one never takes anything away from a job. An `until` of a unique job that a worker does not

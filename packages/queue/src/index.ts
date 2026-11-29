@@ -29,6 +29,7 @@ export type {
   FailedJobStoreContext,
   FailedJobStoreFactory,
   JobRecord,
+  PushOptions,
   QueueConnection,
   QueueCounts,
   QueueDriver,
