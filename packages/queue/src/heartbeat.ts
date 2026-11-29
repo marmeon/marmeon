@@ -9,6 +9,11 @@ export interface ClaimKeeperOptions {
   onRenewed(end: number): void;
   /** The claim is lost: the driver said `false`, or no `true` came in time. Called once. */
   onLost(): void;
+  /**
+   * Renews what lives and dies with the claim (the framework's locks), after each renewal of the claim the driver confirmed. `false`: not held any
+   * more — the claim is lost; a throw counts like a failed renewal of the claim: the claim is not confirmed, so it is lost when the deadline comes.
+   */
+  renewLocks?(): Promise<boolean>;
   /** A renewal threw (or answered something that is not a boolean). The next one is tried after half an interval. */
   onError(error: unknown): void;
 }
@@ -116,6 +121,12 @@ export class ClaimKeeper {
     return this.#confirmed + this.#options.retryAfterSeconds * 1000;
   }
 
+  /** Gives the claim up without a driver answer: nothing is renewed any more, and {@link lost} is true. */
+  expire(): void {
+    this.#lose();
+    this.halt();
+  }
+
   /** No more renewals start; one in flight is not waited for. Idempotent. */
   halt(): void {
     this.#stopped = true;
@@ -216,6 +227,28 @@ export class ClaimKeeper {
     if (performance.now() >= this.#confirmed + this.#span) {
       this.#lose();
       return;
+    }
+    if (this.#options.renewLocks) {
+      // After the renewal of the claim, so a lock never ends before the claim does. The claim is confirmed only when its locks are too:
+      // with a cache that keeps failing the deadline passes and the claim is lost, before the locks can have run out (a span from the last pass).
+      let held: boolean;
+      try {
+        held = await this.#options.renewLocks();
+      } catch (error) {
+        if (!this.#lost) this.#tell(() => this.#options.onError(error));
+        this.#schedule(this.#interval / 2);
+        return;
+      }
+      if (this.#lost || this.#stopped) return;
+      if (!held) {
+        this.#refused = true;
+        this.#lose();
+        return;
+      }
+      if (performance.now() >= this.#confirmed + this.#span) {
+        this.#lose();
+        return;
+      }
     }
     this.#confirmed = start;
     this.#armDeadline();

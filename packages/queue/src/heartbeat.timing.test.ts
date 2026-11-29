@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { gate } from './__fixtures__/concurrency.ts';
-import { manual, never, reasons, rig } from './__fixtures__/heartbeat.ts';
+import { ClockCache, manual, never, reasons, rig } from './__fixtures__/heartbeat.ts';
+import { JobProcessing } from './events.ts';
 import type { ReservedJob } from './driver.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { ClaimKeeper } from './heartbeat.ts';
@@ -91,6 +92,137 @@ describe('a stuck job with renewals', () => {
     expect(heldAtStuck).toBe(true);
     gate.releaseAll();
   }, 20_000);
+});
+
+describe('the start of an attempt', () => {
+  it('is bounded: a listener that hangs does not keep the claim renewed for ever', async () => {
+    const { application, driver, worker, push, warned } = await manual(1, { events: async (event) => (event instanceof JobProcessing ? never() : undefined) });
+    await using _ = application;
+    await push('hb.quick', { label: 'a' });
+    const reserved = (await driver.reserve(['default']))!;
+    // The job may take 0.2 s and its stop timeout is 0.2 s: it must start within 0.4 s of its claim.
+    void worker.process(reserved, { stopTimeout: 0.2 });
+    await sleep(1800);
+    expect(warned).toEqual([expect.stringMatching(/did not start within 0s of its claim/)]);
+    expect(driver.extendCalls, 'no renewal after the bound').toBeLessThanOrEqual(1);
+    // Not renewed for longer than a claim: another worker takes the job.
+    expect(await driver.reserve(['default'])).toMatchObject({ attempts: 2 });
+    expect(gate.entered).toEqual([]);
+  });
+});
+
+describe('the bound before the start of an attempt', () => {
+  it('ends with the decision: a job that fails before it starts, with a slow failed(), is not reported as one that did not start', async () => {
+    const { application, driver, worker, push, warned } = await manual(1);
+    await using _ = application;
+    driver.onExtend = () => true;
+    await push('hb.slow-failed', { label: 'a' });
+    // Over its tries: claimed once (a worker that died), claimed again as attempt 2 of 1. It fails before it starts, and failed() takes 1.5 s,
+    // more than the claim holds.
+    await driver.release((await driver.reserve(['default']))!, 0);
+    const reserved = (await driver.reserve(['default']))!;
+    expect(reserved.attempts).toBe(2);
+    expect(await worker.process(reserved)).toBe('failed');
+    expect(driver.entries()).toEqual([]);
+    expect(warned.filter((line) => /did not start/.test(line))).toEqual([]);
+  }, 15_000);
+
+  it('ends with the decision to give a claim that waited back: a slow release is not reported as a job that did not start', async () => {
+    const { application, driver, worker, push, warned } = await manual(3);
+    await using _ = application;
+    driver.releaseDelayMs = 2200;
+    await push('hb.long', { label: 'a' });
+    const reserved = (await driver.reserve(['default']))!;
+    const now = performance.now();
+    // Waited 1.1 s of 3: it goes back. The bound (3 s from the claim) would pass during the release, which takes 2.2 s.
+    expect(await worker.process(reserved, { claim: { askedAt: now - 1100, end: now - 1100 + 3000 } })).toBe('returned');
+    expect(warned.filter((line) => /did not start/.test(line))).toEqual([]);
+  }, 15_000);
+
+  it('ends with process() when it throws before any decision', async () => {
+    const logger = (capture: any): any => ({ ...capture, info: () => { throw new Error('log down'); }, child: () => logger(capture) });
+    const { application, driver, worker, push, warned } = await manual(1, { logger });
+    await using _ = application;
+    await push('hb.long', { label: 'a' });
+    const reserved = (await driver.reserve(['default']))!;
+    await expect(worker.process(reserved)).rejects.toThrow('log down');
+    await sleep(1300);
+    expect(warned.filter((line) => /did not start/.test(line))).toEqual([]);
+  });
+});
+
+describe('the start of an attempt, bounded from the claim', () => {
+  it('covers reading the record too: a record that takes for ever to prepare does not keep the claim renewed', async () => {
+    // Nothing is known of the job yet, so the claim (1 s) is the bound.
+    const { application, driver, worker, push, warned } = await manual(1, { prepareMs: 4000 });
+    await using _ = application;
+    await push('hb.quick', { label: 'a' });
+    const reserved = (await driver.reserve(['default']))!;
+    const processing = worker.process(reserved, { stopTimeout: 0.2 });
+    await sleep(2200);
+    expect(await driver.reserve(['default']), 'not renewed any more: another worker takes it').toMatchObject({ attempts: 2 });
+    expect(await processing).toBe('lost');
+    // One line, the bound's: the drop that follows does not say it again.
+    expect(warned).toEqual([expect.stringMatching(/did not start within 1s of its claim/)]);
+    expect(gate.entered).toEqual([]);
+  }, 15_000);
+
+  it('ends with the start: a job that runs longer than the bound is not cut off by it', async () => {
+    // Timeout 1 s, stop timeout 0.2 s: the bound is 1.2 s; the listener takes 0.5 s and the job runs 1 s, so it ends at 1.5 s.
+    const { application, driver, worker, push } = await manual(3, {
+      events: async (event) => {
+        if (event instanceof JobProcessing) await sleep(500);
+      },
+    });
+    await using _ = application;
+    await push('hb.timed', { label: 'a' });
+    const reserved = (await driver.reserve(['default']))!;
+    const processing = worker.process(reserved, { stopTimeout: 0.2 });
+    await gate.reached(1);
+    setTimeout(() => gate.release('a'), 1000);
+    expect(await processing).toBe('processed');
+  }, 15_000);
+});
+
+describe('the renewal of locks', () => {
+  it('takes the locks after the answer of the renewal of the claim, never before', async () => {
+    const cache = new ClockCache(() => performance.now());
+    const { application, driver, worker, push } = await manual(1, { cache });
+    await using _ = application;
+    await push('hb.locked-long', { label: 'a' });
+    const run = worker.run({ queues: ['default'], maxJobs: 1 });
+    await gate.reached(1);
+    while (driver.of('extend').filter((call) => call.phase === 'end').length < 3) await sleep(20);
+    gate.release('a');
+    await run;
+    const answered = driver.of('extend').filter((call) => call.phase === 'end').map((call) => call.at);
+    const renewals = cache.getAt.slice(1);
+    expect(renewals.length).toBeGreaterThanOrEqual(3);
+    // The lock ends after the claim does: its renewal starts after the claim's has been answered.
+    renewals.slice(0, 3).forEach((at, index) => expect(at).toBeGreaterThanOrEqual(answered[index]!));
+  });
+
+  it('does not report a renewal that finished its locks after the claim was given up meanwhile', async () => {
+    const driver = new MemoryQueueDriver();
+    (driver as { extend: unknown }).extend = async () => true;
+    const renewed: number[] = [];
+    const keeper = new ClaimKeeper(driver, { id: '1', queue: 'default', payload: '{}', attempts: 1, reservedAt: 0 }, {
+      retryAfterSeconds: 0.6,
+      since: performance.now(),
+      onRenewed: (end) => renewed.push(end),
+      // The beat is at 200 ms, the locks take 100 ms, the claim is given up at 250 ms, well before the deadline (400 ms).
+      renewLocks: async () => {
+        await sleep(100);
+        return true;
+      },
+      onLost() {},
+      onError() {},
+    });
+    await sleep(250);
+    keeper.expire();
+    await sleep(150);
+    expect([renewed, keeper.lost]).toEqual([[], true]);
+  });
 });
 
 describe('the deadline of a stuck job', () => {

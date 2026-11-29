@@ -1,7 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { TestClock } from '@marmeon/core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app, gate } from './__fixtures__/concurrency.ts';
-import { finals, jobs, manual, never, probes, reasons, rig, SpyDriver, until } from './__fixtures__/heartbeat.ts';
+import { AttemptLocks } from './locks.ts';
+import { ClockCache, finals, jobs, manual, never, probes, ran, reasons, rig, SpyDriver, until } from './__fixtures__/heartbeat.ts';
 import { silent } from './__fixtures__/targets.ts';
 import type { ReservedJob } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
@@ -355,10 +357,9 @@ describe('the locks that guard an attempt', () => {
   it.each([
     ['hb.overlap', 'queue:overlap:hb.overlap:key'],
     ['hb.once', 'queue:once-lock:key'],
-  ])('%s: with renewals the lock holds for the timeout plus the stop timeout plus a claim', async (job, name) => {
-    expect(await locked(job, 30, true)).toEqual([{ name, seconds: 100 }]);
-    expect(await locked(job, 30, true, 5)).toEqual([{ name, seconds: 95 }]);
-    expect(await locked(job, 300, true)).toEqual([{ name, seconds: 370 }]);
+  ])('%s: with renewals the lock holds for a claim, as without: the worker takes it again with each renewal of the claim', async (job, name) => {
+    expect(await locked(job, 30, true)).toEqual([{ name, seconds: 30 }]);
+    expect(await locked(job, 300, true, 5)).toEqual([{ name, seconds: 300 }]);
   });
 
   it.each([
@@ -766,5 +767,178 @@ describe('a job timeout beyond what setTimeout takes', () => {
     await push('hb.month-final', { label: 'f' });
     expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, failed: 1 });
     expect(reasons.get('f')).toBe('alive');
+  });
+});
+
+describe('the locks of an attempt, renewed with its claim', () => {
+  const real = () => performance.now();
+
+  it('end with the claim after a crash: the job runs again after retryAfterSeconds, without using up a try', async () => {
+    const clock = new TestClock();
+    const cache = new ClockCache(() => clock.now());
+    ran.length = 0;
+    const first = await manual(30, { cache, clock });
+    await using _first = first.application;
+    await first.push('hb.crash', { label: 'a' }, { tries: 2 });
+    // The first worker takes the job and the lock, and never gets further: it is gone.
+    void first.worker.run({ queues: ['default'], stopWhenEmpty: true }).catch(() => {});
+    await gate.reached(1);
+    expect(cache.held.size).toBe(1);
+    clock.travel({ seconds: 31 });
+    const second = await manual(30, { cache, clock, driver: first.driver });
+    await using _second = second.application;
+    expect(await second.worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, released: 0, failed: 0 });
+    // Not held back by the lock of the dead worker: waiting for it would be a second attempt, and the last one a job of two tries has.
+    expect(ran).toEqual([2]);
+    expect(second.driver.entries()).toEqual([]);
+    gate.releaseAll();
+  });
+
+  it('are renewed during a long run: a second attempt does not get the lock after retryAfterSeconds', async () => {
+    const cache = new ClockCache(real);
+    const { application, driver, worker, push } = await manual(1, { cache });
+    await using _ = application;
+    await push('hb.locked-long', { label: 'a' });
+    const run = worker.run({ queues: ['default'], maxJobs: 1 });
+    await gate.reached(1);
+    await until(() => driver.extendCalls >= 4);
+    expect(await cache.lock('queue:overlap:hb.locked-long:key', 1).get(), 'another attempt finds the key taken').toBe(false);
+    gate.release('a');
+    expect(await run).toMatchObject({ processed: 1, failed: 0 });
+    expect(cache.held.size, 'released at the end').toBe(0);
+  });
+
+  it('do not outlive their release: a lock freed while the job goes on is not taken again', async () => {
+    const cache = new ClockCache(real);
+    const { application, driver, worker, push } = await manual(1, { cache });
+    await using _ = application;
+    await push('hb.once-then-wait', { label: 'a' });
+    const run = worker.run({ queues: ['default'], maxJobs: 1 });
+    await gate.reached(1);
+    await until(() => driver.extendCalls >= 3);
+    expect(cache.held.size, 'the job.once lock is free').toBe(0);
+    expect(cache.gets, 'taken once, never renewed after its release').toBe(1);
+    gate.release('a');
+    await run;
+  });
+
+  it('keep an expiresAfter of your own as it is: not renewed', async () => {
+    const cache = new ClockCache(real);
+    const { application, driver, worker, push } = await manual(1, { cache });
+    await using _ = application;
+    await push('hb.locked-explicit', { label: 'a' });
+    const run = worker.run({ queues: ['default'], maxJobs: 1 });
+    await gate.reached(1);
+    await until(() => driver.extendCalls >= 3);
+    expect(cache.gets).toBe(1);
+    gate.release('a');
+    await run;
+  });
+
+  it.each([
+    ['takes the lock of another owner (a lock that cannot be renewed)', undefined],
+    ['fails', 'throw'],
+  ] as const)('when the renewal %s the claim is lost: job.signal aborts, nothing is written, the lock of another is never taken', async (_name, how) => {
+    const cache = new ClockCache(real);
+    const { application, driver, worker, push, failed, events } = await manual(1, { cache });
+    await using _ = application;
+    await push('hb.locked-long', { label: 'a' });
+    const run = worker.run({ queues: ['default'], maxJobs: 1 });
+    await gate.reached(1);
+    if (how === 'throw') cache.getHook = () => Promise.reject(new Error('cache down')) as never;
+    else cache.held.set('queue:overlap:hb.locked-long:key', { owner: 'someone else', expires: performance.now() + 60_000 });
+    expect(await run).toMatchObject({ processed: 1, failed: 0, released: 0 });
+    expect(reasons.get('a')).toBeInstanceOf(JobClaimLostError);
+    expect([driver.of('ack'), driver.of('release'), driver.of('fail')]).toEqual([[], [], []]);
+    expect(await failed.all()).toEqual([]);
+    expect(events.some((event) => event instanceof JobProcessed || event instanceof JobFailed || event instanceof JobReleased)).toBe(false);
+    if (!how) expect(cache.held.get('queue:overlap:hb.locked-long:key')?.owner, 'never taken over').toBe('someone else');
+    // After the claim was lost nothing renews the lock any more.
+    const gets = cache.gets;
+    await sleep(700);
+    expect(cache.gets).toBe(gets);
+  });
+});
+
+describe('an attempt whose claim is lost while the listeners are called', () => {
+  it('never starts the job', async () => {
+    const { application, driver, worker, push } = await manual(0.6, {
+      events: async (event) => {
+        if (event instanceof JobProcessing) await sleep(500);
+      },
+    });
+    await using _ = application;
+    driver.onExtend = () => false;
+    await push('hb.long', { label: 'a' });
+    const reserved = (await driver.reserve(['default']))!;
+    expect(await worker.process(reserved)).toBe('lost');
+    expect(gate.entered, 'the handler never ran').toEqual([]);
+    expect([driver.of('ack'), driver.of('release'), driver.of('fail')]).toEqual([[], [], []]);
+  });
+});
+
+describe('a run whose attempt was stopped and then lost its claim', () => {
+  it('ends as interrupted, so queue:work exits once the app is down', async () => {
+    const { application, driver, worker, push } = await rig(1);
+    await using _ = application;
+    driver.onExtend = () => never();
+    await push('hb.deaf', { label: 'a' });
+    const stop = new AbortController();
+    const run = worker.run({ queues: ['default'], stopTimeout: 0.5, signal: stop.signal });
+    await gate.reached(1);
+    stop.abort();
+    // The renewal hangs: when the stop timeout is over the claim cannot be vouched for, and the handler still runs in this process.
+    expect(await run).toMatchObject({ reason: 'interrupted', processed: 0 });
+    expect([driver.of('ack'), driver.of('release'), driver.of('fail')]).toEqual([[], [], []]);
+    gate.release('a');
+  });
+});
+
+describe('a claim lost during the middleware', () => {
+  it('never enters handle: the lock of withoutOverlapping took longer than the claim held', async () => {
+    const cache = new ClockCache(() => performance.now());
+    // The lock answers after 1.3 s; the renewal said `false` at about 1 s of a 3 s claim.
+    cache.getDelay = (n) => (n === 1 ? 1300 : 0);
+    const { application, driver, worker, push } = await manual(3, { cache });
+    await using _ = application;
+    driver.onExtend = () => false;
+    await push('hb.locked-long', { label: 'a' });
+    const reserved = (await driver.reserve(['default']))!;
+    expect(await worker.process(reserved)).toBe('lost');
+    expect(gate.entered, 'the handler never ran').toEqual([]);
+    expect([driver.of('ack'), driver.of('release'), driver.of('fail')]).toEqual([[], [], []]);
+    expect(cache.held.size, 'the lock was released').toBe(0);
+  });
+});
+
+describe('releasing a lock during a renewal', () => {
+  const real = () => performance.now();
+
+  it.each([[false], [true]] as const)('leaves it free afterwards (the claim lost meanwhile: %s)', async (loss) => {
+    const cache = new ClockCache(real);
+    const lost = new AbortController();
+    const locks = new AttemptLocks(lost.signal);
+    const lock = cache.lock('x', 60);
+    await lock.get();
+    const forget = locks.add(lock as never);
+    cache.gate = Promise.withResolvers<void>();
+    const pass = locks.renew();
+    if (loss) {
+      // Nothing waits for the renewal: the release comes first, and the renewal takes the lock again when it returns.
+      const forgetting = forget();
+      lost.abort();
+      await forgetting;
+      await lock.release();
+      cache.gate.resolve();
+    } else {
+      // The release waits for the renewal: it cannot come before the pass has taken the lock again.
+      const done = forget().then(() => lock.release());
+      cache.gate.resolve();
+      await done;
+    }
+    await pass;
+    // A renewal that comes back after the release takes the lock again; the owner's release afterwards frees it.
+    await sleep(20);
+    expect(cache.held.size).toBe(0);
   });
 });

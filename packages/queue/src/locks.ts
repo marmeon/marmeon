@@ -59,6 +59,65 @@ export function keyLockConflict(registry: JobRegistry, job: string, key: string,
  */
 export const JOB_REGISTRY = Symbol.for('marmeon.queue.registry');
 
+/** @internal The locks of one attempt that its worker renews together with the claim: the runner puts the registry on the `JobContext`, like {@link JOB_REGISTRY}. */
+export const JOB_LOCKS = Symbol.for('marmeon.queue.locks');
+
+/**
+ * The framework's locks of one attempt (`withoutOverlapping`, `job.once`) while its worker renews the claim. They are taken for
+ * `retryAfterSeconds` like the claim, and the {@link ClaimKeeper} takes them again — `Lock.get()` of the same owner sets a full span from now,
+ * and fails for a lock another owner holds now — after each confirmed renewal of the claim. So after a crash the lock ends a moment after the claim (it is taken after the confirmed renewal, and the cache's clock is not the queue's),
+ * and a lock never runs out under a job that is still renewed. A lock that is released is removed first.
+ */
+export class AttemptLocks {
+  readonly #locks = new Set<Lock>();
+  #renewing: Promise<unknown> | undefined;
+  readonly #lost: AbortSignal;
+
+  /** `lost`: aborted when the claim is lost — nobody renews then, and a release does not wait for a renewal still out. */
+  constructor(lost: AbortSignal) {
+    this.#lost = lost;
+  }
+
+  /** Renews `lock` from now on; the returned function removes it — call it before `lock.release()`. */
+  add(lock: Lock): () => Promise<void> {
+    this.#locks.add(lock);
+    return async () => {
+      this.#locks.delete(lock);
+      // A renewal in flight could take the lock again after the release: wait for it. When the claim is lost nothing waits (the renewal may
+      // hang), and the lock is freed once the renewal comes back — a release by its owner is idempotent and undoes a late retake.
+      const pending = this.#renewing;
+      if (!pending) return;
+      const settled = pending.then(
+        () => undefined,
+        () => undefined,
+      );
+      const off = new AbortController();
+      const lostFirst = this.#lost.aborted
+        ? true
+        : await Promise.race([
+            settled.then(() => false),
+            new Promise<boolean>((resolve) => this.#lost.addEventListener('abort', () => resolve(true), { once: true, signal: off.signal })),
+          ]);
+      off.abort();
+      if (lostFirst) void settled.then(() => lock.release()).catch(() => {});
+    };
+  }
+
+  /**
+   * Takes every lock again for its full span. `false` when one is another's now (the claim cannot be vouched for), rejects when the cache fails;
+   * the keeper treats both like a failed renewal of the claim, so the claim counts as lost at the latest when the locks could run out.
+   */
+  async renew(): Promise<boolean> {
+    const pass = Promise.all([...this.#locks].map((lock) => lock.get()));
+    this.#renewing = pass;
+    try {
+      return (await pass).every(Boolean);
+    } finally {
+      if (this.#renewing === pass) this.#renewing = undefined;
+    }
+  }
+}
+
 /** What a unique dispatch stores in the job's record. */
 export function uniqueRecord(job: JobStatics, options: UniqueDispatchOptions, registry: JobRegistry): UniqueRecord {
   if (typeof options.unique !== 'string' || options.unique === '') throw new QueueError(`unique must be a non-empty key, like \`stats:\${userId}\` (dispatching ${job.job}).`);
@@ -99,7 +158,7 @@ export class JobOnceBusyError extends Error {
 }
 
 /** `job.once(key, fn)`: `fn` only without a marker for `key`; the marker after `fn` succeeded (see `JobContext.once`). */
-export async function runOnce(cache: CacheSource, key: string, fn: () => unknown, options: { for?: Duration; lockSeconds: number }): Promise<boolean> {
+export async function runOnce(cache: CacheSource, key: string, fn: () => unknown, options: { for?: Duration; lockSeconds: number; locks?: AttemptLocks }): Promise<boolean> {
   if (typeof key !== 'string' || key === '') throw new QueueError('job.once() needs a key, like `welcome-mail:${user.id}`.');
   const ttl = options.for === undefined ? DEFAULT_ONCE_FOR : seconds(options.for, 'job.once(): { for }');
   const store = await cache();
@@ -108,6 +167,7 @@ export async function runOnce(cache: CacheSource, key: string, fn: () => unknown
   // Two attempts with the same key at once (a claim that expired while its worker still ran): only one runs `fn`.
   const lock = store.lock(`queue:once-lock:${key}`, options.lockSeconds);
   if (!(await lock.get())) throw new JobOnceBusyError(`job.once('${key}') is running in another attempt right now.`);
+  const forget = options.locks?.add(lock);
   try {
     if (await store.has(marker)) return false;
     await fn();
@@ -115,6 +175,7 @@ export async function runOnce(cache: CacheSource, key: string, fn: () => unknown
     await store.put(marker, 1, ttl);
     return true;
   } finally {
+    await forget?.();
     await lock.release();
   }
 }
@@ -123,7 +184,7 @@ export async function runOnce(cache: CacheSource, key: string, fn: () => unknown
 export interface WithoutOverlappingOptions {
   /** How long until the job runs again when another holds the key (seconds or a duration, default 5). Each wait is an attempt: give the job `tries`. On `sync` the job fails with a `QueueError`. */
   readonly releaseAfter?: Duration;
-  /** How long the lock holds at most (seconds or a duration; default: `holdSeconds` of the middleware context — as long as an attempt may run on; see `docs/queues.md#timeouts-and-retryafterseconds`). */
+  /** How long the lock holds at most (seconds or a duration; default: the connection's `retryAfterSeconds`, taken again with each renewal of the claim — see `docs/queues.md#timeouts-and-retryafterseconds`). A value you give is not renewed. */
   readonly expiresAfter?: Duration;
   /** Share the key with other jobs (default: per job — `stats:1` of one job does not block `stats:1` of another). */
   readonly shared?: boolean;
@@ -160,14 +221,19 @@ export function withoutOverlapping<J extends { readonly schema: StandardSchemaV1
         }
       }
       const lockName = options.shared ? `queue:overlap:${name}` : `queue:overlap:${context.job.name}:${name}`;
-      const lock = (await context.cache()).lock(lockName, expiresAfter ?? context.holdSeconds ?? context.retryAfterSeconds ?? context.timeoutSeconds + 60);
+      // The span of a claim: with renewals of claims the worker takes the lock again with each one, so it ends a moment after the claim after a crash.
+      // An `expiresAfter` you give is yours and is not renewed.
+      const lock = (await context.cache()).lock(lockName, expiresAfter ?? context.retryAfterSeconds ?? context.timeoutSeconds + 60);
       if (!(await lock.get())) {
         context.job.release(releaseAfter);
         return;
       }
+      const locks = expiresAfter === undefined ? (context.job as { [JOB_LOCKS]?: AttemptLocks })[JOB_LOCKS] : undefined;
+      const forget = locks?.add(lock);
       try {
         await next();
       } finally {
+        await forget?.();
         await lock.release();
       }
     },

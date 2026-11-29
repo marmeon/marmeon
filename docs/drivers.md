@@ -133,6 +133,8 @@ A driver with `extend` is called by the worker for every job it runs, unless you
 
 **Until:** The worker stops renewing just before it writes the job's outcome (`ack`, `release` or `fail`), waits for a call in flight until the claim would count as lost at the latest, and never calls `extend` again for that claim.
 
+**Locks:** After each `true` the worker also takes the locks of `withoutOverlapping()` and `job.once` again, so they end about with the claim after a crash. A lock another owner holds, or a cache that fails until the claim would count as lost, loses the claim like a `false`.
+
 **An error:** A call that throws, or returns something other than a boolean, is logged and tried again after half an interval.
 
 **A lost claim:** The worker treats the claim as lost when `extend` returns `false`, or when no call returned `true` within two thirds of `retryAfterSeconds` of the claim or of the last `true`. It then aborts `job.signal` and writes nothing for the job. A driver must not return `true` for a claim it cannot vouch for. Because `false` is also the answer for an expired claim nobody took, the worker never assumes who holds the job.

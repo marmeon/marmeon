@@ -51,9 +51,10 @@ export interface JobMiddlewareContext<P = unknown> {
   /** Seconds a claim holds before another worker may take the job again (`retryAfterSeconds`), counted from the claim or — when the worker renews claims — from its last renewal. Undefined on the sync connection. */
   readonly retryAfterSeconds: number | undefined;
   /**
-   * How long a lock of your own that guards one attempt should hold: `retryAfterSeconds`, or with renewals the job's `timeout` plus the worker's
-   * `--stop-timeout` plus `retryAfterSeconds`, because an attempt may then run longer than a claim. Undefined where `retryAfterSeconds` is. See
-   * `docs/queues.md#timeouts-and-retryafterseconds`.
+   * How long a lock of your own that guards one attempt should hold, since the worker does not renew it: `retryAfterSeconds`, or with renewals the
+   * job's `timeout` plus the worker's `--stop-timeout` plus `retryAfterSeconds`, because an attempt may then run longer than a claim. The
+   * framework's locks (`withoutOverlapping`, `job.once`) take `retryAfterSeconds` and are renewed with the claim instead. Undefined where
+   * `retryAfterSeconds` is. See `docs/queues.md#timeouts-and-retryafterseconds`.
    */
   readonly holdSeconds?: number;
   /** The app's `Cache` (@marmeon/cache) — for locks across workers. */
