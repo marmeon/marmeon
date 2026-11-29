@@ -253,7 +253,7 @@ The installed packages add their commands when the app boots:
 | Package | Commands |
 | --- | --- |
 | `@marmeon/database` | `migrate`, `migrate:rollback`, `migrate:reset`, `migrate:fresh`, `migrate:status`, `publish`, `db:seed`, `db:show`, `db:query` (`NODE_ENV` development and test only), `db:types`. After a MySQL migration stopped halfway, `migrate` takes `--interrupted=retry\|done` to resolve it, see [a migration that stopped halfway](migrations.md#a-migration-that-stopped-halfway). The four that change the schema take `--wait=<seconds>` (default 60) for another migration to end, see [one migration at a time](migrations.md#one-migration-at-a-time). See [migrations](migrations.md#running-migrations) and [seeding](seeding.md#running-seeders). |
-| `@marmeon/queue` | `queue:work`, `queue:restart`, `queue:clear`, `queue:size`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed`, `make:queue-table`. See [queues](queues.md). |
+| `@marmeon/queue` | `queue:work`, `queue:restart`, `queue:clear`, `queue:pause`, `queue:resume`, `queue:size`, `queue:failed`, `queue:retry`, `queue:forget`, `queue:flush`, `queue:prune-failed`, `make:queue-table`. See [queues](queues.md). |
 | `@marmeon/scheduler` | `schedule:work`, `schedule:run`, `schedule:list`, `schedule:test`. See [task scheduling](scheduling.md#running-the-scheduler). |
 | `@marmeon/cache` | `cache:prune`, `cache:clear`, `make:cache-table`. See [cache](cache.md#expired-entries-and-clearing). |
 | `@marmeon/session` | `session:prune`, `make:session-table`. See [session](session.md#expiry-and-clean-up). |

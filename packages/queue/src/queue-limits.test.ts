@@ -472,13 +472,15 @@ describe('the look at the counter, in the background', () => {
     for (let i = 0; i < 3; i++) await shared.cache.increment(KEY, 1, 60);
     shared.state.blindRead = true;
     await push('cc.hold', free('a'));
+    // Only the lines of the limit: the worker also says at debug level that it watches no paused queues (this rig has no app cache).
+    const windowLines = () => logs.debug.mock.calls.filter(([message]) => String(message).includes('jobs in this window'));
     const run = worker.run({ queues: ['default'], sleep: 0.01, signal: stop.signal });
     await settle();
-    expect(logs.debug).toHaveBeenCalledTimes(1);
+    expect(windowLines()).toHaveLength(1);
     pass(60);
     for (let i = 0; i < 3; i++) await shared.cache.increment(KEY, 1, 60);
     await settle();
-    expect(logs.debug, 'one more for the next window').toHaveBeenCalledTimes(2);
+    expect(windowLines(), 'one more for the next window').toHaveLength(2);
     stop.abort();
     await run;
   });

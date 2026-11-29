@@ -5,12 +5,12 @@ import { QueueConfig } from './config.ts';
 import type { FailedJobStore, FailedJobStoreFactory, QueueConnection, QueueDriver, QueueDriverFactory } from './driver.ts';
 import { DATABASE_QUEUE_DRIVERS, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_DATABASE_DRIVER, JOBS_TABLE, PRIORITY_COLUMN, QUEUE_DATABASE_DRIVER, type DatabaseQueueConnection } from './drivers/database.ts';
 import { NullFailedJobStore } from './drivers/memory.ts';
-import { RedisQueueDriver } from './drivers/redis.ts';
+import { queueNameProblem, RedisQueueDriver } from './drivers/redis.ts';
 import type { JobEvent } from './events.ts';
 import type { QueueConnectionOptions } from './queue.ts';
-import { JobRegistry, kindOf, MAX_DELAY_SECONDS, providerSourceOf, QueueSetupError, timeoutOf } from './registry.ts';
+import { JobRegistry, kindOf, MAX_DELAY_SECONDS, providerSourceOf, QueueError, QueueSetupError, timeoutOf } from './registry.ts';
 import { JobRunner, type PayloadCipher } from './runner.ts';
-import { Worker, type QueueLimit } from './worker.ts';
+import { MAX_PAUSED, PAUSE_LOCK, PAUSED_KEY, Worker, parsePaused, type QueueLimit } from './worker.ts';
 import { withCode } from '@marmeon/core/internal';
 
 /** A queue driver's package is missing — what to install, said at startup (the CLI prints it without a stack trace). */
@@ -242,6 +242,73 @@ export class QueueConnections {
       if (queues.size === 0) return undefined;
       return { queues, cache: await this.cache(what, 'keeps its counter') };
     };
+  }
+
+  /**
+   * Keeps workers from claiming jobs of `queues` (a name or a list) on `options.connection` (default: `QUEUE_DRIVER`); running jobs end normally, and a worker follows within about a second.
+   * Throws a `QueueError` for a bad name or argument, more than 1000 paused queues, or a lock that another change holds for more than 5 s or that ran out during this change; a `QueueSetupError` (`Q4`) without a cache, for `sync` or an unknown connection; the cache's own error when it cannot be read or written.
+   * See `docs/queues.md#pausing-a-queue`.
+   */
+  async pause(queues: string | readonly string[], options: { readonly connection?: string } = {}): Promise<void> {
+    await this.#change(queues, options, (paused, names) => new Set([...paused, ...names]));
+  }
+
+  /** Lets workers claim jobs of `queues` on `options.connection` (default: `QUEUE_DRIVER`) again; throws as {@link QueueConnections.pause} does, the cache's own error included. See `docs/queues.md#pausing-a-queue`. */
+  async resume(queues: string | readonly string[], options: { readonly connection?: string } = {}): Promise<void> {
+    await this.#change(queues, options, (paused, names) => new Set([...paused].filter((queue) => !names.includes(queue))));
+  }
+
+  /**
+   * The paused queues of `options.connection` (default: `QUEUE_DRIVER`), sorted; a stored value that is no list of queue names counts as none.
+   * Throws a `QueueError` for a bad argument, a `QueueSetupError` (`Q4`) as {@link QueueConnections.pause} does, and the cache's own error when it cannot be read. See `docs/queues.md#pausing-a-queue`.
+   */
+  async paused(options: { readonly connection?: string } = {}): Promise<string[]> {
+    const connection = this.#pausable(options);
+    const cache = await this.cache('queue:pause', 'keeps its state');
+    return this.#readPaused(cache, connection);
+  }
+
+  #pausable(options: unknown): string {
+    // A JS caller's `pause('mail', 'redis')` or `{ connection: 5 }` would otherwise pause the default connection or throw somewhere else.
+    if (typeof options !== 'object' || options === null || Array.isArray(options)) throw new QueueError(`\`options\` is an object { connection }, not a value of type ${Array.isArray(options) ? 'array' : kindOf(options)}.`);
+    const { connection: given } = options as { connection?: unknown };
+    if (given !== undefined && typeof given !== 'string') throw new QueueError(`{ connection } is the name of a queue connection, not a value of type ${Array.isArray(given) ? 'array' : kindOf(given)}.`);
+    const connection = given ?? this.default;
+    if (this.options(connection).driver === 'sync') throw new QueueSetupError(withCode('Q4', 'The sync queue connection runs each job when it is dispatched — there is nothing to pause.'));
+    return connection;
+  }
+
+  async #readPaused(cache: Cache, connection: string): Promise<string[]> {
+    const value = await cache.get(PAUSED_KEY(connection));
+    const queues = parsePaused(value);
+    if (queues === undefined) {
+      this.#container.make(Logger).warn(`The cache holds no list of at most ${MAX_PAUSED} queue names at ${PAUSED_KEY(connection)}; no queue counts as paused.`);
+      return [];
+    }
+    return queues;
+  }
+
+  async #change(queues: unknown, options: unknown, next: (paused: ReadonlySet<string>, names: readonly string[]) => ReadonlySet<string>): Promise<void> {
+    if (typeof queues !== 'string' && !Array.isArray(queues)) throw new QueueError(`Name the queues as a string or an array of strings, not a value of type ${kindOf(queues)}.`);
+    const names: unknown[] = typeof queues === 'string' ? [queues] : [...(queues as unknown[])];
+    const connection = this.#pausable(options);
+    for (const queue of names) {
+      if (typeof queue !== 'string' || queue === '' || queue === '*') throw new QueueError(`${typeof queue === 'string' ? JSON.stringify(queue) : `A value of type ${kindOf(queue)}`} is not a queue name: name the queues to pause or resume (not an empty name, not *).`);
+      const problem = this.options(connection).driver === 'redis' ? queueNameProblem(queue) : undefined;
+      if (problem !== undefined) throw new QueueError(problem);
+    }
+    const cache = await this.cache('queue:pause', 'keeps its state');
+    // Two commands at once read, change and write the same list: the lock keeps either from losing the other's queue.
+    const lock = cache.lock(PAUSE_LOCK(connection), 30);
+    const done = await lock.block(5, async () => {
+      const paused = next(new Set(await this.#readPaused(cache, connection)), names as string[]);
+      if (paused.size > MAX_PAUSED) throw new QueueError(`At most ${MAX_PAUSED} queues can be paused at once (the change would make ${paused.size}): every worker on all queues names each of them to its driver.`);
+      if (paused.size === 0) await cache.forget(PAUSED_KEY(connection));
+      else await cache.put(PAUSED_KEY(connection), [...paused].sort());
+      // A lock that ran out meanwhile let another change read the old list: this write may have replaced theirs.
+      if (!(await lock.owned())) throw new QueueError(`The lock ${PAUSE_LOCK(connection)} ran out while the paused queues of ${connection} were written, so another change may have run meanwhile. Check them with queue:size or paused(), and run the change again.`);
+    });
+    if (!done.ok) throw new QueueError(`Could not change the paused queues of the ${connection} connection: another change held ${PAUSE_LOCK(connection)} for more than 5 seconds. Try again.`);
   }
 
   /** @internal The app's cache (@marmeon/cache) — for unique jobs, `withoutOverlapping`, `job.once`, `rateLimited` and `throttleExceptions`; `what` and `keeps` name another use in the messages that say it is missing. */

@@ -271,6 +271,15 @@ export declare class QueueConnections {
     limit(queue: string, limit: Limit, options?: {
         readonly connection?: string;
     }): this;
+    pause(queues: string | readonly string[], options?: {
+        readonly connection?: string;
+    }): Promise<void>;
+    resume(queues: string | readonly string[], options?: {
+        readonly connection?: string;
+    }): Promise<void>;
+    paused(options?: {
+        readonly connection?: string;
+    }): Promise<string[]>;
     worker(connection: string, stopTimeout: Duration, workerOptions?: {
         readonly heartbeat?: boolean;
     }): Worker;
@@ -816,11 +825,17 @@ marmeon queue:failed
 marmeon queue:flush
 // queue:forget
 marmeon queue:forget <id>
+// queue:pause
+marmeon queue:pause <queue…> [--connection=database|redis]
+--connection (string)
 // queue:prune-failed
 marmeon queue:prune-failed [--hours=168]
 --hours (string)
 // queue:restart
 marmeon queue:restart
+// queue:resume
+marmeon queue:resume <queue…> [--connection=database|redis]
+--connection (string)
 // queue:retry
 marmeon queue:retry <id…|all>
 // queue:size

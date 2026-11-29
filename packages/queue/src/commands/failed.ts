@@ -1,8 +1,9 @@
-import { Application, Clock, CommandArgumentsError, escapeControls } from '@marmeon/core';
+import { Application, Clock, CommandArgumentsError, escapeControls, Redactor } from '@marmeon/core';
 import type { CommandInput } from 'marmeon';
 import { QueueConnections } from '../connections.ts';
 import { assertPriority } from '../queue.ts';
 import type { FailedJob } from '../driver.ts';
+import { QueueSetupError } from '../registry.ts';
 import { parseRecord, storedPriority } from '../runner.ts';
 
 /** The migration `make:queue-table` copies — a real file, so the driver tests run exactly what apps get. */
@@ -209,9 +210,15 @@ export class QueueSizeCommand {
   static options = { connection: { type: 'string' } } as const;
 
   readonly #connections: QueueConnections;
+  readonly #app: Application;
 
-  constructor(connections: QueueConnections) {
+  constructor(connections: QueueConnections, app: Application) {
     this.#connections = connections;
+    this.#app = app;
+  }
+
+  #redactor(): Redactor {
+    return this.#app.container.has(Redactor) ? this.#app.container.make(Redactor) : new Redactor();
   }
 
   async handle({ args, options, output }: CommandInput): Promise<number> {
@@ -224,7 +231,15 @@ export class QueueSizeCommand {
     const driver = this.#connections.driver(connection);
     // Without names: every queue that holds jobs — and the default one, also when it is empty.
     const queues = args.length > 0 ? args : [...new Set([settings.queue, ...(await driver.queues())])];
-    for (const queue of queues) output.line(`${connection}/${queue}: ${await driver.size(queue)}`);
+    // A cache that cannot be read only costs the marks: the sizes are the driver's.
+    let paused: readonly string[] = [];
+    try {
+      paused = await this.#connections.paused({ connection });
+    } catch (error) {
+      // The text may quote a connection string: it is masked like any other failure a command prints.
+      if (!(error instanceof QueueSetupError)) output.warn(this.#redactor().text(`Could not read the paused queues, so none is marked: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    for (const queue of queues) output.line(`${connection}/${queue}: ${await driver.size(queue)}${paused.includes(queue) ? ' (paused)' : ''}`);
     return 0;
   }
 }

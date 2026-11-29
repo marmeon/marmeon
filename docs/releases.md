@@ -235,7 +235,7 @@ Some formats have no version of their own and are kept stable another way:
 - **The envelopes of cache entries and the values the framework stores in them** have no mark and are frozen: the file store's
   `{ value, expires }`, the rows of the `cache` and `cache_locks` tables, and the Redis value, a JSON text with a millisecond expiry
   (`PX`). So are the values the framework puts there itself, such as a rate limiter's counter (a whole number), the marker of
-  `job.once` (`1`), the restart signal of `queue:restart` (`queue:restart`, epoch milliseconds, no expiry), and the scheduler's last tick (`schedule:last-tick` for tasks that run on one server and `schedule:last-tick:<host>` for the others, each the start of the minute in epoch milliseconds). Two nodes of a rolling deploy read each other's entries. A change of one arrives as a new key name, never as
+  `job.once` (`1`), the restart signal of `queue:restart` (`queue:restart`, epoch milliseconds, no expiry), the paused queues of `queue:pause` (`queue:paused:<connection>`, a JSON list of queue names, no expiry), and the scheduler's last tick (`schedule:last-tick` for tasks that run on one server and `schedule:last-tick:<host>` for the others, each the start of the minute in epoch milliseconds). Two nodes of a rolling deploy read each other's entries. A change of one arrives as a new key name, never as
   a new meaning under the old one.
 - **Pagination cursors** carry no mark: the values of the last row as JSON, encrypted with `APP_KEY` under a context that names the
   list's order (and its `name`, when given). A cursor stays valid while the key that made it is `APP_KEY` or in `APP_PREVIOUS_KEYS`
@@ -246,7 +246,7 @@ Some formats have no version of their own and are kept stable another way:
   no formula). The file is named `<name>-YYYY-MM-DD.csv`, the day being the UTC day. A new form of a cell arrives with a new kind of column, never as a new
   meaning of an old one; `csv/v1.csv` holds the form. The table's cursor is a pagination cursor under the context `table:<name>`.
 - **`history.state`** holds the URL, component, a key and the scroll position. An entry that does not match loads from the server.
-- **The names of keys** in the cache and the lock store (`limiter:…`, `queue:unique:…`, `queue:once-lock:…`, `queue:rate:…`, `queue:exceptions:…`, `queue:limit:…`, the scheduler's locks) and the names of
+- **The names of keys** in the cache and the lock store (`limiter:…`, `queue:unique:…`, `queue:once-lock:…`, `queue:rate:…`, `queue:exceptions:…`, `queue:limit:…`, `queue:pause-lock:…`, the scheduler's locks) and the names of
   [encryption contexts](encryption.md#what-the-key-protects) are format: two nodes must agree on them. A release that renames one
   does so with the same care as a renamed column.
 

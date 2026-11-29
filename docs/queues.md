@@ -286,7 +286,7 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | `--max-jobs` | none | Stop after this many attempts. With `--concurrency`, no more are claimed than this count, running ones included. |
 | `--max-time` | none | Stop after this many seconds, after the running jobs. |
 | `--memory` | none | Stop once the worker's resident memory reaches this many megabytes, after the running jobs. A number above 0; see [Restarting workers](#restarting-workers). |
-| `--stop-when-empty` | off | Stop when no job is ready and none is running. A queue that is out because its [limit](#limiting-a-queue) is used up is not empty: the worker waits for the window. One that is out because the cache failed ends the worker with that error, once the running jobs have ended. |
+| `--stop-when-empty` | off | Stop when no job is ready and none is running. A queue that is out because its [limit](#limiting-a-queue) is used up is not empty: the worker waits for the window. One that is out because the cache failed ends the worker with that error, once the running jobs have ended. A [paused](#pausing-a-queue) queue counts as empty. |
 | `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout, from 0 to 2073600 (24 days). |
 | `--no-heartbeat` | off | Do not renew the claims of running jobs; see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds). |
 
@@ -383,6 +383,34 @@ The workers and the command have to share one cache:
 The read is a convenience, not a protection. A worker that cannot read the cache logs one warning and goes on working. A worker of an app without `@marmeon/cache` or its provider logs only at debug level and does not watch the key; `queue:restart` refuses there. The first value a worker reads becomes its base, unless it is a time between the worker's start and now, which is a signal written while it booted or while the cache was down and ends it. A writer whose clock is ahead of the worker's by more than a second only sets the base and gets a warning naming the gap, so it costs about one extra graceful restart per worker. Keep the clocks of your servers synchronised (NTP). Clearing the cache with `cache:clear` removes the key; if `queue:restart` had written it, that counts as a change.
 
 `--memory=<MB>` ends a worker the same way once `process.memoryUsage.rss()` reaches that many megabytes, checked at the same places. It logs a warning and exits with code 0, and the reason in the final line is `memory`. It does not make a leaking job smaller; it bounds how long a leak can grow before the supervisor starts a fresh process. `marmeon queue:work --max-time` bounds a worker by its age in the same way.
+
+### Pausing a queue
+
+`marmeon queue:pause` keeps workers from claiming the jobs of the queues you name, until you resume them. This is how you hold back one queue, for example while a mail provider is down or a migration runs, without stopping the workers:
+
+```sh
+marmeon queue:pause mail
+marmeon queue:resume mail
+```
+
+Both commands take one or more queue names and `--connection=database|redis` (default: `QUEUE_DRIVER`). In code, call `pause`, `resume` and `paused` on `QueueConnections`:
+
+```ts
+const queues = app.container.make(QueueConnections); // or take QueueConnections in a constructor
+
+await queues.pause(['mail', 'reports'], { connection: 'redis' });
+await queues.paused({ connection: 'redis' }); // ['mail', 'reports']
+// Later, from a place of your own that decides who may do this:
+await queues.resume('mail', { connection: 'redis' });
+```
+
+A paused queue still takes jobs: `dispatch`, the scheduler and the next job of a chain queue as usual, and the jobs wait. A job that already runs ends normally, and its `job.signal` stays untouched. A worker started with `--queue=mail,default` claims only from `default` while `mail` is paused, and a worker on every queue skips `mail`. With `--stop-when-empty` a queue that is paused counts as empty. With `--block`, the worker waits for a push only on the queues that are not paused. The warning about jobs waiting on queues a worker does not take never names a paused queue. The `sync` connection runs each job when you dispatch it, so it has nothing to pause. `marmeon queue:size` marks a paused queue with `(paused)`.
+
+The list of paused queues lives in the cache under `queue:paused:<connection>`, without an expiry, and every change takes the lock `queue:pause-lock:<connection>`, so two commands at once keep both queues. Each worker reads the key before its first claim, waiting at most 5 seconds for the answer, so a worker that starts while a queue is paused leaves it alone. It looks again about once a second, also while it is idle, so it notices a change within about a second, whatever `--sleep` says.
+
+The workers and the commands have to share one cache, as for [`queue:restart`](#restarting-workers): with `database` or `redis` every worker sees the change, with `file` only the workers that use the same `CACHE_PATH` directory, and with `memory` the commands refuse with exit code 1 and write nothing. `cache:clear` removes the key and so resumes every queue.
+
+Pausing is an operations feature, not a protection, so it fails soft. A worker that cannot read the key logs one warning and goes on with the paused queues it last read; one that never read it successfully pauses nothing, and a worker of an app without `@marmeon/cache` or its provider logs only at debug level. A value in the key that is not a list of at most 1000 queue names counts as no paused queue and is warned about. A running worker that finds the cache down keeps a pause, but a worker that starts while the cache is down pauses nothing, after waiting up to 5 seconds if the cache does not answer (a refused connection fails at once). A cache that loses the key resumes every queue, as `cache:clear` does: Redis without persistence that restarts, an eviction policy of `allkeys-*`, or a file cache on a replaced disk. At most 1000 queues can be paused at once.
 
 ### Waiting for a push
 
