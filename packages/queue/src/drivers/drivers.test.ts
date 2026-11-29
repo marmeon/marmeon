@@ -105,6 +105,33 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
     });
   });
 
+  it('writes the count of thrown errors into its record on release, and every other field stays as it is', async () => {
+    await withQueue(kind, async ({ driver, clock }) => {
+      clock.freeze();
+      const record = { v: 1, uuid: 'u1', job: 'a', data: { n: 1 }, tries: 5, backoff: [3], dispatchedAt: 7, exceptions: 1, chain: [{ v: 1, job: 'b' }] };
+      await driver.push('default', JSON.stringify(record), 0);
+      const first = (await driver.reserve(['default']))!;
+      const at = clock.now() + 3000;
+      expect(await driver.release(first, 3, { availableAt: at, exceptions: 2 })).toBe(true);
+      clock.travel({ seconds: 3 });
+      const second = (await driver.reserve(['default']))!;
+      expect(second.attempts).toBe(2);
+      expect(JSON.parse(second.payload)).toEqual({ ...record, exceptions: 2, availableAt: at });
+      // Without it, a count already in the record stays.
+      expect(await driver.release(second, 0, { availableAt: at })).toBe(true);
+      expect(JSON.parse((await driver.reserve(['default']))!.payload)).toMatchObject({ exceptions: 2 });
+    });
+  });
+
+  it('leaves a payload that is no JSON object as it is when released with a count of thrown errors', async () => {
+    await withQueue(kind, async ({ driver }) => {
+      await driver.push('default', 'plain', 0);
+      const plain = (await driver.reserve(['default']))!;
+      expect(await driver.release(plain, 0, { exceptions: 1 })).toBe(true);
+      expect((await driver.reserve(['default']))!.payload).toBe('plain');
+    });
+  });
+
   it('releases a job back with its attempt given back (refund) — the next claim is the same attempt', async () => {
     await withQueue(kind, async ({ driver, clock }) => {
       clock.freeze();

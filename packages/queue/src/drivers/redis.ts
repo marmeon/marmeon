@@ -1,7 +1,7 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
 import { QueueError } from '../registry.ts';
-import { withAvailableAt, type QueueCounts, type QueuedPush, type QueueDriver, type QueueWaitOptions, type ReleaseOptions, type ReservedJob } from '../driver.ts';
+import { withReleaseFields, type QueueCounts, type QueuedPush, type QueueDriver, type QueueWaitOptions, type ReleaseOptions, type ReservedJob } from '../driver.ts';
 
 /**
  * Writes the wake marker of a queue: a sorted set with the one member `w`, scored by the earliest time something there can be
@@ -320,7 +320,7 @@ export class RedisQueueDriver implements QueueDriver {
     assertQueueName(job.queue);
     const [redis, { release }] = await Promise.all([this.#connection(), loadScripts()]);
     const keys = this.#keys(redis, job.queue);
-    const payload = options.availableAt === undefined ? job.payload : withAvailableAt(job.payload, options.availableAt);
+    const payload = withReleaseFields(job.payload, options);
     const back = `${job.id}:${options.refund ? job.attempts - 1 : job.attempts}:${payload}`;
     return Number(await redis.run(release, [keys.reserved, keys.delayed, keys.marker], [member(job), availableAt(this.#clock.now(), delaySeconds), back])) === 1;
   }

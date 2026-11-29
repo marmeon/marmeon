@@ -493,6 +493,7 @@ function readV1(record: Record<string, unknown>, depth = 0): ReadResult {
     }
   }
   const unique = uniqueOf(record.unique);
+  const { exceptions } = record;
   return {
     kind: 'record',
     record: {
@@ -505,6 +506,7 @@ function readV1(record: Record<string, unknown>, depth = 0): ReadResult {
       backoff,
       dispatchedAt: typeof record.dispatchedAt === 'number' ? record.dispatchedAt : 0,
       ...(timeOf(record.availableAt) === undefined ? {} : { availableAt: timeOf(record.availableAt)! }),
+      ...(typeof exceptions === 'number' && Number.isSafeInteger(exceptions) && exceptions >= 0 ? { exceptions } : {}),
       ...(unique ? { unique } : {}),
       ...(chain ? { chain } : {}),
       ...(typeof record.requestId === 'string' ? { requestId: record.requestId } : {}),

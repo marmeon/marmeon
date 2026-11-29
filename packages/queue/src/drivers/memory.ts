@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { FailedJob, FailedJobStore, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob } from '../driver.ts';
-import { withAvailableAt } from '../driver.ts';
+import { withReleaseFields } from '../driver.ts';
 
 interface Entry {
   readonly id: string;
@@ -78,7 +78,7 @@ export class MemoryQueueDriver implements QueueDriver {
     if (options.refund) entry.attempts -= 1;
     entry.reservedAt = undefined;
     entry.availableAt = this.#clock.now() + delaySeconds * 1000;
-    if (options.availableAt !== undefined) entry.payload = withAvailableAt(entry.payload, options.availableAt);
+    entry.payload = withReleaseFields(entry.payload, options);
     return true;
   }
 

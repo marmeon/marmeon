@@ -83,6 +83,16 @@ export interface JobStatics {
    * falls back to `backoff` and logs a warning. Workers of an older release ignore it. See `docs/queues.md#backoff`.
    */
   readonly retryDelay?: (attempt: number, error: Error) => Duration | undefined;
+  /**
+   * The longest a job may keep retrying (seconds or a duration), counted from its dispatch (a delay and the time in the queue count; for a chain link, from the chain's dispatch): a retry or `job.release()` whose next attempt would
+   * start at or after its end fails the job. Default none; a wrong value stops the start (Q4). See `docs/queues.md#limits-by-time-and-by-errors`.
+   */
+  readonly retryFor?: Duration;
+  /**
+   * The most attempts that may end with a thrown error (a timeout the job stops at included; `job.release()`, a busy `job.once()` and a stop do not count) before the job fails — a whole number ≥ 1.
+   * Default none; a wrong value stops the start (Q4); a driver that keeps no count limits only the value 1. See `docs/queues.md#limits-by-time-and-by-errors`.
+   */
+  readonly maxExceptions?: number;
   /** How long an attempt may take (seconds or a duration, default 60): then `job.signal` aborts; a job that does not stop ends the worker. On `sync` the signal only aborts: the dispatch waits for the job. */
   readonly timeout?: Duration;
   /** Encrypt the payload in the queue — for payloads with secrets (tokens, signed links). Needs APP_KEY. */

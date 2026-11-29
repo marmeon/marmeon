@@ -333,6 +333,19 @@ describe('the queue commands', () => {
     });
   });
 
+  it('queue:retry starts the count of thrown errors again and keeps the dispatch time', async () => {
+    await using application = await app();
+    application.clock.freeze(Date.UTC(2026, 9, 2, 12));
+    const connections = application.container.make(QueueConnections);
+    const payload = JSON.stringify({ v: 1, uuid: 'counted', job: 'test.ping', data: { n: 1 }, tries: 5, backoff: [], dispatchedAt: 5, exceptions: 3 });
+    await connections.failed().record({ uuid: 'counted', connection: 'database', queue: 'default', job: 'test.ping', payload, exception: 'Error: x', failedAt: application.clock.now() });
+    const retried = input('/tmp', ['counted']);
+    expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(0);
+    const queued = JSON.parse((await connections.driver('database').reserve(['default']))!.payload) as Record<string, unknown>;
+    expect(queued).toMatchObject({ uuid: 'counted', dispatchedAt: 5, availableAt: application.clock.now() });
+    expect(queued).not.toHaveProperty('exceptions');
+  });
+
   it('lists, retries (same id, attempts from zero), forgets, flushes and prunes failed jobs; counts queues', async () => {
     await using application = await app();
     application.clock.freeze(Date.UTC(2026, 9, 2, 12));

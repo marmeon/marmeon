@@ -102,7 +102,9 @@ export class QueueRetryCommand {
       }
       const connection = named.driver !== 'sync' ? job.connection : this.#connections.default;
       // Claimable from now: a worker that cannot read it yet counts the time it is held from here, not from the first dispatch.
-      const payload = JSON.stringify({ ...(JSON.parse(job.payload) as object), availableAt: this.#clock.now() });
+      // The count of thrown errors (`maxExceptions`) starts again.
+      const { exceptions: _counted, ...record } = JSON.parse(job.payload) as Record<string, unknown>;
+      const payload = JSON.stringify({ ...record, availableAt: this.#clock.now() });
       await this.#connections.driver(connection).push(job.queue, payload, 0);
       await store.forget(job.uuid);
       output.success(escapeControls(`Queued ${job.job} (${job.uuid}) again on ${connection}/${job.queue}`));

@@ -5,7 +5,7 @@ import { retryDelayOf } from './backoff.ts';
 import type { FailedJobStore, JobRecord, QueueDriver, ReservedJob } from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
-import { QueueError, timeoutOf } from './registry.ts';
+import { QueueError, retryForOf, timeoutOf } from './registry.ts';
 import { CLOCK_SKEW_MS, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Requested } from './runner.ts';
 
 /** A job did not stop within its timeout plus the grace period: Node cannot cancel it, so its worker must end. */
@@ -507,6 +507,11 @@ export class Worker {
         await this.#fail(reserved, record, new Error(`${record.job} was released on its last attempt (${reserved.attempts} of ${record.tries}) — give it more tries if it waits for something.`), '', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
         return 'failed';
       }
+      const retryFor = retryForOf(prepared.job);
+      if (retryFor !== undefined && this.#deps.clock.now() + Math.round(requested.delay * 1000) >= record.dispatchedAt + retryFor * 1000) {
+        await this.#fail(reserved, record, new Error(`${record.job} was released, but its retryFor of ${retryFor}s ends before the next attempt.`), '', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+        return 'failed';
+      }
       await this.#deps.driver.release(reserved, requested.delay, { availableAt: this.#deps.clock.now() + Math.round(requested.delay * 1000) });
       guardedLog(() => logger.info(`Released ${record.job} (by the job), again in ${requested.delay}s`, context));
       await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: requested.delay, reason: 'job', ms }));
@@ -792,12 +797,25 @@ export class Worker {
   async #retryOrFail(reserved: ReservedJob, prepared: Extract<Prepared, { kind: 'ready' }>, error: unknown, ms: number | undefined, reason: 'error', final: FinalContext): Promise<Outcome> {
     const { record } = prepared;
     const context = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
+    const { maxExceptions } = prepared.job;
+    // Read from the stored record; a driver that keeps no count starts from 0 on every attempt.
+    const exceptions = (record.exceptions ?? 0) + 1;
+    if (reserved.attempts < record.tries && maxExceptions !== undefined && exceptions >= maxExceptions) {
+      await this.#fail(reserved, record, error, ` after it threw ${exceptions} time${exceptions === 1 ? '' : 's'} (maxExceptions ${maxExceptions})`, ms, undefined, undefined, final);
+      return 'failed';
+    }
     if (reserved.attempts < record.tries) {
       const child = () => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
       const delay = retryDelayOf(prepared.job, record, reserved.attempts, error, (problem, cause) =>
         guardedLog(() => child().warn(`Retry delay of ${record.job}: ${problem}${cause === undefined ? '' : `: ${this.#message(cause)}`}`, context)),
       );
-      await this.#deps.driver.release(reserved, delay, { availableAt: this.#deps.clock.now() + Math.round(delay * 1000) });
+      const now = this.#deps.clock.now();
+      const retryFor = retryForOf(prepared.job);
+      if (retryFor !== undefined && now + Math.round(delay * 1000) >= record.dispatchedAt + retryFor * 1000) {
+        await this.#fail(reserved, record, error, ` (its retryFor of ${retryFor}s ends before the next attempt)`, ms, undefined, undefined, final);
+        return 'failed';
+      }
+      await this.#deps.driver.release(reserved, delay, { availableAt: now + Math.round(delay * 1000), ...(maxExceptions === undefined ? {} : { exceptions }) });
       guardedLog(() => child().warn(`Attempt ${reserved.attempts} of ${record.tries} of ${record.job} failed, again in ${delay}s: ${this.#message(error)}`, context));
       await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: delay, reason, ...(ms === undefined ? {} : { ms }) }));
       return 'released';

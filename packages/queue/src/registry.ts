@@ -120,6 +120,13 @@ export function kindOf(value: unknown): string {
   return value === null ? 'null' : typeof value;
 }
 
+/** What to say of a value that is no span above zero — never the value of an object, which may hold a secret. */
+function notSpan(value: unknown): string {
+  if (typeof value === 'number') return String(value);
+  if (typeof value === 'object' && value !== null) return 'a duration with other parts than days, hours, minutes, seconds and milliseconds, or with a part that is no number, or that adds up to 0 or less';
+  return `a value of type ${kindOf(value)}`;
+}
+
 /** The job's name, after checking the class has what a job needs. */
 export function checkJobClass(job: JobClass, source: string, provider = false): string {
   // Safe names and the source go to a provider's job only: any other job's messages have their own wording.
@@ -144,7 +151,7 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
   const { tries, timeout, backoff } = job;
   const timeoutValue = timeout === undefined ? undefined : spanSeconds(timeout);
   if (tries !== undefined && (!Number.isInteger(tries) || tries < 1)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static tries must be a whole number ≥ 1, not ${String(tries)}.`));
-  if (timeout !== undefined && !(timeoutValue !== undefined && timeoutValue > 0)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static timeout must be seconds > 0 or a duration like { minutes: 2 }, not ${JSON.stringify(timeout)}.`));
+  if (timeout !== undefined && !(timeoutValue !== undefined && timeoutValue > 0)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static timeout must be seconds > 0 or a duration like { minutes: 2 }, not ${notSpan(timeout)}.`));
   if (backoff !== undefined && backoffSeconds(backoff) === undefined) {
     throw new QueueSetupError(withCode('Q4', `${label}${where()}: static backoff must be seconds ≥ 0 — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));
   }
@@ -154,6 +161,13 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
   }
   if (retryDelay !== undefined && typeof retryDelay !== 'function') {
     throw new QueueSetupError(withCode('Q4', `${label}${where()}: static retryDelay must be a function (attempt, error) returning seconds or a duration, not a value of type ${kindOf(retryDelay)}.`));
+  }
+  const { retryFor, maxExceptions } = job;
+  if (retryFor !== undefined && !((spanSeconds(retryFor) ?? 0) > 0)) {
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static retryFor must be seconds > 0 or a duration like { minutes: 10 }, not ${notSpan(retryFor)}.`));
+  }
+  if (maxExceptions !== undefined && (!Number.isInteger(maxExceptions) || (maxExceptions as number) < 1)) {
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static maxExceptions must be a whole number ≥ 1, not ${typeof maxExceptions === 'number' ? String(maxExceptions) : `a value of type ${kindOf(maxExceptions)}`}.`));
   }
   const { middleware } = job;
   if (middleware !== undefined && (!Array.isArray(middleware) || middleware.some((layer) => typeof (layer as { handle?: unknown } | null)?.handle !== 'function'))) {
@@ -172,6 +186,11 @@ export function triesOf(job: JobClass): number {
 /** The seconds before each retry, normalised from numbers and durations — the unit the job record stores. */
 export function backoffOf(job: JobClass): number[] {
   return job.backoff === undefined ? [] : (backoffSeconds(job.backoff) ?? []);
+}
+
+/** The seconds a job may keep retrying from its dispatch (`static retryFor`), or `undefined` for no limit. */
+export function retryForOf(job: JobClass): number | undefined {
+  return job.retryFor === undefined ? undefined : spanSeconds(job.retryFor);
 }
 
 export function timeoutOf(job: JobClass): number {
