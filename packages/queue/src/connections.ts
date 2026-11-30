@@ -271,6 +271,9 @@ export class QueueConnections {
   #pausable(options: unknown): string {
     // A JS caller's `pause('mail', 'redis')` or `{ connection: 5 }` would otherwise pause the default connection or throw somewhere else.
     if (typeof options !== 'object' || options === null || Array.isArray(options)) throw new QueueError(`\`options\` is an object { connection }, not a value of type ${Array.isArray(options) ? 'array' : kindOf(options)}.`);
+    // A misspelt key (`{ conection: 'redis' }`) would otherwise change the default connection's queues.
+    const unknown = Object.keys(options).filter((key) => key !== 'connection');
+    if (unknown.length > 0) throw new QueueError(`\`options\` has no ${unknown.map((key) => JSON.stringify(key)).join(', ')}; it takes { connection } only.`);
     const { connection: given } = options as { connection?: unknown };
     if (given !== undefined && typeof given !== 'string') throw new QueueError(`{ connection } is the name of a queue connection, not a value of type ${Array.isArray(given) ? 'array' : kindOf(given)}.`);
     const connection = given ?? this.default;
@@ -303,6 +306,8 @@ export class QueueConnections {
     const done = await lock.block(5, async () => {
       const paused = next(new Set(await this.#readPaused(cache, connection)), names as string[]);
       if (paused.size > MAX_PAUSED) throw new QueueError(`At most ${MAX_PAUSED} queues can be paused at once (the change would make ${paused.size}): every worker on all queues names each of them to its driver.`);
+      // A lock that ran out during the read let another change write meanwhile: writing now would replace its list with one that lacks its queues.
+      if (!(await lock.owned())) throw new QueueError(`The lock ${PAUSE_LOCK(connection)} ran out while the paused queues of ${connection} were read, so nothing was written. Run the change again.`);
       if (paused.size === 0) await cache.forget(PAUSED_KEY(connection));
       else await cache.put(PAUSED_KEY(connection), [...paused].sort());
       // A lock that ran out meanwhile let another change read the old list: this write may have replaced theirs.

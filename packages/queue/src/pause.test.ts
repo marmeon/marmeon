@@ -11,7 +11,7 @@ import { QueueFake } from './fake.ts';
 import type { QueueWaitOptions } from './driver.ts';
 import { QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
 import { QueueError } from './registry.ts';
-import { MAX_PAUSED, PAUSE_LOCK, PAUSED_KEY } from './worker.ts';
+import { MAX_PAUSED, PAUSE_LOCK, PAUSED_KEY, type WorkerDependencies } from './worker.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = PAUSED_KEY('memory');
@@ -69,12 +69,12 @@ function spyLogger() {
   return { logger, warn, info };
 }
 
-async function workerWith(options: { cache?: ReturnType<typeof fakeCache>; driver?: ProbeDriver } = {}) {
+async function workerWith(options: { cache?: ReturnType<typeof fakeCache>; driver?: ProbeDriver; limits?: WorkerDependencies['limits'] } = {}) {
   const application = await app([SignalJob]);
   const fake = options.cache ?? fakeCache();
   const logs = spyLogger();
   const driver = options.driver ?? new ProbeDriver();
-  const { worker, push } = setup(application, driver, { logger: logs.logger, cache: fake.source });
+  const { worker, push } = setup(application, driver, { logger: logs.logger, cache: fake.source, ...(options.limits ? { limits: options.limits } : {}) });
   const pushTo = (queue: string, label: string) => push('ps.signal', { label }, {}, queue);
   return { application, fake, logs, driver, worker, push, pushTo };
 }
@@ -270,6 +270,24 @@ describe('a worker and the paused queues', () => {
     }
   });
 
+  it('warns about a value that is no list once while it stays, and again when it comes back', async () => {
+    const { application, fake, logs, worker } = await workerWith();
+    await using _application = application;
+    fake.values.set(KEY, 'default');
+    const stop = new AbortController();
+    const run = worker.run({ queues: ['default'], sleep: 0.01, signal: stop.signal });
+    await until(() => fake.state.reads >= 4);
+    expect(logs.warn, 'one warning over several reads').toHaveBeenCalledTimes(1);
+    fake.values.set(KEY, ['mail']);
+    await sawPaused(logs.info, 'Paused queues of memory: mail.');
+    fake.values.set(KEY, [1]);
+    const reads = fake.state.reads;
+    await until(() => fake.state.reads >= reads + 3);
+    expect(logs.warn, 'a second warning once the value is no list again').toHaveBeenCalledTimes(2);
+    stop.abort();
+    await run;
+  });
+
   it('ends with "empty" when every job that is left is on a paused queue', async () => {
     const { application, fake, worker, pushTo } = await workerWith();
     await using _application = application;
@@ -280,6 +298,115 @@ describe('a worker and the paused queues', () => {
       expect(await worker.run({ ...(queues ? { queues } : {}), stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({ processed: 0, reason: 'empty' });
     }
     expect(gate.entered).toEqual([]);
+  });
+
+  it('ends with "empty" when the paused queue has a limit, whether its window is used up or its counter cannot be read', async () => {
+    const reads = { 'used up': async () => 3, 'failing': async () => Promise.reject(new Error('cache read down')) };
+    for (const [what, read] of Object.entries(reads)) {
+      gate.reset();
+      // The limit's own cache: 3 of 3 starts used for another 60 seconds, or a read that fails.
+      const cache = { get: read, increment: async () => 4, ttlSeconds: async () => 60 } as unknown as Cache;
+      const limits = async () => ({ queues: new Map([['default', { maxAttempts: 3, decaySeconds: 60 }]]), cache });
+      const { application, fake, worker, pushTo } = await workerWith({ limits });
+      await using _application = application;
+      fake.values.set(KEY, ['default']);
+      await pushTo('default', 'a');
+      // The clock does not move: a worker that waited for the window would never end.
+      expect(await worker.run({ queues: ['default'], stopWhenEmpty: true, sleep: 0.01 }), what).toMatchObject({ processed: 0, reason: 'empty' });
+      expect(gate.entered).toEqual([]);
+    }
+  });
+
+  it('with stopWhenEmpty, claims a resumed queue at once while it waits for the window of another one', async () => {
+    let count = 0;
+    // The limit's own cache: one start per 60 seconds on the limited queue.
+    const cache = { get: async () => count, increment: async () => ++count, ttlSeconds: async () => 60 } as unknown as Cache;
+    const limits = async () => ({ queues: new Map([['limited', { maxAttempts: 1, decaySeconds: 60 }]]), cache });
+    const { application, fake, logs, worker, pushTo } = await workerWith({ limits });
+    await using _application = application;
+    fake.values.set(KEY, ['mail']);
+    gate.releaseAll();
+    await pushTo('limited', 'l0');
+    await pushTo('limited', 'l1');
+    await pushTo('mail', 'm');
+    const stop = new AbortController();
+    const run = worker.run({ queues: ['limited', 'mail'], stopWhenEmpty: true, sleep: 0.01, signal: stop.signal });
+    await soon(() => gate.entered.length === 1 && gate.running === 0);
+    fake.values.set(KEY, []);
+    // Two seconds of the 60-second window: the worker reads the resume about once a second.
+    for (let second = 0; second < 2; second++) {
+      vi.advanceTimersByTime(1000);
+      await settle();
+    }
+    await soon(() => logs.info.mock.calls.some(([line]) => String(line).includes('No queue of memory is paused')));
+    await soon(() => gate.entered.includes('m'));
+    expect(gate.entered, 'the resumed queue before the end of the window').toEqual(['l0', 'm']);
+    stop.abort();
+    expect(await run).toMatchObject({ processed: 2, reason: 'stopped' });
+  });
+
+  it('with stopWhenEmpty and another queue open, claims a resumed queue at once while a window is used up', async () => {
+    for (const queues of [undefined, ['limited', 'mail', 'other']]) {
+      gate.reset();
+      let count = 0;
+      const cache = { get: async () => count, increment: async () => ++count, ttlSeconds: async () => 60 } as unknown as Cache;
+      const limits = async () => ({ queues: new Map([['limited', { maxAttempts: 1, decaySeconds: 60 }]]), cache });
+      const { application, fake, logs, worker, pushTo } = await workerWith({ limits });
+      await using _application = application;
+      fake.values.set(KEY, ['mail']);
+      gate.releaseAll();
+      await pushTo('limited', 'l0');
+      await pushTo('limited', 'l1');
+      await pushTo('mail', 'm');
+      const stop = new AbortController();
+      const run = worker.run({ ...(queues ? { queues } : {}), stopWhenEmpty: true, sleep: 0.01, signal: stop.signal });
+      await soon(() => gate.entered.length === 1 && gate.running === 0);
+      fake.values.set(KEY, []);
+      for (let second = 0; second < 2; second++) {
+        vi.advanceTimersByTime(1000);
+        await settle();
+      }
+      await soon(() => logs.info.mock.calls.some(([line]) => String(line).includes('No queue of memory is paused')));
+      await soon(() => gate.entered.includes('m'));
+      expect(gate.entered, `${queues ? 'a list with an open queue' : 'every queue'}: the resumed queue before the end of the window`).toEqual(['l0', 'm']);
+      stop.abort();
+      await run;
+    }
+  });
+
+  it('does not spin when the paused queues change while every queue it may take is out', async () => {
+    let count = 0;
+    const cache = { get: async () => count, increment: async () => ++count, ttlSeconds: async () => 60 } as unknown as Cache;
+    const limits = async () => ({ queues: new Map([['limited', { maxAttempts: 1, decaySeconds: 60 }]]), cache });
+    const { application, fake, logs, driver, worker, pushTo } = await workerWith({ limits });
+    await using _application = application;
+    fake.values.set(KEY, ['mail']);
+    gate.releaseAll();
+    await pushTo('limited', 'l0');
+    await pushTo('limited', 'l1');
+    await pushTo('mail', 'm');
+    const stop = new AbortController();
+    const run = worker.run({ queues: ['limited', 'mail'], stopWhenEmpty: true, sleep: 0, signal: stop.signal });
+    await soon(() => gate.entered.length === 1 && gate.running === 0);
+    const reserve = vi.spyOn(driver, 'reserve');
+    // A spin would turn on microtasks and never let the test run again: the clock throws instead once it is asked far more often than naps ask it.
+    const now = performance.now.bind(performance);
+    let asked = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      if (++asked > 10_000) throw new Error('the worker spins');
+      return now();
+    });
+    // A change that leaves `mail` paused: the worker stays out of both queues.
+    fake.values.set(KEY, ['mail', 'x']);
+    for (let second = 0; second < 3; second++) {
+      vi.advanceTimersByTime(1000);
+      await settle();
+    }
+    await soon(() => logs.info.mock.calls.some(([line]) => String(line).includes('Paused queues of memory: mail, x.')));
+    expect(reserve, 'no claim while every queue is out').not.toHaveBeenCalled();
+    expect(gate.entered).toEqual(['l0']);
+    stop.abort();
+    expect(await run).toMatchObject({ processed: 1, reason: 'stopped' });
   });
 
   describe('with block', () => {
@@ -508,6 +635,11 @@ describe('QueueConnections pause, resume and paused', () => {
     for (const queues of [10n, [10n]]) await expect(queue.pause(queues as never)).rejects.toThrow(QueueError);
     await expect(queue.pause('a', { connection: 5 } as never)).rejects.toThrow('name of a queue connection');
     await expect(queue.paused({ connection: ['redis'] } as never)).rejects.toThrow('name of a queue connection');
+    // A misspelt key from a JavaScript caller or JSON must not change the default connection instead.
+    const misspelt = JSON.parse('{"conection":"redis"}') as never;
+    await expect(queue.pause('a', misspelt)).rejects.toThrow('`options` has no "conection"; it takes { connection } only.');
+    await expect(queue.resume('a', misspelt)).rejects.toThrow('has no "conection"');
+    await expect(queue.paused(misspelt)).rejects.toThrow('has no "conection"');
     expect(await queue.paused(), 'nothing was written to the default connection').toEqual([]);
   });
 
@@ -532,6 +664,29 @@ describe('QueueConnections pause, resume and paused', () => {
       clock.travel(31);
     });
     await expect(queue.pause('a')).rejects.toThrow('ran out while the paused queues of database were written, so another change may have run meanwhile');
+  });
+
+  it('writes nothing when the lock ran out while it read, so a change that ran meanwhile keeps its queue', async () => {
+    const { application, queue, clock } = await connections();
+    await using _application = application;
+    const cache = application.container.make(Cache);
+    const get = cache.get.bind(cache);
+    let stalled = false;
+    let meanwhile: Promise<void> | undefined;
+    vi.spyOn(cache, 'get').mockImplementation(async (...args) => {
+      const value = await get(...args);
+      if (!stalled && args[0] === PAUSED_KEY('database')) {
+        stalled = true;
+        // The read stalls past the lock's 30 seconds, and another change takes the lock and writes.
+        clock.travel(31);
+        meanwhile = queue.pause('b');
+        await meanwhile;
+      }
+      return value;
+    });
+    await expect(queue.pause('a')).rejects.toThrow('ran out while the paused queues of database were read, so nothing was written');
+    await meanwhile;
+    expect(await queue.paused()).toEqual(['b']);
   });
 
   it('the test queue runs its jobs without ever reading the paused queues', async () => {

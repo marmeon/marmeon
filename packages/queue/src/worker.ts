@@ -59,6 +59,7 @@ export interface WorkOptions {
   /**
    * Stop when no job is available and none is running (a running one may hand a successor on). A queue that a limit keeps out because its window is used up
    * is not empty: the worker waits for the window. One that is out because the cache failed ends the run with the cache's error (`docs/queues.md#limiting-a-queue`).
+   * A paused queue counts as empty (`docs/queues.md#pausing-a-queue`).
    */
   readonly stopWhenEmpty?: boolean;
   /**
@@ -575,13 +576,13 @@ export class Worker {
       for (const [queue, state] of states) if (state.pending || state.stuck >= LIMIT_READS_LEFT_PENDING) out.add(queue);
       return out;
     };
-    /** Keeps a queue out for `seconds` more. A shut is never shortened and stays `full` once it was: whatever answers later can only make the worker more careful (fail closed). */
     /** What a claim and a wait for a push leave out: the queues a limit keeps out ({@link excluded}) and the paused ones. */
     const leftOut = (): Set<string> => {
       const out = excluded();
       for (const queue of paused) out.add(queue);
       return out;
     };
+    /** Keeps a queue out for `seconds` more. A shut is never shortened and stays `full` once it was: whatever answers later can only make the worker more careful (fail closed). */
     const shutFor = (queue: string, seconds: number, full: boolean): void => {
       const now = performance.now();
       const old = shut.get(queue);
@@ -591,7 +592,8 @@ export class Worker {
     const listed = options.queues ?? [];
     // A worker on every queue, or with a `*` in its list, always has another queue to take from.
     const takesAny = listed.length === 0 || listed.includes('*');
-    const inScope = (queue: string): boolean => takesAny || listed.includes(queue);
+    // A paused queue is no part of the limit's decisions: it is neither looked at nor waited for, so a `stopWhenEmpty` worker calls it empty, as it does without a limit.
+    const inScope = (queue: string): boolean => !paused.has(queue) && (takesAny || listed.includes(queue));
     /** The looks in flight on queues of this worker. */
     const pendingInScope = (): Promise<void>[] => [...states].flatMap(([queue, state]) => (state.pending && inScope(queue) ? [state.pending] : []));
     /** When the first window ends that keeps a queue of this worker out (`fullOnly`: only a used-up one), or `undefined`. */
@@ -601,21 +603,25 @@ export class Worker {
       for (const [queue, { until, full }] of shut) if (until > now && inScope(queue) && (full || !fullOnly)) end = Math.min(end ?? Number.POSITIVE_INFINITY, until);
       return end;
     };
-    /** Every queue the worker may take is out (a list without `*`): what it waits for, when the first window ends, and whether one is used up. Otherwise `undefined`. */
+    /**
+     * Every queue the worker may take and that is not paused is out by a limit (a list without `*`): what it waits for, when the first window ends, and whether one
+     * is used up. Otherwise `undefined` — also when every queue is paused: the claim then finds nothing, as it does without a limit.
+     */
     const blocked = (): { readonly pending: Promise<void>[]; readonly end: number | undefined; readonly full: boolean } | undefined => {
       if (takesAny) return undefined;
+      const open = listed.filter((queue) => !paused.has(queue));
       const out = excluded();
-      if (!listed.every((queue) => out.has(queue))) return undefined;
+      if (open.length === 0 || !open.every((queue) => out.has(queue))) return undefined;
       const now = performance.now();
       let end: number | undefined;
       let full = false;
-      for (const queue of listed) {
+      for (const queue of open) {
         const closed = shut.get(queue);
         if (!closed || closed.until <= now) continue;
         end = Math.min(end ?? Number.POSITIVE_INFINITY, closed.until);
         full ||= closed.full;
       }
-      return { pending: listed.flatMap((queue) => states.get(queue)?.pending ?? []), end, full };
+      return { pending: open.flatMap((queue) => states.get(queue)?.pending ?? []), end, full };
     };
     /** A queue of this worker that is out only because the cache failed (an error, or calls that hang), not because its window is used up: its error. */
     const failedOut = (): Error | undefined => {
@@ -906,7 +912,7 @@ export class Worker {
           if ('error' in listed) {
             if (!queuesWarned) {
               queuesWarned = true;
-              guardedLog(() => this.#deps.logger.warn(`Could not list the queues of the queue driver to wait on the ones a limit leaves open: ${this.#message(listed.error)} The worker sleeps ${Math.max(1, spans.sleep)}s instead and tries again in the next idle round (logged once per run).`));
+              guardedLog(() => this.#deps.logger.warn(`Could not list the queues of the queue driver to wait on the ones that no limit keeps out and that are not paused: ${this.#message(listed.error)} The worker sleeps ${Math.max(1, spans.sleep)}s instead and tries again in the next idle round (logged once per run).`));
             }
             await napFor(Math.max(1, spans.sleep) * 1000, generation, changes);
             return true;
@@ -950,8 +956,8 @@ export class Worker {
     };
 
     /**
-     * Sleeps `ms` in pieces of one read interval, so the look at the cache goes on; a freed slot, a restart or a stop ends it, and `changes` (the pause
-     * generation of the last claim) when the paused queues changed since that claim. Only an idle round passes it: a nap for a limit's window would spin on it.
+     * Sleeps `ms` in pieces of one read interval, so the look at the cache goes on; a freed slot, a restart or a stop ends it, and `changes` (a pause generation)
+     * when the paused queues change. A nap that follows no claim must pass the current generation, not the last claim's: an aborted one would make it spin.
      */
     const napFor = async (ms: number, generation: AbortSignal, changes?: AbortSignal): Promise<void> => {
       const woken = new AbortController();
@@ -1026,7 +1032,8 @@ export class Worker {
             }
             // Every queue this worker may take is out: no claim, a sleep to the first end of a window — whatever `--sleep` says, and never past `maxTime`.
             const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
-            await napFor(Math.max(0, Math.min((stopped.end ?? performance.now() + failedSeconds * 1000) - performance.now(), left)), slotEnded.signal);
+            // A pause change ends it too: `blocked()` judged the paused queues as they are now, so the current generation (not the last claim's) cannot make it spin.
+            await napFor(Math.max(0, Math.min((stopped.end ?? performance.now() + failedSeconds * 1000) - performance.now(), left)), slotEnded.signal, pauseChanged.signal);
             continue;
           }
         }
@@ -1069,7 +1076,8 @@ export class Worker {
           const windowEnd = firstWindowEnd(true);
           if (windowEnd === undefined) return result('empty');
           const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
-          await napFor(Math.max(0, Math.min(windowEnd - performance.now(), left)), slotEnded.signal);
+          // A resume ends this nap too: the claim after it takes a new pause generation, so an aborted one cannot make it spin.
+          await napFor(Math.max(0, Math.min(windowEnd - performance.now(), left)), slotEnded.signal, claimGeneration);
           continue;
         }
         // A slot that ends during the look wakes the pause too: both wait on the generation taken here.
