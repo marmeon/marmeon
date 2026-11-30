@@ -1,10 +1,22 @@
 import { SystemClock } from '@marmeon/core';
 import { afterEach, describe, expect, it } from 'vitest';
-import { app, gate, ProbeDriver, setup } from './__fixtures__/concurrency.ts';
+import { app, gate, HoldJob, ProbeDriver, setup } from './__fixtures__/concurrency.ts';
+import type { JobContext, JobPayload } from './index.ts';
 import { JobStuckError } from './worker.ts';
 
 // What a worker does about a stuck job depends on how much of the job's claim is left, which is wall-clock time: these tests run alone.
 afterEach(() => gate.reset());
+
+/** Ignores its signal like `HoldJob`, but its timeout and the grace of 3 s (5.5 s) end after the deadline of 5 s: only the give-back can end it. */
+class LateHoldJob {
+  static readonly job = 'cc.late-hold';
+  static readonly schema = HoldJob.schema;
+  static readonly timeout = 2.5;
+
+  handle(payload: JobPayload<typeof LateHoldJob>, job: JobContext): Promise<void> {
+    return new HoldJob().handle(payload, job);
+  }
+}
 
 const claimSeen = (driver: ProbeDriver) => driver.entries().map(({ reserved, attempts, payload }) => ({ reserved, attempts, payload }));
 
@@ -38,14 +50,15 @@ describe('a worker with a stuck job and a claim that runs out', () => {
   }, 15_000);
 
   it("gives a sibling back sooner than its stop timeout when the stuck job's claim would run out first", async () => {
-    await using application = await app();
+    await using application = await app([LateHoldJob]);
     const driver = new ProbeDriver({ clock: new SystemClock(), retryAfterSeconds: 6 });
     const { worker, push } = setup(application, driver, { clock: new SystemClock(), retryAfterSeconds: 6 });
     await push('cc.stuck', { label: 'stuck' });
-    await push('cc.hold', { label: 'sibling' });
+    await push('cc.late-hold', { label: 'sibling' });
     let calls = 0;
     let sibling: { reserved: boolean; attempts: number } | undefined;
-    // The stuck job is given up on after 0.05 + 3 s; its claim ends at 6 s. The sibling's own 3 s would end after the deadline of 5 s.
+    // The stuck job is given up on after 0.05 + 3 s; its claim ends at 6 s, so the sibling goes back at 6 - 2 * 1 = 4 s and the deadline is 5 s.
+    // The sibling's own stuck moment is 2.5 + 3 = 5.5 s and its stop timeout would end at about 6 s: only the give-back can free it before the deadline.
     await expect(
       worker.run({
         queues: ['default'],
@@ -59,6 +72,7 @@ describe('a worker with a stuck job and a claim that runs out', () => {
     ).rejects.toThrow(JobStuckError);
     expect(calls).toBe(1);
     expect(sibling).toMatchObject({ reserved: false, attempts: 0 });
+    expect(driver.releases.filter((release) => release.payload.includes('"sibling"'))).toEqual([expect.objectContaining({ refund: true, delaySeconds: 0 })]);
   }, 15_000);
 
   it('ends the run when a job gets stuck while the worker looks at the other queues and that look never returns', async () => {
