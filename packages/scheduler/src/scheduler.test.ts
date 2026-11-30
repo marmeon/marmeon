@@ -143,6 +143,14 @@ class StatsJob {
   handle(_payload: JobPayload<typeof StatsJob>) {}
 }
 
+/** Names its queue: a scheduled run lands there, though the schedule names none. */
+class MailStatsJob {
+  static readonly job = 'fixture.mail-stats';
+  static readonly schema = v.object({ scope: v.string() });
+  static readonly queue = 'mail';
+  handle(_payload: JobPayload<typeof MailStatsJob>) {}
+}
+
 /** What a package brings: a job the app's schedule can queue, registered by the package's provider. */
 class PkgJob {
   static readonly job = 'pkg.sync';
@@ -806,6 +814,19 @@ describe('s.job()', () => {
     for (const file of [QUEUE_MIGRATION, CACHE_MIGRATION]) await runMigration(booted.app.container.make(Connections), ((await import(file.href)) as { default: Migration }).default);
     return booted;
   }
+
+  it('queues a scheduled job on the queue its class names, and keeps one waiting job per task', async () => {
+    const { scheduler, clock, app } = await withQueue(defineSchedule((s) => void s.job(MailStatsJob, { scope: 'all' }).everyMinute()), { modules: [defineModule({ name: 'jobs', jobs: [MailStatsJob] })] });
+    const queue = app.container.make(Queue);
+    const outcomes: string[] = [];
+    for (let minute = 0; minute < 3; minute++) {
+      for (const run of await scheduler.tick(clock.now() + minute * MINUTE)) outcomes.push((await run.done).skipped ?? 'queued');
+    }
+    expect(outcomes).toEqual(['queued', 'job-waiting', 'job-waiting']);
+    expect(await queue.size('mail')).toBe(1);
+    expect(await queue.size('default')).toBe(0);
+    await app.shutdown();
+  });
 
   it('workers stopped, due every minute: one waiting job, not one per minute — a new one once a worker took it', async () => {
     const { scheduler, clock, app } = await withQueue(defineSchedule((s) => void s.job(StatsJob, { scope: 'all' }).everyMinute()));

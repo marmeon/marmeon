@@ -80,6 +80,10 @@ export interface JobStatics {
   readonly job: string;
   /** The payload's schema (Standard Schema — `r.object()` of @marmeon/validation) — checked when the job is dispatched *and* before it runs. */
   readonly schema: StandardSchemaV1;
+  /** The queue this job's dispatches use when they name none, like `'mail'` (a `queue` option of the dispatch wins; default none: the connection's default queue; a later job of a `chain()` runs on the queue of the first). Not the settings object of a queued listener. See `docs/queues.md#the-job-class`. */
+  readonly queue?: string;
+  /** The queue connection this job's dispatches use when they name none (a `connection` option of the dispatch wins; default none: `QUEUE_DRIVER`). A name no connection has throws a `QueueError` at the dispatch, and so do jobs of one `bulk()` or `chain()` that name different ones. See `docs/queues.md#the-job-class`. */
+  readonly connection?: string;
   /** Attempts in all (default 1: no retry). */
   readonly tries?: number;
   /** The wait before the next attempt — one value, or one per retry (the last repeats): `[10, { minutes: 1 }, 300]`. Seconds or a duration, at most 2147483647 seconds (about 68 years): more stops the start with Q4. Default 0. */
@@ -167,9 +171,9 @@ export type PendingJob<J extends JobClass = JobClass> = readonly [job: J, payloa
 export interface DispatchOptions {
   /** Run no earlier than this — seconds, or a duration (`{ minutes: 5 }`), at most 2147483647 seconds (about 68 years): more is a `QueueError`. The `sync` connection runs the job without the delay and logs a warning, once per app, connection and job. */
   readonly delay?: Duration;
-  /** The queue (default: the connection's, usually `default`). A worker without `--queue` takes every queue; `--queue=mail,default` takes only these, in this order. */
+  /** The queue (default: the job class's `static queue` — of the first job for `chain()`, of each job for `bulk()` — else the connection's, usually `default`). A worker without `--queue` takes every queue; `--queue=mail,default` takes only these, in this order. */
   readonly queue?: string;
-  /** The queue connection (default: `QUEUE_DRIVER`). */
+  /** The queue connection (default: the job class's `static connection`, else `QUEUE_DRIVER`; jobs of one `bulk()` or `chain()` that name different ones throw a `QueueError`). */
   readonly connection?: string;
   /** Where the job stands among the jobs of its queue: a whole number from -1000 to 1000, default 0, lower runs first. Needs a driver that orders by priority, else a `QueueError`; `sync` ignores a valid one and refuses one that is not. See `docs/queues.md#priorities`. */
   readonly priority?: number;

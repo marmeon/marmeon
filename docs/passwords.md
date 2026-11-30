@@ -30,7 +30,7 @@ export class SendPasswordResetLinkController extends Controller {
   }
 
   async handle(ctx: ContextOf<typeof SendPasswordResetLinkRequest>) {
-    await this.#queue.dispatch(SendPasswordResetLinkJob, { email: ctx.body.email, locale: this.#translator.locale }, { queue: 'mail' });
+    await this.#queue.dispatch(SendPasswordResetLinkJob, { email: ctx.body.email, locale: this.#translator.locale });
     return this.back('/forgot-password').flash('toast', { kind: 'success', message: this.#translator.get('auth.forgot.sent') });
   }
 }
@@ -57,6 +57,8 @@ export class SendPasswordResetLinkJob {
   static readonly job = 'auth.send-password-reset-link';
   static readonly schema = r.object({ email: r.string(), locale: r.string() });
   static readonly encrypted = true;
+  /** Runs on the `mail` queue unless a dispatch names another. */
+  static readonly queue = 'mail';
 
   readonly #broker: PasswordBroker;
   readonly #mailer: Mailer;

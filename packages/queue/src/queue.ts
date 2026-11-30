@@ -5,7 +5,7 @@ import type { Transaction } from '@marmeon/database';
 import type { JobRecord, QueueDriver, UniqueRecord } from './driver.ts';
 import { PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
-import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
+import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { releaseUnique, uniqueLock, uniqueRecord, type CacheSource } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { cipherContext, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
@@ -130,10 +130,106 @@ export async function assertPriority(priority: number, kind: string, name: strin
   throw new QueueError(kind === 'database' ? `The jobs table of the "${name}" queue connection ${PRIORITY_COLUMN_MISSING}` : `The ${kind} queue connection "${name}" does not order jobs by priority.`);
 }
 
-/** A job checked and ready to queue: its record and that record as stored. */
+/** What a job class names for its dispatches (`static queue`, `static connection`); nothing for a value that is no class. */
+function staticsOf(job: unknown): Pick<JobStatics, 'queue' | 'connection'> {
+  return typeof job === 'function' ? (job as Partial<JobStatics>) : {};
+}
+
+/** The option fields besides `queue` and `connection` that {@link copyOptions} carries over; the type test lists none missing. @internal */
+export const COPIED_OPTION_KEYS = ['delay', 'priority', 'unique', 'uniqueFor', 'uniqueUntil'] as const satisfies readonly (keyof UniqueDispatchOptions)[];
+
+/**
+ * A plain copy of dispatch options with a queue and a connection of their own. Each field is read by property access — options may
+ * come from getters or a prototype, which a spread drops — and only a defined one is set. The record options of queued listeners go along.
+ */
+function copyOptions<O extends DispatchOptions | UniqueDispatchOptions>(options: O, queue: string | undefined, connection: string | undefined): O {
+  const given = options as UniqueDispatchOptions & { [RECORD_OPTIONS]?: RecordOptions };
+  const copy: Record<string | symbol, unknown> = {};
+  for (const key of COPIED_OPTION_KEYS) {
+    const value = given[key];
+    if (value !== undefined) copy[key] = value;
+  }
+  const queueName = queue ?? given.queue;
+  const connectionName = connection ?? given.connection;
+  if (queueName !== undefined) copy.queue = queueName;
+  if (connectionName !== undefined) copy.connection = connectionName;
+  const record = given[RECORD_OPTIONS];
+  if (record !== undefined) copy[RECORD_OPTIONS] = record;
+  return copy as O;
+}
+
+/**
+ * The options of a dispatch with the job class's `static queue` and `static connection` filled in where the dispatch names none:
+ * the option wins, then the class, then the connection's own default. Without a static to apply the options are returned as they are.
+ * A job that is no class is left to `prepareRecord()` to refuse. @internal
+ */
+export function withStatics<O extends DispatchOptions | UniqueDispatchOptions>(job: unknown, options: O): O {
+  const { queue, connection } = staticsOf(job);
+  const useQueue = options.queue === undefined && queue !== undefined;
+  const useConnection = options.connection === undefined && connection !== undefined;
+  return useQueue || useConnection ? copyOptions(options, useQueue ? queue : undefined, useConnection ? connection : undefined) : options;
+}
+
+/**
+ * The options of a `bulk()` or `chain()` with the one connection its jobs go to: the option, or else the connection every job class names
+ * (a class that names none counts as `fallback`, the default). Jobs that name different ones refuse — a chain's links travel in one record.
+ * @internal
+ */
+export function withSharedConnection<O extends DispatchOptions>(kind: 'bulk' | 'chain', jobs: readonly PendingJob[], options: O, fallback: string): O {
+  if (options.connection !== undefined) return options;
+  // Each class once per connection, so a large bulk() of one class costs one look per job.
+  const classes = new Map<string, Set<string>>();
+  let named: string | undefined;
+  for (const [job] of jobs) {
+    if (typeof job !== 'function') continue;
+    if (job.connection !== undefined) named = job.connection;
+    const name = job.connection ?? fallback;
+    const names = classes.get(name) ?? new Set<string>();
+    names.add(nameOf(job));
+    classes.set(name, names);
+  }
+  if (classes.size > 1) {
+    const list = [...classes].map(([name, names]) => `${[...names].join(', ')} on "${name}"`).join('; ');
+    throw new QueueError(`${kind}() queues its jobs on one connection, but they name different ones: ${list}. Name one with the connection option, or queue them in separate calls.`);
+  }
+  return named === undefined ? options : copyOptions(options, undefined, named);
+}
+
+/**
+ * The connection and queue a `queue.dispatch` message reports. A `bulk()` whose entries land on different queues reports `''`; a chain's
+ * links share the queue of the first. `defaults` gives the connection's own queue (`undefined` when it has none); `shared` is the
+ * connection a job class that names none counts as when the jobs are compared (default: `defaults.connection`). @internal
+ */
+export function routeOf(
+  kind: QueueDispatchMessage['kind'],
+  jobs: readonly PendingJob[],
+  options: DispatchOptions | UniqueDispatchOptions,
+  defaults: { readonly connection: string; readonly shared?: string; readonly queue: (connection: string) => string | undefined },
+): { connection: string; queue: string } {
+  // A single dispatch comes with its statics applied already.
+  if (kind === 'dispatch') {
+    const connection = options.connection ?? defaults.connection;
+    return { connection, queue: options.queue ?? defaults.queue(connection) ?? '' };
+  }
+  let shared: DispatchOptions | UniqueDispatchOptions = options;
+  try {
+    shared = withSharedConnection(kind, jobs, options as DispatchOptions, defaults.shared ?? defaults.connection);
+  } catch {
+    // Jobs on different connections fail the dispatch itself, with its message.
+  }
+  const connection = shared.connection ?? defaults.connection;
+  const fallback = defaults.queue(connection) ?? '';
+  if (shared.queue !== undefined) return { connection, queue: shared.queue };
+  if (kind === 'chain') return { connection, queue: staticsOf(jobs[0]?.[0]).queue ?? fallback };
+  const queues = new Set(jobs.map(([job]) => staticsOf(job).queue ?? fallback));
+  return { connection, queue: queues.size > 1 ? '' : (queues.values().next().value ?? fallback) };
+}
+
+/** A job checked and ready to queue: its record and that record as stored. `queue` is its own, from a `bulk()` entry's class; else the dispatch's. */
 interface Prepared {
   readonly record: JobRecord;
   readonly serialized: string;
+  readonly queue?: string;
 }
 
 /** The `Queue` of a running app: one driver per connection (`QUEUE_DRIVER`, or `{ connection }` per dispatch). */
@@ -152,7 +248,7 @@ export class QueueManager implements Queue {
   }
 
   dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(job: J & CheckJob<J>, payload: JobInput<J>, options?: O): Promise<DispatchResult<O>> {
-    const given = options ?? {};
+    const given = withStatics(job, options ?? {});
     if (!this.#deps.app || !dispatches.hasSubscribers) return this.#dispatch(job, payload, given) as Promise<DispatchResult<O>>;
     const message = this.#message('dispatch', [[job, payload]], given);
     return trace(dispatches, message, () => this.#dispatch(job, payload, given, message.traceparent), (ended, id) => {
@@ -170,7 +266,12 @@ export class QueueManager implements Queue {
   bulk<const J extends readonly JobClass[]>(jobs: PendingJobs<J>, options: BatchOptions = {}): Promise<string[]> {
     if ((options as { unique?: unknown }).unique !== undefined) throw new QueueError('bulk() queues no unique jobs — dispatch them one by one.');
     const pending = jobs as unknown as readonly PendingJob[];
-    const run = (traceparent?: string) => this.#prepareAll(pending, traceparent, (options as DispatchOptions).priority).then((prepared) => this.#push(prepared, options as DispatchOptions));
+    const run = async (traceparent?: string) => {
+      const shared = withSharedConnection('bulk', pending, options as DispatchOptions, this.#deps.default);
+      const prepared = await this.#prepareAll(pending, traceparent, shared.priority);
+      // Each entry its own queue: the option, else its class's.
+      return this.#push(prepared.map((entry, index) => ({ ...entry, ...(shared.queue === undefined && staticsOf(pending[index]![0]).queue !== undefined ? { queue: staticsOf(pending[index]![0]).queue } : {}) })), shared);
+    };
     if (!this.#deps.app || !dispatches.hasSubscribers) return run();
     const message = this.#message('bulk', pending, options as DispatchOptions);
     return trace(dispatches, message, () => run(message.traceparent), (ended, ids) => {
@@ -182,8 +283,10 @@ export class QueueManager implements Queue {
     if ((options as { unique?: unknown }).unique !== undefined) return Promise.reject(new QueueError('chain() takes no unique key — a chain is queued as it is.'));
     const pending = jobs as unknown as readonly PendingJob[];
     const run = async (traceparent?: string) => {
-      const { first, ids } = await prepareChain(this.#deps, pending, traceparent, (options as DispatchOptions).priority);
-      await this.#push([first], options as DispatchOptions);
+      // One record, so one connection; the links run on the queue of the first, unless the dispatch names one.
+      const shared = withStatics(pending[0]?.[0], withSharedConnection('chain', pending, options as DispatchOptions, this.#deps.default));
+      const { first, ids } = await prepareChain(this.#deps, pending, traceparent, shared.priority);
+      await this.#push([first], shared);
       return ids;
     };
     if (!this.#deps.app || !dispatches.hasSubscribers) return run();
@@ -195,7 +298,7 @@ export class QueueManager implements Queue {
 
   /** A `queue.dispatch` message — only built while something listens. */
   #message(kind: QueueDispatchMessage['kind'], pending: readonly (readonly [JobClass, unknown])[], options: DispatchOptions | UniqueDispatchOptions): QueueDispatchMessage {
-    const connection = options.connection ?? this.#deps.default;
+    const { connection, queue } = routeOf(kind, pending as readonly PendingJob[], options, { connection: this.#deps.default, queue: (name) => this.#deps.connection(name)?.queue });
     let delay = 0;
     try {
       delay = delaySeconds(options.delay);
@@ -209,7 +312,7 @@ export class QueueManager implements Queue {
       payloads: pending.map(([, payload]) => payload),
       encrypted: pending.map(([job]) => isEncryptedJob(job)),
       connection,
-      queue: options.queue ?? this.#deps.connection(connection)?.queue ?? '',
+      queue,
       delaySeconds: delay,
       ...(options.unique === undefined ? {} : { unique: String(options.unique) }),
       jobIds: [],
@@ -299,11 +402,11 @@ export class QueueManager implements Queue {
   async #push(prepared: readonly Prepared[], options: DispatchOptions | UniqueDispatchOptions, failed?: () => Promise<unknown>): Promise<string[]> {
     const name = options.connection ?? this.#deps.default;
     const connection = this.#connection(name);
-    const queue = options.queue ?? connection.queue;
+    const queueOf = (entry: Prepared) => entry.queue ?? options.queue ?? connection.queue;
     const delay = delaySeconds(options.delay);
     const priority = priorityOf(options.priority);
     const ids = prepared.map(({ record }) => record.uuid);
-    const queued = () => Promise.all(prepared.map(({ record }) => this.#emit(new JobQueued({ connection: name, queue, job: record.job, jobId: record.uuid, delaySeconds: delay }))));
+    const queued = () => Promise.all(prepared.map((entry) => this.#emit(new JobQueued({ connection: name, queue: queueOf(entry), job: entry.record.job, jobId: entry.record.uuid, delaySeconds: delay }))));
 
     if (connection.driver === 'sync') {
       if (this.#detached()) {
@@ -318,7 +421,7 @@ export class QueueManager implements Queue {
       await afterCommit(async () => {
         try {
           await queued();
-          await this.#runNow(prepared, queue, name);
+          await this.#runNow(prepared, name, queueOf);
         } catch (error) {
           // The job never ran (or failed before its own release): free what the dispatch took, by its owner.
           await failed?.().catch(() => {});
@@ -332,7 +435,7 @@ export class QueueManager implements Queue {
     await assertPriority(priority, connection.driver, name, driver);
     const availableAt = this.#deps.clock.now() + Math.round(delay * 1000);
     const push = async () => {
-      const entries = prepared.map(({ record }) => ({ queue, payload: JSON.stringify({ ...record, availableAt }), delaySeconds: delay, ...(priority === 0 ? {} : { priority }) }));
+      const entries = prepared.map((entry) => ({ queue: queueOf(entry), payload: JSON.stringify({ ...entry.record, availableAt }), delaySeconds: delay, ...(priority === 0 ? {} : { priority }) }));
       if (entries.length > 1 && driver.pushMany) await driver.pushMany(entries);
       else for (const entry of entries) await driver.push(entry.queue, entry.payload, entry.delaySeconds, priority === 0 ? undefined : { priority });
     };
@@ -378,10 +481,11 @@ export class QueueManager implements Queue {
   }
 
   /** The `sync` connection: each job (and the rest of its chain) runs now, in its own scope; an error reaches the caller. */
-  async #runNow(prepared: readonly Prepared[], queue: string, connection: string): Promise<void> {
+  async #runNow(prepared: readonly Prepared[], connection: string, queueOf: (entry: Prepared) => string): Promise<void> {
     const runner = this.#deps.runner();
-    for (const { serialized } of prepared) {
-      let next: string | undefined = serialized;
+    for (const entry of prepared) {
+      const queue = queueOf(entry);
+      let next: string | undefined = entry.serialized;
       while (next !== undefined) {
         const ready = await runner.prepare(next);
         if (ready.kind !== 'ready') throw new QueueError(ready.reason);

@@ -205,11 +205,11 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
   offs.push(
     channels.subscribe(app, 'queue.dispatch', {
       start: (dispatch: QueueDispatchMessage) => {
-        const span = start(dispatch, dispatch.jobs.length === 1 ? `send ${dispatch.jobs[0]}` : `send ${dispatch.queue}`, api.SpanKind.PRODUCER, {
+        const span = start(dispatch, dispatch.jobs.length === 1 ? `send ${dispatch.jobs[0]}` : dispatch.queue === '' ? 'send' : `send ${dispatch.queue}`, api.SpanKind.PRODUCER, {
           'messaging.system': MESSAGING_SYSTEM,
           'messaging.operation.type': 'send',
           'messaging.operation.name': dispatch.kind,
-          'messaging.destination.name': dispatch.queue,
+          'messaging.destination.name': dispatch.queue === '' ? undefined : dispatch.queue,
           'messaging.batch.message_count': dispatch.jobs.length > 1 ? dispatch.jobs.length : undefined,
           'marmeon.queue.connection': dispatch.connection,
           'marmeon.queue.jobs': [...dispatch.jobs],

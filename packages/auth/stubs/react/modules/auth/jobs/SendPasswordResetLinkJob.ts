@@ -20,6 +20,8 @@ export class SendPasswordResetLinkJob {
   /** The address asked for, and the language it was asked in — for an account without a stored language. */
   static readonly schema = r.object({ email: r.string(), locale: r.string() });
   static readonly encrypted = true;
+  /** Runs on the `mail` queue unless a dispatch names another. */
+  static readonly queue = 'mail';
 
   readonly #broker: PasswordBroker;
   readonly #mailer: Mailer;

@@ -123,6 +123,7 @@ export interface QueueDispatchMessage extends MessageBase, Ended {
   /** The jobs' names (`static job`), in order. */
   readonly jobs: readonly string[];
   readonly connection: string;
+  /** The queue the jobs go to — `''` for a `bulk()` across queues (each class's `static queue`), or for a connection without one; a chain's links share one. */
   readonly queue: string;
   /** Seconds before they may run, as asked (for a chain, the first job's); the `sync` connection ignores it. */
   readonly delaySeconds: number;

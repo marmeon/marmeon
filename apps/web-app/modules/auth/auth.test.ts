@@ -652,6 +652,8 @@ describe('password reset', () => {
     await ask(' ADA@example.com ').assertRedirect('/forgot-password').assertFlashed('toast', { message: SENT });
     // The request queued a job (the same for every address); the job made the token and queued the mail.
     app.queue.assertDispatched(SendPasswordResetLinkJob, { email: 'ada@example.com' });
+    // The queue comes from the job class, not from the controller.
+    expect(app.queue.dispatched(SendPasswordResetLinkJob)[0]!.queue).toBe('mail');
     app.mail.assertNothingQueued();
     await app.queue.work();
     app.mail.assertQueuedCount(ResetPasswordMail, 1).assertQueued(ResetPasswordMail, (_mail, message, options) => message.to[0]!.address === 'ada@example.com' && options.queue === 'mail');

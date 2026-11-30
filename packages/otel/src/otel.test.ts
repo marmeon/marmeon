@@ -66,6 +66,13 @@ class RefusedJob {
 /** Runs only once two of it run at the same time: it waits for the other. */
 const pair = { started: 0, both: Promise.withResolvers<void>() };
 
+class MailedJob {
+  static readonly job = 'test.mailed';
+  static readonly schema = v.object({});
+  static readonly queue = 'mail';
+  handle() {}
+}
+
 class PairJob {
   static readonly job = 'test.pair';
   static readonly schema = v.object({});
@@ -131,7 +138,7 @@ function boot(env: Record<string, string> = {}, providers: ServiceProviderClass[
     root,
     discover: false,
     providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, DatabaseServiceProvider, QueueServiceProvider, ...providers],
-    modules: [defineModule({ name: 'people', routes, jobs: [ReportJob, RefusedJob, PairJob] })],
+    modules: [defineModule({ name: 'people', routes, jobs: [ReportJob, RefusedJob, PairJob, MailedJob] })],
   }, { env: { APP_KEY: generateKey(), DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: join(root, `${crypto.randomUUID()}.sqlite`), QUEUE_DRIVER: 'database', ...env }, override: (container) => container.instance(Logger, createPinoLogger({ level: 'info', format: 'json' }, { destination: stream, app: container.make(Application) })) }).then(async (application) => {
     const connections = application.container.make(Connections);
     await runMigration(connections, ((await import(QUEUE_MIGRATION.href)) as { default: Migration }).default);
@@ -311,6 +318,19 @@ describe('@marmeon/otel', () => {
     expect(parentOf(first)).not.toBe(second.spanContext().spanId);
     expect(parentOf(second)).not.toBe(first.spanContext().spanId);
     expect(first.spanContext().spanId).not.toBe(second.spanContext().spanId);
+  });
+
+  it('names a bulk of one queue after it, and a bulk across queues just `send`, with no destination', async () => {
+    const { app: booting } = boot();
+    await using app = await booting;
+    await spans();
+    const queue = app.container.make(Queue);
+    await queue.bulk([[MailedJob, {}], [MailedJob, {}]]);
+    await queue.bulk([[MailedJob, {}], [PairJob, {}]]);
+    const sends = (await spans()).filter((span) => span.kind === SpanKind.PRODUCER);
+    expect(sends.map((span) => span.name)).toEqual(['send mail', 'send']);
+    expect(sends[0]!.attributes['messaging.destination.name']).toBe('mail');
+    expect('messaging.destination.name' in sends[1]!.attributes).toBe(false);
   });
 
   it("starts a trace of its own for every request — a caller's traceparent is a link, never the parent", async () => {

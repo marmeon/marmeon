@@ -181,6 +181,8 @@ belongs to the framework, stop the app at the start.
 | `retryDelay` | none | A function `(attempt, error)` that returns the wait after a failed attempt. See [Backoff](#backoff). |
 | `retryFor` | none | The longest a job keeps retrying from its dispatch: seconds, or a duration such as `{ minutes: 10 }`. See [Limits by time and by errors](#limits-by-time-and-by-errors). |
 | `maxExceptions` | none | The most attempts that may end with a thrown error, a whole number from `1`. See [Limits by time and by errors](#limits-by-time-and-by-errors). |
+| `queue` | none | The queue a dispatch of this job uses when it names none, such as `'mail'`. A string; a queued listener's `static queue` is an object, which a job class does not take. |
+| `connection` | none | The queue connection a dispatch of this job uses when it names none. A name no connection has throws a `QueueError` at the dispatch, never a fall back to `QUEUE_DRIVER`. A worker takes such jobs only with `queue:work --connection=<name>`. |
 | `timeout` | `60` | How long an attempt may take before `job.signal` aborts: seconds, or a duration such as `{ minutes: 2 }`. |
 | `encrypted` | `false` | Encrypts the payload in the queue. |
 | `middleware` | none | Job middleware that runs around each attempt. |
@@ -230,12 +232,16 @@ export class SendRemindersController extends Controller {
 | Option | What it does |
 | --- | --- |
 | `delay` | A [`Duration`](time.md#spans-of-time), seconds or an object such as `{ minutes: 5 }`, before the job may run, at most 2,147,483,647 seconds (about 68 years); more is a `QueueError`. The `sync` connection runs the job without it and logs a warning; see [Drivers](#drivers). |
-| `queue` | The queue's name. Without it the connection's default queue, `default` unless configured. |
-| `connection` | The queue connection. Without it `QUEUE_DRIVER`. |
+| `queue` | The queue's name. Without it the job class's `static queue`, then the connection's default queue, `default` unless configured. |
+| `connection` | The queue connection. Without it the job class's `static connection`, then `QUEUE_DRIVER`. |
 | `priority` | A whole number from -1000 to 1000, 0 without it. A lower number runs first within its queue; a driver that does not order by priority refuses another number with a `QueueError`, and `sync` ignores a valid one. See [Priorities](#priorities). |
 
 `bulk([[Job, payload], [Job, payload]])` queues several jobs and resolves with their ids. Every payload is checked before the
 first is queued, so one bad payload queues none. `size(queue?, { connection? })` counts the jobs that wait or run on a queue.
+
+Each job of a `bulk()` goes to the queue of its own class when the options name none. Without a `connection` option, the jobs must all
+end up on one connection, their classes' `static connection` or the default: jobs that name different ones throw a `QueueError` that
+lists the classes, and none is queued.
 
 `bulk()` hands the jobs to the driver in one call. The `database` driver writes them in a few multi-row `insert` statements,
 as many rows each as the database binds in one statement (about 8,000 on SQLite, 16,000 on Postgres), so 2,000 jobs take one. The
@@ -813,7 +819,7 @@ await this.#queue.chain([[ImportProfileJob, { id }], [RebuildStatsJob, { userId 
 
 The first job is queued now. Each next one is queued only once the one before succeeded, in the same step that marks it done. A
 job that fails for good or discards itself ends the chain. Every payload is checked when the chain is dispatched, and `chain()`
-resolves with the ids of all of them.
+resolves with the ids of all of them. All links run on the `queue` option, else on the `static queue` of the first job (the `static queue` of a later job does not apply). Like `bulk()`, a chain needs one connection: the option, or the `static connection` of the jobs' classes, or the default.
 
 ## Job middleware
 
