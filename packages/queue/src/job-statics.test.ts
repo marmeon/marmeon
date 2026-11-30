@@ -263,6 +263,71 @@ describe('static queue and static connection of a job class', () => {
   });
 });
 
+describe("uniqueUntil: 'expiry' with static queues and connections", () => {
+  const expiry = { unique: 'window', uniqueUntil: 'expiry', uniqueFor: 60 } as const;
+
+  it('holds the key across the queues of a class, and stores no unique field in the record on the static queue', async () => {
+    await using ctx = await boot();
+    expect(await ctx.queue.dispatch(MailJob, { n: 1 }, expiry)).toBeTypeOf('string');
+    expect(await ctx.queue.dispatch(MailJob, { n: 2 }, { ...expiry, queue: 'urgent' })).toBeUndefined();
+    expect(ctx.queuesOf(ctx.home)).toEqual(['mail']);
+    expect(JSON.parse(ctx.home.entries()[0]!.payload)).not.toHaveProperty('unique');
+  });
+
+  it('refuses a delay of at least uniqueFor on the static connection before any lock, and queues there below it', async () => {
+    await using ctx = await boot();
+    await expect(ctx.queue.dispatch(RemoteMailJob, { n: 1 }, { ...expiry, delay: 60 })).rejects.toThrow("uniqueUntil: 'expiry' needs a delay shorter than uniqueFor");
+    expect(ctx.remote.entries()).toEqual([]);
+    expect(await ctx.queue.dispatch(RemoteMailJob, { n: 1 }, { ...expiry, delay: 59 })).toBeTypeOf('string');
+    expect(ctx.queuesOf(ctx.remote)).toEqual(['remote-mail']);
+    expect(ctx.home.entries()).toEqual([]);
+  });
+
+  it('refuses a static connection no configuration has before any lock', async () => {
+    await using ctx = await boot();
+    await expect(ctx.queue.dispatch(LostJob, { n: 1 }, expiry)).rejects.toThrow(/The queue connection "nowhere-x" is not configured/);
+    // The refused dispatch took no key: the same key on a configured connection queues.
+    expect(await ctx.queue.dispatch(LostJob, { n: 1 }, { ...expiry, connection: 'home-x' })).toBeTypeOf('string');
+  });
+
+  it('keeps the key of a job whose class names the sync connection once it ran', async () => {
+    ran.length = 0;
+    await using ctx = await boot();
+    expect(await ctx.queue.dispatch(SyncJob, { n: 1 }, expiry)).toBeTypeOf('string');
+    expect(await ctx.queue.dispatch(SyncJob, { n: 2 }, expiry)).toBeUndefined();
+    expect(ran).toEqual([{ job: 'test.sync', queue: 'inline', connection: 'sync' }]);
+    // The sync connection the class names ignores a delay, so it is not refused (the default connection is not sync).
+    expect(await ctx.queue.dispatch(SyncJob, { n: 3 }, { ...expiry, unique: 'delayed', delay: 600 })).toBeTypeOf('string');
+    expect(ran).toHaveLength(2);
+  });
+
+  it('records until: expiry next to the resolved queue and connection in the fake, and checks the delay against the static connection', async () => {
+    await using ctx = await boot();
+    const fake = new QueueFake(ctx.application.container);
+    expect(await fake.dispatch(MailJob, { n: 1 }, expiry)).toBeTypeOf('string');
+    expect(await fake.dispatch(MailJob, { n: 2 }, { ...expiry, queue: 'urgent' })).toBeUndefined();
+    await expect(fake.dispatch(RemoteMailJob, { n: 3 }, { ...expiry, delay: 60 })).rejects.toThrow("uniqueUntil: 'expiry' needs a delay shorter than uniqueFor");
+    expect(await fake.dispatch(RemoteMailJob, { n: 3 }, { ...expiry, delay: 59 })).toBeTypeOf('string');
+    // The sync connection ignores a delay, so a class that names it is not refused.
+    expect(await fake.dispatch(SyncJob, { n: 4 }, { ...expiry, delay: 600 })).toBeTypeOf('string');
+    const unique = { key: 'window', forSeconds: 60, until: 'expiry' };
+    expect(fake.dispatched(MailJob).map(({ queue, connection, unique }) => ({ queue, connection, unique }))).toEqual([{ queue: 'mail', connection: undefined, unique }]);
+    expect(fake.dispatched(RemoteMailJob).map(({ queue, connection, unique }) => ({ queue, connection, unique }))).toEqual([{ queue: 'remote-mail', connection: 'remote-x', unique }]);
+    expect(fake.dispatched(SyncJob).map(({ queue, connection, unique }) => ({ queue, connection, unique }))).toEqual([{ queue: 'inline', connection: 'sync', unique }]);
+    fake.assertDispatched(MailJob, undefined, { queue: 'mail', unique: 'window' });
+    // An invalid delay is refused like on the real queue, also while the key is taken and on a static sync connection.
+    for (const [job, until] of [[SyncJob, 'expiry'], [MailJob, 'expiry'], [MailJob, 'done']] as const) {
+      const options = { unique: 'held', uniqueUntil: until, uniqueFor: 60 } as const;
+      expect(await fake.dispatch(job, { n: 6 }, { ...options, unique: `held-${until}` })).toBeTypeOf('string');
+      await expect(fake.dispatch(job, { n: 6 }, { ...options, unique: `held-${until}`, delay: -1 })).rejects.toThrow('A delay must be seconds from 0 to');
+      await expect(ctx.queue.dispatch(job, { n: 6 }, { ...options, unique: `real-${until}`, delay: -1 })).rejects.toThrow('A delay must be seconds from 0 to');
+    }
+    // work() runs the job on its static queue and frees no key.
+    await fake.work({ queues: ['mail'] });
+    expect(await fake.dispatch(MailJob, { n: 5 }, expiry)).toBeUndefined();
+  });
+});
+
 describe('options that are not plain objects', () => {
   const delayed = (ctx: Awaited<ReturnType<typeof boot>>) => {
     const [entry] = ctx.home.entries();

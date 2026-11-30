@@ -6,11 +6,11 @@ import { followsTransaction, messageBase, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
 import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
-import type { FailedJob, JobRecord, UniqueRecord } from './driver.ts';
+import type { FailedJob, JobRecord } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
-import { uniqueLock, uniqueRecord } from './locks.ts';
+import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
 import { assertPriority, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
 import { QueueError, JobRegistry } from './registry.ts';
 import { delaySeconds, isEncryptedJob, JobRunner, priorityOf } from './runner.ts';
@@ -22,8 +22,8 @@ export interface DispatchedUnique {
   readonly key: string;
   /** Seconds the lock holds at most. */
   readonly forSeconds: number;
-  /** `processing`: freed right before the job's `handle()` runs; `done`: when it leaves the queue. */
-  readonly until: 'processing' | 'done';
+  /** `processing`: freed right before the job's `handle()` runs; `done`: when it leaves the queue; `expiry`: never, it holds for `forSeconds`. */
+  readonly until: 'processing' | 'done' | 'expiry';
 }
 
 /** A job the fake recorded: its class, the payload as dispatched, where it was to go. */
@@ -79,7 +79,7 @@ const dispatches = channels.tracing('queue.dispatch');
  *
  * **Unique jobs** take their lock exactly like the real queue — in the app's cache (in tests usually the memory store,
  * following `app.travel`): a second dispatch with the key is not recorded (`dispatch()` resolves undefined) until
- * `work()` ran the first (or `uniqueFor` passed), and a rollback around the dispatch frees the key again.
+ * `work()` ran the first (or `uniqueFor` passed; with `uniqueUntil: 'expiry'` only `uniqueFor` frees it), and a rollback around the dispatch frees the key again.
  */
 export class QueueFake implements Queue {
   readonly #container: Container;
@@ -352,20 +352,26 @@ export class QueueFake implements Queue {
     const deps = this.#deps();
     this.#acceptsConnection(options);
     const unique = options.unique === undefined ? undefined : uniqueRecord(jobs[0]![0], options as UniqueDispatchOptions, deps.registry);
+    // Before any lock, like the real queue: a refused dispatch holds nothing, also while the key is taken. `sync` ignores a delay.
+    if (unique) {
+      const delay = delaySeconds(options.delay);
+      if (unique.until === 'expiry') refuseDelayedExpiry(unique, jobs[0]![0].job, this.#configured(options.connection ?? this.#defaultConnection())?.driver === 'sync' ? 0 : delay);
+    }
     await this.#acceptsPriority(options);
+    const stored = unique && storedUnique(unique);
     // Checked like a real dispatch — registered, JSON, the schema — before any is recorded.
     const prepared = await Promise.all(
-      jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(unique ? { unique } : {}), ...(traceparent ? { traceparent } : {}) })),
+      jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(stored ? { unique: stored } : {}), ...(traceparent ? { traceparent } : {}) })),
     );
     // Each entry its own queue: the option, else its class's.
-    const entries = prepared.map((record, index) => ({ job: jobs[index]![0], payload: jobs[index]![1], prepared: record, chain: [], queue: options.queue ?? (jobs[index]![0] as JobClass).queue }));
+    const entries = prepared.map((record, index) => ({ job: jobs[index]![0], payload: jobs[index]![1], prepared: record, chain: [], queue: options.queue ?? (jobs[index]![0] as JobClass).queue, ...(unique ? { unique } : {}) }));
     if (!unique) return this.#store(entries, options);
 
     // Like the real queue: the lock now (the app's cache), freed by a rollback; a duplicate is not recorded.
-    const record = prepared[0]!.record as JobRecord & { unique: UniqueRecord };
+    const { record } = prepared[0]!;
     // The transaction is checked before the lock is taken, so a refused dispatch holds nothing.
     inTransaction();
-    const lock = uniqueLock(await this.#owner.#container.make(QueueConnections).cache(), record);
+    const lock = uniqueLock(await this.#owner.#container.make(QueueConnections).cache(), unique, record.uuid);
     let taken: boolean;
     try {
       taken = await lock.get();
@@ -415,7 +421,7 @@ export class QueueFake implements Queue {
   }
 
   async #store(
-    entries: readonly { job: JobClass; payload: unknown; prepared: { record: JobRecord; serialized: string }; chain: DispatchedJob['chain']; queue?: string | undefined }[],
+    entries: readonly { job: JobClass; payload: unknown; prepared: { record: JobRecord; serialized: string }; chain: DispatchedJob['chain']; queue?: string | undefined; unique?: UniqueDispatch }[],
     options: DispatchOptions | UniqueDispatchOptions,
   ): Promise<string[]> {
     const owner = this.#owner;
@@ -427,9 +433,9 @@ export class QueueFake implements Queue {
     const clock = this.#container.make(Clock);
     const availableAt = clock.now() + Math.round(delay * 1000);
     const record = async () => {
-      for (const { job, payload, prepared, chain, queue = options.queue } of entries) {
+      for (const { job, payload, prepared, chain, queue = options.queue, unique: held } of entries) {
         const { record } = prepared;
-        const unique = record.unique ? { key: record.unique.key, forSeconds: record.unique.for, until: record.unique.until } : undefined;
+        const unique = held ? { key: held.key, forSeconds: held.for, until: held.until } : undefined;
         owner.#dispatched.push({ job, payload, id: record.uuid, queue, connection: options.connection, delaySeconds: delay, priority: record.priority ?? 0, inTransaction: this.#inTransaction || ambient, unique, chain });
         // Stamped like the real queue's push: the time it can first be claimed.
         await owner.#memory().push(queue ?? this.#defaultQueue(options.connection), JSON.stringify({ ...record, availableAt }), Math.max(0, availableAt - clock.now()) / 1000, record.priority === undefined ? undefined : { priority: record.priority });

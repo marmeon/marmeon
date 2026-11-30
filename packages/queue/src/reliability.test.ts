@@ -5,10 +5,12 @@ import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, InfrastructureTransactionError } from '@marmeon/database';
 import { RedisServiceProvider } from '@marmeon/redis';
 import * as v from 'valibot';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, freshTarget, openDriver, PGSQL_URL, processKinds, REDIS_URL, redisConnections, silent, targetEnv, type SharedTarget } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
+import { QueueRetryCommand } from './commands/failed.ts';
 import { QueueFake } from './fake.ts';
+import { QueueError } from './registry.ts';
 import {
   JobEvent,
   JobFailed,
@@ -325,6 +327,263 @@ describe.each(processKinds)('unique jobs on %s', (kind) => {
       });
       await app.work();
       expect(app.seen.entries.map((entry) => entry.n)).toEqual([2, 4]);
+    });
+  });
+});
+
+describe.each(processKinds)("unique jobs with uniqueUntil: 'expiry' on %s", (kind) => {
+  const window = 2;
+  /** Moves past the window: the app's clock for memory and database locks, real time for Redis, which keeps its own. */
+  const pass = async (app: TestApp) => {
+    if (kind === 'redis') await sleep(window * 1000 + 100);
+    else app.clock.travel({ seconds: window });
+  };
+  const expiry = { unique: 'burst', uniqueFor: window, uniqueUntil: 'expiry' } as const;
+
+  it('holds the key for uniqueFor after the job ran and finished, then frees it', async () => {
+    await withApp(kind, async (app) => {
+      // A running clock could pass the window between the dispatches.
+      if (kind !== 'redis') app.clock.freeze();
+      expect(await app.queue.dispatch(NoteJob, { n: 1 }, expiry)).toEqual(expect.any(String));
+      await app.work();
+      expect(app.seen.entries.map((entry) => entry.n)).toEqual([1]);
+      expect(await app.queue.dispatch(NoteJob, { n: 2 }, expiry)).toBeUndefined();
+      await pass(app);
+      expect(await app.queue.dispatch(NoteJob, { n: 3 }, expiry)).toEqual(expect.any(String));
+    });
+  });
+
+  it('holds the key after the job failed for good and after it was discarded', async () => {
+    await withApp(kind, async (app) => {
+      if (kind !== 'redis') app.clock.freeze();
+      expect(await app.queue.dispatch(NoteJob, { n: 1, fail: true }, expiry)).toEqual(expect.any(String));
+      await app.work();
+      await app.work();
+      expect(app.seen.entries.map((entry) => entry.attempt)).toEqual([1, 2]);
+      expect(await app.container.make(QueueConnections).failed().all()).toHaveLength(1);
+      expect(await app.queue.dispatch(NoteJob, { n: 2 }, expiry)).toBeUndefined();
+      await pass(app);
+      expect(await app.queue.dispatch(NoteJob, { n: 3, discard: true }, expiry)).toEqual(expect.any(String));
+      await app.work();
+      expect(await app.queue.dispatch(NoteJob, { n: 4 }, expiry)).toBeUndefined();
+    });
+  });
+
+  it('keeps no unique field in the record, so no worker frees or renews the lock', async () => {
+    await withApp(kind, async (app) => {
+      const connections = app.container.make(QueueConnections);
+      await app.queue.dispatch(NoteJob, { n: 1 }, expiry);
+      await app.queue.dispatch(NoteJob, { n: 2 }, { unique: 'done-key', uniqueFor: window });
+      const first = await connections.driver(connections.default).reserve(['default']);
+      const second = await connections.driver(connections.default).reserve(['default']);
+      const records = [first, second].map((job) => JSON.parse(job!.payload) as { data: { n: number }; unique?: unknown });
+      expect(records.find((record) => record.data.n === 1)).not.toHaveProperty('unique');
+      // A key that is not 'expiry' still carries its lock.
+      expect(records.find((record) => record.data.n === 2)?.unique).toMatchObject({ key: 'done-key', until: 'done' });
+    });
+  });
+
+  it('frees the key when the transaction around the dispatch rolls back', async () => {
+    await withApp(kind, async (app) => {
+      if (kind !== 'redis') app.clock.freeze();
+      await expect(
+        app.container.make(Connections).transaction(async () => {
+          expect(await app.queue.dispatch(NoteJob, { n: 1 }, expiry)).toEqual(expect.any(String));
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      expect(await app.queue.size()).toBe(0);
+      expect(await app.queue.dispatch(NoteJob, { n: 2 }, expiry)).toEqual(expect.any(String));
+      expect(await app.queue.dispatch(NoteJob, { n: 3 }, expiry)).toBeUndefined();
+    });
+  });
+
+  it('frees the key when the push fails', async () => {
+    await withApp(kind, async (app) => {
+      if (kind !== 'redis') app.clock.freeze();
+      const connections = app.container.make(QueueConnections);
+      const push = vi.spyOn(connections.driver(connections.default), 'push').mockRejectedValueOnce(new Error('queue store down'));
+      await expect(app.queue.dispatch(NoteJob, { n: 1 }, expiry)).rejects.toThrow('queue store down');
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(await app.queue.dispatch(NoteJob, { n: 2 }, expiry)).toEqual(expect.any(String));
+      expect(await app.queue.dispatch(NoteJob, { n: 3 }, expiry)).toBeUndefined();
+    });
+  });
+});
+
+describe("unique jobs with uniqueUntil: 'expiry'", () => {
+  const expiry = { unique: 'burst', uniqueFor: 60, uniqueUntil: 'expiry' } as const;
+
+  it('keeps the key of a failed job that queue:retry puts back and a worker runs', async () => {
+    await withApp('sqlite', async (app) => {
+      app.clock.freeze();
+      const connections = app.container.make(QueueConnections);
+      const id = await app.queue.dispatch(NoteJob, { n: 1, fail: true }, expiry);
+      await app.work();
+      await app.work();
+      expect(await connections.failed().all()).toHaveLength(1);
+      const output = { success: () => {}, error: () => {}, warn: () => {}, line: () => {} };
+      expect(await app.container.make(QueueRetryCommand).handle({ root: tempDir('marmeon-queue-expiry-retry-'), args: [id!], options: {}, output } as never)).toBe(0);
+      expect(await app.queue.dispatch(NoteJob, { n: 2 }, expiry)).toBeUndefined();
+      await app.work();
+      await app.work();
+      expect(app.seen.entries.map((entry) => entry.n)).toEqual([1, 1, 1, 1]);
+      expect(await app.queue.dispatch(NoteJob, { n: 3 }, expiry)).toBeUndefined();
+      app.clock.travel({ seconds: 60 });
+      expect(await app.queue.dispatch(NoteJob, { n: 4 }, expiry)).toEqual(expect.any(String));
+    });
+  });
+
+  it('keeps the key while a middleware holds the job back, and after it ran, until the window passes', async () => {
+    await withApp('sqlite', async (app) => {
+      app.clock.freeze();
+      const held = app.container.make(Cache).lock('queue:overlap:test.guarded:k', 600);
+      expect(await held.get()).toBe(true);
+      const options = { unique: 'guarded', uniqueFor: 600, uniqueUntil: 'expiry' } as const;
+      expect(await app.queue.dispatch(GuardedJob, { key: 'k' }, options)).toEqual(expect.any(String));
+      await app.work();
+      expect(app.seen.entries).toEqual([]);
+      expect(await app.queue.dispatch(GuardedJob, { key: 'k' }, options)).toBeUndefined();
+      await held.release();
+      app.clock.travel({ seconds: 30 });
+      await app.work();
+      expect(app.seen.entries).toEqual([{ n: 0, attempt: 2, note: 'ran' }]);
+      expect(await app.queue.dispatch(GuardedJob, { key: 'k' }, options)).toBeUndefined();
+      app.clock.travel({ seconds: 600 });
+      expect(await app.queue.dispatch(GuardedJob, { key: 'k' }, options)).toEqual(expect.any(String));
+    });
+  });
+
+  it('on the sync connection frees the key of a job that could not start, keeps that of one that started', async () => {
+    await withApp(
+      'sqlite',
+      async (app) => {
+        app.clock.freeze();
+        const prepare = vi.spyOn(app.container.make(QueueConnections).runner(), 'prepare').mockResolvedValueOnce({ kind: 'poison', record: undefined, reason: 'The record is unreadable.' });
+        await expect(app.queue.dispatch(NoteJob, { n: 1 }, expiry)).rejects.toThrow('The record is unreadable.');
+        expect(prepare).toHaveBeenCalledTimes(1);
+        // The refused dispatch freed the key: this one runs, fails with the job's own error and keeps it.
+        await expect(app.queue.dispatch(NoteJob, { n: 2, fail: true }, expiry)).rejects.toThrow('note 2 failed');
+        expect(await app.queue.dispatch(NoteJob, { n: 3 }, expiry)).toBeUndefined();
+      },
+      { QUEUE_DRIVER: 'sync' },
+    );
+  });
+
+  it('on the sync connection inside connections.transaction(): a job that failed after the commit keeps the key, a rollback frees it', async () => {
+    await withApp(
+      'sqlite',
+      async (app) => {
+        app.clock.freeze();
+        const connections = app.container.make(Connections);
+        await expect(connections.transaction(() => app.queue.dispatch(NoteJob, { n: 1, fail: true }, expiry))).rejects.toThrow('note 1 failed');
+        expect(await app.queue.dispatch(NoteJob, { n: 2 }, expiry)).toBeUndefined();
+        const other = { ...expiry, unique: 'other' };
+        await expect(
+          connections.transaction(async () => {
+            await app.queue.dispatch(NoteJob, { n: 3 }, other);
+            throw new Rollback();
+          }),
+        ).rejects.toBeInstanceOf(Rollback);
+        expect(app.seen.entries.map((entry) => entry.n)).toEqual([1]);
+        expect(await app.queue.dispatch(NoteJob, { n: 4 }, other)).toEqual(expect.any(String));
+      },
+      { QUEUE_DRIVER: 'sync' },
+    );
+  });
+
+  it('refuses a delay of at least uniqueFor before any lock, and accepts a shorter one — the fake alike', async () => {
+    await withApp('sqlite', async (app) => {
+      app.clock.freeze();
+      const fake = new QueueFake(app.container);
+      for (const [name, queue] of [['real', app.queue], ['fake', fake]] as const) {
+        const own = { ...expiry, unique: name };
+        await expect(queue.dispatch(NoteJob, { n: 1 }, { ...own, delay: 60 })).rejects.toThrow(QueueError);
+        await expect(queue.dispatch(NoteJob, { n: 1 }, { ...own, delay: { minutes: 2 } })).rejects.toThrow(/delay shorter than uniqueFor: test\.note would be due after 120s, but its lock holds for 60s/);
+        // Refused before the lock: the same key is free for a delay inside the window.
+        expect(await queue.dispatch(NoteJob, { n: 1 }, { ...own, delay: 59 })).toEqual(expect.any(String));
+        expect(await queue.dispatch(NoteJob, { n: 2 }, { ...own, delay: 59 })).toBeUndefined();
+      }
+      // Only 'expiry' has the rule.
+      expect(await app.queue.dispatch(NoteJob, { n: 3 }, { unique: 'plain', uniqueFor: 60, delay: 120 })).toEqual(expect.any(String));
+    });
+  });
+
+  it('refuses an unknown connection in the fake for an expiry key as for a plain one, before any lock', async () => {
+    await withApp('sqlite', async (app) => {
+      const fake = new QueueFake(app.container);
+      const message = /The queue connection "nowhere" is not configured/;
+      await expect(fake.dispatch(NoteJob, { n: 1 }, { unique: 'plain', connection: 'nowhere' })).rejects.toThrow(message);
+      await expect(fake.dispatch(NoteJob, { n: 1 }, { ...expiry, connection: 'nowhere' })).rejects.toThrow(message);
+      fake.assertNothingDispatched();
+      // Neither refused dispatch took its key.
+      expect(await fake.dispatch(NoteJob, { n: 2 }, { unique: 'plain' })).toEqual(expect.any(String));
+      expect(await fake.dispatch(NoteJob, { n: 2 }, expiry)).toEqual(expect.any(String));
+    });
+  });
+
+  it('ignores the delay on the sync connection, which runs the job at once — the fake alike', async () => {
+    await withApp(
+      'sqlite',
+      async (app) => {
+        expect(await app.queue.dispatch(NoteJob, { n: 1 }, { ...expiry, delay: 120 })).toEqual(expect.any(String));
+        expect(await new QueueFake(app.container).dispatch(NoteJob, { n: 2 }, { ...expiry, unique: 'fake', delay: 120 })).toEqual(expect.any(String));
+      },
+      { QUEUE_DRIVER: 'sync' },
+    );
+  });
+
+  it('on the sync connection holds the key after the job ran, and after it failed', async () => {
+    await withApp(
+      'sqlite',
+      async (app) => {
+        app.clock.freeze();
+        const sync = { unique: 'burst', uniqueFor: 60, uniqueUntil: 'expiry' } as const;
+        expect(await app.queue.dispatch(NoteJob, { n: 1 }, sync)).toEqual(expect.any(String));
+        expect(await app.queue.dispatch(NoteJob, { n: 2 }, sync)).toBeUndefined();
+        expect(app.seen.entries.map((entry) => entry.n)).toEqual([1]);
+        app.clock.travel({ seconds: 60 });
+        await expect(app.queue.dispatch(NoteJob, { n: 3, fail: true }, sync)).rejects.toThrow('note 3 failed');
+        expect(await app.queue.dispatch(NoteJob, { n: 4 }, sync)).toBeUndefined();
+        app.clock.travel({ seconds: 60 });
+        expect(await app.queue.dispatch(NoteJob, { n: 5 }, sync)).toEqual(expect.any(String));
+      },
+      { QUEUE_DRIVER: 'sync' },
+    );
+  });
+
+  it('is refused without uniqueFor, and an unknown value names the three', async () => {
+    await withApp('sqlite', async (app) => {
+      await expect(app.queue.dispatch(NoteJob, { n: 1 }, { unique: 'k', uniqueUntil: 'expiry' })).rejects.toThrow(QueueError);
+      await expect(app.queue.dispatch(NoteJob, { n: 1 }, { unique: 'k', uniqueUntil: 'expiry' })).rejects.toThrow("uniqueUntil: 'expiry' needs uniqueFor");
+      await expect(app.queue.dispatch(NoteJob, { n: 1 }, { unique: 'k', uniqueUntil: 'x' as never })).rejects.toThrow("uniqueUntil is 'processing', 'done' or 'expiry', not \"x\".");
+      // Refused before any lock: the same key with a window works.
+      expect(await app.queue.dispatch(NoteJob, { n: 1 }, { unique: 'k', uniqueUntil: 'expiry', uniqueFor: 60 })).toEqual(expect.any(String));
+    });
+  });
+
+  it('is recorded by the fake as until expiry; work() does not free it, only the window does', async () => {
+    await withApp('sqlite', async (app) => {
+      app.clock.freeze();
+      const fake = new QueueFake(app.container);
+      app.container.instance(Queue, fake);
+      expect(await fake.dispatch(NoteJob, { n: 1 }, expiry)).toEqual(expect.any(String));
+      expect(fake.dispatched(NoteJob)[0]!.unique).toEqual({ key: 'burst', forSeconds: 60, until: 'expiry' });
+      await fake.work();
+      expect(app.seen.entries.map((entry) => entry.n)).toEqual([1]);
+      expect(await fake.dispatch(NoteJob, { n: 2 }, expiry)).toBeUndefined();
+      fake.assertDispatchedTimes(NoteJob, 1);
+      app.clock.travel({ seconds: 60 });
+      expect(await fake.dispatch(NoteJob, { n: 3 }, expiry)).toEqual(expect.any(String));
+      await expect(fake.dispatch(NoteJob, { n: 4 }, { unique: 'k', uniqueUntil: 'expiry' })).rejects.toThrow(QueueError);
+      // A rollback around the dispatch still frees it.
+      await expect(
+        app.container.make(Connections).transaction(async () => {
+          await fake.dispatch(NoteJob, { n: 5 }, { ...expiry, unique: 'rolled-back' });
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      expect(await fake.dispatch(NoteJob, { n: 6 }, { ...expiry, unique: 'rolled-back' })).toEqual(expect.any(String));
     });
   });
 });

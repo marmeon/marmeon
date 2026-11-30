@@ -259,7 +259,7 @@ export interface JobRecord {
   readonly exceptions?: number;
   /** Where it stands among the jobs of its queue (`dispatch(…, { priority })`): a whole number from -1000 to 1000, lower first; kept only when it is not 0. See `docs/queues.md#priorities`. */
   readonly priority?: number;
-  /** A unique job (`dispatch(…, { unique })`): the lock that keeps a second one off the queue, and when the worker frees it. */
+  /** A unique job (`dispatch(…, { unique })`): the lock that keeps a second one off the queue, and when the worker frees it. A job dispatched with `uniqueUntil: 'expiry'` stores none: no worker frees it. */
   readonly unique?: UniqueRecord;
   /** The rest of its chain (`queue.chain([...])`): queued one after the other, each when the one before succeeded. */
   readonly chain?: readonly JobRecord[];

@@ -6,7 +6,7 @@ import type { JobRecord, QueueDriver, UniqueRecord } from './driver.ts';
 import { PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
-import { releaseUnique, uniqueLock, uniqueRecord, type CacheSource } from './locks.ts';
+import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { cipherContext, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
 import { longTimeout } from './timers.ts';
@@ -44,8 +44,8 @@ export interface Queue {
    * Queues one job. Returns its id (stable over retries).
    *
    * With `unique`: a no-op — resolving `undefined` — while one of this job with the same key is queued (or
-   * running, with `uniqueUntil: 'done'`). The key's lock lives in the app's cache, taken right here (visible to every
-   * process at once); a dispatch that fails, or a rollback of a transaction around it, frees it again.
+   * running, with `uniqueUntil: 'done'`; for all of `uniqueFor`, with `'expiry'`). The key's lock lives in the app's cache, taken right here (visible to every
+   * process at once); a dispatch that fails before its job is queued, or a rollback of a transaction around it, frees it again. See `docs/queues.md#unique-jobs`.
    */
   dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(job: J & CheckJob<J>, payload: JobInput<J>, options?: O): Promise<DispatchResult<O>>;
   /**
@@ -258,9 +258,12 @@ export class QueueManager implements Queue {
 
   async #dispatch(job: JobClass, payload: unknown, options: DispatchOptions | UniqueDispatchOptions, traceparent?: string): Promise<string | undefined> {
     const unique = options.unique === undefined ? undefined : uniqueRecord(job, options as UniqueDispatchOptions, this.#deps.registry);
-    const prepared = await prepareRecord(this.#deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(unique ? { unique } : {}), ...(traceparent ? { traceparent } : {}) });
+    // Before any lock: a refused dispatch holds nothing. `sync` ignores a delay.
+    if (unique?.until === 'expiry') refuseDelayedExpiry(unique, job.job, this.#connection(options.connection ?? this.#deps.default).driver === 'sync' ? 0 : delaySeconds(options.delay));
+    const stored = unique && storedUnique(unique);
+    const prepared = await prepareRecord(this.#deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(stored ? { unique: stored } : {}), ...(traceparent ? { traceparent } : {}) });
     if (!unique) return (await this.#push([prepared], options))[0]!;
-    return this.#pushUnique(prepared as Prepared & { record: { unique: UniqueRecord } }, options);
+    return this.#pushUnique(prepared, unique, options);
   }
 
   bulk<const J extends readonly JobClass[]>(jobs: PendingJobs<J>, options: BatchOptions = {}): Promise<string[]> {
@@ -363,7 +366,7 @@ export class QueueManager implements Queue {
    * it at once — then, inside a transaction, `afterRollback` to free it again if the job never comes to exist, then the
    * push (into the transaction, or held until its commit).
    */
-  async #pushUnique(prepared: Prepared & { record: { unique: UniqueRecord } }, options: DispatchOptions | UniqueDispatchOptions): Promise<string | undefined> {
+  async #pushUnique(prepared: Prepared, unique: UniqueDispatch, options: DispatchOptions | UniqueDispatchOptions): Promise<string | undefined> {
     const { record } = prepared;
     if (this.#detached()) {
       throw new QueueError('A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.');
@@ -375,7 +378,7 @@ export class QueueManager implements Queue {
     const name = options.connection ?? this.#deps.default;
     const connection = this.#connection(name);
     if (connection.driver !== 'sync') await assertPriority(priorityOf(options.priority), connection.driver, name, this.#driver(name));
-    const lock = uniqueLock(await this.#cache(), record);
+    const lock = uniqueLock(await this.#cache(), unique, record.uuid);
     let taken: boolean;
     try {
       taken = await lock.get();
@@ -385,21 +388,26 @@ export class QueueManager implements Queue {
       throw error;
     }
     if (!taken) {
-      this.#deps.logger.child({ dispatched: record.job, unique: record.unique.key }).debug(`Not queued: ${record.job} with the unique key "${record.unique.key}" is queued already`);
+      this.#deps.logger.child({ dispatched: record.job, unique: unique.key }).debug(`Not queued: ${record.job} with the unique key "${unique.key}" is queued already`);
       return undefined;
     }
+    // 'expiry' holds the key whatever the job does: a sync job that ran (and failed) keeps it.
+    const kept = unique.until === 'expiry' ? { ran: false } : undefined;
     try {
       await afterRollback(() => lock.release());
-      await this.#push([prepared], options, () => lock.release());
+      await this.#push([prepared], options, () => lock.release(), kept);
     } catch (error) {
-      await lock.release().catch(() => {});
+      if (!kept?.ran) await lock.release().catch(() => {});
       throw error;
     }
     return record.uuid;
   }
 
-  /** `failed`: frees what the dispatch took (a unique lock) when the work held until the commit fails — the push, or the run of a sync job. */
-  async #push(prepared: readonly Prepared[], options: DispatchOptions | UniqueDispatchOptions, failed?: () => Promise<unknown>): Promise<string[]> {
+  /**
+   * `failed`: frees what the dispatch took (a unique lock) when the work held until the commit fails — the push, or the run of a sync job.
+   * `kept`: set for an `'expiry'` lock once a sync job was read — from then on a failure keeps the lock, which holds whatever the job does.
+   */
+  async #push(prepared: readonly Prepared[], options: DispatchOptions | UniqueDispatchOptions, failed?: () => Promise<unknown>, kept?: { ran: boolean }): Promise<string[]> {
     const name = options.connection ?? this.#deps.default;
     const connection = this.#connection(name);
     const queueOf = (entry: Prepared) => entry.queue ?? options.queue ?? connection.queue;
@@ -421,10 +429,10 @@ export class QueueManager implements Queue {
       await afterCommit(async () => {
         try {
           await queued();
-          await this.#runNow(prepared, name, queueOf);
+          await this.#runNow(prepared, name, queueOf, kept);
         } catch (error) {
           // The job never ran (or failed before its own release): free what the dispatch took, by its owner.
-          await failed?.().catch(() => {});
+          if (!kept?.ran) await failed?.().catch(() => {});
           throw error;
         }
       });
@@ -481,7 +489,7 @@ export class QueueManager implements Queue {
   }
 
   /** The `sync` connection: each job (and the rest of its chain) runs now, in its own scope; an error reaches the caller. */
-  async #runNow(prepared: readonly Prepared[], connection: string, queueOf: (entry: Prepared) => string): Promise<void> {
+  async #runNow(prepared: readonly Prepared[], connection: string, queueOf: (entry: Prepared) => string, kept?: { ran: boolean }): Promise<void> {
     const runner = this.#deps.runner();
     for (const entry of prepared) {
       const queue = queueOf(entry);
@@ -489,6 +497,7 @@ export class QueueManager implements Queue {
       while (next !== undefined) {
         const ready = await runner.prepare(next);
         if (ready.kind !== 'ready') throw new QueueError(ready.reason);
+        if (kept) kept.ran = true;
         const { record } = ready;
         const about = { connection, queue, job: record.job, jobId: record.uuid };
         await this.#emit(new JobProcessing({ ...about, attempt: 1 }));

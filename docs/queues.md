@@ -577,7 +577,7 @@ notification. A `job.release()`, a `withoutOverlapping()` that finds its key tak
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with
 `uniqueUntil: 'processing'`, and at the latest after `uniqueFor`. So it is no debounce. Queue a job that has to wait or retry on
-`database` or `redis`.
+`database` or `redis`. A lock with `uniqueUntil: 'expiry'` holds for `uniqueFor` on `sync` too (see [unique jobs](#unique-jobs)).
 
 Exactly one worker claims a job, also with many workers on Postgres or Redis. The `redis` driver needs `@marmeon/redis`, which
 brings the Redis client. The [Redis](redis.md#which-connection-a-driver-uses) page covers its connection.
@@ -832,11 +832,34 @@ export class RefreshMemberStats {
 Ten registrations in a burst queue one rebuild, however long it waits for a free `withoutOverlapping()` key; the unique key is free once its `handle()` runs. The key belongs to the job class: `stats:1` of one job does not block another job.
 A unique key and a `withoutOverlapping()` key without `shared` are named by the job's name and the key, so `reports` with the key `daily:7` and `reports:daily` with the key `7` would name one lock. The queue refuses such a unique key with a `QueueError` at dispatch: with both jobs registered, `dispatch(ReportsJob, payload, { unique: 'daily:7' })` throws. A `withoutOverlapping()` key of `reports` that continues past `daily:` fails the job at once, without retrying, with the same error: it goes to the failed jobs (on `sync`, the dispatch call throws). Rename one of the jobs so it does not begin with the other's name and a colon, or build the key so it does not start with `daily:`. A rename does not change the stored jobs, so keep the old name registered until its waiting jobs are gone. `queue:work` also warns at its start when two job names meet that way. A job named `<name>:schedule` makes `s.job()` of the job `<name>` fail with a `ScheduleError`, because the unique key of a scheduled job starts with `schedule:`. Rename that job.
 A lock in the app's cache holds the key. It is taken at the dispatch, outside any transaction, so every process sees it at once, and
-it is freed again when the dispatch fails or the transaction around it rolls back. Otherwise it is freed:
+it is freed again when the dispatch fails or the transaction around it rolls back (with `uniqueUntil: 'expiry'`, only then, see below). Otherwise it is freed:
 
 - with `uniqueUntil: 'done'`, the default, when the job leaves the queue: processed, failed or discarded (not when [`queue:clear`](#clearing-a-queue) removes it),
 - with `uniqueUntil: 'processing'`, when the job really starts: right before its `handle()` runs, after every middleware let it through. An attempt that a middleware holds back (a `rateLimited()` limit used up, a `throttleExceptions()` open, a `withoutOverlapping()` key taken) keeps the key, so a dispatch meanwhile is turned away. A dispatch during the run queues the next one,
+- with `uniqueUntil: 'expiry'`, never: the key holds for the whole of `uniqueFor`, which it requires, whatever the job does,
 - at the latest after `uniqueFor` seconds, 3600 by default, so a lost job never blocks new ones. `uniqueFor` is at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` at dispatch.
+
+To queue at most one job per window, use `uniqueUntil: 'expiry'` with a `uniqueFor` of the window. The window counts from the dispatch and limits queued jobs, not runs. A job that waits or retries past `uniqueFor` no longer holds the key.
+
+Nothing frees the lock early except these:
+
+- A rollback of the transaction around the dispatch.
+- A dispatch that fails before its job is queued.
+- On `sync`, a job whose record could not be read, or whose payload or target is refused when it runs. Once the record is read, the job keeps the key, also when a middleware holds it back or it fails, and `dispatch()` throws its error.
+
+A finished, failed or discarded job does not free it, neither `queue:retry` nor [`queue:clear`](#clearing-a-queue) does, and no worker renews it.
+
+Two mistakes are a `QueueError` at dispatch, before any lock is taken:
+
+- A missing `uniqueFor`: the default of an hour is rarely the window you mean.
+- A `delay` of at least `uniqueFor`: the lock would run out before the job is due, and more jobs with the key could be queued meanwhile. This does not apply on `sync`, which ignores a delay.
+
+```ts
+// At most one digest queued per user and hour.
+await queue.dispatch(SendDigestJob, { userId }, { unique: `digest:${userId}`, uniqueUntil: 'expiry', uniqueFor: { hours: 1 } });
+```
+
+A job has no id of your own choosing: the unique key plays the part of a deduplication id. A new job does not replace a waiting one, so a unique key is no debounce.
 
 A unique key keeps a second *dispatch* out, not a second *run* of the same job. Workers on several machines need a cache they
 share: `CACHE_DRIVER=database` or `redis`. `bulk()` and `chain()` take no unique key, which is a type error.
@@ -1000,7 +1023,7 @@ export class SendReceiptJob {
 }
 ```
 
-A skipped job ends like `job.discard()`: `JobProcessed` reports `discarded: true`, the rest of its chain is dropped, and a unique lock is freed. Put it before middleware that takes a lock or counts, so a skipped job costs neither.
+A skipped job ends like `job.discard()`: `JobProcessed` reports `discarded: true`, the rest of its chain is dropped, and a unique lock is freed (except one with `uniqueUntil: 'expiry'`, which holds for `uniqueFor`). Put it before middleware that takes a lock or counts, so a skipped job costs neither.
 
 ## Job events
 
