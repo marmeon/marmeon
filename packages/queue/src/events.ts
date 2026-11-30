@@ -75,9 +75,10 @@ export class JobReleased extends JobEvent {
   /**
    * `error`: the attempt failed and the job retries; `job`: the job (or a middleware) asked for it; `unknown`: no class for this name
    * here; `stopping`: the worker stops; `busy`: `job.once` found its key running in another attempt — this attempt is given back;
-   * `rate-limited`: `rateLimited()` found a limit used up — this attempt is given back.
+   * `rate-limited`: `rateLimited()` found a limit used up — this attempt is given back;
+   * `throttled`: `throttleExceptions()` found its breaker open after too many errors — this attempt is given back.
    */
-  readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy' | 'rate-limited';
+  readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy' | 'rate-limited' | 'throttled';
   readonly ms: number | undefined;
 
   /** @internal Built by the worker and the queue. */

@@ -185,7 +185,7 @@ export declare class JobReleased extends JobEvent {
     #private;
     readonly attempt: number;
     readonly delaySeconds: number;
-    readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy' | 'rate-limited';
+    readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy' | 'rate-limited' | 'throttled';
     readonly ms: number | undefined;
 }
 // JobStatics
@@ -364,6 +364,13 @@ export interface ReservedJob extends QueuedJob {
     readonly attempts: number;
     readonly reservedAt: number;
 }
+// ThrottleExceptionsOptions
+export interface ThrottleExceptionsOptions<P = unknown> {
+    readonly allow: number;
+    readonly decay: Duration;
+    readonly by?: string | ((payload: P) => string);
+    readonly when?: (error: Error) => boolean;
+}
 // UniqueDispatchOptions
 export interface UniqueDispatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique: string;
@@ -435,6 +442,12 @@ export declare function skipUnless<J extends {
 } = {
     readonly schema: StandardSchemaV1;
 }>(condition: (payload: SchemaOutput<J['schema']>) => boolean | Promise<boolean>): JobMiddleware<SchemaOutput<J['schema']>>;
+// throttleExceptions
+export declare function throttleExceptions<J extends {
+    readonly schema: StandardSchemaV1;
+} = {
+    readonly schema: StandardSchemaV1;
+}>(options: ThrottleExceptionsOptions<SchemaOutput<J['schema']>>): JobMiddleware<SchemaOutput<J['schema']>>;
 // withoutOverlapping
 export declare function withoutOverlapping<J extends {
     readonly schema: StandardSchemaV1;

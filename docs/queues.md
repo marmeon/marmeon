@@ -450,7 +450,7 @@ package stops the app at its start, with what to do.
 
 A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, a valid `priority`, `tries`,
 `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
-notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken, a `rateLimited()` over its limit and a chat webhook that answers
+notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken, a `rateLimited()` over its limit, a `throttleExceptions()` that is open and a chat webhook that answers
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with
 `uniqueUntil: 'processing'`, and at the latest after `uniqueFor`. So it is no debounce. Queue a job that has to wait or retry on
@@ -585,12 +585,12 @@ export class SyncInventoryJob {
 }
 ```
 
-`retryFor` is the longest a job keeps retrying. It counts from the dispatch of the job, or from the dispatch of the chain for a link of a chain, so a `delay`, the time in the queue and the time the earlier links took all count. After an attempt throws, the job retries only when the next attempt starts before the window ends. A `job.release()`, including the one of `withoutOverlapping()`, and a wait for a `rateLimited()` limit follow the same rule. Otherwise the job fails at once and runs `failed()`: with the error of the attempt that threw, and the log line names `retryFor`; a release fails with an error that names `retryFor`.
+`retryFor` is the longest a job keeps retrying. It counts from the dispatch of the job, or from the dispatch of the chain for a link of a chain, so a `delay`, the time in the queue and the time the earlier links took all count. After an attempt throws, the job retries only when the next attempt starts before the window ends. A `job.release()`, including the one of `withoutOverlapping()`, and a wait for a `rateLimited()` limit or an open `throttleExceptions()` follow the same rule. Otherwise the job fails at once and runs `failed()`: with the error of the attempt that threw, and the log line names `retryFor`; a release fails with an error that names `retryFor`.
 
-The window never keeps an attempt from starting: a job claimed after the window ended still runs once. When that attempt throws, calls `job.release()`, finds a `withoutOverlapping()` lock taken or a `rateLimited()` limit used up, the job fails for good. A busy `job.once()` and a stopping worker put it back without using that attempt. A job that ignores its timeout ends its worker and runs again until `tries` is used up. A failed job that you queue again with `queue:retry` keeps its dispatch time, so when the window is over it gets this one attempt.
+The window never keeps an attempt from starting: a job claimed after the window ended still runs once. When that attempt throws, calls `job.release()`, finds a `withoutOverlapping()` lock taken, a `rateLimited()` limit used up or a `throttleExceptions()` open, the job fails for good. A busy `job.once()` and a stopping worker put it back without using that attempt. A job that ignores its timeout ends its worker and runs again until `tries` is used up. A failed job that you queue again with `queue:retry` keeps its dispatch time, so when the window is over it gets this one attempt.
 
 `maxExceptions` is the number of attempts that may end with a thrown error. A timeout counts when the job stops at it; a job that ignores its timeout ends its worker, and that attempt counts against `tries` only. A `job.release()`, a job that waits for
-a busy `job.once()` or `withoutOverlapping()` lock, a wait for a `rateLimited()` limit, and an attempt that a stopping worker gives back do not count. The job
+a busy `job.once()` or `withoutOverlapping()` lock, a wait for a `rateLimited()` limit or an open `throttleExceptions()`, and an attempt that a stopping worker gives back do not count. The job
 fails with the error of the attempt that reaches the limit. The count travels in the stored payload as `exceptions`, and
 `queue:retry` starts it again. It is written only for a class that sets `maxExceptions`.
 
@@ -709,7 +709,7 @@ A lock in the app's cache holds the key. It is taken at the dispatch, outside an
 it is freed again when the dispatch fails or the transaction around it rolls back. Otherwise it is freed:
 
 - with `uniqueUntil: 'done'`, the default, when the job leaves the queue: processed, failed or discarded,
-- with `uniqueUntil: 'processing'`, when the job really starts: right before its `handle()` runs, after every middleware let it through. An attempt that a middleware holds back (a `rateLimited()` limit used up, a `withoutOverlapping()` key taken) keeps the key, so a dispatch meanwhile is turned away. A dispatch during the run queues the next one,
+- with `uniqueUntil: 'processing'`, when the job really starts: right before its `handle()` runs, after every middleware let it through. An attempt that a middleware holds back (a `rateLimited()` limit used up, a `throttleExceptions()` open, a `withoutOverlapping()` key taken) keeps the key, so a dispatch meanwhile is turned away. A dispatch during the run queues the next one,
 - at the latest after `uniqueFor` seconds, 3600 by default, so a lost job never blocks new ones. `uniqueFor` is at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` at dispatch.
 
 A unique key keeps a second *dispatch* out, not a second *run* of the same job. Workers on several machines need a cache they
@@ -797,6 +797,64 @@ An attempt over the limit does not run. It goes back to the queue until the wind
 
 The check fails closed. When the cache throws, or the middleware gets a value that is no `Limit` (a plain object with the same fields, a number, or a `Limit` whose numbers were changed into ones it could not have been made with), the attempt fails with that error and `handle()` does not run. `rateLimited()` needs `@marmeon/cache` and its provider: without them the attempt fails with the `QueueSetupError` that says so. A window is at most 2,147,483,647 seconds. On `sync` a job over its limit makes the dispatch throw a `QueueError` (in a request: the request fails), because nothing runs a job a second time, so rate-limit only jobs that a worker's connection runs.
 
+### Pausing after errors
+
+`throttleExceptions()` is a circuit breaker for a job that calls a service that can go down. After `allow` errors within `decay`, further attempts of the job do not run: each goes back to the queue until the window ends and does not use up a try.
+
+```ts title="modules/hooks/jobs/PingHookJob.ts"
+import { FetchError, HttpClient } from '@marmeon/fetch';
+import { throttleExceptions, type JobPayload } from '@marmeon/queue';
+import { rules as r } from '@marmeon/validation';
+
+export class PingHookJob {
+  static readonly job = 'hooks.ping';
+  static readonly schema = r.object({ hookId: r.integer() });
+  static readonly tries = 5;
+  static readonly backoff = [10, 60, 300];
+  static readonly middleware = [
+    throttleExceptions({
+      allow: 5,
+      decay: { minutes: 5 },
+      by: 'hooks.example.com',
+      // Only "the service cannot be reached" opens the breaker, not a request that is wrong.
+      when: (error) => error instanceof FetchError && (error.reason === 'network' || error.reason === 'timeout'),
+    }),
+  ];
+
+  readonly #http: HttpClient;
+
+  constructor(http: HttpClient) {
+    this.#http = http;
+  }
+
+  async handle(payload: JobPayload<typeof PingHookJob>): Promise<void> {
+    const response = await this.#http.fetch(`https://hooks.example.com/ping/${payload.hookId}`, { method: 'POST', timeout: 5 });
+    await response.body?.cancel();
+    // fetch() answers a 5xx with a response, not an error: a down service has to count.
+    if (response.status >= 500) throw new FetchError('network', `The hook server answered ${response.status}.`);
+  }
+}
+```
+
+The options:
+
+- `allow` is the number of errors that open the breaker, a whole number of 1 or more.
+- `decay` is the window, in whole seconds from 1 to 2,147,483,647 or as a duration. It starts with the first error of the window, and the breaker closes when it ends. A duration such as `{ minutes: 4.1 }` is rounded to the millisecond first, so it means 246 seconds; one that is not whole seconds after that (`1.5`) is refused.
+- `by` counts errors apart: a text, or a function of the payload that returns one (`by: (payload) => String(payload.accountId)`). The text goes into the name of the counter as you give it: use an id, never personal data. A function that returns no text, an empty one, or a promise fails the attempt.
+- `when` decides which errors count. The default is every error. An error that `when` refuses by returning `false` is thrown as usual and not counted. A `when` that throws, or answers anything but `false`, counts the error, because counting is the cautious way.
+
+Without `by`, the errors of every payload count together, and an open breaker pauses the job for all of them. So count only errors that say "the service cannot be reached", as `when` does above, and give a job that calls one service per account a `by` for that account.
+
+The count is a whole number in the app's [cache](cache.md), named `queue:exceptions:<job>/<seconds of the window>/<by>` (it ends with `/` without `by`). With `file` each machine counts on its own, and with `memory` each process; use `database` or `redis` for workers on several machines. An error that counts is thrown on, so the job retries as usual: the attempt counts against `tries`, and `backoff` and `maxExceptions` apply. When the count has reached `allow`, the attempt does not run. It goes back until the window ends, at least one second (the whole window when the count has no known expiry, one second when it has just ended), and is not counted in `attempts`, so a job with `tries = 1` can wait for any number of windows. `JobReleased` reports it with `reason: 'throttled'`. Waiting ends with `retryFor`, not with `tries`, and never counts toward `maxExceptions`. A job whose `unique` lock is held until it processes keeps the lock, so a dispatch meanwhile is turned away.
+
+Only errors of the job count. A lost claim and a stopping worker end an attempt without the job having failed, so they never count, however the job wraps what it threw. A busy `job.once()` is left out when its `JobOnceBusyError` reaches the worker as it is; a job that wraps it in another error has that error counted. The job's own `timeout` does count.
+
+A run of `handle()` that ends without an error and without `job.release()`, `job.discard()` or `job.fail()` clears the count. A job that another middleware held back (a `rateLimited()` limit, a `skipIf()`) or that released, discarded or failed itself clears nothing. When the cache cannot forget the count after a success, the job still counts as done and the count ends with its window.
+
+The breaker reads the count, then the job runs, then an error is added: this is not one atomic step. Workers that look at the same moment may all run, so the breaker opens after at least `allow` errors, not exactly at `allow`. Two `throttleExceptions()` of one job with the same window and `by` share one counter that an error raises once, and each opens at its own `allow`, so the smaller one decides.
+
+The check fails closed. When the cache throws, or answers with anything but a count, the attempt fails with that error and `handle()` does not run. `throttleExceptions()` needs `@marmeon/cache` and its provider: without them the attempt fails with the `QueueSetupError` that says so. An error of the job stays itself: the middleware never changes it. When the cache cannot add it to the count, the worker (and the `sync` connection) logs a warning with the cache's message and the job's error is thrown as it was. A wrong option (`allow`, `decay`, `by` or `when`) is a `QueueError` when the middleware is made. On `sync` an open breaker makes the dispatch throw a `QueueError` (in a request: the request fails), because nothing runs a job a second time, so use it only for jobs that a worker's connection runs.
+
 ### Skipping a job
 
 `skipIf(condition)` discards a job without running it when `condition(payload)` returns `true`, and `skipUnless(condition)` when it returns `false`. The condition is a function of the payload, async if you like, and it returns a boolean: a function without a boolean answer fails the attempt, and a value that is not a function is a `QueueError` when the middleware is made.
@@ -840,6 +898,7 @@ Every step of a job is an event of the app's event dispatcher:
 | `stopping` | The worker stops, and the running job goes back for another worker. |
 | `busy` | `job.once()` found its key running in another attempt. The attempt is given back, so it does not use up a try. |
 | `rate-limited` | `rateLimited()` found its limit used up. The attempt is given back, so it does not use up a try. |
+| `throttled` | `throttleExceptions()` found its breaker open after too many errors. The attempt is given back, so it does not use up a try. |
 
 So a flaky job that succeeds on its second try sends `JobReleased` with `reason: 'error'` and then `JobProcessed`, never
 `JobFailed`. Count retries on `JobReleased` with `reason: 'error'`, and alert on `JobFailed`.

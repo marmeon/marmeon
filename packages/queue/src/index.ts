@@ -60,7 +60,8 @@ export type {
 } from './job.ts';
 export { JobOnceBusyError, withoutOverlapping } from './locks.ts';
 export type { WithoutOverlappingOptions } from './locks.ts';
-export { rateLimited, skipIf, skipUnless } from './middleware.ts';
+export { rateLimited, skipIf, skipUnless, throttleExceptions } from './middleware.ts';
+export type { ThrottleExceptionsOptions } from './middleware.ts';
 export { Queue } from './queue.ts';
 export type { PendingJobs, QueueConnectionOptions } from './queue.ts';
 export { JobRegistry, QueueError, QueueSetupError } from './registry.ts';

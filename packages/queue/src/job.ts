@@ -92,12 +92,12 @@ export interface JobStatics {
    */
   readonly retryDelay?: (attempt: number, error: Error) => Duration | undefined;
   /**
-   * The longest a job may keep retrying (seconds or a duration), counted from its dispatch (a delay and the time in the queue count; for a chain link, from the chain's dispatch): a retry, `job.release()` or `rateLimited()` wait whose next attempt would
+   * The longest a job may keep retrying (seconds or a duration), counted from its dispatch (a delay and the time in the queue count; for a chain link, from the chain's dispatch): a retry, `job.release()`, `rateLimited()` or `throttleExceptions()` wait whose next attempt would
    * start at or after its end fails the job. Default none; a wrong value stops the start (Q4). See `docs/queues.md#limits-by-time-and-by-errors`.
    */
   readonly retryFor?: Duration;
   /**
-   * The most attempts that may end with a thrown error (a timeout the job stops at included; `job.release()`, a busy `job.once()`, a `rateLimited()` wait and a stop do not count) before the job fails — a whole number ≥ 1.
+   * The most attempts that may end with a thrown error (a timeout the job stops at included; `job.release()`, a busy `job.once()`, a `rateLimited()` or `throttleExceptions()` wait and a stop do not count) before the job fails — a whole number ≥ 1.
    * Default none; a wrong value stops the start (Q4); a driver that keeps no count limits only the value 1. See `docs/queues.md#limits-by-time-and-by-errors`.
    */
   readonly maxExceptions?: number;

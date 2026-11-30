@@ -63,11 +63,26 @@ export const JOB_REGISTRY = Symbol.for('marmeon.queue.registry');
 
 /**
  * @internal Put on the `JobContext` of an attempt by the runner: `(delay, reason) => void` ends the attempt with a release that does not use up
- * the attempt — a middleware that held the job back (`rateLimited()`) never ran it. An own enumerable symbol property, so a middleware's copy keeps it.
+ * the attempt — a middleware that held the job back (`rateLimited()`, `throttleExceptions()`) never ran it. An own enumerable symbol property, so a middleware's copy keeps it.
  * A plain `Symbol`, not `Symbol.for`: only this module's runner and middleware share it, so no other code can find it by its name, and a second copy of the
  * package finds none and fails the attempt instead of releasing it.
  */
 export const JOB_RELEASE_UNCOUNTED = Symbol('marmeon.queue.release-uncounted');
+
+/** @internal What the runner tells a middleware about its attempt, under {@link JOB_ATTEMPT_STATE}. */
+export interface AttemptState {
+  /** One object per attempt: a middleware's copy of the job context keeps it by reference, so it names the attempt, not the copy. */
+  readonly token: object;
+  /** True once `handle()` of the job has run and the attempt asked for no release, discard or failure — the one case a middleware may call a success. */
+  ranClean(): boolean;
+  /** True when the attempt's signal aborted for a reason that is no failure of the job: its claim is lost, or the worker is stopping. Read from the attempt, never from what the job threw. */
+  interrupted(): boolean;
+  /** Reports that a middleware could not do its bookkeeping (the cache failed): the worker and the sync connection log it as a warning. */
+  warn(error: unknown): void;
+}
+
+/** @internal Put on the `JobContext` of an attempt by the runner: its {@link AttemptState}. A plain `Symbol`, like {@link JOB_RELEASE_UNCOUNTED}. */
+export const JOB_ATTEMPT_STATE = Symbol('marmeon.queue.attempt-state');
 
 /** @internal The locks of one attempt that its worker renews together with the claim: the runner puts the registry on the `JobContext`, like {@link JOB_REGISTRY}. */
 export const JOB_LOCKS = Symbol.for('marmeon.queue.locks');

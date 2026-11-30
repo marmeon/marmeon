@@ -3,7 +3,7 @@ import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
-import { JOB_LOCKS, JOB_REGISTRY, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type CacheSource } from './locks.ts';
+import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
 import { MAX_DELAY_SECONDS, QueueError, timeoutOf, type JobRegistry } from './registry.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
@@ -159,7 +159,7 @@ export interface RecordIdentity {
 const attempts = channels.tracing('queue.job');
 
 /** The outcome a job chose through its `JobContext`, if any. */
-export type Requested = { readonly kind: 'discard'; readonly reason: string | undefined } | { readonly kind: 'release'; readonly delay: number; readonly uncounted?: true; readonly reason?: 'rate-limited' } | { readonly kind: 'fail'; readonly reason: string | Error };
+export type Requested = { readonly kind: 'discard'; readonly reason: string | undefined } | { readonly kind: 'release'; readonly delay: number; readonly uncounted?: true; readonly reason?: 'rate-limited' | 'throttled' } | { readonly kind: 'fail'; readonly reason: string | Error };
 
 /**
  * Turns a queued payload into a job to run, and runs it — shared by the worker and the `sync` connection: the class from
@@ -243,7 +243,7 @@ export class JobRunner {
    */
   run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void> },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
   ): Promise<Requested | undefined> {
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#run(prepared, attempt);
     const { record } = prepared;
@@ -304,9 +304,10 @@ export class JobRunner {
   /** The context of one attempt; `request` takes what the job asks for through it (`discard`, `release`, `fail`). */
   #context(
     { record, job }: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void> },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
     request: (requested: Requested) => void,
     running: () => boolean = () => false,
+    asked: () => boolean = () => false,
   ): JobContext {
     const context: JobContext = {
       id: record.uuid,
@@ -325,12 +326,18 @@ export class JobRunner {
     // Not in the public type; enumerable, so a middleware's `{ ...context.job }` keeps it.
     return Object.assign(context, {
       [JOB_REGISTRY]: this.#registry,
-      [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: 'rate-limited') => {
-        // Only a middleware that holds the job back may give the attempt back: not the job (it ran), and no other reason than the one the events name.
+      [JOB_RELEASE_UNCOUNTED]: (delay: number, reason: 'rate-limited' | 'throttled') => {
+        // Only a middleware that holds the job back may give the attempt back: not the job (it ran), and no other reason than the two the events name.
         if (running()) throw new QueueError('An attempt that has started its job cannot be given back without using it up: release it with job.release().');
-        if (reason !== 'rate-limited') throw new QueueError(`An attempt is given back for the reason 'rate-limited' only, not ${JSON.stringify(reason)}.`);
+        if (reason !== 'rate-limited' && reason !== 'throttled') throw new QueueError(`An attempt is given back for the reason 'rate-limited' or 'throttled' only, not ${JSON.stringify(reason)}.`);
         request({ kind: 'release', delay: delaySeconds(delay), uncounted: true, reason });
       },
+      [JOB_ATTEMPT_STATE]: {
+        token: {},
+        ranClean: () => running() && !asked(),
+        interrupted: () => attempt.signal.aborted && attempt.interruption?.(attempt.signal.reason) === true,
+        warn: (error: unknown) => attempt.bookkeeping?.(error),
+      } satisfies AttemptState,
       ...(attempt.locks ? { [JOB_LOCKS]: attempt.locks } : {}),
     });
   }
@@ -359,7 +366,7 @@ export class JobRunner {
 
   async #run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void> },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
   ): Promise<Requested | undefined> {
     const { record, job, payload } = prepared;
     let requested: Requested | undefined;
@@ -371,6 +378,7 @@ export class JobRunner {
         requested ??= request;
       },
       () => handling,
+      () => requested !== undefined,
     );
     const middleware: readonly JobMiddleware[] = job.middleware ?? [];
     // A job is a boundary: it never runs inside a transaction that was open where it was dispatched or worked on.
