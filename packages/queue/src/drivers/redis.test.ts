@@ -1249,7 +1249,10 @@ describe('the priority set of a redis queue', () => {
     ['the highest priority', record({ priority: 1000 }), 'high'],
     ['the lowest priority', record({ priority: -1000 }), 'low'],
     ['a whole number written with a fraction part', '{"v":1,"job":"x","data":{},"priority":5.0}', 'high'],
-    ['a priority with spaces around the colon', '{"v":1,"job":"x","data":{},"priority" : 3}', 'high'],
+    // The script decodes only a member that holds the text `"priority":` and a digit, the form JSON.stringify writes: a hand-written space is not read.
+    ['a priority with spaces around the colon', '{"v":1,"job":"x","data":{},"priority" : 3}', 'list', 'unread'],
+    ['a data field priority that is a string does not trigger a decode: the spaced top-level key stays unread', '{"v":1,"job":"x","data":{"priority":"high"},"priority" : 5}', 'list', 'unread'],
+    ['a data field priority that is a string, and a top-level number that is read', '{"v":1,"job":"x","data":{"priority":"high"},"priority":5}', 'high'],
     ['a top-level priority after user data that has one too', '{"v":1,"job":"x","data":{"priority":-9},"priority":4}', 'high'],
     ['a top-level priority before user data that has one too', '{"v":1,"job":"x","priority":4,"data":{"priority":-9}}', 'high'],
     ['no priority but one in the data', record({ data: { priority: -5 } }), 'list'],

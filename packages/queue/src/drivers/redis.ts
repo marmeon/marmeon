@@ -30,7 +30,10 @@ end
  * The priority a queued member carries, 0 for none. It reads the top-level `priority` of the record in the payload with the rule of
  * `storedPriority` in runner.ts: a whole number from -1000 to 1000, not 0. A payload that is no JSON, no object, or has
  * the word only in its `data` counts as 0 — the job then waits in the list, as it did before priorities.
- * Two places where the script reads less than `JSON.parse` does, and each leaves the job in the list (priority 0): a key whose letters are written as `\u` escapes
+ * The decode is the cost of a claim that finds many due members, and it runs inside the atomic script, so a member is decoded only when it holds the text
+ * `"priority":` and a digit (or `-` and a digit) — the form `JSON.stringify` writes for a number — which a record with no priority, or a data field `priority`
+ * that is no number, does not. Three places where the script reads less than `JSON.parse` does, and each leaves the job in the list (priority 0): a record
+ * written by hand with a space around that colon, a key whose letters are written as `\u` escapes
  * (`JSON.stringify` never writes one, and the prefilter skips such a record to save the decode), and a record nested more than 1000 levels (the depth `cjson`
  * stops at; the record is level 1). A lone surrogate written as an escape is the opposite case: `JSON.stringify` writes one for a string with a lone surrogate,
  * `JSON.parse` accepts it and `cjson` refuses it, so the escapes of surrogates are replaced by a space before the decode. That text feeds the decode only, never
@@ -39,7 +42,7 @@ end
  * decides when.
  */
 const PRIORITY_OF = `local function priorityOf(member)
-  if not string.find(member, '"priority"', 1, true) then return 0 end
+  if not string.find(member, '"priority":%-?%d') then return 0 end
   local payload = string.match(member, '^[^:]*:%d+:(.*)$')
   if not payload then return 0 end
   payload = string.gsub(payload, '\\\\u[dD][89a-fA-F]%x%x', '\\\\u0020')
