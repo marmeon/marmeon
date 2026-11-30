@@ -229,6 +229,8 @@ export class JobRunner {
       const payload = await validatePayload(job, data, 'run', isEncryptedJob(job) || record.encrypted === true);
       const unknown = await (job as { [TARGET_UNKNOWN]?: (container: Container, payload: unknown) => string | undefined | Promise<string | undefined> })[TARGET_UNKNOWN]?.(this.#container, payload);
       if (unknown) return { kind: 'foreign', reason: unknown, envelope: envelopeOf(record), record };
+      // A record of a batch or a flow runs only inside its batch; this worker does not run batches or flows, so it holds it.
+      if (record.batch || record.follows || record.parentOf) return { kind: 'foreign', reason: COMPOSITION_NOT_YET, envelope: envelopeOf(record), record };
       return { kind: 'ready', record, job, payload };
     } catch (error) {
       // A newer release may have widened the schema (a new enum member): another worker may accept what this one rejects.
@@ -424,8 +426,21 @@ export class JobRunner {
   }
 }
 
-/** The version of the job record this release writes. */
+/** The version of the job record this release writes for an ordinary job. */
 export const RECORD_VERSION = 1;
+
+/** The version of a record that belongs to a batch or a flow (`batch`, `follows`, `parentOf`) — and of every link of its chain. */
+export const COMPOSED_RECORD_VERSION = 2;
+
+/** Why a worker holds a record of a batch or a flow, until it runs them. */
+export const COMPOSITION_NOT_YET = 'This worker does not run jobs of batches or flows yet.';
+
+const QUEUE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Whether a value is a lower-case UUID, as the queue writes ids. The ids of batches and flows are read only in this form. */
+export function isQueueId(value: unknown): value is string {
+  return typeof value === 'string' && QUEUE_ID.test(value);
+}
 
 /** How long a worker holds a record it cannot run before it gives up, measured from `dispatchedAt`. */
 export const FOREIGN_LIMIT_SECONDS = 6 * 3600;
@@ -445,7 +460,8 @@ type ReadResult = Extract<ParsedRecord, { kind: 'record' | 'invalid' }>;
  * the record it returns: `cipherContext` binds an encrypted payload to it. @internal
  */
 export const RECORD_READERS: Record<number, (value: Record<string, unknown>, depth?: number) => ReadResult> = {
-  1: readV1,
+  1: (record, depth = 0) => readCore(record, depth, 1),
+  [COMPOSED_RECORD_VERSION]: readV2,
 };
 
 const NOT_A_RECORD = 'The payload is not a job record (expected JSON with "job" and "data").';
@@ -527,13 +543,43 @@ function envelopeOf(record: JobRecord): RecordEnvelope {
   return { v: record.v, uuid: record.uuid, job: record.job, dispatchedAt: timeOf(record.dispatchedAt), availableAt: timeOf(record.availableAt) };
 }
 
-function readV1(record: Record<string, unknown>, depth = 0): ReadResult {
+/** The fields of a batch or a flow as a record carries them, checked: the one rule the reader and the writer share. */
+export function checkComposition(fields: { readonly batch?: unknown; readonly follows?: unknown; readonly parentOf?: unknown }):
+  | { readonly ok: true; readonly batch?: { readonly id: string; readonly member: string }; readonly follows?: string; readonly parentOf?: string }
+  | { readonly ok: false; readonly reason: string } {
+  const { batch, follows, parentOf } = fields;
+  let member: { readonly id: string; readonly member: string } | undefined;
+  if (batch !== undefined) {
+    const value = typeof batch === 'object' && batch !== null && !Array.isArray(batch) ? (batch as Record<string, unknown>) : undefined;
+    if (!value || !isQueueId(value.id)) return { ok: false, reason: 'The record\'s "batch" has no readable id — it would run outside its batch.' };
+    if (!isQueueId(value.member)) return { ok: false, reason: 'The record\'s "batch" has no readable member — it would run outside its batch.' };
+    member = { id: value.id, member: value.member };
+  }
+  if (follows !== undefined && !isQueueId(follows)) return { ok: false, reason: 'The record\'s "follows" is not a batch id.' };
+  if (parentOf !== undefined && !isQueueId(parentOf)) return { ok: false, reason: 'The record\'s "parentOf" is not a flow id.' };
+  if (follows !== undefined && parentOf !== undefined) return { ok: false, reason: 'The record names both "follows" and "parentOf" — it cannot follow a batch and be the parent of a flow.' };
+  return { ok: true, ...(member ? { batch: member } : {}), ...(follows === undefined ? {} : { follows: follows as string }), ...(parentOf === undefined ? {} : { parentOf: parentOf as string }) };
+}
+
+/** Version 2: version 1 and the fields of a batch or a flow. A field that is there and unreadable makes the record invalid — it would run outside its batch. */
+function readV2(record: Record<string, unknown>, depth = 0): ReadResult {
+  const read = readCore(record, depth, COMPOSED_RECORD_VERSION);
+  if (read.kind !== 'record') return read;
+  const checked = checkComposition(record);
+  if (!checked.ok) return { kind: 'invalid', reason: checked.reason };
+  const { ok: _ok, ...fields } = checked;
+  return { kind: 'record', record: { ...read.record, ...fields } };
+}
+
+function readCore(record: Record<string, unknown>, depth: number, version: number): ReadResult {
   if (typeof record.job !== 'string' || !('data' in record)) return { kind: 'invalid', reason: NOT_A_RECORD };
   const tries = Number.isInteger(record.tries) && (record.tries as number) >= 1 ? (record.tries as number) : 1;
   const backoff = Array.isArray(record.backoff) && record.backoff.every((delay) => typeof delay === 'number' && delay >= 0) ? (record.backoff as number[]) : [];
   let chain: JobRecord[] | undefined;
   if (Array.isArray(record.chain) && record.chain.length > 0) {
     chain = [];
+    // A link is read with its own version, also a version 2 link under a version 1 head: the writer keeps one version per chain, and
+    // refusing a mix would turn a record that is held into one that fails.
     for (const [index, link] of record.chain.entries()) {
       const read = readRecord(link, depth + 1);
       if (read.kind !== 'record') {
@@ -549,7 +595,7 @@ function readV1(record: Record<string, unknown>, depth = 0): ReadResult {
   return {
     kind: 'record',
     record: {
-      v: 1,
+      v: version,
       uuid: typeof record.uuid === 'string' && record.uuid ? record.uuid : crypto.randomUUID(),
       job: record.job,
       data: record.data,

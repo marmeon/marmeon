@@ -519,7 +519,7 @@ With old and new nodes side by side, from the release that marks them on:
 
 - **Jobs** that an older worker cannot read (a newer record, a job it does not have, a payload its schema rejects) are put back with
   their attempt given back and run on a newer worker. After six hours they fail with the reason and leave the queue. Keep a worker of the newer release
-  running until the queue has drained ([deploying while jobs wait](queues.md#deploying-while-jobs-wait)). A queued listener is found
+  running until the queue has drained ([deploying while jobs wait](queues.md#deploying-while-jobs-wait)). Roll out the new workers before the code that dispatches batches or flows. A worker of the release before holds their jobs for up to six hours and then fails them. A queued listener is found
   by its `static listener` name, so renaming its class changes nothing for jobs that wait.
 - **Live streams** open with a version in the query. A tab of the release before sends none and gets `204`: it stops its live updates
   until its next visit reloads it ([a stream of another version](realtime.md#a-stream-of-another-version)).

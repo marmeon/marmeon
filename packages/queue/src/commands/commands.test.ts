@@ -773,7 +773,7 @@ describe('the queue commands', () => {
     await using application = await app();
     application.clock.freeze();
     const connections = application.container.make(QueueConnections);
-    const payload = JSON.stringify({ v: 2, uuid: 'later', job: 'test.ping', data: { n: 1 }, dispatchedAt: 1, availableAt: 2, extra: true });
+    const payload = JSON.stringify({ v: 3, uuid: 'later', job: 'test.ping', data: { n: 1 }, dispatchedAt: 1, availableAt: 2, extra: true });
     await connections.failed().record({ uuid: 'later', connection: 'database', queue: 'default', job: 'test.ping', payload, exception: 'Error: x', failedAt: 1 });
     expect(await application.container.make(QueueRetryCommand).handle(input(tempDir('marmeon-queue-commands-'), ['later']).input)).toBe(0);
     const job = await connections.driver('database').reserve(['default']);

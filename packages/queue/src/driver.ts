@@ -263,6 +263,17 @@ export interface JobRecord {
   readonly unique?: UniqueRecord;
   /** The rest of its chain (`queue.chain([...])`): queued one after the other, each when the one before succeeded. */
   readonly chain?: readonly JobRecord[];
+  /**
+   * The batch or flow this job counts to: `id` is the batch, `member` the job's own id there. Read from version 2 on. All records of
+   * one chain carry one version: a record of a batch or flow, every link of its chain, and the head of a chain that holds such a record
+   * are written as version 2; a worker of the release before holds such a record
+   * (see `docs/queues.md#deploying-while-jobs-wait`).
+   */
+  readonly batch?: { readonly id: string; readonly member: string };
+  /** The id of the batch this job is a `then`, `catch` or `finally` of. Version 2; never together with `parentOf`. */
+  readonly follows?: string;
+  /** The id of the flow this job is the parent of. Version 2; never together with `follows`. */
+  readonly parentOf?: string;
   /** The request it was dispatched in (its `x-request-id`) — what the devtools and logs link the job to. */
   readonly requestId?: string;
   /** The trace context it was dispatched in (W3C `traceparent`) — when a tracer (`@marmeon/otel`) gave one. */

@@ -8,7 +8,7 @@ import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } fro
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
-import { cipherContext, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
+import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
 import { longTimeout } from './timers.ts';
 import { JobTimeoutError } from './worker.ts';
 
@@ -592,8 +592,23 @@ export async function prepareRecord(
   deps: { readonly registry: JobRegistry; readonly cipher: () => Promise<PayloadCipher>; readonly clock: Clock },
   job: JobClass,
   payload: unknown,
-  extra: RecordOptions & { readonly unique?: UniqueRecord; readonly traceparent?: string; readonly priority?: number } = {},
+  extra: RecordOptions & {
+    readonly unique?: UniqueRecord;
+    readonly traceparent?: string;
+    readonly priority?: number;
+    /** The record version (default 1); version 2 for a record that carries `batch`, `follows` or `parentOf`. */
+    readonly version?: typeof RECORD_VERSION | typeof COMPOSED_RECORD_VERSION;
+    readonly batch?: JobRecord['batch'];
+    readonly follows?: string;
+    readonly parentOf?: string;
+  } = {},
 ): Promise<{ record: JobRecord; serialized: string }> {
+  const version = extra.version ?? RECORD_VERSION;
+  if (extra.batch !== undefined || extra.follows !== undefined || extra.parentOf !== undefined) {
+    if (version !== COMPOSED_RECORD_VERSION) throw new QueueError(`A record of a batch or a flow is written as version ${COMPOSED_RECORD_VERSION}, not ${version}: a worker that reads version 1 would run it outside its batch.`);
+    const checked = checkComposition(extra);
+    if (!checked.ok) throw new QueueError(checked.reason);
+  }
   if (typeof job !== 'function' || typeof job.job !== 'string') throw new QueueError(`Only job classes can be dispatched (a class with static job and static schema), not ${String(job)}.`);
   if (!deps.registry.has(job)) {
     const other = deps.registry.get(job.job);
@@ -613,9 +628,9 @@ export async function prepareRecord(
   const requestId = currentRequest()?.requestId ?? currentJob()?.requestId;
   // Queued by a reporter, or by a job that a reporter queued: its failure is never reported (see JobRecord.fromReporter).
   const fromReporter = startedByReporter() || currentJob()?.fromReporter === true;
-  const data = isEncryptedJob(job) ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job)) : json;
+  const data = isEncryptedJob(job) ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version)) : json;
   const record: JobRecord = {
-    v: RECORD_VERSION,
+    v: version,
     uuid,
     job: job.job,
     data,
@@ -625,6 +640,9 @@ export async function prepareRecord(
     dispatchedAt: deps.clock.now(),
     ...(priority === 0 ? {} : { priority }),
     ...(extra.unique ? { unique: extra.unique } : {}),
+    ...(extra.batch ? { batch: extra.batch } : {}),
+    ...(extra.follows === undefined ? {} : { follows: extra.follows }),
+    ...(extra.parentOf === undefined ? {} : { parentOf: extra.parentOf }),
     ...(requestId === undefined ? {} : { requestId }),
     ...(extra.traceparent === undefined ? {} : { traceparent: extra.traceparent }),
     ...(fromReporter ? { fromReporter: true as const } : {}),

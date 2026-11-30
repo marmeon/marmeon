@@ -20,10 +20,10 @@ import { parseMember } from './drivers/redis.ts';
 import { QueueFake } from './fake.ts';
 import type { JobEvent } from './events.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, Queue, QueueServiceProvider, type JobContext, type JobMiddlewareContext, type JobPayload } from './index.ts';
-import { QueueManager, RECORD_OPTIONS } from './queue.ts';
+import { prepareRecord, QueueManager, RECORD_OPTIONS } from './queue.ts';
 import { JobKeyLockError, JobRegistry, QueueError, QueueSetupError } from './registry.ts';
 import { JOB_REGISTRY, JobOnceBusyError, withoutOverlapping } from './locks.ts';
-import { cipherContext, JobPayloadError, JobRunner, nextInChain, parseRecord, RECORD_READERS } from './runner.ts';
+import { cipherContext, isQueueId, JobPayloadError, JobRunner, nextInChain, parseRecord, RECORD_READERS } from './runner.ts';
 import { JobStuckError, JobTimeoutError, Worker } from './worker.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -1053,7 +1053,7 @@ describe('a job that fails for good', () => {
       await using application = await app();
       application.clock.freeze();
       const { driver, events, run } = memoryWorker(application, failingAt('warn', how, told, 'Holding'));
-      await push(application, driver, 'test.welcome', { userId: 1 }, { v: 2, dispatchedAt: application.clock.now() - 400_000 });
+      await push(application, driver, 'test.welcome', { userId: 1 }, { v: 3, dispatchedAt: application.clock.now() - 400_000 });
       await run();
       expect(told.some((line) => line.startsWith('Holding test.welcome'))).toBe(true);
       expect(events.some((event) => event instanceof JobReleased && event.reason === 'unknown')).toBe(true);
@@ -1728,13 +1728,13 @@ const FORMATS = new URL('./__fixtures__/formats/', import.meta.url);
 const fixtures = (format: string) => readdirSync(new URL(`${format}/`, FORMATS)).map((name) => ({ name, text: readFileSync(new URL(`${format}/${name}`, FORMATS), 'utf8') }));
 
 describe('the version of the job record', () => {
-  /** Reads a version 2 as a version 1 — what a later release's reader does for the version it replaces. */
+  /** Reads a version 3 as a version 1 — what a later release's reader does for the version it replaces. */
   async function withSyntheticReader<T>(run: () => Promise<T> | T): Promise<T> {
-    RECORD_READERS[2] = (value, depth) => RECORD_READERS[1]!({ ...value, v: 1 }, depth);
+    RECORD_READERS[3] = (value, depth) => RECORD_READERS[1]!({ ...value, v: 1 }, depth);
     try {
       return await run();
     } finally {
-      delete RECORD_READERS[2];
+      delete RECORD_READERS[3];
     }
   }
   const raw = (driver: MemoryQueueDriver, record: Record<string, unknown>) => driver.push('default', JSON.stringify(record), 0);
@@ -1743,7 +1743,7 @@ describe('the version of the job record', () => {
   it('reads every fixture of the format and runs it', async () => {
     const files = fixtures('job-record');
     expect(files.map(({ name }) => name)).toContain('v1.json');
-    for (const { name, text } of files) expect(parseRecord(text), name).toMatchObject({ kind: 'record', record: { v: 1 } });
+    for (const { name, text } of files) expect(parseRecord(text), name).toMatchObject({ kind: 'record', record: { v: name.startsWith('v2-') ? 2 : 1 } });
     const parsed = (name: string) => (parseRecord(files.find((file) => file.name === name)!.text) as { record: { chain?: unknown[]; unique?: unknown; encrypted?: true; fromReporter?: true; exceptions?: number; priority?: number } }).record;
     expect(parsed('v1-chain.json').chain).toHaveLength(2);
     expect(parsed('v1-unique.json').unique).toMatchObject({ until: 'processing' });
@@ -1755,15 +1755,178 @@ describe('the version of the job record', () => {
     expect(parsed('v1-priority.json')).toMatchObject({ priority: -5 });
     expect(parsed('v1.json')).not.toHaveProperty('priority');
 
+    expect(parsed('v2-batch.json')).toMatchObject({ batch: { id: 'e0000000-0000-4000-8000-000000000001', member: 'd0000000-0000-4000-8000-000000000001' } });
+    expect(parsed('v2-follows.json')).toMatchObject({ follows: 'e0000000-0000-4000-8000-000000000001' });
+    expect(parsed('v2-parent.json')).toMatchObject({ parentOf: 'e0000000-0000-4000-8000-000000000002' });
+    expect(parsed('v2-encrypted.json').encrypted).toBe(true);
+
     await using application = await app();
+    // The time the fixtures were dispatched: a held record is not yet old enough to fail.
+    application.clock.freeze(1_790_000_000_000);
     const { driver, failed, worker: w } = worker(application);
     for (const { text } of files) await driver.push('default', text, 0);
-    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 9, failed: 0, released: 0 });
+    // The three records of a batch or a flow are held (nothing here runs them yet); the rest runs.
+    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 13, failed: 0, released: 3 });
     expect(await failed.all()).toEqual([]);
-    expect(driver.entries()).toEqual([]);
+    expect(driver.entries().map(({ payload }) => (JSON.parse(payload) as { uuid: string }).uuid).toSorted()).toEqual(['d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000003']);
     expect(application.seen.entries.map(({ payload }) => payload)).toEqual(
       expect.arrayContaining([{ userId: 7 }, { userId: 1 }, { userId: 2 }, { userId: 3 }, { userId: 4 }, { userId: 5 }, { userId: 6 }, { email: 'ada@example.com', token: 'reset-token' }]),
     );
+    expect(application.seen.entries.map(({ payload }) => payload)).not.toContainEqual({ userId: 11 });
+  });
+
+  describe('version 2', () => {
+    const ID = 'e0000000-0000-4000-8000-000000000001';
+    const MEMBER = 'd0000000-0000-4000-8000-000000000009';
+    const text = (extra: Record<string, unknown>) => JSON.stringify({ v: 2, uuid: MEMBER, job: 'test.welcome', data: { userId: 1 }, tries: 1, backoff: [], dispatchedAt: 5, ...extra });
+    const invalid = (extra: Record<string, unknown>) => parseRecord(text(extra)) as { kind: string; reason: string };
+
+    it('reads a record without the fields of a batch as it reads version 1', () => {
+      const parsed = parseRecord(text({}));
+      expect(parsed).toMatchObject({ kind: 'record', record: { v: 2, uuid: MEMBER, job: 'test.welcome' } });
+      expect((parsed as { record: object }).record).not.toHaveProperty('batch');
+    });
+
+    it('refuses a field that is there and unreadable, each with its own reason — a record that lost its batch would run outside it', () => {
+      const noId = 'The record\'s "batch" has no readable id — it would run outside its batch.';
+      const noMember = 'The record\'s "batch" has no readable member — it would run outside its batch.';
+      const noBatch = 'The record\'s "follows" is not a batch id.';
+      const noFlow = 'The record\'s "parentOf" is not a flow id.';
+      const both = 'The record names both "follows" and "parentOf" — it cannot follow a batch and be the parent of a flow.';
+      const table: [Record<string, unknown>, string][] = [
+        [{ batch: { id: 'not-a-uuid', member: MEMBER } }, noId],
+        [{ batch: { id: ID.toUpperCase(), member: MEMBER } }, noId],
+        [{ batch: { member: MEMBER } }, noId],
+        [{ batch: ID }, noId],
+        [{ batch: null }, noId],
+        [{ batch: [] }, noId],
+        [{ batch: { id: ID } }, noMember],
+        [{ batch: { id: ID, member: 'x' } }, noMember],
+        [{ follows: 'nope' }, noBatch],
+        [{ follows: null }, noBatch],
+        [{ follows: 5 }, noBatch],
+        [{ parentOf: 'nope' }, noFlow],
+        [{ parentOf: null }, noFlow],
+        [{ follows: ID, parentOf: ID }, both],
+      ];
+      for (const [extra, reason] of table) expect(invalid(extra), JSON.stringify(extra)).toMatchObject({ kind: 'invalid', reason });
+    });
+
+    it('reads a batch with a follows field next to it', () => {
+      expect(parseRecord(text({ batch: { id: ID, member: MEMBER }, follows: ID }))).toMatchObject({ kind: 'record', record: { batch: { id: ID }, follows: ID } });
+    });
+
+    it('is foreign to a worker that has no reader of version 2 — what the release before does', () => {
+      const saved = RECORD_READERS[2]!;
+      delete RECORD_READERS[2];
+      try {
+        expect(parseRecord(text({ batch: { id: ID, member: MEMBER } }))).toMatchObject({ kind: 'foreign', envelope: { v: 2, uuid: MEMBER, job: 'test.welcome' } });
+      } finally {
+        RECORD_READERS[2] = saved;
+      }
+    });
+
+    it('reads a version 2 link under a version 1 head with its own version', () => {
+      const link = JSON.parse(text({ batch: { id: ID, member: MEMBER } }));
+      const head = { ...JSON.parse(text({})), v: 1, chain: [link] };
+      expect(parseRecord(JSON.stringify(head))).toMatchObject({ kind: 'record', record: { v: 1, chain: [{ v: 2, batch: { id: ID } }] } });
+    });
+
+    it('reads a link of a chain with its own version', () => {
+      const link = JSON.parse(text({ batch: { id: ID, member: MEMBER } }));
+      const head = JSON.parse(text({ chain: [link, { ...link, v: 1, batch: 'ignored by version 1' }] }));
+      expect(parseRecord(JSON.stringify(head))).toMatchObject({ kind: 'record', record: { v: 2, chain: [{ v: 2, batch: { id: ID } }, { v: 1 }] } });
+      expect(parseRecord(JSON.stringify({ ...head, chain: [{ ...link, batch: { id: 'x', member: MEMBER } }] }))).toMatchObject({ kind: 'invalid', reason: expect.stringMatching(/^Link 1 of the record's chain cannot be read/) });
+    });
+
+    it('does not read the fields of a version 1 record', () => {
+      expect((parseRecord(text({ v: 1, batch: { id: ID, member: MEMBER } })) as { record: object }).record).not.toHaveProperty('batch');
+    });
+
+    it('decrypts an encrypted record only with the context of version 2', async () => {
+      await using application = await app();
+      const encrypter = application.container.make((await import('@marmeon/encryption')).Encrypter);
+      const secret = JSON.stringify({ email: 'a@b.c', token: 't' });
+      const runner = new JobRunner(application.container, application.container.make(JobRegistry), async () => encrypter);
+      const encrypted = async (version: number, record: Record<string, unknown> = {}) =>
+        text({ job: 'test.reset-link', encrypted: true, data: await encrypter.encrypt(secret, cipherContext('test.reset-link', version)), ...record });
+      expect(await runner.prepare(await encrypted(2))).toMatchObject({ kind: 'ready', payload: { email: 'a@b.c', token: 't' } });
+      // The same ciphertext under the context of version 1 is not this record's: held like a key this worker does not know.
+      expect(await runner.prepare(await encrypted(1))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
+      // Rewritten to version 1 the ciphertext of version 2 does not open either.
+      expect(await runner.prepare((await encrypted(2)).replace('"v":2', '"v":1'))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
+      // A composed record is decrypted first, then held.
+      expect(await runner.prepare(await encrypted(2, { batch: { id: ID, member: MEMBER } }))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/batches or flows/) });
+    });
+
+    it('holds a record of a batch or a flow without running it, and runs one without the fields', async () => {
+      await using application = await app();
+      application.clock.freeze();
+      const events: JobEvent[] = [];
+      const container = application.container;
+      const driver = new MemoryQueueDriver({ clock: container.make(Clock) });
+      const runner = new JobRunner(container, container.make(JobRegistry), async () => container.make((await import('@marmeon/encryption')).Encrypter));
+      const w = new Worker({ driver, connection: 'memory', runner, failed: new MemoryFailedJobStore(), clock: container.make(Clock), logger: silent, events: async (event) => void events.push(event) });
+      const now = application.clock.now();
+      const at = { dispatchedAt: now, availableAt: now };
+      for (const extra of [{ batch: { id: ID, member: MEMBER } }, { follows: ID }, { parentOf: ID }]) await raw(driver, { ...JSON.parse(text(extra)), ...at });
+      expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 3, released: 3, failed: 0 });
+      expect(application.seen.entries).toEqual([]);
+      expect(events.filter((event) => event instanceof JobReleased).map((event) => (event as JobReleased).reason)).toEqual(['unknown', 'unknown', 'unknown']);
+      expect(driver.entries()).toHaveLength(3);
+      const plain = worker(application);
+      await raw(plain.driver, { ...JSON.parse(text({})), ...at });
+      expect(await plain.worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, released: 0, failed: 0 });
+      expect(application.seen.entries).toHaveLength(1);
+    });
+
+    it('writes version 2 with the three fields only when asked to, and encrypts under its context', async () => {
+      await using application = await app();
+      const deps = { registry: application.container.make(JobRegistry), cipher: async () => application.container.make((await import('@marmeon/encryption')).Encrypter), clock: application.container.make(Clock) };
+      expect((await prepareRecord(deps, WelcomeJob, { userId: 1 })).record).toMatchObject({ v: 1 });
+      expect((await prepareRecord(deps, WelcomeJob, { userId: 1 })).record).not.toHaveProperty('batch');
+      const plain = await prepareRecord(deps, WelcomeJob, { userId: 1 }, { version: 2 });
+      expect(plain.record).toMatchObject({ v: 2 });
+      expect(parseRecord(plain.serialized)).toMatchObject({ kind: 'record', record: { v: 2 } });
+      const { record, serialized } = await prepareRecord(deps, ResetLinkJob, { email: 'a@b.c', token: 't' }, { version: 2, batch: { id: ID, member: MEMBER } });
+      expect(record).toMatchObject({ v: 2, batch: { id: ID, member: MEMBER } });
+      expect(parseRecord(serialized)).toMatchObject({ kind: 'record', record: { v: 2, batch: { id: ID } } });
+      const both = await prepareRecord(deps, WelcomeJob, { userId: 1 }, { version: 2, batch: { id: ID, member: MEMBER }, follows: ID });
+      expect(parseRecord(both.serialized)).toMatchObject({ kind: 'record', record: { follows: ID } });
+      const runner = new JobRunner(application.container, deps.registry, deps.cipher);
+      expect(await runner.prepare(serialized)).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/batches or flows/) });
+      expect(isQueueId(ID)).toBe(true);
+      expect(isQueueId(ID.toUpperCase())).toBe(false);
+    });
+
+    it('refuses to write a record of a batch or a flow that a reader would refuse or misread — before it encrypts anything', async () => {
+      await using application = await app();
+      let encrypted = 0;
+      const deps = {
+        registry: application.container.make(JobRegistry),
+        cipher: async () => {
+          encrypted++;
+          return application.container.make((await import('@marmeon/encryption')).Encrypter);
+        },
+        clock: application.container.make(Clock),
+      };
+      const wrongVersion = (version: number) => `A record of a batch or a flow is written as version 2, not ${version}: a worker that reads version 1 would run it outside its batch.`;
+      const cases: [Record<string, unknown>, string][] = [
+        [{ batch: { id: ID, member: MEMBER } }, wrongVersion(1)],
+        [{ version: 1, follows: ID }, wrongVersion(1)],
+        [{ parentOf: ID }, wrongVersion(1)],
+        [{ version: 2, batch: { id: ID.toUpperCase(), member: MEMBER } }, 'The record\'s "batch" has no readable id — it would run outside its batch.'],
+        [{ version: 2, batch: { id: 'nope', member: MEMBER } }, 'The record\'s "batch" has no readable id — it would run outside its batch.'],
+        [{ version: 2, batch: { id: ID, member: 'nope' } }, 'The record\'s "batch" has no readable member — it would run outside its batch.'],
+        [{ version: 2, follows: 'nope' }, 'The record\'s "follows" is not a batch id.'],
+        [{ version: 2, parentOf: ID.toUpperCase() }, 'The record\'s "parentOf" is not a flow id.'],
+        [{ version: 2, follows: ID, parentOf: ID }, 'The record names both "follows" and "parentOf" — it cannot follow a batch and be the parent of a flow.'],
+      ];
+      for (const [extra, message] of cases) {
+        await expect(prepareRecord(deps, ResetLinkJob, { email: 'a@b.c', token: 't' }, extra as never), JSON.stringify(extra)).rejects.toThrow(new QueueError(message));
+      }
+      expect(encrypted).toBe(0);
+    });
   });
 
   it('reads the member of the redis driver around the payload it does not look into', () => {
@@ -1789,13 +1952,14 @@ describe('the version of the job record', () => {
     expect((parsed as { reason: string }).reason).not.toContain('[marmeon:');
   });
 
-  it('keeps one reader per version: a registered version 2 is read next to 1, a version 3 is foreign', async () => {
+  it('keeps one reader per version: a registered version 3 is read next to 1 and 2, a version 4 is foreign', async () => {
     const text = (value: unknown) => JSON.stringify({ uuid: 'u', job: 'test.welcome', data: {}, dispatchedAt: 5, v: value });
-    expect(parseRecord(text(2)).kind).toBe('foreign');
+    expect(parseRecord(text(3)).kind).toBe('foreign');
     await withSyntheticReader(() => {
       expect(parseRecord(text(1)).kind).toBe('record');
-      expect(parseRecord(text(2))).toMatchObject({ kind: 'record', record: { v: 1 } });
-      expect(parseRecord(text(3))).toMatchObject({ kind: 'foreign', envelope: { v: 3, uuid: 'u', job: 'test.welcome', dispatchedAt: 5 } });
+      expect(parseRecord(text(2))).toMatchObject({ kind: 'record', record: { v: 2 } });
+      expect(parseRecord(text(3))).toMatchObject({ kind: 'record', record: { v: 1 } });
+      expect(parseRecord(text(4))).toMatchObject({ kind: 'foreign', envelope: { v: 4, uuid: 'u', job: 'test.welcome', dispatchedAt: 5 } });
     });
   });
 
@@ -1805,7 +1969,7 @@ describe('the version of the job record', () => {
     const { driver, failed, worker: w } = worker(application);
     const now = application.clock.now();
     const id = crypto.randomUUID();
-    await raw(driver, base(application, { v: 2, uuid: id, tries: 1, dispatchedAt: now - 400_000, restriction: 'only-for-admins' }));
+    await raw(driver, base(application, { v: 3, uuid: id, tries: 1, dispatchedAt: now - 400_000, restriction: 'only-for-admins' }));
     expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, released: 1, failed: 0 });
     expect(driver.entries()).toMatchObject([{ attempts: 0, availableAt: now + 100_000 }]);
     application.clock.travel({ seconds: 100 });
@@ -1820,8 +1984,8 @@ describe('the version of the job record', () => {
     application.clock.travel({ hours: 4 });
     expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ failed: 1 });
     const [entry] = await failed.all();
-    expect(entry).toMatchObject({ uuid: id, job: 'test.welcome', exception: expect.stringMatching(/^Error: \[marmeon:Q2\] .*version 2.*No worker could run it within 6 hours/s) });
-    expect(JSON.parse(entry!.payload)).toMatchObject({ v: 2, restriction: 'only-for-admins' });
+    expect(entry).toMatchObject({ uuid: id, job: 'test.welcome', exception: expect.stringMatching(/^Error: \[marmeon:Q2\] .*version 3.*No worker could run it within 6 hours/s) });
+    expect(JSON.parse(entry!.payload)).toMatchObject({ v: 3, restriction: 'only-for-admins' });
     expect(application.seen.entries).toEqual([]);
   });
 
@@ -1850,7 +2014,7 @@ describe('the version of the job record', () => {
     await using application = await app();
     application.clock.freeze();
     const { driver, failed, worker: w } = worker(application);
-    await raw(driver, base(application, { v: 2 }));
+    await raw(driver, base(application, { v: 3 }));
     expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ released: 1 });
     application.clock.travel({ seconds: 15 });
     await withSyntheticReader(async () => {
@@ -1863,7 +2027,7 @@ describe('the version of the job record', () => {
   it('fails a newer record whose dispatch time cannot be read at once — it cannot be held for six hours', async () => {
     await using application = await app();
     const { driver, failed, worker: w } = worker(application);
-    await raw(driver, { v: 2, uuid: crypto.randomUUID(), job: 'test.welcome', data: {}, dispatchedAt: 'yesterday' });
+    await raw(driver, { v: 3, uuid: crypto.randomUUID(), job: 'test.welcome', data: {}, dispatchedAt: 'yesterday' });
     expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ failed: 1, released: 0 });
     expect((await failed.all())[0]!.exception).toMatch(/dispatch time cannot be read/);
   });
@@ -1948,7 +2112,7 @@ describe('the version of the job record', () => {
     const w = new Worker({ driver, connection: 'memory', runner, failed: new MemoryFailedJobStore(), clock: container.make(Clock), logger: silent, events: async (event) => void events.push(event) });
     const now = application.clock.now();
     const id = crypto.randomUUID();
-    await raw(driver, base(application, { v: 2, uuid: id, dispatchedAt: now - 400_000 }));
+    await raw(driver, base(application, { v: 3, uuid: id, dispatchedAt: now - 400_000 }));
     await w.run({ queues: ['default'], stopWhenEmpty: true });
     expect(events).toHaveLength(1);
     expect(events[0]).toBeInstanceOf(JobReleased);
@@ -1961,10 +2125,10 @@ describe('the version of the job record', () => {
     const { driver, failed, worker: w } = worker(application);
     const now = application.clock.now();
     // Dispatched seven hours ago for now (a delay), or put back on the queue now: not old yet.
-    await raw(driver, base(application, { v: 2, dispatchedAt: now - 7 * 3_600_000, availableAt: now }));
+    await raw(driver, base(application, { v: 3, dispatchedAt: now - 7 * 3_600_000, availableAt: now }));
     expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ released: 1, failed: 0 });
     // Without it the same record has waited seven hours.
-    await raw(driver, base(application, { v: 2, dispatchedAt: now - 7 * 3_600_000 }));
+    await raw(driver, base(application, { v: 3, dispatchedAt: now - 7 * 3_600_000 }));
     expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ failed: 1 });
     expect(await failed.all()).toHaveLength(1);
   });
@@ -1987,10 +2151,10 @@ describe('the version of the job record', () => {
     application.clock.freeze();
     const { driver, failed, worker: w } = worker(application);
     const now = application.clock.now();
-    await raw(driver, base(application, { v: 2, dispatchedAt: now + 10 * 60_000 }));
-    await raw(driver, base(application, { v: 2, availableAt: now + 10 * 60_000 }));
-    await raw(driver, { v: 2, job: 'test.welcome', data: {}, dispatchedAt: now });
-    await raw(driver, base(application, { v: 2, dispatchedAt: now + 60_000 }));
+    await raw(driver, base(application, { v: 3, dispatchedAt: now + 10 * 60_000 }));
+    await raw(driver, base(application, { v: 3, availableAt: now + 10 * 60_000 }));
+    await raw(driver, { v: 3, job: 'test.welcome', data: {}, dispatchedAt: now });
+    await raw(driver, base(application, { v: 3, dispatchedAt: now + 60_000 }));
     expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 4, failed: 3, released: 1 });
     expect((await failed.all()).map((job) => job.exception.split('\n')[0]).toReversed()).toEqual([
       expect.stringMatching(/dispatch time cannot be read/),
@@ -2031,7 +2195,7 @@ describe('the version of the job record', () => {
     const container = application.container;
     const runner = new JobRunner(container, container.make(JobRegistry), async () => container.make((await import('@marmeon/encryption')).Encrypter));
     const w = new Worker({ driver: new MemoryQueueDriver({ clock: container.make(Clock) }), connection: 'memory', runner, failed: new MemoryFailedJobStore(), clock: container.make(Clock), logger });
-    const reserved = (n: number) => ({ id: `j${n}`, queue: 'default', attempts: 1, reservedAt: 0, payload: JSON.stringify(base(application, { v: 2, uuid: `u${n}` })) });
+    const reserved = (n: number) => ({ id: `j${n}`, queue: 'default', attempts: 1, reservedAt: 0, payload: JSON.stringify(base(application, { v: 3, uuid: `u${n}` })) });
     for (let n = 1; n <= 1001; n++) await w.process(reserved(n));
     expect(lines).toHaveLength(1001);
     await w.process(reserved(1001));
