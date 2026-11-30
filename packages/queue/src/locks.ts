@@ -143,11 +143,17 @@ export class AttemptLocks {
   }
 }
 
-/** What a unique dispatch stores in the job's record. */
-export function uniqueRecord(job: JobStatics, options: UniqueDispatchOptions, registry: JobRegistry): UniqueRecord {
+/** What a unique dispatch holds: the lock of its key. `until` may be `'expiry'`, which the record never stores ({@link storedUnique}). */
+export interface UniqueDispatch extends Omit<UniqueRecord, 'until'> {
+  readonly until: UniqueRecord['until'] | 'expiry';
+}
+
+/** What a unique dispatch takes: the lock's name and span, and when a worker frees it. */
+export function uniqueRecord(job: JobStatics, options: UniqueDispatchOptions, registry: JobRegistry): UniqueDispatch {
   if (typeof options.unique !== 'string' || options.unique === '') throw new QueueError(`unique must be a non-empty key, like \`stats:\${userId}\` (dispatching ${job.job}).`);
   const until = options.uniqueUntil ?? 'done';
-  if (until !== 'processing' && until !== 'done') throw new QueueError(`uniqueUntil is 'processing' or 'done', not ${JSON.stringify(until)}.`);
+  if (until !== 'processing' && until !== 'done' && until !== 'expiry') throw new QueueError(`uniqueUntil is 'processing', 'done' or 'expiry', not ${JSON.stringify(until)}.`);
+  if (until === 'expiry' && options.uniqueFor === undefined) throw new QueueError(`uniqueUntil: 'expiry' needs uniqueFor, the window in which at most one ${job.job} job with the key is queued, like \`uniqueFor: { minutes: 10 }\`.`);
   const conflict = keyLockConflict(registry, job.job, options.unique, 'unique');
   if (conflict) throw conflict;
   return {
@@ -158,9 +164,27 @@ export function uniqueRecord(job: JobStatics, options: UniqueDispatchOptions, re
   };
 }
 
+/**
+ * Refuses an `'expiry'` lock that would run out before its job is due: `delay` (seconds, as parsed) of at least `uniqueFor` lets more jobs
+ * with the key be queued in the window. The caller passes 0 for the `sync` connection, which ignores a delay.
+ */
+export function refuseDelayedExpiry(unique: UniqueDispatch, job: string, delay: number): void {
+  if (unique.until === 'expiry' && delay >= unique.for) {
+    throw new QueueError(`uniqueUntil: 'expiry' needs a delay shorter than uniqueFor: ${job} would be due after ${delay}s, but its lock holds for ${unique.for}s, so more jobs with the key could be queued meanwhile. Give a shorter delay or a longer uniqueFor.`);
+  }
+}
+
+/**
+ * What the job's record carries of its unique lock — `undefined` for `'expiry'`: no worker frees or renews such a lock, and a worker
+ * that does not know the value would free it when the job is done, which lets a second job in earlier than the window.
+ */
+export function storedUnique(unique: UniqueDispatch): UniqueRecord | undefined {
+  return unique.until === 'expiry' ? undefined : { ...unique, until: unique.until };
+}
+
 /** The unique lock of a job — its owner is the job's id, so any process can free it later (`cache.lock(name, s, owner)`). */
-export function uniqueLock(cache: Cache, record: JobRecord & { unique: UniqueRecord }): Lock {
-  return cache.lock(record.unique.lock, record.unique.for, record.uuid);
+export function uniqueLock(cache: Cache, unique: Pick<UniqueRecord, 'lock' | 'for'>, owner: string): Lock {
+  return cache.lock(unique.lock, unique.for, owner);
 }
 
 /** Frees the unique lock of a job (if it has one and still holds it) — when it starts (`processing`) or ends (`done`). */
@@ -168,7 +192,7 @@ export async function releaseUnique(cache: CacheSource, record: JobRecord | unde
   if (!record?.unique) return;
   // A job unique until it is done keeps its lock while it starts (and while it retries).
   if (moment === 'processing' && record.unique.until !== 'processing') return;
-  await uniqueLock(await cache(), record as JobRecord & { unique: UniqueRecord }).release();
+  await uniqueLock(await cache(), record.unique, record.uuid).release();
 }
 
 /** Seconds until an attempt that found its `job.once` key busy runs again. */

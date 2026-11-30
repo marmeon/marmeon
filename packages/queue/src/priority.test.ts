@@ -339,9 +339,13 @@ describe('a driver that does not order by priority', () => {
     await expect(queue.bulk([[NoteJob, note('a')], [NoteJob, note('b')]], { priority: -1 })).rejects.toThrow(message);
     await expect(queue.chain([[NoteJob, note('a')], [NoteJob, note('b')]], { priority: -1 })).rejects.toThrow(message);
     await expect(queue.dispatch(NoteJob, note('a'), { priority: 1, unique: 'k' })).rejects.toThrow(message);
+    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1, unique: 'e', uniqueUntil: 'expiry', uniqueFor: 60 })).rejects.toThrow(message);
     expect(await queue.size()).toBe(0);
     await queue.dispatch(NoteJob, note('b'), { unique: 'k' });
     expect(await queue.size()).toBe(1);
+    // Neither refused unique dispatch took its key: an 'expiry' key would otherwise hold for the whole window.
+    expect(typeof (await queue.dispatch(NoteJob, note('c'), { unique: 'e', uniqueUntil: 'expiry', uniqueFor: 60 }))).toBe('string');
+    expect(await queue.size()).toBe(2);
   });
 });
 
@@ -485,12 +489,14 @@ describe('the queue fake', () => {
     await expect(fake.bulk([[NoteJob, note('a')], [NoteJob, note('b')]], { priority: 1 })).rejects.toThrow(message);
     await expect(fake.chain([[NoteJob, note('a')], [NoteJob, note('b')]], { priority: 1 })).rejects.toThrow(message);
     await expect(fake.dispatch(NoteJob, note('a'), { priority: 1, unique: 'k' })).rejects.toThrow(message);
+    await expect(fake.dispatch(NoteJob, note('a'), { priority: 1, unique: 'e', uniqueUntil: 'expiry', uniqueFor: 60 })).rejects.toThrow(message);
     fake.assertNothingDispatched();
     expect(fake.pending()).toEqual([]);
-    // The refused unique dispatch took no key.
+    // The refused unique dispatches took no key.
     expect(typeof (await fake.dispatch(NoteJob, note('b'), { unique: 'k' }))).toBe('string');
+    expect(typeof (await fake.dispatch(NoteJob, note('b'), { unique: 'e', uniqueUntil: 'expiry', uniqueFor: 60 }))).toBe('string');
     await fake.dispatch(NoteJob, note('c'), { priority: 0 });
-    expect(fake.pending()).toHaveLength(2);
+    expect(fake.pending()).toHaveLength(3);
   });
 
   it('takes a priority on a connection that orders by it', async () => {
@@ -504,6 +510,19 @@ describe('the queue fake', () => {
     await fake.work();
     expect(handled).toEqual(['urgent', 'plain']);
     expect(memory.entries()).toEqual([]);
+  });
+
+  it('records the priority of an expiry dispatch next to its key, and keeps the key past work()', async () => {
+    handled.length = 0;
+    const memory = new MemoryQueueDriver();
+    await using app = await boot([provider({ 'memory-x': () => ({ driver: memory, queue: 'default', retryAfterSeconds: 90 }) })], { QUEUE_DRIVER: 'database' });
+    const fake = new QueueFake(app.container);
+    const options = { connection: 'memory-x', priority: 5, unique: 'digest', uniqueUntil: 'expiry', uniqueFor: 60 } as const;
+    expect(typeof (await fake.dispatch(NoteJob, note('first'), options))).toBe('string');
+    expect(fake.dispatched(NoteJob).map(({ priority, unique }) => ({ priority, unique }))).toEqual([{ priority: 5, unique: { key: 'digest', forSeconds: 60, until: 'expiry' } }]);
+    await fake.work();
+    expect(handled).toEqual(['first']);
+    expect(await fake.dispatch(NoteJob, note('second'), options)).toBeUndefined();
   });
 
   it('asks the driver of using(trx), like the real queue', async () => {

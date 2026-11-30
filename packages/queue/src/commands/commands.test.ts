@@ -891,4 +891,20 @@ describe('queue:clear', () => {
     expect(await driver.size('default')).toBe(0);
     expect(await queue.dispatch(PingJob, { n: 1 }, { unique: 'k', uniqueFor: 600 })).toBeUndefined();
   });
+
+  it('leaves the uniqueUntil: \'expiry\' lock of a removed job in place: the next dispatch with the key is skipped', async () => {
+    await using application = await app({ cache: { root: tempDir('marmeon-queue-commands-') } });
+    const queue = application.container.make(Queue);
+    const options = { unique: 'window', uniqueUntil: 'expiry', uniqueFor: 600 } as const;
+    expect(await queue.dispatch(PingJob, { n: 1 }, options)).toBeTypeOf('string');
+    const driver = application.container.make(QueueConnections).driver('database');
+    const { code, lines } = await clear(application);
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe('✓ Cleared 1 job from database/default; their unique locks hold until uniqueFor.');
+    expect(await driver.size('default')).toBe(0);
+    expect(await queue.dispatch(PingJob, { n: 1 }, options)).toBeUndefined();
+    expect(await driver.size('default')).toBe(0);
+    // Another key is free: the lock belongs to the key, not to the emptied queue.
+    expect(await queue.dispatch(PingJob, { n: 1 }, { ...options, unique: 'other' })).toBeTypeOf('string');
+  });
 });

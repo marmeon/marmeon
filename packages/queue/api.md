@@ -381,7 +381,7 @@ export interface ThrottleExceptionsOptions<P = unknown> {
 export interface UniqueDispatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique: string;
     readonly uniqueFor?: Duration;
-    readonly uniqueUntil?: 'processing' | 'done';
+    readonly uniqueUntil?: 'processing' | 'done' | 'expiry';
 }
 // UniqueRecord
 export interface UniqueRecord {
@@ -526,7 +526,7 @@ export interface DispatchedJob<J extends JobClass = JobClass> {
 export interface DispatchedUnique {
     readonly key: string;
     readonly forSeconds: number;
-    readonly until: 'processing' | 'done';
+    readonly until: 'processing' | 'done' | 'expiry';
 }
 // FakeJobContext
 export declare class FakeJobContext implements JobContext {
@@ -736,7 +736,7 @@ export type SchemaOutput<S> = S extends StandardSchemaV1 ? NonNullable<S['~stand
 export interface UniqueDispatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique: string;
     readonly uniqueFor?: Duration;
-    readonly uniqueUntil?: 'processing' | 'done';
+    readonly uniqueUntil?: 'processing' | 'done' | 'expiry';
 }
 // WorkOptions
 export interface WorkOptions {

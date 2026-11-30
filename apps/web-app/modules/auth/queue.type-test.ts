@@ -2,6 +2,7 @@
 import { defineModule } from '@marmeon/core';
 import type { Connection, NewRow, Row, RowOf, Tables, Transaction } from '@marmeon/database';
 import { Queue, withoutOverlapping, type JobContext, type JobPayload } from '@marmeon/queue';
+import type { DispatchedUnique } from '@marmeon/queue/testing';
 import type { TestApp } from '@marmeon/testing';
 import { rules as r } from '@marmeon/validation';
 import { RebuildMemberStatsJob } from '../user-profile/jobs/RebuildMemberStatsJob.ts';
@@ -75,15 +76,17 @@ export function Assertions(app: TestApp) {
 export async function Unique(queue: Queue) {
   // A unique dispatch may queue nothing: its id is string | undefined.
   const maybe: string | undefined = await queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members', uniqueFor: { minutes: 10 }, uniqueUntil: 'processing' });
+  // 'expiry' holds the key for uniqueFor; it needs uniqueFor at run time (a QueueError), not in the type.
+  const kept: string | undefined = await queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members', uniqueFor: 60, uniqueUntil: 'expiry' });
   // @ts-expect-error — so it is not a plain string
   const id: string = await queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members' });
-  // @ts-expect-error — uniqueUntil is 'processing' or 'done'
+  // @ts-expect-error — uniqueUntil is 'processing', 'done' or 'expiry'
   await queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members', uniqueUntil: 'started' });
   // @ts-expect-error — bulk() queues no unique jobs
   await queue.bulk([[RebuildMemberStatsJob, {}]], { unique: 'members' });
   // @ts-expect-error — the payload is still checked with a unique key
   await queue.dispatch(SendWelcomeMailJob, { userId: 'one' }, { unique: 'welcome' });
-  return [maybe, id];
+  return [maybe, kept, id];
 }
 
 export async function Chains(queue: Queue) {
@@ -123,6 +126,8 @@ export async function Once(job: JobContext) {
 
 export function UniqueAndChainAssertions(app: TestApp) {
   app.queue.assertDispatched(RebuildMemberStatsJob, undefined, { unique: 'members' });
+  const expiry: DispatchedUnique['until'] = 'expiry';
+  void expiry;
   app.queue.assertChained([[SendWelcomeMailJob, { userId: 1 }], RebuildMemberStatsJob]);
   // @ts-expect-error — the unique key is a string
   app.queue.assertDispatched(RebuildMemberStatsJob, undefined, { unique: 1 });
