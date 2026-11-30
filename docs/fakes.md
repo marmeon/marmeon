@@ -29,7 +29,7 @@ app.queue needs @marmeon/queue in the app (and not createTestApp(…, { queue: '
 
 A test reaches the fakes through `app`. The classes behind the mail, queue, notifications, chat, search, storage, HTTP client and schedule fakes (`MailFake`,
 `QueueFake`, `NotificationFake`, `ChatFake`, `SearchFake`, `StorageFake`, `HttpClientFake`, `ScheduleTester`) are in the `/testing` subpath of their package, for the one who types a
-variable with them: `import type { QueueFake } from '@marmeon/queue/testing'`. The same holds for `BroadcastTester` and `LiveStreamReader` (`@marmeon/live/testing`) and for `DevtoolsTester` (`import type { DevtoolsTester } from '@marmeon/devtools/testing'`). A `*Tester` drives or reads the real
+variable with them: `import type { QueueFake } from '@marmeon/queue/testing'`. `@marmeon/queue/testing` also exports a value, `fakeJobContext()`, for [a job's unit test](#testing-a-job-on-its-own). The same holds for `BroadcastTester` and `LiveStreamReader` (`@marmeon/live/testing`) and for `DevtoolsTester` (`import type { DevtoolsTester } from '@marmeon/devtools/testing'`). A `*Tester` drives or reads the real
 service: `ScheduleTester`, `BroadcastTester` and `DevtoolsTester`. `createTestApp()` makes every fake: a test does not construct
 `MailFake` itself, its constructor is not part of the API.
 
@@ -164,17 +164,55 @@ a dispatch is recorded with the commit, and a rollback records nothing. That hol
 
 | Assertion | Passes when |
 | --- | --- |
-| `assertDispatched(Job, match, { unique })` | The job was dispatched, matching a part of the payload or a function when given, with that unique key when given. |
-| `assertDispatchedTimes(Job, n, match)` | It was dispatched exactly `n` times. |
-| `assertNotDispatched(Job, match)`, `assertNothingDispatched()` | It was not dispatched, or nothing was. |
+| `assertDispatched(Job, match, { unique, queue, connection, delay })` | The job was dispatched, matching a part of the payload or a function when given, with that unique key, on that queue and connection and with that delay when given. |
+| `assertDispatchedTimes(Job, n, match, { queue, connection, delay })` | It was dispatched exactly `n` times. |
+| `assertNotDispatched(Job, match, { queue, connection, delay })`, `assertNothingDispatched()` | It was not dispatched, or nothing was. |
 | `assertChained([JobA, [JobB, payload]])` | A chain of exactly these jobs was dispatched, in this order. |
 | `assertListenerQueued(Listener, match)` | A [queued listener](events.md#queued-listeners) was queued. |
 | `assertListenerNotQueued(Listener, match)` | It was not. |
+
+The options narrow the dispatches that count, next to the payload: `app.queue.assertDispatched(SendWelcomeMailJob, undefined, { queue: 'mail', delay: { minutes: 5 } })`.
+`delay` is seconds or a duration, compared as seconds. An invalid one throws what a dispatch with it throws, a `QueueError` when it is out of range and a `TypeError` for NaN or a value that is no number, so a typo is never a quiet mismatch. A connection that is not configured throws a `QueueSetupError`, and a key the options do not know (`dealy`) throws a `TypeError`: neither passes quietly.
+A dispatch that named no connection went to your configured default connection, and one that named no queue went to the queue of its connection (`QUEUE_DATABASE_QUEUE`, `QUEUE_REDIS_QUEUE`, `default` for `sync`). Only the assertions resolve it this way: the fake itself keeps a dispatch that named no queue under `default`, where `size()`, `pending()` and `work({ queues })` see it. So `{ connection: 'database' }` matches a plain dispatch when `database` is the default, and `{ queue: 'default' }` matches it only while the connection's queue is `default`. When `assertDispatched` or `assertDispatchedTimes` fails, it names the queue, connection or delay the dispatches of the job had instead.
 
 `dispatched(Job, match)` returns the dispatches themselves, with their payload, id, queue, connection, `delaySeconds`, `priority` (0 when none), `inTransaction`, unique key (`unique.key`, `unique.forSeconds`, `unique.until`) and the `chain` of jobs after it. `inTransaction` is `true` for a job dispatched inside `connections.transaction()` or through `queue.using(trx)`. Both are recorded with the commit, so a job whose transaction rolls back is never recorded; only a transaction nothing reports on records at once (see above). `pending()` lists
 the jobs still waiting, `failed()` the jobs `work()` recorded as failed, and `size(queue)` counts a queue. A unique job takes its
 lock in the app's cache as on a real queue, so a second dispatch with the same key is not recorded until `work()` ran the first.
 The [queues](queues.md) page covers jobs. The fake refuses a `priority` other than 0 exactly as your configured connection does: a connection whose driver does not order by priority throws the same `QueueError`, and nothing is recorded.
+
+### Testing a job on its own
+
+A unit test needs no app and no worker: build the job, call `handle(payload, job)` and give it `fakeJobContext()` from `@marmeon/queue/testing`. The context records what the job asks for, and asserts on it:
+
+```ts title="modules/auth/send-welcome-mail-job.test.ts"
+import { fakeJobContext } from '@marmeon/queue/testing';
+import { it } from 'vitest';
+import { SendWelcomeMailJob } from './jobs/SendWelcomeMailJob.ts';
+
+it('discards itself when the account is gone', async () => {
+  const users = { find: async () => undefined };
+  const job = new SendWelcomeMailJob(users as never, {} as never, {} as never, {} as never);
+  const context = fakeJobContext();
+
+  await job.handle({ userId: 7 }, context);
+
+  context.assertDiscarded();
+});
+```
+
+`fakeJobContext({ id, name, attempt, tries, queue, connection })` takes every field as an option; `attempt` and `tries` are whole numbers from 1, and a key it does not know throws a `TypeError`. Without them `id` is a new UUID, `name` is `test.job`, `attempt` and `tries` are 1, `queue` is `default` and `connection` is `fake`.
+
+| Member | Passes when, or does |
+| --- | --- |
+| `assertReleased(delay)` | The job released itself, after `delay` (seconds or a duration) when given. |
+| `assertNotReleased()` | It did not. |
+| `assertFailed(reason)` | The job failed itself, with a reason equal to the string, matching the pattern, or an error of that class when given. A reason that is an `Error` is compared by its message. |
+| `assertNotFailed()` | It did not. |
+| `assertDiscarded()` | The job discarded itself. |
+| `released`, `failed`, `discarded` | What the job asked for (`{ delaySeconds }`, `{ reason }`, `{ reason }`), or `undefined`. |
+| `timeOut()` | Aborts `signal` with a `JobTimeoutError`, as a worker does at the job's timeout. |
+
+As with a worker, the first request wins: after `release()`, a `fail()` or `discard()` changes nothing. `release(delay)` refuses the delays a worker refuses: a `QueueError` when the delay is out of range, a `TypeError` for NaN or a value that is no number. `once(key, fn)` runs `fn` once per key in one context, and checks its key and `{ for }` as the real one does. A second call with the same key while the first `fn` still runs rejects with a `JobOnceBusyError`, as it does between two attempts. The markers live in the context, so no cache is needed. A failed assertion says what the job did instead.
 
 ## Notifications
 

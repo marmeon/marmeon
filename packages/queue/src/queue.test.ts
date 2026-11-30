@@ -1,3 +1,4 @@
+import { AssertionError } from 'node:assert';
 import { Writable } from 'node:stream';
 import { readdirSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -1509,6 +1510,81 @@ describe('the worker', () => {
 });
 
 describe('the QueueFake', () => {
+  it('narrows assertions by queue, connection and delay, and names the values that did not match', async () => {
+    await using application = await app();
+    const fake = new QueueFake(application.container);
+    application.clock.freeze();
+    await fake.dispatch(WelcomeJob, { userId: 7 }, { queue: 'mail', delay: { minutes: 5 } });
+    await fake.dispatch(WelcomeJob, { userId: 8 });
+    const defaultConnection = application.container.make(QueueConnections).default;
+    await fake.dispatch(WelcomeJob, { userId: 9 }, { queue: 'mail', connection: 'sync' });
+
+    fake.assertDispatched(WelcomeJob, undefined, { queue: 'mail', delay: { minutes: 5 } }).assertDispatched(WelcomeJob, { userId: 7 }, { delay: 300 });
+    fake.assertDispatched(WelcomeJob, { userId: 8 }, { queue: 'default', delay: 0 });
+    // A dispatch that named no connection went to the default connection; one that named it did not.
+    fake.assertDispatched(WelcomeJob, { userId: 8 }, { connection: defaultConnection }).assertDispatched(WelcomeJob, { userId: 9 }, { connection: 'sync' });
+    expect(() => fake.assertDispatched(WelcomeJob, { userId: 9 }, { connection: defaultConnection })).toThrow(/on the connection "database"\. Found: connection "sync"\./);
+    // A dispatch without a connection shows the connection it resolved to, not a placeholder.
+    expect(() => fake.assertDispatched(WelcomeJob, { userId: 8 }, { connection: 'sync' })).toThrow(/Found: connection "database"\./);
+    expect(() => fake.assertDispatched(WelcomeJob, { userId: 7 }, { queue: 'default', delay: { minutes: 5 } })).toThrow(/matching the given payload and on the queue "default" and with a delay of 300 s\. Found: queue "mail", delay 300 s\./);
+    expect(() => fake.assertDispatched(WelcomeJob, { userId: 7 }, { queue: 'mail', delay: 60 })).toThrow(/with a delay of 60 s\. Found: queue "mail", delay 300 s\./);
+    fake.assertDispatchedTimes(WelcomeJob, 2, undefined, { queue: 'mail' }).assertDispatchedTimes(WelcomeJob, 1, undefined, { queue: 'mail', delay: 300 });
+    expect(() => fake.assertDispatchedTimes(WelcomeJob, 2, undefined, { queue: 'mail', delay: 300 })).toThrow(
+      /Expected 2 × WelcomeJob \(test\.welcome\) on the queue "mail" and with a delay of 300 s, dispatched 1\. Found: queue "mail", delay 300 s; queue "default", delay 0 s; queue "mail", delay 0 s\./,
+    );
+    fake.assertNotDispatched(WelcomeJob, undefined, { queue: 'other' }).assertNotDispatched(WelcomeJob, { userId: 7 }, { queue: 'default' });
+    expect(() => fake.assertNotDispatched(WelcomeJob, undefined, { queue: 'mail', delay: 300 })).toThrow(/Expected no WelcomeJob \(test\.welcome\) on the queue "mail" and with a delay of 300 s to be dispatched, found 1: \{"userId":7\}\./);
+    expect(() => fake.assertNotDispatched(WelcomeJob, { userId: 7 }, { queue: 'mail' })).toThrow(/Expected no WelcomeJob \(test\.welcome\) matching the given payload and on the queue "mail" to be dispatched, found 1: \{"userId":7\}\./);
+    // An invalid delay fails like a dispatch would, it is no silent mismatch.
+    for (const [delay, error] of [[-1, QueueError], [Number.NaN, TypeError], [2 ** 31, QueueError]] as const) {
+      await expect(fake.dispatch(WelcomeJob, { userId: 1 }, { delay })).rejects.toThrow(error);
+      expect(() => fake.assertDispatched(WelcomeJob, undefined, { delay })).toThrow(error);
+      expect(() => fake.assertNotDispatched(WelcomeJob, undefined, { delay })).toThrow(error);
+      expect(() => fake.assertDispatchedTimes(WelcomeJob, 0, undefined, { delay })).toThrow(error);
+    }
+  });
+
+  it('combines a unique key with queue, connection and delay in one assertion', async () => {
+    await using application = await app({ cache: true });
+    const fake = new QueueFake(application.container);
+    application.clock.freeze();
+    await fake.dispatch(WelcomeJob, { userId: 1 }, { unique: 'u:1', queue: 'mail', delay: 60 });
+    await fake.dispatch(WelcomeJob, { userId: 2 }, { unique: 'u:2', queue: 'other', connection: 'sync' });
+    fake.assertDispatched(WelcomeJob, undefined, { unique: 'u:1', queue: 'mail', delay: 60 }).assertDispatched(WelcomeJob, undefined, { unique: 'u:2', queue: 'other', connection: 'sync' });
+    expect(() => fake.assertDispatched(WelcomeJob, undefined, { unique: 'u:1', queue: 'other' })).toThrow(/with the unique key "u:1" and on the queue "other"/);
+    expect(() => fake.assertDispatched(WelcomeJob, undefined, { unique: 'u:2', queue: 'mail' })).toThrow(AssertionError);
+    expect(() => fake.assertDispatched(WelcomeJob, undefined, { unique: 'u:3', queue: 'mail' })).toThrow(AssertionError);
+  });
+
+  it('takes the queue of a dispatch that named none from its connection, as the real queue does', async () => {
+    await using application = await app({ env: { QUEUE_DATABASE_QUEUE: 'mails' } });
+    const fake = new QueueFake(application.container);
+    await fake.dispatch(WelcomeJob, { userId: 7 });
+    await fake.dispatch(WelcomeJob, { userId: 8 }, { connection: 'sync' });
+    fake.assertDispatched(WelcomeJob, { userId: 7 }, { queue: 'mails' }).assertDispatched(WelcomeJob, { userId: 8 }, { queue: 'default' });
+    expect(() => fake.assertDispatched(WelcomeJob, { userId: 7 }, { queue: 'default' })).toThrow(/Found: queue "mails"\./);
+    expect(() => fake.assertDispatched(WelcomeJob, { userId: 8 }, { queue: 'mails' })).toThrow(AssertionError);
+    fake.assertNotDispatched(WelcomeJob, { userId: 7 }, { queue: 'default' });
+    expect(() => fake.assertNotDispatched(WelcomeJob, { userId: 7 }, { queue: 'mails' })).toThrow(AssertionError);
+  });
+
+  it('refuses a filter that names an unknown connection or an unknown key, instead of passing quietly', async () => {
+    await using application = await app();
+    const fake = new QueueFake(application.container);
+    await fake.dispatch(WelcomeJob, { userId: 7 });
+    expect(() => fake.assertNotDispatched(WelcomeJob, undefined, { connection: 'reddis' })).toThrow(QueueSetupError);
+    expect(() => fake.assertNotDispatched(WelcomeJob, undefined, { connection: 'reddis' })).toThrow('The queue connection "reddis" is not configured');
+    expect(() => fake.assertDispatched(WelcomeJob, undefined, { connection: 'reddis' })).toThrow(QueueSetupError);
+    expect(() => fake.assertDispatchedTimes(WelcomeJob, 0, undefined, { connection: 'reddis' })).toThrow(QueueSetupError);
+    const typo = { dealy: 60 } as never;
+    expect(() => fake.assertNotDispatched(WelcomeJob, undefined, typo)).toThrow(/Unknown option "dealy"/);
+    expect(() => fake.assertDispatched(WelcomeJob, undefined, typo)).toThrow(TypeError);
+    expect(() => fake.assertDispatchedTimes(WelcomeJob, 0, undefined, typo)).toThrow(TypeError);
+    // Only assertDispatched matches a unique key.
+    expect(() => fake.assertNotDispatched(WelcomeJob, undefined, { unique: 'k' } as never)).toThrow(/Unknown option "unique"/);
+    expect(() => fake.assertDispatchedTimes(WelcomeJob, 0, undefined, { unique: 'k' } as never)).toThrow(TypeError);
+  });
+
   it('records dispatches (checked like real ones), asserts on them, and runs them for real on work()', async () => {
     await using application = await app();
     const fake = new QueueFake(application.container);

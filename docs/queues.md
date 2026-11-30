@@ -848,3 +848,5 @@ it('queues the welcome mail and sends it when the job runs', async () => {
 
 `createTestApp(application, { queue: 'real' })` keeps the configured queue instead. The [fakes](fakes.md#queue) page lists every
 assertion of the fake.
+
+To test one job without an app, call its `handle(payload, job)` with `fakeJobContext()`, which records a release, a failure or a discard and asserts on it. See [testing a job on its own](fakes.md#testing-a-job-on-its-own).

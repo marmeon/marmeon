@@ -458,6 +458,12 @@ Types from other packages: none
 ```ts
 // ChainMatch
 export type ChainMatch = JobClass | readonly [job: JobClass, payload: Record<string, unknown>];
+// DispatchFilter
+export interface DispatchFilter {
+    readonly queue?: string;
+    readonly connection?: string;
+    readonly delay?: Duration;
+}
 // DispatchMatch
 export type DispatchMatch<J extends JobClass> = Partial<JobInput<J>> | ((payload: JobInput<J>, dispatched: DispatchedJob<J>) => boolean);
 // DispatchedJob
@@ -483,6 +489,47 @@ export interface DispatchedUnique {
     readonly forSeconds: number;
     readonly until: 'processing' | 'done';
 }
+// FakeJobContext
+export declare class FakeJobContext implements JobContext {
+    #private;
+    readonly id: string;
+    readonly name: string;
+    readonly attempt: number;
+    readonly tries: number;
+    readonly queue: string;
+    readonly connection: string;
+    get signal(): AbortSignal;
+    get released(): {
+        readonly delaySeconds: number;
+    } | undefined;
+    get failed(): {
+        readonly reason: string | Error;
+    } | undefined;
+    get discarded(): {
+        readonly reason: string | undefined;
+    } | undefined;
+    timeOut(): void;
+    discard(reason?: string): void;
+    release(delay?: Duration): void;
+    fail(reason: string | Error): void;
+    once(key: string, fn: () => unknown, options?: {
+        readonly for?: Duration;
+    }): Promise<boolean>;
+    assertReleased(delay?: Duration): this;
+    assertNotReleased(): this;
+    assertFailed(reason?: string | RegExp | ErrorClass): this;
+    assertNotFailed(): this;
+    assertDiscarded(): this;
+}
+// FakeJobContextOptions
+export interface FakeJobContextOptions {
+    readonly id?: string;
+    readonly name?: string;
+    readonly attempt?: number;
+    readonly tries?: number;
+    readonly queue?: string;
+    readonly connection?: string;
+}
 // QueueFake
 export declare class QueueFake implements Queue {
     #private;
@@ -494,14 +541,14 @@ export declare class QueueFake implements Queue {
         readonly connection?: string;
     }): Promise<number>;
     dispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): DispatchedJob<J>[];
-    assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: {
+    assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: DispatchFilter & {
         readonly unique?: string;
     }): this;
     assertChained(expected: readonly ChainMatch[]): this;
     assertListenerQueued<P>(listener: QueuedListenerClass<P>, match?: Partial<P> | ((payload: P) => boolean)): this;
     assertListenerNotQueued<P>(listener: QueuedListenerClass<P>, match?: Partial<P> | ((payload: P) => boolean)): this;
-    assertDispatchedTimes<J extends JobClass>(job: J, times: number, match?: DispatchMatch<J>): this;
-    assertNotDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): this;
+    assertDispatchedTimes<J extends JobClass>(job: J, times: number, match?: DispatchMatch<J>, options?: DispatchFilter): this;
+    assertNotDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: DispatchFilter): this;
     assertNothingDispatched(): this;
     work(options?: Partial<Pick<WorkOptions, 'queues' | 'maxJobs' | 'stopTimeout'>>): Promise<WorkResult>;
     failed(): Promise<FailedJob[]>;
@@ -512,6 +559,8 @@ export declare class QueueFake implements Queue {
         readonly availableAt: number;
     }[];
 }
+// fakeJobContext
+export declare function fakeJobContext(options?: FakeJobContextOptions): FakeJobContext;
 ```
 
 ### Referenced, not exported
@@ -542,6 +591,8 @@ export interface DispatchOptions {
 export type DispatchResult<O> = O extends {
     readonly unique: string;
 } ? string | undefined : string;
+// ErrorClass
+type ErrorClass = abstract new (...args: any[]) => Error;
 // FailedJob
 export interface FailedJob {
     readonly uuid: string;
