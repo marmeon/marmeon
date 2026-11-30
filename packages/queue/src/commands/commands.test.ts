@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { CliServiceProvider, DevProcesses } from 'marmeon';
 import { CommandRegistry } from 'marmeon/internal';
 import { CacheServiceProvider, Cache } from '@marmeon/cache';
-import { Clock, createApplication, Logger, resolveConfig, type Application, type Resolver } from '@marmeon/core';
+import { Clock, CommandArgumentsError, createApplication, Logger, resolveConfig, type Application, type Resolver } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, type Migration } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
@@ -14,6 +14,8 @@ import { QueueConnections } from '../connections.ts';
 import { Queue, QueueConfig, QueueServiceProvider } from '../index.ts';
 import { MakeQueueTableCommand, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION, QueueFailedCommand, QueueFlushCommand, QueueForgetCommand, QueuePruneFailedCommand, QueueRetryCommand, QueueSizeCommand } from './failed.ts';
 import { JobRegistry } from '../registry.ts';
+import { MemoryQueueDriver } from '../drivers/memory.ts';
+import { QueueClearCommand } from './clear.ts';
 import { QueueRestartCommand } from './restart.ts';
 import { QueueWorkCommand } from './work.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
@@ -35,7 +37,7 @@ class SecretJob {
   handle() {}
 }
 
-async function app(options: { env?: Record<string, string>; providers?: 'all' | 'no-database' | 'no-encryption'; jobs?: unknown[]; cache?: { root: string }; logger?: Logger; priorities?: boolean } = {}): Promise<Application & { clock: TestClock }> {
+async function app(options: { env?: Record<string, string>; providers?: 'all' | 'no-database' | 'no-encryption'; jobs?: unknown[]; cache?: { root: string }; logger?: Logger; priorities?: boolean; extra?: unknown[] } = {}): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   const providers =
     options.providers === 'no-database'
@@ -46,7 +48,7 @@ async function app(options: { env?: Record<string, string>; providers?: 'all' | 
   const application = await createApplication({
     root: options.cache?.root ?? tempDir('marmeon-queue-commands-'),
     discover: false,
-    providers: options.cache ? [...providers, CacheServiceProvider] : providers,
+    providers: [...providers, ...(options.cache ? [CacheServiceProvider] : []), ...((options.extra ?? []) as never[])],
     modules: [{ name: 'test', jobs: (options.jobs ?? [PingJob]) as never }],
   }, {
     env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=', NODE_ENV: 'test', ...options.env },
@@ -70,7 +72,7 @@ describe('the queue provider', () => {
     await using application = await app();
     const commands = application.container.make(CommandRegistry).all().map((command) => command.command);
     expect(commands).toEqual(
-      expect.arrayContaining(['queue:work', 'queue:restart', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:size', 'make:queue-table']),
+      expect.arrayContaining(['queue:work', 'queue:restart', 'queue:clear', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:size', 'make:queue-table']),
     );
     expect(application.container.make(DevProcesses).all()).toEqual([{ name: 'queue', args: ['queue:work', '--stop-timeout=5'] }]);
 
@@ -760,5 +762,133 @@ describe('the queue commands', () => {
     expect(readFileSync(join(root, 'modules/system/index.ts'), 'utf8')).toContain("migrations: new URL('./migrations/', import.meta.url)");
     expect(lines).toContain('✓ Registered the migrations folder in modules/system/index.ts');
     expect(lines.some((line) => line.includes('has no `migrations` yet'))).toBe(false);
+  });
+});
+
+describe('queue:clear', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  async function seed(application: Application) {
+    const driver = application.container.make(QueueConnections).driver('database');
+    await driver.push('mail', 'waiting', 0);
+    await driver.push('mail', 'later', 60);
+    await driver.push('default', 'other', 0);
+    return driver;
+  }
+  const clear = (application: Application, args: string[] = [], options: Record<string, unknown> = {}) => {
+    const run = input(tempDir('marmeon-queue-commands-'), args, options);
+    return application.container.make(QueueClearCommand).handle(run.input).then((code) => ({ code, lines: run.lines }));
+  };
+
+  it('removes the waiting and delayed jobs of the named queue, and says the unique locks stay', async () => {
+    await using application = await app();
+    const driver = await seed(application);
+    const { code, lines } = await clear(application, ['mail']);
+    expect(code).toBe(0);
+    expect(lines).toEqual([expect.stringMatching(/^Environment: /), '✓ Cleared 2 jobs from database/mail; their unique locks hold until uniqueFor.']);
+    expect(await driver.size('mail')).toBe(0);
+    expect(await driver.size('default')).toBe(1);
+  });
+
+  it('clears jobs of every priority, and a jobs table without the priority column', async () => {
+    await using application = await app();
+    const driver = await seed(application);
+    await driver.push('mail', 'urgent', 0, { priority: -5 });
+    await driver.push('mail', 'late', 30, { priority: 5 });
+    expect((await clear(application, ['mail'])).lines.at(-1)).toBe('✓ Cleared 4 jobs from database/mail; their unique locks hold until uniqueFor.');
+    await using before = await app({ priorities: false });
+    await seed(before);
+    expect((await clear(before, ['mail'])).lines.at(-1)).toBe('✓ Cleared 2 jobs from database/mail; their unique locks hold until uniqueFor.');
+  });
+
+  it('clears the default queue of the connection without a name', async () => {
+    await using application = await app();
+    const driver = await seed(application);
+    expect((await clear(application)).lines.at(-1)).toBe('✓ Cleared 1 job from database/default; their unique locks hold until uniqueFor.');
+    expect(await driver.size('mail')).toBe(2);
+  });
+
+  it('clears the connection --connection names, and leaves the default connection alone', async () => {
+    const other = new MemoryQueueDriver();
+    const provider = class {
+      static queueDrivers = { 'memory-x': () => ({ driver: other, queue: 'jobs', retryAfterSeconds: 90 }) };
+    };
+    await using application = await app({ extra: [provider] });
+    const driver = await seed(application);
+    await other.push('mail', 'a', 0);
+    await other.push('mail', 'b', 30);
+    const { code, lines } = await clear(application, ['mail'], { connection: 'memory-x' });
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe('✓ Cleared 2 jobs from memory-x/mail; their unique locks hold until uniqueFor.');
+    expect(await other.size('mail')).toBe(0);
+    expect(await driver.size('mail')).toBe(2);
+    await other.push('jobs', 'c', 0);
+    await other.push('jobs', 'd', 0);
+    const unnamed = await clear(application, [], { connection: 'memory-x' });
+    expect(unnamed.lines.at(-1)).toBe('✓ Cleared 2 jobs from memory-x/jobs; their unique locks hold until uniqueFor.');
+    expect(await other.size('jobs')).toBe(0);
+    expect(await driver.size('default')).toBe(1);
+  });
+
+  it('refuses --connection=sync and a sync default', async () => {
+    await using application = await app();
+    const driver = await seed(application);
+    const explicit = await clear(application, ['mail'], { connection: 'sync' });
+    expect(explicit.code).toBe(1);
+    expect(explicit.lines).toEqual([expect.stringContaining('keeps no jobs')]);
+    expect(await driver.size('mail')).toBe(2);
+    await using sync = await app({ env: { QUEUE_DRIVER: 'sync' } });
+    expect((await clear(sync)).code).toBe(1);
+  });
+
+  it.each([['production'], ['staging'], [undefined]])('refuses in a protected environment (NODE_ENV=%s) without --force, and deletes nothing', async (env) => {
+    await using application = await app();
+    const driver = await seed(application);
+    if (env === undefined) vi.stubEnv('NODE_ENV', undefined as never);
+    else vi.stubEnv('NODE_ENV', env);
+    const { code, lines } = await clear(application, ['mail']);
+    expect(code).toBe(1);
+    expect(lines).toEqual([expect.stringMatching(/^Environment: /), expect.stringMatching(/The application is protected \(.*\)\. Pass --force to clear a queue/)]);
+    expect(await driver.size('mail')).toBe(2);
+  });
+
+  it('clears in a protected environment with --force', async () => {
+    await using application = await app();
+    const driver = await seed(application);
+    vi.stubEnv('NODE_ENV', 'production');
+    const { code } = await clear(application, ['mail'], { force: true });
+    expect(code).toBe(0);
+    expect(await driver.size('mail')).toBe(0);
+  });
+
+  it('refuses more than one queue name, also in a protected environment, and deletes nothing', async () => {
+    await using application = await app();
+    const driver = await seed(application);
+    await expect(clear(application, ['mail', 'default'])).rejects.toThrow(CommandArgumentsError);
+    vi.stubEnv('NODE_ENV', 'production');
+    await expect(clear(application, ['mail', 'default'])).rejects.toThrow(CommandArgumentsError);
+    await expect(clear(application, ['mail', 'default'], { force: true })).rejects.toThrow(/takes one queue name/);
+    expect(await driver.size('mail')).toBe(2);
+    expect(await driver.size('default')).toBe(1);
+  });
+
+  it.each([[{}], [{ clear: null }]])('refuses a driver without clear() (%o)', async (stub) => {
+    const connections = { default: 'custom', options: () => ({ driver: 'custom', queue: 'default' }), driver: () => stub } as unknown as QueueConnections;
+    const run = input(tempDir('marmeon-queue-commands-'));
+    expect(await new QueueClearCommand(connections).handle(run.input)).toBe(1);
+    expect(run.lines).toEqual([expect.stringContaining('has no clear()')]);
+  });
+
+  it('keeps the unique lock of a removed job until uniqueFor: a second dispatch is skipped', async () => {
+    await using application = await app({ cache: { root: tempDir('marmeon-queue-commands-') } });
+    const queue = application.container.make(Queue);
+    expect(await queue.dispatch(PingJob, { n: 1 }, { unique: 'k', uniqueFor: 600 })).toBeDefined();
+    const driver = application.container.make(QueueConnections).driver('database');
+    expect(await driver.size('default')).toBe(1);
+    const { code, lines } = await clear(application);
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe('✓ Cleared 1 job from database/default; their unique locks hold until uniqueFor.');
+    expect(await driver.size('default')).toBe(0);
+    expect(await queue.dispatch(PingJob, { n: 1 }, { unique: 'k', uniqueFor: 600 })).toBeUndefined();
   });
 });

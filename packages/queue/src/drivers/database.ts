@@ -511,6 +511,14 @@ export class DatabaseQueueDriver implements QueueDriver {
     return Number(rows[0]?.count ?? 0);
   }
 
+  async clear(queue: string): Promise<number> {
+    const { db, sql } = await use(this.#connection, this.#cache);
+    // Never a claimed row, also not an expired claim: judging expiry here would use this process's clock and retryAfterSeconds, and could
+    // delete a job a worker still runs for good.
+    const result = await sql`delete from jobs where queue = ${queue} and reserved_at is null`.execute(db);
+    return Number(result.numAffectedRows ?? 0n);
+  }
+
   async counts(queue: string): Promise<QueueCounts> {
     const { db, sql } = await use(this.#connection, this.#cache);
     const now = this.#clock.now();

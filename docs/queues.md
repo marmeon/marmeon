@@ -413,6 +413,28 @@ The built-in drivers:
 
   Before you deploy, let the queue's Redis user use `<prefix>queues-priority:*` (see [Redis](redis.md#the-keys-the-framework-writes)) and the commands `TYPE` and `ZPOPMIN`: the claims of the new release read that key even when no job has a priority. During a rolling deploy, deploy the workers first. A worker of the release before does not know the priority set: jobs that wait there stay until a worker of the new release runs. A delayed job with a priority that the old worker finds due, an expired claim it takes again, and an immediate successor of a chain that it hands on when it acknowledges a job (a delayed one keeps its priority in its record until an old worker takes it from the delayed set) go into the list and run without their priority. To roll back, first stop the processes of the new release that dispatch jobs with a priority. Then drain the priority set with the new release (`marmeon queue:work --connection=redis --stop-when-empty`), and roll back after that: the release before never runs the jobs in `queues-priority:*` and does not count them. `--stop-when-empty` does not wait for delayed jobs, and the release before takes a delayed job with a priority into the list without its priority.
 
+### Clearing a queue
+
+`pnpm marmeon queue:clear [queue]` removes the jobs that wait or are delayed on one queue, whatever their [priority](#priorities), on the default queue of the connection when you name none:
+
+```sh
+pnpm marmeon queue:clear mail --connection=redis
+```
+
+Claimed jobs stay, also ones whose claim expired because their worker died. A running job keeps running and ends as usual. The command never judges whether a claim expired, since that needs the clock and `retryAfterSeconds` of your workers. The next worker that claims from the queue takes an expired claim and runs that job again.
+
+With `redis`, that claim moves every expired claim of the queue back to waiting at once and takes one. The others then count as waiting jobs, and the command removes them, also one whose job still runs without renewing its claim. The `database` and `memory` drivers keep every claimed job, also one whose claim expired, until its worker ends it or another worker claims it again.
+
+A job released for a later retry before the command runs is removed. One released, retried or chained on after it waits as usual.
+
+Name one queue at most, and call the command once per queue. Before it removes anything, it prints the environment it assumed. Where the app is [protected](migrations.md#where-the-app-is-protected), it refuses without `--force`.
+
+It exits with code 1 for the `sync` connection, which keeps no jobs. It also exits with code 1 for a custom driver without `clear()` (see [Queue drivers](drivers.md#queue-drivers-and-failed-job-stores)).
+
+With `redis`, the command counts and removes the jobs in one script, so a worker never claims a job between the two: a job is either claimed and stays, or removed. It empties the queue's list, its delayed set and its priority set `queues-priority:<queue>`, and needs `UNLINK` besides the commands the queue already uses (see [Redis](redis.md#the-keys-the-framework-writes)). When one of those keys holds a value of another type, it removes nothing and fails.
+
+The command prints how many jobs it removed. The [unique locks](#unique-jobs) of those jobs stay until their `uniqueFor` runs out, so dispatching the same unique job again is skipped until then. Failed jobs are not touched: use `queue:flush` for them.
+
 ### Order within a queue
 
 A queue is no FIFO guarantee. Which job a worker takes next depends on the driver:
@@ -523,8 +545,8 @@ Exactly one worker claims a job, also with many workers on Postgres or Redis. Th
 brings the Redis client. The [Redis](redis.md#which-connection-a-driver-uses) page covers its connection.
 
 The `redis` driver keeps the queue `a` in the keys `queues:a`, `queues:a:delayed` and `queues:a:reserved`. It therefore refuses a
-queue name that ends in `:delayed` or `:reserved` (`a:delayed` would be the delayed set of `a`): the dispatch, the worker and
-`queue:size` fail with an error that names the queue. Pick another name, such as `a-delayed`.
+queue name that ends in `:delayed` or `:reserved` (`a:delayed` would be the delayed set of `a`): the dispatch, the worker,
+`queue:size` and `queue:clear` fail with an error that names the queue. Pick another name, such as `a-delayed`.
 
 Jobs that already wait under such a name (`x:delayed`) are no longer taken, and the queue is no longer listed. To move them, stop the
 workers and pick a name no queue uses yet, such as `x-delayed`. Then in Redis move `<prefix>queues:x:delayed` to `<prefix>queues:x-delayed`
@@ -774,7 +796,7 @@ A unique key and a `withoutOverlapping()` key without `shared` are named by the 
 A lock in the app's cache holds the key. It is taken at the dispatch, outside any transaction, so every process sees it at once, and
 it is freed again when the dispatch fails or the transaction around it rolls back. Otherwise it is freed:
 
-- with `uniqueUntil: 'done'`, the default, when the job leaves the queue: processed, failed or discarded,
+- with `uniqueUntil: 'done'`, the default, when the job leaves the queue: processed, failed or discarded (not when [`queue:clear`](#clearing-a-queue) removes it),
 - with `uniqueUntil: 'processing'`, when the job really starts: right before its `handle()` runs, after every middleware let it through. An attempt that a middleware holds back (a `rateLimited()` limit used up, a `throttleExceptions()` open, a `withoutOverlapping()` key taken) keeps the key, so a dispatch meanwhile is turned away. A dispatch during the run queues the next one,
 - at the latest after `uniqueFor` seconds, 3600 by default, so a lost job never blocks new ones. `uniqueFor` is at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` at dispatch.
 
