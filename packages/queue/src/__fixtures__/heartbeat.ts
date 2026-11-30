@@ -391,10 +391,10 @@ export class SpyDriver extends MemoryQueueDriver {
     }
   }
 
-  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1]): Promise<boolean> {
+  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1], settlement?: Parameters<MemoryQueueDriver['ack']>[2]): Promise<boolean> {
     this.#log('ack', 'start', job);
     try {
-      return await super.ack(job, next);
+      return await super.ack(job, next, settlement);
     } finally {
       this.#log('ack', 'end', job);
     }
@@ -416,10 +416,10 @@ export class SpyDriver extends MemoryQueueDriver {
     }
   }
 
-  override async fail(job: ReservedJob): Promise<boolean> {
+  override async fail(job: ReservedJob, settlement?: Parameters<MemoryQueueDriver['fail']>[1]): Promise<boolean> {
     this.#log('fail', 'start', job);
     try {
-      return await super.fail(job);
+      return await super.fail(job, settlement);
     } finally {
       this.#log('fail', 'end', job);
     }

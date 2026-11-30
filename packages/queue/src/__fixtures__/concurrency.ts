@@ -142,9 +142,9 @@ export class ShortJob {
 
 /** A driver whose `ack` of one job fails, as a lost database connection does. */
 export class AckFailingDriver extends MemoryQueueDriver {
-  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1]): Promise<boolean> {
+  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1], settlement?: Parameters<MemoryQueueDriver['ack']>[2]): Promise<boolean> {
     if (job.payload.includes('"label":"bad"')) throw new Error('ack down');
-    return super.ack(job, next);
+    return super.ack(job, next, settlement);
   }
 }
 
@@ -187,9 +187,9 @@ export class ProbeDriver extends AckFailingDriver {
     return job;
   }
 
-  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1]): Promise<boolean> {
+  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1], settlement?: Parameters<MemoryQueueDriver['ack']>[2]): Promise<boolean> {
     try {
-      const acked = await super.ack(job, next);
+      const acked = await super.ack(job, next, settlement);
       this.acked.resolve();
       return acked;
     } catch (error) {

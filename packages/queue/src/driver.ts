@@ -110,7 +110,7 @@ export interface QueueWaitOptions {
  * job twice while the first worker still holds it. The payload arrives as the queue stores it, already encrypted for an
  * encrypted job. Packages and apps bring their own: see `docs/drivers.md#queue-drivers-and-failed-job-stores`.
  *
- * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `wait` lets a caller wait for a job instead of sleeping and asking again; `priorities` says whether the driver orders jobs by their priority; `clear` removes the waiting and delayed jobs of a queue, never a claimed one (`queue:clear`); `using` and `joinsTransaction`
+ * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `wait` lets a caller wait for a job instead of sleeping and asking again; `priorities` says whether the driver orders jobs by their priority; `clear` removes the waiting and delayed jobs of a queue, never a claimed one (`queue:clear`); `composition` keeps the state of batches and flows and the results of jobs, which `ack` and `fail` settle atomically; `using` and `joinsTransaction`
  * decide what a dispatch inside a database transaction does — without them the job is held until the outermost commit and dropped on a rollback, and `queue.using(trx)` refuses.
  */
 export interface QueueDriver {
@@ -147,17 +147,24 @@ export interface QueueDriver {
   /**
    * Done: the job leaves the queue — and `next` (the rest of a chain) is queued in the same atomic step: both happen, or
    * neither (a database transaction, one Lua script). Only while the claim is this worker's: an expired claim queues
-   * nothing — the worker that holds the job now hands the chain on.
+   * nothing — the worker that holds the job now hands the chain on. A `settlement` (how the job ended for its batch, and its result; only given by a
+   * queue whose driver has `composition`) is written in the same step and only while the claim is held: when this returns `false`, no part of it is
+   * written. A settlement that is invalid (an id that is no UUID, an unknown outcome) is refused with a `QueueError` before anything changes and the
+   * claim stays held; a valid one for a batch the store does not hold changes nothing about the acknowledgement.
+   * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
    */
-  ack(job: ReservedJob, next?: readonly QueuedPush[]): Promise<boolean>;
+  ack(job: ReservedJob, next?: readonly QueuedPush[], settlement?: Settlement): Promise<boolean>;
   /**
    * Back to the queue, available again in `delaySeconds`; the attempt stays counted — unless `refund`: then it is given back,
    * because the job never ran (`job.once` found its key busy in another attempt, or this worker cannot run it yet) or was stopped with its worker. A driver that
    * ignores it fails jobs held during a deploy. A `delaySeconds` that is not finite or is above 2147483647 is refused with a `QueueError` before anything is written. See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
    */
   release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
-  /** Leaves the queue for good — the worker has recorded it in the failed jobs first. */
-  fail(job: ReservedJob): Promise<boolean>;
+  /**
+   * Leaves the queue for good — the worker has recorded it in the failed jobs first. A `settlement` is written in the same atomic step
+   * and only while the claim is held, and refused when invalid, like that of `ack`: `false` means none of it is written.
+   */
+  fail(job: ReservedJob, settlement?: Settlement): Promise<boolean>;
   /**
    * Renews the claim of `job`: it holds another `retryAfterSeconds` from now. `false` when another worker holds the job or the job
    * left the queue; it may also be `false` once the claim expired, though nobody took the job yet. Only `true` means the claim is
@@ -188,6 +195,13 @@ export interface QueueDriver {
   counts?(queue: string): Promise<QueueCounts>;
   /** The queues that hold jobs (or held some — a driver may remember a queue after it ran empty), sorted — `queue:size`, the worker's look at the queues it does not take. */
   queues(): Promise<string[]>;
+  /**
+   * The store for batches, flows and job results, or `undefined` while the driver cannot keep them (a missing table, say) — the queue then treats it
+   * like a driver without the method. Optional: for a driver without a store the queue never passes a `settlement`, and a call that needs a store
+   * is refused with a `QueueError`. A driver with `using` and `composition` returns from `using(trx)` a store that writes through `trx`.
+   * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
+   */
+  composition?(): Promise<QueueComposition | undefined>;
   /** Drivers that keep jobs in the database: the same driver writing through a transaction. */
   using?(transaction: Transaction<any>): QueueDriver;
   /**
@@ -196,6 +210,134 @@ export interface QueueDriver {
    * transaction waits for its commit (`afterCommit`) and is dropped on a rollback.
    */
   joinsTransaction?(): Promise<boolean>;
+}
+
+/** A job a batch or flow queues itself when its condition holds (a continuation): a {@link QueuedPush} without a delay, due at once. The payload has no `availableAt` yet; the store writes it when it queues the job. */
+export interface StoredPush {
+  readonly queue: string;
+  readonly payload: string;
+  /** A whole number from -1000 to 1000, absent for 0. */
+  readonly priority?: number;
+}
+
+/** A job that belongs to a flow (a member): its own id and the job name (`static job`). */
+export interface BatchMember {
+  readonly id: string;
+  readonly job: string;
+}
+
+/** A batch or flow to create — see {@link QueueComposition.create}. `then`, `catch` and `finally` belong to a batch, `parent` to a flow. */
+export interface NewBatch {
+  /** A UUID. */
+  readonly id: string;
+  readonly kind: 'batch' | 'flow';
+  readonly name?: string;
+  /** How many jobs belong to it; every one has to be acknowledged, skipped or failed. */
+  readonly total: number;
+  /** Whether the batch goes on after a job failed; for a flow, whether it goes on after a child failed. */
+  readonly allowFailures: boolean;
+  /** The jobs of a flow node: one entry for each of `total` (at most 1000), each id once. A batch has none. */
+  readonly members?: readonly BatchMember[];
+  readonly then?: StoredPush;
+  readonly catch?: StoredPush;
+  readonly finally?: StoredPush;
+  readonly parent?: StoredPush;
+}
+
+/** How one job ended, for the batch it belongs to — the part of a {@link Settlement} that the store counts. */
+export interface BatchSettlement {
+  /** The batch's id. */
+  readonly id: string;
+  /** The job's id as a member of the batch. */
+  readonly member: string;
+  readonly outcome: 'succeeded' | 'skipped' | 'failed';
+  /** The job's id — what `failedJobIds` of the batch lists for a failure. */
+  readonly job: string;
+}
+
+/** The result of a job, written with its acknowledgement. `value` is the stored envelope; the driver keeps it as it is. */
+export interface ResultWrite {
+  /** The job's id. */
+  readonly id: string;
+  /** The job's name (`static job`). */
+  readonly job: string;
+  readonly value: string;
+  /** Epoch ms: the result is read no more from here. */
+  readonly expiresAt: number;
+  /**
+   * The flow the job is a member of; its results stay as long as the flow lists the job as a member, past their expiry. A store takes it from
+   * the settlement's batch when that is a flow and this is not given; when both are given they have to be the same batch. A result of a job
+   * of a plain batch is removed once it expires.
+   */
+  readonly batch?: string;
+}
+
+/** What `ack` and `fail` write besides ending the claim: how the job ended for its batch (a settlement of the batch) and its result. */
+export interface Settlement {
+  readonly batch?: BatchSettlement;
+  readonly result?: ResultWrite;
+}
+
+/** A batch as the store reports it: counters and ids, never a payload. */
+export interface StoredBatch {
+  /** The format version of the stored structure. */
+  readonly v: number;
+  readonly id: string;
+  readonly kind: 'batch' | 'flow';
+  readonly name?: string;
+  readonly totalJobs: number;
+  /** Jobs that have not succeeded or been skipped; a failed job stays counted until a retry succeeds. */
+  readonly pendingJobs: number;
+  readonly failedJobs: number;
+  readonly failedJobIds: readonly string[];
+  readonly allowFailures: boolean;
+  /** The members of a flow, in the order `create` was given them; a batch has none. */
+  readonly members?: readonly BatchMember[];
+  /** Epoch ms. */
+  readonly createdAt: number;
+  readonly cancelledAt?: number;
+  readonly finishedAt?: number;
+}
+
+/** A job result as the store keeps it. */
+export interface StoredResult {
+  readonly id: string;
+  readonly job: string;
+  readonly value: string;
+  readonly expiresAt: number;
+  readonly batch?: string;
+}
+
+/** What {@link QueueComposition.prune} removes (epoch ms, every value finite): batches that finished, were cancelled or began strictly before a given time, and results that expired by `now`. */
+export interface PruneBatchesOptions {
+  readonly now: number;
+  readonly finishedBefore?: number;
+  readonly cancelledBefore?: number;
+  readonly unfinishedBefore?: number;
+}
+
+/**
+ * The store of batches, flows and results that a driver offers with `composition`. An id that is not a lowercase UUID gives `undefined`,
+ * `false` or `[]`, and a store never uses it in a key or a statement. `create` throws a `QueueError` for a batch it cannot keep. A batch
+ * stored in another format version is never read or written: every method that reads batches throws a `QueueError`, and `prune` skips
+ * it. Besides the batch structure (counters, timestamps, continuations) the store keeps the state of each member (a flow's members from `create` on, a batch's members once they ended), so that
+ * settling a job reads and writes its own member and the counters only; a member is counted at most once, which a store guarantees with a
+ * key that is unique per batch and member. See `docs/drivers.md#counting-rules-of-a-batch`.
+ */
+export interface QueueComposition {
+  /** Creates the batches and queues `jobs` — all or nothing: a refused batch or job leaves nothing behind. A batch of no job queues its due continuations at once. */
+  create(batches: readonly NewBatch[], jobs: readonly QueuedPush[]): Promise<void>;
+  find(id: string): Promise<StoredBatch | undefined>;
+  /** `false` when the batch is unknown, has finished (every job ran) or is cancelled already. A flow queues its parent at once. */
+  cancel(id: string): Promise<boolean>;
+  /** Queues `jobs` into the batch and counts them in one step. `false`, and nothing queued, for a flow, a cancelled batch, a finished one (all jobs ran), an unknown or invalid id, and no jobs. */
+  add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
+  /** The result of the job `id` — only while `expiresAt` is in the future. */
+  result(id: string): Promise<StoredResult | undefined>;
+  /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not. */
+  results(batch: string): Promise<StoredResult[]>;
+  /** Removes what the options name and results that expired, except those of the members of a flow that is still stored. Throws a `QueueError` for a value that is not finite. Returns how many of each. */
+  prune(options: PruneBatchesOptions): Promise<{ batches: number; results: number }>;
 }
 
 /** What a {@link QueueDriverFactory} is given. */

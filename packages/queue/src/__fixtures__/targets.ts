@@ -14,7 +14,7 @@ import { RedisConnections } from '@marmeon/redis';
 import { QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
 import type { FailedJobStore, QueueDriver } from '../driver.ts';
 import { DatabaseFailedJobStore, DatabaseQueueDriver } from '../drivers/database.ts';
-import { MemoryFailedJobStore, MemoryQueueDriver } from '../drivers/memory.ts';
+import { MemoryFailedJobStore, memoryBatches, MemoryQueueDriver } from '../drivers/memory.ts';
 import { RedisQueueDriver } from '../drivers/redis.ts';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), Redis when `MARMEON_TEST_REDIS_URL` is (`pnpm test:redis`). */
@@ -124,6 +124,10 @@ export interface QueueUnderTest {
   readonly clock: TestClock;
   readonly target: QueueTarget;
   readonly connections: Connections | undefined;
+  /** Writes the stored batch `id` again with its format version `v` (`undefined`: the field removed) — what a process of another release leaves behind. */
+  markBatchFormat(id: string, v: unknown): Promise<void>;
+  /** The stored batch `id` as the driver keeps it, opaque to the caller: compared before and after, to show that nothing was written. */
+  rawBatch(id: string): Promise<string | undefined>;
   close(): Promise<void>;
 }
 
@@ -132,7 +136,25 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
   const clock = new TestClock();
   const retryAfterSeconds = options.retryAfterSeconds ?? 90;
   if (target.kind === 'memory') {
-    return { driver: new MemoryQueueDriver({ clock, retryAfterSeconds }), failed: new MemoryFailedJobStore(), clock, target, connections: undefined, close: drop };
+    const driver = new MemoryQueueDriver({ clock, retryAfterSeconds });
+    const batches = memoryBatches(driver);
+    return {
+      driver,
+      failed: new MemoryFailedJobStore(),
+      clock,
+      target,
+      connections: undefined,
+      async markBatchFormat(id, v) {
+        const stored = JSON.parse(batches.get(id)!) as Record<string, unknown>;
+        if (v === undefined) delete stored.v;
+        else stored.v = v;
+        batches.set(id, JSON.stringify(stored));
+      },
+      async rawBatch(id) {
+        return batches.get(id);
+      },
+      close: drop,
+    };
   }
   const connections = databaseConnections(connectionOptions(target));
   const connection = {
@@ -147,6 +169,13 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
     clock,
     target,
     connections,
+    // The database and redis drivers bring their own planting of a foreign version with their composition.
+    async markBatchFormat() {
+      throw new Error(`markBatchFormat is not written for the ${target.kind} queue yet.`);
+    },
+    async rawBatch() {
+      throw new Error(`rawBatch is not written for the ${target.kind} queue yet.`);
+    },
     close: async () => {
       await redis?.close();
       await connections.destroy();

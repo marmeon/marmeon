@@ -26,12 +26,17 @@ export type { ExponentialBackoffOptions } from './backoff.ts';
 export { QueueHealthCheck } from './health.ts';
 export { QueueConnections } from './connections.ts';
 export type {
+  BatchMember,
+  BatchSettlement,
   FailedJob,
   FailedJobStore,
   FailedJobStoreContext,
   FailedJobStoreFactory,
   JobRecord,
+  NewBatch,
+  PruneBatchesOptions,
   PushOptions,
+  QueueComposition,
   QueueConnection,
   QueueCounts,
   QueueDriver,
@@ -42,6 +47,11 @@ export type {
   QueueWaitOptions,
   ReleaseOptions,
   ReservedJob,
+  ResultWrite,
+  Settlement,
+  StoredBatch,
+  StoredPush,
+  StoredResult,
   UniqueRecord,
 } from './driver.ts';
 export { JobEvent, JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased } from './events.ts';
