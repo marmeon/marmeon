@@ -184,7 +184,9 @@ belongs to the framework, stop the app at the start.
 | `queue` | none | The queue a dispatch of this job uses when it names none, such as `'mail'`. A string; a queued listener's `static queue` is an object, which a job class does not take. |
 | `connection` | none | The queue connection a dispatch of this job uses when it names none. A name no connection has throws a `QueueError` at the dispatch, never a fall back to `QUEUE_DRIVER`. A worker takes such jobs only with `queue:work --connection=<name>`. |
 | `timeout` | `60` | How long an attempt may take before `job.signal` aborts: seconds, or a duration such as `{ minutes: 2 }`. |
-| `encrypted` | `false` | Encrypts the payload in the queue. |
+| `encrypted` | `false` | Encrypts the payload in the queue, and the [result](#job-results) too. |
+| `result` | none | The schema of what `handle()` returns. With it the queue keeps the value for [`queue.result()`](#job-results); without it nothing is kept. Anything but a Standard Schema stops the start (Q4). |
+| `resultFor` | one day | How long a result can be read: seconds above `0`, at most 2,147,483,647, or a duration. Needs `result`; anything else stops the start (Q4). |
 | `middleware` | none | Job middleware that runs around each attempt. |
 
 `handle(payload, job)` gets the output of the schema, typed with `JobPayload<typeof YourJob>`, and the `JobContext`: the job's
@@ -571,6 +573,8 @@ package stops the app at its start, with what to do.
 | `redis` | Lists and sorted sets in Redis. | Many jobs, in an app that runs Redis anyway. |
 | `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, a valid `priority`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
 
+The `database` and `redis` drivers keep no [job results](#job-results): they have no store for them, so `queue.result()` throws a `QueueError` on them, and a worker acknowledges a job with a `static result` without storing it. The in-memory driver behind the test queue keeps them.
+
 A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, a valid `priority`, `tries`,
 `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
 notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken, a `rateLimited()` over its limit, a `throttleExceptions()` that is open and a chat webhook that answers
@@ -876,6 +880,104 @@ await this.#queue.chain([[ImportProfileJob, { id }], [RebuildStatsJob, { userId 
 The first job is queued now. Each next one is queued only once the one before succeeded, in the same step that marks it done. A
 job that fails for good or discards itself ends the chain. Every payload is checked when the chain is dispatched, and `chain()`
 resolves with the ids of all of them. All links run on the `queue` option, else on the `static queue` of the first job (the `static queue` of a later job does not apply). Like `bulk()`, a chain needs one connection: the option, or the `static connection` of the jobs' classes, or the default.
+
+## Job results
+
+A job can return a value for the code that dispatched it. Return the value from `handle()`, and name its schema in `static result`. The queue keeps the value, and `queue.result()` reads it:
+
+```ts title="modules/reports/jobs/BuildReportJob.ts"
+import { rules as r } from '@marmeon/validation';
+
+export class BuildReportJob {
+  static readonly job = 'reports.build';
+  static readonly schema = r.object({ reportId: r.number() });
+  static readonly result = r.object({ url: r.string() });
+  static readonly resultFor = { hours: 6 };
+
+  async handle(payload: { reportId: number }): Promise<{ url: string }> {
+    // builds the report and stores the file
+    return { url: `/reports/${payload.reportId}.pdf` };
+  }
+}
+```
+
+```ts title="modules/reports/ReportService.ts"
+import { Queue } from '@marmeon/queue';
+import { BuildReportJob } from './jobs/BuildReportJob.ts';
+
+export class ReportService {
+  readonly #queue: Queue;
+
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  start(reportId: number): Promise<string> {
+    return this.#queue.dispatch(BuildReportJob, { reportId });
+  }
+
+  // later, for example when the user reloads the page
+  built(id: string): Promise<{ url: string } | undefined> {
+    return this.#queue.result(BuildReportJob, id);
+  }
+}
+```
+
+Results are opt-in. A class without `static result` keeps nothing, so a value you never meant to store, such as personal data, never reaches the queue's storage. Only a job that succeeds writes a result. A job that fails, discards itself or is released writes none.
+
+### Types
+
+The compiler checks both ends. `handle()` must return JSON that `static result` accepts, which is its input type, and a class without `static result` must return nothing. Each mistake is a compile error where you dispatch the job, with a message that says which:
+
+```text
+A job result is stored as JSON — return strings, numbers, booleans, null, arrays, plain objects (null, not undefined)
+handle() returns another value than static result accepts
+handle() returns a value, but the class keeps none — add static result or return nothing
+```
+
+`queue.result(BuildReportJob, id)` resolves with the *output* of the schema, `JobResult<typeof BuildReportJob>`, or with `undefined`. A class without `static result` is a compile error there too. Among other cases, `undefined` means that the job has not finished, that it failed, that the id belongs to a job of another class or is not a UUID, that the result expired, or that a stored result cannot be read: it has a later envelope version, it is broken, it cannot be decrypted for this job, or it is plain for an encrypted class. With `wait`, a `signal` that has aborted gives `undefined` too.
+
+### What a result may be
+
+A result is stored as JSON in an envelope with a version, `{"v":1,"data":…}`. A value that is `undefined` or no JSON fails at compile time. A value that is no JSON at run time, that its schema rejects, that is too big, or that cannot be encrypted fails the job at once with a `JobResultError`. The queue checks the JSON before it encrypts it: the plain JSON may take at most 64 KiB, and so may the envelope that is stored, which for an encrypted class holds the ciphertext. Keep an id or a link in the result and the rest elsewhere.
+
+The queue does not retry such a job, because a retry would repeat the job's side effects and return the same value. The job's `failed()` runs, and `queue:failed` lists the job with the reason. The check runs inside the attempt, so the job's `timeout` and its claim cover it.
+
+A job that a middleware kept from running (it never called `next()` and asked for nothing) writes no result and does not fail: `queue.result()` stays `undefined`.
+
+When a stored value no longer matches the schema, for example after a deploy changed it, `queue.result()` throws a `JobResultError` too.
+
+### Encrypting a result
+
+A class with [`static encrypted`](#secrets-in-payloads) encrypts its result with the app's `APP_KEY`. The ciphertext is bound to the job's name, its id and the envelope's version, so nobody can move it to the result of another job or of another run of the same class. A result that cannot be decrypted under the context of the job you ask for reads as `undefined`. So does a plain result for an encrypted class, and `queue.result()` logs a warning without the value. When the result of an encrypted class does not match its schema, the error and the log name the fields only, as for a payload. When it is no JSON, the error says so without quoting the value.
+
+### How long it is kept
+
+A result can be read for `resultFor`, one day by default, counted from the moment the job finishes. After that `queue.result()` resolves with `undefined`.
+
+### Which connection is read
+
+`queue.result(Job, id)` reads from the connection of the `connection` option, else the job class's `static connection`, else the default. A connection that is not configured throws a `QueueError`.
+
+### Waiting for a result
+
+`queue.result(Job, id, { wait: { seconds: 10 }, signal })` looks at once, and again after 50 ms, 100 ms, 200 ms and so on, up to one second between looks, until the job has run, for at most `wait` or until `signal` aborts. Then it resolves with `undefined`. Do not wait in a request that may block for long: the request holds its connection for as long as the job takes. Return the id, and let the page ask again.
+
+### The id is no permission
+
+The id of a job is a random UUID, but it grants no access. Store it with its owner, such as the user or the tenant who started the job, and check that the reader may see the result before you call `queue.result()`.
+
+### Drivers, `sync` and the fake
+
+A driver keeps results in the [store it offers with `composition`](drivers.md#queue-drivers-and-failed-job-stores). A connection whose driver has none runs the job and acknowledges it without a result. The worker logs one warning for each job name and process, and `queue.result()` on that connection throws a `QueueError`. The `database` and `redis` drivers have no such store: only the in-memory driver of the test queue keeps results. A job whose id is not a lowercase UUID, as a record from outside the queue may have, runs and is acknowledged without a result as well.
+
+The `sync` connection stores no result: `queue.result()` throws a `QueueError` there. It still checks the value as a worker does, so a result that is too big or that its schema rejects fails the dispatch.
+
+In tests, `app.queue.result()` reads what `app.queue.work()` ran; see [Testing](fakes.md#queue).
+
+### Deploying a job with a result
+
+A worker of the release before does not know `static result`. It runs the job, acknowledges it and stores nothing, so `queue.result()` stays `undefined` for every job that worker took. Deploy the workers first, as with any [change to a job](#deploying-while-jobs-wait), and read results only from code that ships with them.
 
 ## Job middleware
 

@@ -3,12 +3,14 @@ import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
 import { followsTransaction, guardedLog, messageBase, startedByReporter, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
 import type { JobRecord, QueueDriver, UniqueRecord } from './driver.ts';
+import { isCompositionId } from './composition.ts';
 import { PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
-import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
+import type { BatchOptions, CheckJob, CheckResult, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
+import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { longTimeout } from './timers.ts';
 import { JobTimeoutError } from './worker.ts';
 
@@ -84,6 +86,18 @@ export interface Queue {
   using(transaction: Transaction<any>): Queue;
   /** Jobs waiting or running on a queue (default: the connection's default queue): `size()`, `size('mail')`, `size('mail', { connection: 'redis' })`. */
   size(queue?: string, options?: { readonly connection?: string }): Promise<number>;
+  /**
+   * What the job `id` of a class with a `static result` returned — typed by that schema — or `undefined`: among other cases the job has not finished,
+   * failed, ran on another class, its result expired, or the id is no UUID. It reads from `options.connection`, else the class's `static connection`,
+   * else the default. `wait` polls for it for at most that long (or until `signal` aborts) — never in a request that may block for long. A `QueueError`
+   * for: a class without `static result`, the `sync` connection (which keeps nothing), a connection that is not configured or whose driver keeps no
+   * results, and a `wait` that is no span above 0; a `JobResultError` for a stored value that no longer matches the schema. See `docs/queues.md#job-results`.
+   *
+   * ```ts
+   * const report = await queue.result(BuildReportJob, id);   // { url: string } | undefined
+   * ```
+   */
+  result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
 }
 export const Queue = token<Queue>('Queue');
 
@@ -339,6 +353,23 @@ export class QueueManager implements Queue {
     return this.#driver(connection).size(queue ?? options.queue);
   }
 
+  async result<J extends JobClass>(job: J & CheckResult<J>, id: string, options: JobResultOptions = {}): Promise<JobResult<J> | undefined> {
+    if (typeof job !== 'function' || job.result === undefined) throw new QueueError(`${nameOf(job as object)} keeps no result: add static result (a Standard Schema of what handle() returns) to its class.`);
+    const name = options.connection ?? staticsOf(job).connection ?? this.#deps.default;
+    if (this.#connection(name).driver === 'sync') throw new QueueError(`The sync queue connection "${name}" keeps no results: a job runs at its dispatch and nothing is stored. Queue the job on a worker's connection to read its result.`);
+    const seconds = waitSeconds(options.wait);
+    // Before the store, and before any wait: an id that is no UUID names no result, however long it is waited for.
+    if (!isCompositionId(id)) return undefined;
+    const store = await this.#driver(name).composition?.();
+    if (store === undefined) throw new QueueError(`The queue connection "${name}" cannot keep job results (its driver has no store for them), so there is no result to read.`);
+    const deps = {
+      cipher: this.#deps.cipher,
+      warn: (message: string) => guardedLog(() => this.#deps.logger.child({ job: job.job }).warn(message)),
+    };
+    const found = await pollResult(() => fetchResult(store, job, id, deps), seconds, options.signal);
+    return found?.value as JobResult<J> | undefined;
+  }
+
   /**
    * Writing through a transaction the call chain's hooks do not follow — one the app began itself (`db.startTransaction()`,
    * `db.transaction()`), a second connection's, or a savepoint of another connection: nothing reports its commit or
@@ -504,7 +535,8 @@ export class QueueManager implements Queue {
         const started = performance.now();
         let requested;
         try {
-          requested = await withTimeout(timeoutOf(ready.job), `${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.run(ready, { attempt: 1, queue, connection, signal, started: () => releaseUnique(this.#cache, record, 'processing'), bookkeeping: (error) => guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).warn(`A middleware of ${record.job} could not do its bookkeeping in the cache: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`, { queue })) }), true);
+          const attempted = await withTimeout(timeoutOf(ready.job), `${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.run(ready, { attempt: 1, queue, connection, signal, now: () => this.#deps.clock.now(), started: () => releaseUnique(this.#cache, record, 'processing'), bookkeeping: (error) => guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).warn(`A middleware of ${record.job} could not do its bookkeeping in the cache: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`, { queue })) }), true);
+          requested = attempted.requested;
           if (requested?.kind === 'fail') throw requested.reason instanceof Error ? requested.reason : new QueueError(`${record.job} failed: ${requested.reason}`);
           if (requested?.kind === 'release' && requested.reason === 'throttled') {
             throw new QueueError(`${record.job} is paused after too many errors (throttleExceptions()), but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait until the errors stop.`);
@@ -515,6 +547,8 @@ export class QueueManager implements Queue {
           if (requested?.kind === 'release') {
             throw new QueueError(`${record.job} released itself, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to run it again later.`);
           }
+          // Nothing is stored on `sync`, but the result is checked as a worker would: a value it would refuse fails the job here too.
+          if (attempted.resultError) throw attempted.resultError;
         } catch (error) {
           // The sync connection has one attempt: this is the job's final failure.
           await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.failed(ready, { attempt: 1, queue, connection, signal }, error)).catch((thrown: unknown) => {

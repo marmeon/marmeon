@@ -1,10 +1,11 @@
-import { Application, durationToSeconds, outsideTransaction, type Container, type Duration, type StandardIssue } from '@marmeon/core';
+import { Application, Clock, durationToSeconds, outsideTransaction, type Container, type Duration, type StandardIssue } from '@marmeon/core';
 import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/core/internal';
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
-import type { JobRecord, UniqueRecord } from './driver.ts';
+import type { JobRecord, ResultWrite, UniqueRecord } from './driver.ts';
 import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
 import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
+import { JobResultError, writeResult } from './results.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
 export interface PayloadCipher {
@@ -52,11 +53,11 @@ export function describeIssues(issues: readonly StandardIssue[]): string {
  * What an error reporter may be told about a payload that does not match a schema: the fields, never the values. The issues' text
  * quotes what was received (`Expected number but received "x"`), which for an encrypted job is the decrypted payload.
  */
-export function schemaMismatch(job: string, issues: readonly StandardIssue[]): Error {
+export function schemaMismatch(job: string, issues: readonly StandardIssue[], what: 'data' | 'result' = 'data'): Error {
   // A key of a record is data (an email address): only what looks like a declared field name stays, else `*`.
   const segment = (key: unknown) => (typeof key === 'number' ? String(key) : /^[A-Za-z_$][\w$]{0,31}$/.test(String(key)) ? String(key) : '*');
   const paths = [...new Set(issues.map((issue) => (issue.path ?? []).map((part) => segment(typeof part === 'object' ? part.key : part)).join('.') || '(root)'))];
-  return new Error(`The data of ${job} does not match its schema (fields: ${paths.join(', ')}).`);
+  return new Error(`The ${what} of ${job} does not match its schema (fields: ${paths.join(', ')}).`);
 }
 
 /** Whether a job's payload is encrypted: any truthy `static encrypted`, as the queue encrypts it. @internal */
@@ -157,6 +158,17 @@ export interface RecordIdentity {
 
 const attempts = channels.tracing('queue.job');
 
+/** What an attempt came to: the outcome the job chose through its `JobContext` (if any), and what became of its result. */
+export interface Attempted {
+  readonly requested: Requested | undefined;
+  /** Whether `handle()` ran to its end: a middleware that returns without calling `next()` leaves it `false`. */
+  readonly finished: boolean;
+  /** The checked, enveloped result of a class with a `static result` whose `handle()` finished and chose no outcome. */
+  readonly result: ResultWrite | undefined;
+  /** Why the result cannot be kept: the job fails at once, with no retry. */
+  readonly resultError: JobResultError | undefined;
+}
+
 /** The outcome a job chose through its `JobContext`, if any. */
 export type Requested = { readonly kind: 'discard'; readonly reason: string | undefined } | { readonly kind: 'release'; readonly delay: number; readonly uncounted?: true; readonly reason?: 'rate-limited' | 'throttled' } | { readonly kind: 'fail'; readonly reason: string | Error };
 
@@ -177,6 +189,11 @@ export class JobRunner {
     this.#registry = registry;
     this.#cipher = cipher;
     this.#cache = cache ?? (() => Promise.reject(new QueueSetupError('job.once() and job middleware need the app\'s cache — this runner was built without one.')));
+  }
+
+  /** The app's cipher, for the results of encrypted jobs. */
+  get cipher(): () => Promise<PayloadCipher> {
+    return this.#cipher;
   }
 
   /** The cache this runner gives jobs (`job.once`, middleware). */
@@ -239,13 +256,13 @@ export class JobRunner {
 
   /**
    * Runs one attempt in its own container scope, with `{ job, jobId, attempt }` as the log context. Resolves with what
-   * the job asked for through its context (`discard`, `release`, `fail`), if anything; rejects with what it threw.
+   * the job asked for through its context (`discard`, `release`, `fail`), if anything, and what became of its result; rejects with what it threw.
    * Traced on the `queue.job` channel while something listens.
    */
   run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
-  ): Promise<Requested | undefined> {
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly now?: () => number; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
+  ): Promise<Attempted> {
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#run(prepared, attempt);
     const { record } = prepared;
     const message: QueueJobMessage = {
@@ -261,7 +278,13 @@ export class JobRunner {
       // `isEncryptedJob(prepared.job)` is defensive: a plain record for an encrypted class is poisoned before a job is prepared.
       encrypted: isEncryptedJob(prepared.job) || prepared.record.encrypted === true,
     };
-    return trace(attempts, message, () => this.#run(prepared, attempt), (ended, requested) => {
+    return trace(attempts, message, () => this.#run(prepared, attempt), (ended, { requested, resultError }) => {
+      if (resultError) {
+        // A result that cannot be kept fails the job like a throw does.
+        ended.outcome = 'failed';
+        ended.error = resultError;
+        return;
+      }
       ended.outcome = requested === undefined ? 'done' : requested.kind === 'discard' ? 'discarded' : requested.kind === 'release' ? 'released' : 'failed';
     });
   }
@@ -305,7 +328,7 @@ export class JobRunner {
   /** The context of one attempt; `request` takes what the job asks for through it (`discard`, `release`, `fail`). */
   #context(
     { record, job }: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly now?: () => number; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
     request: (requested: Requested) => void,
     running: () => boolean = () => false,
     asked: () => boolean = () => false,
@@ -367,10 +390,14 @@ export class JobRunner {
 
   async #run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
-  ): Promise<Requested | undefined> {
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly now?: () => number; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
+  ): Promise<Attempted> {
     const { record, job, payload } = prepared;
     let requested: Requested | undefined;
+    let returned: unknown;
+    let finished = false;
+    let result: ResultWrite | undefined;
+    let resultError: JobResultError | undefined;
     let handling = false;
     const context = this.#context(
       prepared,
@@ -399,7 +426,8 @@ export class JobRunner {
           // The claim may have been lost, or the timeout passed, while `started` waited for the cache: the job never starts then.
           if (attempt.signal.aborted) throw attempt.signal.reason;
           handling = true;
-          await instance.handle(payload, context);
+          returned = await instance.handle(payload, context);
+          finished = true;
           return;
         }
         let called = false;
@@ -420,8 +448,22 @@ export class JobRunner {
         );
       };
       await step(0);
+      // Still inside the attempt, so its timeout bounds a schema or a cipher that does not answer.
+      if (finished && requested === undefined && job.result !== undefined) {
+        try {
+          result = await writeResult(prepared, returned, this.#cipher, (attempt.now ?? (() => this.#container.make(Clock).now()))());
+        } catch (error) {
+          if (!(error instanceof JobResultError)) throw error;
+          resultError = error;
+        }
+        // A discard, release or failure that the job asked for while the result was checked ends the attempt: nothing is kept, nothing fails.
+        if (requested !== undefined) {
+          result = undefined;
+          resultError = undefined;
+        }
+      }
     }));
-    return requested;
+    return { requested, finished, result, resultError };
   }
 }
 

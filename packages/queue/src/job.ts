@@ -107,8 +107,15 @@ export interface JobStatics {
   readonly maxExceptions?: number;
   /** How long an attempt may take (seconds or a duration, default 60): then `job.signal` aborts; a job that does not stop ends the worker. On `sync` the signal only aborts: the dispatch waits for the job. */
   readonly timeout?: Duration;
-  /** Encrypt the payload in the queue — for payloads with secrets (tokens, signed links). Needs APP_KEY. */
+  /** Encrypt the payload in the queue — for payloads with secrets (tokens, signed links) — and, with `result`, the stored result. Needs APP_KEY. */
   readonly encrypted?: boolean;
+  /**
+   * The schema (Standard Schema) of what `handle()` returns: with it the queue keeps the returned value for `queue.result(Job, id)`; without it nothing is kept.
+   * The value must be JSON and at most 64 KiB, else the job fails for good. See `docs/queues.md#job-results`.
+   */
+  readonly result?: StandardSchemaV1;
+  /** How long a stored result can be read (seconds or a duration above 0, at most 2147483647 seconds; default a day). Needs `result`; anything else stops the start (Q4). */
+  readonly resultFor?: Duration;
   /**
    * Runs around each attempt's `handle()`, first to last:
    *
@@ -121,7 +128,8 @@ export interface JobStatics {
 
 /** An instance of a job: built per attempt through the container (constructor injection), then `handle(payload, job)`. */
 export interface JobInstance {
-  handle(payload: any, job: JobContext): void | Promise<void>;
+  /** What it returns is kept only when the class has a `static result` (see `docs/queues.md#job-results`); a class without one returns nothing. */
+  handle(payload: any, job: JobContext): unknown;
   /**
    * Runs at most once when the job fails for good: its last attempt fails or times out, it calls `job.fail()`, it is released on its last
    * attempt, or it came back more often than its `tries` because its worker died during each. Gets the decrypted payload, the error and the
@@ -141,22 +149,53 @@ export type JobPayload<J extends JobStatics> = SchemaOutput<J['schema']>;
 /** What a job is dispatched with: the input of its `static schema`. */
 export type JobInput<J extends JobStatics> = SchemaInput<J['schema']>;
 
+/** What `queue.result(Job, id)` gives back: the output of the job's `static result`. */
+export type JobResult<J extends JobStatics> = J extends { readonly result: infer S } ? SchemaOutput<S> : never;
+
+/** What `handle()` of a job resolves with. */
+type Returned<J extends JobClass> = Awaited<ReturnType<InstanceType<J>['handle']>>;
+
 /**
- * Checks a job class where it is dispatched: its payload must be JSON, and `handle()` must take what the schema yields.
+ * What is wrong with `handle()`'s return type, per class of a union: `never` when nothing is. Collapsed by {@link CheckReturn}, so one valid member
+ * of a union never lets the others pass.
+ */
+type ReturnFailure<J extends JobClass> = J extends { readonly result: StandardSchemaV1 }
+  ? IsJson<Returned<J>> extends false
+    ? { readonly 'A job result is stored as JSON — return strings, numbers, booleans, null, arrays, plain objects (null, not undefined)': Returned<J> }
+    : [Returned<J>] extends [SchemaInput<J['result']>]
+      ? never
+      : { readonly 'handle() returns another value than static result accepts': { result: SchemaInput<J['result']>; handle: Returned<J> } }
+  : [Returned<J>] extends [void | undefined]
+    ? never
+    : { readonly 'handle() returns a value, but the class keeps none — add static result or return nothing': Returned<J> };
+
+/** `handle()` returns JSON that `static result` accepts — or, without one, nothing. */
+type CheckReturn<J extends JobClass> = [ReturnFailure<J>] extends [never] ? unknown : ReturnFailure<J>;
+
+type ResultFailure<J extends JobClass> = J extends { readonly result: StandardSchemaV1 } ? never : { readonly 'This job keeps no result — add static result to its class': J };
+
+/** Checks where a job's result is read: the class must have a `static result`. */
+export type CheckResult<J extends JobClass> = [ResultFailure<J>] extends [never] ? unknown : ResultFailure<J>;
+
+/**
+ * Checks a job class where it is dispatched: its payload must be JSON, `handle()` must take what the schema yields and return what `static result` accepts (nothing without one).
  * A failed check is a type whose name says what is wrong (message-as-type).
  */
 export type CheckJob<J extends JobClass> =
   // Not a job class at all (no schema types to check): the parameter's own type says what is missing.
   unknown extends JobInput<J>
-    ? unknown
+    ? // Only the wide `JobClass` itself has nothing to check; a class whose schema takes anything is still checked.
+      JobClass extends J
+      ? unknown
+      : CheckReturn<J>
     : IsJson<JobInput<J>> extends false
     ? {
         readonly 'A job payload is stored as JSON — its schema must describe JSON (strings, numbers, booleans, null, arrays, plain objects); pass IDs, not records, Dates or Maps': JobInput<J>;
       }
     : Parameters<InstanceType<J>['handle']> extends []
-      ? unknown
+      ? CheckReturn<J>
       : JobPayload<J> extends Parameters<InstanceType<J>['handle']>[0]
-        ? unknown
+        ? CheckReturn<J>
         : {
             readonly 'handle() expects another payload than static schema yields — type it as JobPayload<typeof YourJob>': {
               schema: JobPayload<J>;

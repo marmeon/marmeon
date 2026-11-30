@@ -4,15 +4,17 @@ import { afterCommit, afterRollback, Application, Clock, ErrorReports, inTransac
 import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
 import { followsTransaction, messageBase, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
+import { isCompositionId } from './composition.ts';
 import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJob, JobRecord } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
-import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
+import type { BatchOptions, CheckJob, CheckResult, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
 import { assertPriority, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
-import { QueueError, JobRegistry } from './registry.ts';
+import { QueueError, JobRegistry, nameOf } from './registry.ts';
+import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { delaySeconds, isEncryptedJob, JobRunner, priorityOf } from './runner.ts';
 import { Worker, type WorkOptions, type WorkResult } from './worker.ts';
 
@@ -166,6 +168,26 @@ export class QueueFake implements Queue {
       throw new TypeError(`size(${JSON.stringify(queue)}, ${JSON.stringify(options)}) takes the connection in an options object — size(queue, { connection: ${JSON.stringify(options)} }).`);
     }
     return this.#owner.#memory().size(queue ?? this.#defaultQueue(options.connection));
+  }
+
+  /**
+   * The result of a job `work()` ran — the same read as the real queue's, from the fake's memory, whatever connection the dispatch named
+   * (a `sync` connection included). See `docs/fakes.md#queue`.
+   */
+  async result<J extends JobClass>(job: J & CheckResult<J>, id: string, options: JobResultOptions = {}): Promise<JobResult<J> | undefined> {
+    if (typeof job !== 'function' || job.result === undefined) throw new QueueError(`${nameOf(job as object)} keeps no result: add static result (a Standard Schema of what handle() returns) to its class.`);
+    const owner = this.#owner;
+    const connections = owner.#container.make(QueueConnections);
+    // Like the real queue, the connection must be configured; the fake reads its memory for any of them, `sync` included.
+    const name = options.connection ?? job.connection ?? connections.default;
+    if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
+    const seconds = waitSeconds(options.wait);
+    if (!isCompositionId(id)) return undefined;
+    const store = (await owner.#memory().composition())!;
+    const logger = owner.#container.make(Logger);
+    const deps = { cipher: () => connections.cipher(), warn: (message: string) => logger.child({ channel: 'queue', job: job.job }).warn(message) };
+    const found = await pollResult(() => fetchResult(store, job, id, deps), seconds, options.signal);
+    return found?.value as JobResult<J> | undefined;
   }
 
   // --- Inspection and assertions -------------------------------------------

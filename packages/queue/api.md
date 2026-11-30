@@ -26,14 +26,16 @@ export interface BatchSettlement {
     readonly job: string;
 }
 // CheckJob
-export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? unknown : IsJson<JobInput<J>> extends false ? {
+export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? JobClass extends J ? unknown : CheckReturn<J> : IsJson<JobInput<J>> extends false ? {
     readonly 'A job payload is stored as JSON — its schema must describe JSON (strings, numbers, booleans, null, arrays, plain objects); pass IDs, not records, Dates or Maps': JobInput<J>;
-} : Parameters<InstanceType<J>['handle']> extends [] ? unknown : JobPayload<J> extends Parameters<InstanceType<J>['handle']>[0] ? unknown : {
+} : Parameters<InstanceType<J>['handle']> extends [] ? CheckReturn<J> : JobPayload<J> extends Parameters<InstanceType<J>['handle']>[0] ? CheckReturn<J> : {
     readonly 'handle() expects another payload than static schema yields — type it as JobPayload<typeof YourJob>': {
         schema: JobPayload<J>;
         handle: Parameters<InstanceType<J>['handle']>[0];
     };
 };
+// CheckResult
+export type CheckResult<J extends JobClass> = [ResultFailure<J>] extends [never] ? unknown : ResultFailure<J>;
 // DispatchOptions
 export interface DispatchOptions {
     readonly delay?: Duration;
@@ -121,7 +123,7 @@ export declare class JobFailed extends JobEvent {
 export type JobInput<J extends JobStatics> = SchemaInput<J['schema']>;
 // JobInstance
 export interface JobInstance {
-    handle(payload: any, job: JobContext): void | Promise<void>;
+    handle(payload: any, job: JobContext): unknown;
     failed?(payload: any, error: Error, job: JobContext): void | Promise<void>;
 }
 // JobMiddleware
@@ -206,6 +208,22 @@ export declare class JobReleased extends JobEvent {
     readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy' | 'rate-limited' | 'throttled';
     readonly ms: number | undefined;
 }
+// JobResult
+export type JobResult<J extends JobStatics> = J extends {
+    readonly result: infer S;
+} ? SchemaOutput<S> : never;
+// JobResultError
+export declare class JobResultError extends QueueError {
+    name: string;
+    readonly issues: readonly StandardIssue[];
+    constructor(message: string, issues?: readonly StandardIssue[]);
+}
+// JobResultOptions
+export interface JobResultOptions {
+    readonly connection?: string;
+    readonly wait?: Duration;
+    readonly signal?: AbortSignal;
+}
 // JobStatics
 export interface JobStatics {
     readonly job: string;
@@ -220,6 +238,8 @@ export interface JobStatics {
     readonly maxExceptions?: number;
     readonly timeout?: Duration;
     readonly encrypted?: boolean;
+    readonly result?: StandardSchemaV1;
+    readonly resultFor?: Duration;
     readonly middleware?: readonly JobMiddleware[];
 }
 // JobStuckError
@@ -267,6 +287,7 @@ export interface Queue {
     size(queue?: string, options?: {
         readonly connection?: string;
     }): Promise<number>;
+    result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
 }
 export declare const Queue: import("@marmeon/core").Token<Queue>;
 // QueueComposition
@@ -569,8 +590,31 @@ export declare function withoutOverlapping<J extends {
 ### Referenced, not exported
 
 ```ts
+// CheckReturn
+type CheckReturn<J extends JobClass> = [ReturnFailure<J>] extends [never] ? unknown : ReturnFailure<J>;
 // Limits
 type Limits = Limit | readonly Limit[];
+// ResultFailure
+type ResultFailure<J extends JobClass> = J extends {
+    readonly result: StandardSchemaV1;
+} ? never : {
+    readonly 'This job keeps no result — add static result to its class': J;
+};
+// ReturnFailure
+type ReturnFailure<J extends JobClass> = J extends {
+    readonly result: StandardSchemaV1;
+} ? IsJson<Returned<J>> extends false ? {
+    readonly 'A job result is stored as JSON — return strings, numbers, booleans, null, arrays, plain objects (null, not undefined)': Returned<J>;
+} : [Returned<J>] extends [SchemaInput<J['result']>] ? never : {
+    readonly 'handle() returns another value than static result accepts': {
+        result: SchemaInput<J['result']>;
+        handle: Returned<J>;
+    };
+} : [Returned<J>] extends [void | undefined] ? never : {
+    readonly 'handle() returns a value, but the class keeps none — add static result or return nothing': Returned<J>;
+};
+// Returned
+type Returned<J extends JobClass> = Awaited<ReturnType<InstanceType<J>['handle']>>;
 // SchemaInput
 export type SchemaInput<S> = S extends StandardSchemaV1 ? NonNullable<S['~standard']['types']>['input'] : never;
 // SchemaOutput
@@ -683,6 +727,7 @@ export declare class QueueFake implements Queue {
     size(queue?: string, options?: {
         readonly connection?: string;
     }): Promise<number>;
+    result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
     dispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): DispatchedJob<J>[];
     assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: DispatchFilter & {
         readonly unique?: string;
@@ -714,14 +759,18 @@ export interface BatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique?: 'bulk() and chain() queue no unique jobs — dispatch them one by one';
 }
 // CheckJob
-export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? unknown : IsJson<JobInput<J>> extends false ? {
+export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? JobClass extends J ? unknown : CheckReturn<J> : IsJson<JobInput<J>> extends false ? {
     readonly 'A job payload is stored as JSON — its schema must describe JSON (strings, numbers, booleans, null, arrays, plain objects); pass IDs, not records, Dates or Maps': JobInput<J>;
-} : Parameters<InstanceType<J>['handle']> extends [] ? unknown : JobPayload<J> extends Parameters<InstanceType<J>['handle']>[0] ? unknown : {
+} : Parameters<InstanceType<J>['handle']> extends [] ? CheckReturn<J> : JobPayload<J> extends Parameters<InstanceType<J>['handle']>[0] ? CheckReturn<J> : {
     readonly 'handle() expects another payload than static schema yields — type it as JobPayload<typeof YourJob>': {
         schema: JobPayload<J>;
         handle: Parameters<InstanceType<J>['handle']>[0];
     };
 };
+// CheckResult
+export type CheckResult<J extends JobClass> = [ResultFailure<J>] extends [never] ? unknown : ResultFailure<J>;
+// CheckReturn
+type CheckReturn<J extends JobClass> = [ReturnFailure<J>] extends [never] ? unknown : ReturnFailure<J>;
 // DispatchOptions
 export interface DispatchOptions {
     readonly delay?: Duration;
@@ -768,7 +817,7 @@ export interface JobContext {
 export type JobInput<J extends JobStatics> = SchemaInput<J['schema']>;
 // JobInstance
 export interface JobInstance {
-    handle(payload: any, job: JobContext): void | Promise<void>;
+    handle(payload: any, job: JobContext): unknown;
     failed?(payload: any, error: Error, job: JobContext): void | Promise<void>;
 }
 // JobMiddleware
@@ -786,6 +835,16 @@ export interface JobMiddlewareContext<P = unknown> {
 }
 // JobPayload
 export type JobPayload<J extends JobStatics> = SchemaOutput<J['schema']>;
+// JobResult
+export type JobResult<J extends JobStatics> = J extends {
+    readonly result: infer S;
+} ? SchemaOutput<S> : never;
+// JobResultOptions
+export interface JobResultOptions {
+    readonly connection?: string;
+    readonly wait?: Duration;
+    readonly signal?: AbortSignal;
+}
 // JobStatics
 export interface JobStatics {
     readonly job: string;
@@ -800,6 +859,8 @@ export interface JobStatics {
     readonly maxExceptions?: number;
     readonly timeout?: Duration;
     readonly encrypted?: boolean;
+    readonly result?: StandardSchemaV1;
+    readonly resultFor?: Duration;
     readonly middleware?: readonly JobMiddleware[];
 }
 // JobStuckError
@@ -819,6 +880,7 @@ export interface Queue {
     size(queue?: string, options?: {
         readonly connection?: string;
     }): Promise<number>;
+    result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
 }
 export declare const Queue: import("@marmeon/core").Token<Queue>;
 // QueuedJob
@@ -832,6 +894,27 @@ export interface ReservedJob extends QueuedJob {
     readonly attempts: number;
     readonly reservedAt: number;
 }
+// ResultFailure
+type ResultFailure<J extends JobClass> = J extends {
+    readonly result: StandardSchemaV1;
+} ? never : {
+    readonly 'This job keeps no result — add static result to its class': J;
+};
+// ReturnFailure
+type ReturnFailure<J extends JobClass> = J extends {
+    readonly result: StandardSchemaV1;
+} ? IsJson<Returned<J>> extends false ? {
+    readonly 'A job result is stored as JSON — return strings, numbers, booleans, null, arrays, plain objects (null, not undefined)': Returned<J>;
+} : [Returned<J>] extends [SchemaInput<J['result']>] ? never : {
+    readonly 'handle() returns another value than static result accepts': {
+        result: SchemaInput<J['result']>;
+        handle: Returned<J>;
+    };
+} : [Returned<J>] extends [void | undefined] ? never : {
+    readonly 'handle() returns a value, but the class keeps none — add static result or return nothing': Returned<J>;
+};
+// Returned
+type Returned<J extends JobClass> = Awaited<ReturnType<InstanceType<J>['handle']>>;
 // SchemaInput
 export type SchemaInput<S> = S extends StandardSchemaV1 ? NonNullable<S['~standard']['types']>['input'] : never;
 // SchemaOutput

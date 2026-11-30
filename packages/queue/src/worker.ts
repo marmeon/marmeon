@@ -2,12 +2,13 @@ import type { Cache } from '@marmeon/cache';
 import { durationToSeconds, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
 import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
 import { retryDelayOf } from './backoff.ts';
-import type { FailedJobStore, JobRecord, QueueDriver, ReservedJob } from './driver.ts';
+import { isCompositionId } from './composition.ts';
+import type { FailedJobStore, JobRecord, QueueDriver, ReservedJob, Settlement } from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
 import { MAX_DELAY_SECONDS, QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
-import { CLOCK_SKEW_MS, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Requested } from './runner.ts';
+import { CLOCK_SKEW_MS, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Attempted, type Requested } from './runner.ts';
 import { bounded, longTimeout, pause, sleep } from './timers.ts';
 
 /** A job did not stop within its timeout plus the grace period, or ignored `job.signal` after its claim was lost: Node cannot cancel it, so its worker must end. */
@@ -329,6 +330,8 @@ export class Worker {
   readonly #warnedWaiting = new Set<string>();
   /** Jobs whose stored backoff this process cut to the longest wait — one line each. */
   readonly #warnedCapped = new Set<string>();
+  /** Jobs this process warned about, whose results the driver cannot keep — one line each. */
+  readonly #warnedNoStore = new Set<string>();
   /** A `run()` ended with a {@link JobStuckError}: the attempt is still running in this process. */
   #stuck = false;
 
@@ -1394,7 +1397,15 @@ export class Worker {
     // Success hands the chain on — together with the acknowledgement (one atomic step of the driver). A discarded job
     // ends its chain: what comes next was waiting for it.
     const next = requested?.kind === 'discard' ? undefined : nextInChain(record, this.#deps.clock.now());
-    const acknowledged = await this.#deps.driver.ack(reserved, next ? [{ queue: reserved.queue, payload: next, delaySeconds: 0, ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}) }] : []);
+    if (requested === undefined && settled.resultError) {
+      // A retry would repeat the job's side effects and return the same value: no more attempts.
+      await this.#fail(reserved, record, settled.resultError, ' at once (its result cannot be kept)', ms, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+      return 'failed';
+    }
+    let settlement: Settlement | undefined;
+    if (requested === undefined && settled.result !== undefined) settlement = (await this.#storeKeepsResults(record.job, settled.result.id)) ? { result: settled.result } : undefined;
+    const pushes = next ? [{ queue: reserved.queue, payload: next, delaySeconds: 0, ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}) }] : [];
+    const acknowledged = await (settlement ? this.#deps.driver.ack(reserved, pushes, settlement) : this.#deps.driver.ack(reserved, pushes));
     if (!acknowledged) {
       // Another worker holds the job now: it acknowledges, frees the unique lock and hands the chain on.
       logger.warn(`${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well`, context);
@@ -1410,6 +1421,21 @@ export class Worker {
       await this.#emit(new JobQueued({ connection: this.#deps.connection, queue: reserved.queue, job: queued.job, jobId: queued.uuid, delaySeconds: 0 }));
     }
     return 'processed';
+  }
+
+  /**
+   * Whether the driver keeps this job's result: a driver without a store, or a job id that is no lowercase UUID (a driver would refuse the
+   * settlement and leave the finished job claimed), is said once per job name and process, and the job is acknowledged without a result.
+   */
+  async #storeKeepsResults(job: string, id: string): Promise<boolean> {
+    const why = !isCompositionId(id) ? 'its id is no lowercase UUID' : (await this.#deps.driver.composition?.()) === undefined ? `the ${this.#deps.connection} queue connection cannot keep job results` : undefined;
+    if (why === undefined) return true;
+    const key = `${job}\0${why}`;
+    if (!this.#warnedNoStore.has(key)) {
+      this.#warnedNoStore.add(key);
+      guardedLog(() => this.#deps.logger.child({ job }).warn(`The result of ${job} is not stored: ${why} (see docs/queues.md#job-results).`));
+    }
+    return false;
   }
 
   /**
@@ -1556,7 +1582,7 @@ export class Worker {
     options: Pick<ProcessOptions, 'signal' | 'interrupt'>,
     grace: number,
     claim: Claim,
-  ): Promise<{ kind: 'done'; requested: Requested | undefined } | { kind: 'error'; error: unknown } | { kind: 'interrupted' }> {
+  ): Promise<({ kind: 'done' } & Attempted) | { kind: 'error'; error: unknown } | { kind: 'interrupted' }> {
     // Never start a job whose claim is lost, whatever came before: the caller checks too, but a listener or the cache may have taken its time since.
     // Defensive (fail closed): the check before the call is synchronous, so this cannot be reached today.
     if (claim.lost.signal.aborted) return { kind: 'error', error: claim.lost.signal.reason };
@@ -1569,6 +1595,7 @@ export class Worker {
         queue: reserved.queue,
         connection: this.#deps.connection,
         signal: abort.signal,
+        now: () => this.#deps.clock.now(),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: this.#deps.retryAfterSeconds }),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
         ...(claim.locks ? { locks: claim.locks } : {}),
@@ -1580,7 +1607,7 @@ export class Worker {
           guardedLog(() => this.#deps.logger.child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts }).warn(`A middleware of ${prepared.record.job} could not do its bookkeeping in the cache: ${this.#message(error)}`, { queue: reserved.queue })),
       })
       .then(
-        (requested) => ({ kind: 'done' as const, requested }),
+        (attempted) => ({ kind: 'done' as const, ...attempted }),
         (error: unknown) => ({ kind: 'error' as const, error }),
       );
     const wait = (ms: number) => pause(ms, timers.signal);

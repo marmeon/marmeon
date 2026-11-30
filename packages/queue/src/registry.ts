@@ -178,6 +178,19 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
   if (maxExceptions !== undefined && (!Number.isInteger(maxExceptions) || (maxExceptions as number) < 1)) {
     throw new QueueSetupError(withCode('Q4', `${label}${where()}: static maxExceptions must be a whole number ≥ 1, not ${typeof maxExceptions === 'number' ? String(maxExceptions) : `a value of type ${kindOf(maxExceptions)}`}.`));
   }
+  const { result, resultFor } = job;
+  if (result !== undefined && typeof (result as { '~standard'?: { validate?: unknown } } | null)?.['~standard']?.validate !== 'function') {
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static result must be a Standard Schema of what handle() returns, e.g. v.object({ url: v.string() }), not a value of type ${kindOf(result)}.`));
+  }
+  if (resultFor !== undefined && result === undefined) {
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static resultFor sets how long a result is kept, but the class has no static result — add one or remove resultFor.`));
+  }
+  if (resultFor !== undefined) {
+    const seconds = spanSeconds(resultFor);
+    if (!(seconds !== undefined && seconds > 0 && seconds <= MAX_DELAY_SECONDS)) {
+      throw new QueueSetupError(withCode('Q4', `${label}${where()}: static resultFor must be seconds > 0 and at most ${MAX_DELAY_SECONDS} or a duration like { hours: 6 }, not ${notSpan(resultFor)}.`));
+    }
+  }
   const { middleware } = job;
   if (middleware !== undefined && (!Array.isArray(middleware) || middleware.some((layer) => typeof (layer as { handle?: unknown } | null)?.handle !== 'function'))) {
     throw new QueueSetupError(withCode('Q4', `${label}${where()}: static middleware must be a list of job middleware — objects with handle(context, next), like withoutOverlapping(…).`));

@@ -58,6 +58,7 @@ export { JobEvent, JobFailed, JobProcessed, JobProcessing, JobQueued, JobRelease
 export type {
   BatchOptions,
   CheckJob,
+  CheckResult,
   DispatchOptions,
   DispatchResult,
   JobClass,
@@ -67,6 +68,7 @@ export type {
   JobMiddleware,
   JobMiddlewareContext,
   JobPayload,
+  JobResult,
   JobStatics,
   UniqueDispatchOptions,
 } from './job.ts';
@@ -78,6 +80,8 @@ export { Queue } from './queue.ts';
 export type { PendingJobs, QueueConnectionOptions } from './queue.ts';
 export { JobRegistry, QueueError, QueueSetupError } from './registry.ts';
 export { JobPayloadError } from './runner.ts';
+export { JobResultError } from './results.ts';
+export type { JobResultOptions } from './results.ts';
 export { JobClaimLostError, JobStuckError, JobTimeoutError, Worker } from './worker.ts';
 export type { WorkOptions, WorkResult } from './worker.ts';
 
