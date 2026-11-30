@@ -871,6 +871,15 @@ describe('a table name with a dot in create() and rename()', () => {
   /** The schema or database a table of the connection lies in, as a prefix of a qualified name. */
   const qualifier = async (connections: Connections, driver: Driver) =>
     driver === 'sqlite' ? 'main' : driver === 'pgsql' ? 'public' : (await sql<{ name: string }>`select database() as name`.execute(connections.get<any>())).rows[0]!.name;
+  /**
+   * The tables of `names()` among `tables`, each in the connection's own schema or database unless its name holds a dot.
+   * `names()` sees every database of the MySQL server, where a test file running at the same time may hold a table of the same name.
+   */
+  const among = async (connections: Connections, driver: Driver, ...tables: string[]) => {
+    const prefix = driver === 'sqlite' ? '' : `${await qualifier(connections, driver)}.`;
+    const wanted = tables.map((table) => (table.includes('.') ? table : `${prefix}${table}`));
+    return (await names(connections, driver)).filter((name) => wanted.includes(name));
+  };
   const recorded = async (connections: Connections) => (await sql<{ name: string }>`select name from migrations order by id`.execute(connections.get<any>())).rows.map((row) => row.name);
   const long = (n: number, char = 't') => char.repeat(n);
 
@@ -926,7 +935,7 @@ describe('a table name with a dot in create() and rename()', () => {
         const error = await runner.migrate().then(() => undefined, (caught: unknown) => caught);
         expect((error as Error).message, driver).toBe(d31('rename a table to', 'x.items'));
         expect(await recorded(own.connections), driver).toEqual([`${stamp}_items`]);
-        expect((await names(own.connections, driver)).filter((name) => name.endsWith('items')), driver).toEqual([`${driver === 'sqlite' ? '' : `${await qualifier(own.connections, driver)}.`}items`]);
+        expect(await among(own.connections, driver, 'items', 'x.items'), driver).toEqual([`${driver === 'sqlite' ? '' : `${await qualifier(own.connections, driver)}.`}items`]);
       } finally {
         await own.close();
       }
@@ -964,9 +973,9 @@ describe('a table name with a dot in create() and rename()', () => {
         }),
         async (error, { connections }, runner) => {
           expect(error, driver).toBeUndefined();
-          expect((await names(connections, driver)).filter((name) => name.endsWith('legacy_items')), driver).toEqual([]);
+          expect(await among(connections, driver, 'legacy_items'), driver).toEqual([]);
           expect((await runner.rollback()).map((ran) => ran.name), driver).toEqual([`${second}_drop`, `${stamp}_legacy`]);
-          expect((await names(connections, driver)).filter((name) => name.endsWith('legacy_items')), driver).toHaveLength(1);
+          expect(await among(connections, driver, 'legacy_items'), driver).toHaveLength(1);
         },
       );
     }
