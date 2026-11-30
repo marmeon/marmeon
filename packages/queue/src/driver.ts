@@ -74,8 +74,16 @@ export function availableAtOf(now: number, delaySeconds: number): number {
 export interface QueuedPush {
   readonly queue: string;
   readonly payload: string;
+  /** The job's priority (a whole number, lower first) when it is not 0 — a driver that orders by `priority` takes it from here. */
+  readonly priority?: number;
   /** Seconds before it may be claimed. A delay that is not finite or is above 2147483647 is refused with a `QueueError` before anything is written; see `docs/drivers.md#queue-drivers-and-failed-job-stores`. */
   readonly delaySeconds: number;
+}
+
+/** What {@link QueueDriver.push} takes besides the job. */
+export interface PushOptions {
+  /** The job's priority — a whole number from -1000 to 1000, lower first; absent for 0. Only given to a driver whose `priorities()` resolves true. */
+  readonly priority?: number;
 }
 
 /** A queue's jobs by state — see {@link QueueDriver.counts}. */
@@ -102,12 +110,19 @@ export interface QueueWaitOptions {
  * job twice while the first worker still holds it. The payload arrives as the queue stores it, already encrypted for an
  * encrypted job. Packages and apps bring their own: see `docs/drivers.md#queue-drivers-and-failed-job-stores`.
  *
- * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `wait` lets a caller wait for a job instead of sleeping and asking again; `using` and `joinsTransaction`
+ * Optional members: `reserveAny`, `counts` and `pushMany` are conveniences (the worker goes round `queues()` itself, the devtools show less, `bulk()` pushes one by one); `extend` renews a claim (without it a claim holds `retryAfterSeconds` from when it was made); `wait` lets a caller wait for a job instead of sleeping and asking again; `priorities` says whether the driver orders jobs by their priority; `using` and `joinsTransaction`
  * decide what a dispatch inside a database transaction does — without them the job is held until the outermost commit and dropped on a rollback, and `queue.using(trx)` refuses.
  */
 export interface QueueDriver {
   /** Queues `payload` on `queue`, to be claimed no earlier than `delaySeconds` from now. Returns the entry's id. A delay that is not finite or is above 2147483647 is refused with a `QueueError` before anything is written; see `docs/drivers.md#queue-drivers-and-failed-job-stores`. */
-  push(queue: string, payload: string, delaySeconds: number): Promise<string>;
+  push(queue: string, payload: string, delaySeconds: number, options?: PushOptions): Promise<string>;
+  /**
+   * Resolves exactly `true` when the driver takes the jobs of one queue by `priority`, lower first, before their order of arrival. A priority orders
+   * the jobs within one queue only: `reserve` still takes the queues in the order given, and `reserveAny` picks its queue as it always did. Without this
+   * method, or when it resolves anything but `true`, a dispatch with a priority other than 0 is refused with a `QueueError`.
+   * See `docs/queues.md#priorities`.
+   */
+  priorities?(): Promise<boolean>;
   /**
    * Queues several jobs in one go, in the order given — what `queue.bulk()` calls for more than one job. A driver writes them as
    * one unit where its store allows: the `database` driver in a few multi-row inserts (all or none, unless it writes into a transaction of
@@ -117,14 +132,16 @@ export interface QueueDriver {
   pushMany?(entries: readonly QueuedPush[]): Promise<void>;
   /**
    * Claims the next available job of the first queue (in order) that has one — also a job whose claim is older than
-   * `retryAfterSeconds` (its worker died). Increments `attempts`. `undefined` when there is none.
+   * `retryAfterSeconds` (its worker died). Increments `attempts`. `undefined` when there is none. A driver that orders by `priority`
+   * takes the lowest one of that queue.
    */
   reserve(queues: readonly string[]): Promise<ReservedJob | undefined>;
   /**
    * Claims a job of any queue but those in `except` — every queue taken fairly: what `queue:work` without `--queue` (or
    * the `*` of `--queue=mail,*`) asks for. The `database` driver takes the oldest due job of all queues in one statement, `redis`
    * goes round its queues (the one after the queue it took from last comes first). The same claim as `reserve` otherwise:
-   * atomic, counts the attempt, takes expired claims again. Optional: without it the worker goes round `queues()` itself.
+   * atomic, counts the attempt, takes expired claims again. A driver that orders by `priority` picks the queue as before and the lowest priority within it.
+   * Optional: without it the worker goes round `queues()` itself.
    */
   reserveAny?(except?: readonly string[]): Promise<ReservedJob | undefined>;
   /**
@@ -235,6 +252,8 @@ export interface JobRecord {
    * `queue:retry` drops it. See `docs/queues.md#limits-by-time-and-by-errors`.
    */
   readonly exceptions?: number;
+  /** Where it stands among the jobs of its queue (`dispatch(…, { priority })`): a whole number from -1000 to 1000, lower first; kept only when it is not 0. See `docs/queues.md#priorities`. */
+  readonly priority?: number;
   /** A unique job (`dispatch(…, { unique })`): the lock that keeps a second one off the queue, and when the worker frees it. */
   readonly unique?: UniqueRecord;
   /** The rest of its chain (`queue.chain([...])`): queued one after the other, each when the one before succeeded. */

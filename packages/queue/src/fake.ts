@@ -10,9 +10,9 @@ import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { uniqueLock, uniqueRecord } from './locks.ts';
-import { prepareChain, prepareRecord, recordOptionsOf, type PendingJobs, type Queue } from './queue.ts';
+import { assertPriority, prepareChain, prepareRecord, recordOptionsOf, type PendingJobs, type Queue } from './queue.ts';
 import { QueueError, JobRegistry } from './registry.ts';
-import { delaySeconds, isEncryptedJob, JobRunner } from './runner.ts';
+import { delaySeconds, isEncryptedJob, JobRunner, priorityOf } from './runner.ts';
 import { Worker, type WorkOptions, type WorkResult } from './worker.ts';
 
 /** The unique lock a recorded dispatch carried. */
@@ -35,6 +35,8 @@ export interface DispatchedJob<J extends JobClass = JobClass> {
   readonly connection: string | undefined;
   /** Seconds before it may run. */
   readonly delaySeconds: number;
+  /** The priority it was dispatched with (lower runs first); 0 when none. */
+  readonly priority: number;
   /**
    * Dispatched inside a transaction — `connections.transaction()`, or `queue.using(trx)` (also of that transaction): recorded
    * with its commit. Only a transaction the app began itself (Kysely's `db.transaction()`) records at once, whatever its end.
@@ -102,7 +104,8 @@ export class QueueFake implements Queue {
     if ((options as { unique?: unknown }).unique !== undefined) throw new QueueError('chain() takes no unique key — a chain is queued as it is.');
     const list = jobs as unknown as readonly PendingJob[];
     return this.#traced('chain', list, options as DispatchOptions, async (traceparent) => {
-      const { first, ids } = await prepareChain(this.#deps(), list, traceparent);
+      await this.#acceptsPriority(options as DispatchOptions);
+      const { first, ids } = await prepareChain(this.#deps(), list, traceparent, (options as DispatchOptions).priority);
       await this.#store([{ job: list[0]![0], payload: list[0]![1], prepared: first, chain: list.slice(1).map(([job, payload], index) => ({ job, payload, id: ids[index + 1]! })) }], options as DispatchOptions);
       return ids;
     }, (ids) => ids);
@@ -307,9 +310,10 @@ export class QueueFake implements Queue {
       }
     }
     const unique = options.unique === undefined ? undefined : uniqueRecord(jobs[0]![0], options as UniqueDispatchOptions, deps.registry);
+    await this.#acceptsPriority(options);
     // Checked like a real dispatch — registered, JSON, the schema — before any is recorded.
     const prepared = await Promise.all(
-      jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...recordOptionsOf(options), ...(unique ? { unique } : {}), ...(traceparent ? { traceparent } : {}) })),
+      jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(unique ? { unique } : {}), ...(traceparent ? { traceparent } : {}) })),
     );
     const entries = prepared.map((record, index) => ({ job: jobs[index]![0], payload: jobs[index]![1], prepared: record, chain: [] }));
     if (!unique) return this.#store(entries, options);
@@ -336,6 +340,19 @@ export class QueueFake implements Queue {
     }
   }
 
+  /** Like the real queue: a priority other than 0 needs a connection that orders by it — checked only then, so no driver is built otherwise. */
+  async #acceptsPriority(options: DispatchOptions | UniqueDispatchOptions): Promise<void> {
+    const priority = priorityOf(options.priority);
+    if (priority === 0) return;
+    const connections = this.#owner.#container.make(QueueConnections);
+    const name = options.connection ?? connections.default;
+    const kind = connections.options(name).driver;
+    if (kind === 'sync') return;
+    // Like the real queue: through `using(trx)` the driver may answer differently (the database driver, writing into a transaction).
+    const driver = connections.driver(name);
+    await assertPriority(priority, kind, name, this.#transaction !== undefined && driver.using ? driver.using(this.#transaction) : driver);
+  }
+
   async #store(
     entries: readonly { job: JobClass; payload: unknown; prepared: { record: JobRecord; serialized: string }; chain: DispatchedJob['chain'] }[],
     options: DispatchOptions | UniqueDispatchOptions,
@@ -352,9 +369,9 @@ export class QueueFake implements Queue {
       for (const { job, payload, prepared, chain } of entries) {
         const { record } = prepared;
         const unique = record.unique ? { key: record.unique.key, forSeconds: record.unique.for, until: record.unique.until } : undefined;
-        owner.#dispatched.push({ job, payload, id: record.uuid, queue: options.queue, connection: options.connection, delaySeconds: delay, inTransaction: this.#inTransaction || ambient, unique, chain });
+        owner.#dispatched.push({ job, payload, id: record.uuid, queue: options.queue, connection: options.connection, delaySeconds: delay, priority: record.priority ?? 0, inTransaction: this.#inTransaction || ambient, unique, chain });
         // Stamped like the real queue's push: the time it can first be claimed.
-        await owner.#memory().push(options.queue ?? 'default', JSON.stringify({ ...record, availableAt }), Math.max(0, availableAt - clock.now()) / 1000);
+        await owner.#memory().push(options.queue ?? 'default', JSON.stringify({ ...record, availableAt }), Math.max(0, availableAt - clock.now()) / 1000, record.priority === undefined ? undefined : { priority: record.priority });
       }
     };
     // Like the database queue: a job dispatched inside a transaction exists once it commits, never after a rollback. A

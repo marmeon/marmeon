@@ -171,6 +171,8 @@ export interface DispatchOptions {
   readonly queue?: string;
   /** The queue connection (default: `QUEUE_DRIVER`). */
   readonly connection?: string;
+  /** Where the job stands among the jobs of its queue: a whole number from -1000 to 1000, default 0, lower runs first. Needs a driver that orders by priority, else a `QueueError`; `sync` ignores a valid one and refuses one that is not. See `docs/queues.md#priorities`. */
+  readonly priority?: number;
   /** Only with `dispatch()`: see {@link UniqueDispatchOptions}. */
   readonly unique?: undefined;
 }

@@ -5,8 +5,9 @@ import { RedisServiceProvider, type RedisConnection } from '@marmeon/redis';
 import { CliServiceProvider } from 'marmeon';
 import { TestClock } from '@marmeon/core/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
-import { queueUnderTest, redisConnections, REDIS_URL, silent } from '../__fixtures__/targets.ts';
+import * as v from 'valibot';
+import { Queue, QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
+import { queueUnderTest, redisConnections, REDIS_URL, silent, targetEnv } from '../__fixtures__/targets.ts';
 import { RedisQueueDriver } from './redis.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 
@@ -1062,5 +1063,41 @@ describe('the renewal of a redis claim', () => {
     const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
     expect(await driver.extend({ id: 'x', queue: 'default', payload: 'p', attempts: 1, reservedAt: 0 })).toBe(true);
     expect(used).toEqual(['run']);
+  });
+});
+
+class PriorityNoteJob {
+  static readonly job = 'test.redis-priority-note';
+  static readonly schema = v.object({});
+  handle(): void {}
+}
+
+describe('a dispatch with a priority on redis', () => {
+  // Needs Redis (`pnpm test:redis`): the queue's own prefix, dropped when the test ends.
+  it.skipIf(!REDIS_URL)('is refused, and the queue stays empty', async () => {
+    const { driver, target, close } = await queueUnderTest('redis');
+    try {
+      if (target.kind !== 'redis') throw new Error('expected a redis target');
+      const app = await createApplication(
+        { root: tempDir('marmeon-queue-redis-'), discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, RedisServiceProvider, EncryptionServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [PriorityNoteJob] }] },
+        {
+          env: { ...targetEnv(target), NODE_ENV: 'test', APP_KEY: 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=' },
+          override: (container) => container.instance(Logger, silent),
+        },
+      );
+      try {
+        const queue = app.container.make(Queue);
+        const refused = await queue.dispatch(PriorityNoteJob, {}, { priority: 1 }).catch((error: unknown) => error);
+        expect(refused).toBeInstanceOf(QueueError);
+        expect((refused as Error).message).toMatch(/^The redis queue connection "[^"]+" does not order jobs by priority\.$/);
+        expect(await driver.size('default')).toBe(0);
+        await queue.dispatch(PriorityNoteJob, {});
+        expect(await driver.size('default')).toBe(1);
+      } finally {
+        await app[Symbol.asyncDispose]();
+      }
+    } finally {
+      await close();
+    }
   });
 });
