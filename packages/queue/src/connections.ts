@@ -87,6 +87,12 @@ export class QueueConnections {
     return [...Object.keys(this.#config.connections), ...this.#queueFactories.keys()];
   }
 
+  /** @internal Whether `name` is a connection — a config entry that names a driver, or a provider's driver — without building any driver. */
+  has(name: string): boolean {
+    const built = Object.hasOwn(this.#config.connections, name) ? this.#config.connections[name] : undefined;
+    return (built !== undefined && built.driver !== 'custom') || this.#queueFactories.has(name);
+  }
+
   options(name: string): QueueConnectionOptions {
     const options = this.find(name);
     if (!options) throw new QueueSetupError(withCode('Q4', `The queue connection "${name}" is not configured. Known: ${this.names().join(', ')}.`));

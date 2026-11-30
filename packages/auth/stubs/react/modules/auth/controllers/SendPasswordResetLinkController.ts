@@ -24,7 +24,7 @@ export class SendPasswordResetLinkController extends Controller {
   async handle(ctx: ContextOf<typeof SendPasswordResetLinkRequest>) {
     // Known or unknown address, the request does the same — queue one job — so the answer is the same in content and
     // in time. The job looks the account up, makes the token and queues the mail.
-    await this.#queue.dispatch(SendPasswordResetLinkJob, { email: ctx.body.email, locale: this.#translator.locale }, { queue: 'mail' });
+    await this.#queue.dispatch(SendPasswordResetLinkJob, { email: ctx.body.email, locale: this.#translator.locale });
     return this.back('/forgot-password').flash('toast', { kind: 'success', message: this.#translator.get('auth.forgot.sent') });
   }
 }

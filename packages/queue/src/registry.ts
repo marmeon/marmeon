@@ -148,6 +148,15 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
     throw new QueueSetupError(withCode('Q4', `${label} (${job.job}, ${source}) needs static schema — a Standard Schema of its payload, e.g. v.object({ userId: v.number() }).`));
   }
   if (typeof job.prototype?.handle !== 'function') throw new QueueSetupError(withCode('Q4', `${label} (${job.job}, ${source}) needs a handle(payload, job) method.`));
+  const { queue, connection } = job;
+  if (queue !== undefined && (typeof queue !== 'string' || queue === '')) {
+    throw new QueueSetupError(
+      withCode('Q4', `${label}${where()}: static queue of a job is the name of a queue, like 'mail', not ${typeof queue === 'string' ? 'an empty string' : `a value of type ${kindOf(queue)}`}. A queued listener's static queue is an object; a job class sets its retries in static tries and backoff.`),
+    );
+  }
+  if (connection !== undefined && (typeof connection !== 'string' || connection === '')) {
+    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static connection of a job is the name of a queue connection, like 'redis', not ${typeof connection === 'string' ? 'an empty string' : `a value of type ${kindOf(connection)}`}.`));
+  }
   const { tries, timeout, backoff } = job;
   const timeoutValue = timeout === undefined ? undefined : spanSeconds(timeout);
   if (tries !== undefined && (!Number.isInteger(tries) || tries < 1)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static tries must be a whole number ≥ 1, not ${String(tries)}.`));

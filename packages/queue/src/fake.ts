@@ -4,13 +4,14 @@ import { afterCommit, afterRollback, Application, Clock, ErrorReports, inTransac
 import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
 import { followsTransaction, messageBase, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
+import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJob, JobRecord, UniqueRecord } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import type { BatchOptions, CheckJob, DispatchOptions, DispatchResult, JobClass, JobInput, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { uniqueLock, uniqueRecord } from './locks.ts';
-import { assertPriority, prepareChain, prepareRecord, recordOptionsOf, type PendingJobs, type Queue } from './queue.ts';
+import { assertPriority, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
 import { QueueError, JobRegistry } from './registry.ts';
 import { delaySeconds, isEncryptedJob, JobRunner, priorityOf } from './runner.ts';
 import { Worker, type WorkOptions, type WorkResult } from './worker.ts';
@@ -31,7 +32,9 @@ export interface DispatchedJob<J extends JobClass = JobClass> {
   readonly payload: JobInput<J>;
   /** The job's id. */
   readonly id: string;
+  /** The queue the dispatch named, else its class's `static queue` (a chain's: its first job's); `undefined` when neither names one. */
   readonly queue: string | undefined;
+  /** The connection the dispatch named, else its class's `static connection` (a `bulk()` or chain's: the one all its jobs share); `undefined` when none names one. */
   readonly connection: string | undefined;
   /** Seconds before it may run. */
   readonly delaySeconds: number;
@@ -53,9 +56,9 @@ export type DispatchMatch<J extends JobClass> = Partial<JobInput<J>> | ((payload
 
 /** Which dispatches an assertion narrows to besides the payload; see `docs/fakes.md#queue`. */
 export interface DispatchFilter {
-  /** The queue the job went to; a dispatch that named none went to the queue of its connection (`QUEUE_DATABASE_QUEUE`, `QUEUE_REDIS_QUEUE`; `default` for `sync`). Only the filter resolves it: the fake keeps a dispatch that named no queue under `default`. */
+  /** The queue the fake stored the job under: the dispatch's, else its class's `static queue`, else the queue configured for its connection (`QUEUE_DATABASE_QUEUE`, `QUEUE_REDIS_QUEUE`; `default` for `sync` and for a provider's connection). */
   readonly queue?: string;
-  /** The connection the job went to; a dispatch that named none went to the configured default connection. A name that is no configured connection throws a `QueueSetupError`. */
+  /** The connection the job went to: the dispatch's, else its class's `static connection` (for a `bulk()` or chain, the one all its jobs share), else the configured default connection. A name that is no configured connection throws a `QueueSetupError`. */
   readonly connection?: string;
   /** The delay, seconds or a duration, compared as seconds; an invalid one throws what a dispatch with it throws: a `QueueError` when out of range, a `TypeError` for NaN or a value that is no number. */
   readonly delay?: Duration;
@@ -99,7 +102,7 @@ export class QueueFake implements Queue {
   // --- Queue ---------------------------------------------------------------
 
   async dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(job: J & CheckJob<J>, payload: JobInput<J>, options?: O): Promise<DispatchResult<O>> {
-    const given = options ?? {};
+    const given = withStatics(job, options ?? {});
     const [id] = await this.#traced('dispatch', [[job, payload]], given, (traceparent) => this.#record([[job, payload]], given, traceparent), (ids) => ids.filter((id) => id !== undefined));
     return id as DispatchResult<O>;
   }
@@ -107,16 +110,19 @@ export class QueueFake implements Queue {
   bulk<const J extends readonly JobClass[]>(jobs: PendingJobs<J>, options: BatchOptions = {}): Promise<string[]> {
     if ((options as { unique?: unknown }).unique !== undefined) throw new QueueError('bulk() queues no unique jobs — dispatch them one by one.');
     const list = jobs as unknown as readonly PendingJob[];
-    return this.#traced('bulk', list, options as DispatchOptions, (traceparent) => this.#record(list, options as DispatchOptions, traceparent) as Promise<string[]>, (ids) => ids);
+    return this.#traced('bulk', list, options as DispatchOptions, async (traceparent) => this.#record(list, withSharedConnection('bulk', list, options as DispatchOptions, this.#defaultConnection()), traceparent) as Promise<string[]>, (ids) => ids);
   }
 
   async chain<const J extends readonly JobClass[]>(jobs: PendingJobs<J>, options: BatchOptions = {}): Promise<string[]> {
     if ((options as { unique?: unknown }).unique !== undefined) throw new QueueError('chain() takes no unique key — a chain is queued as it is.');
     const list = jobs as unknown as readonly PendingJob[];
     return this.#traced('chain', list, options as DispatchOptions, async (traceparent) => {
-      await this.#acceptsPriority(options as DispatchOptions);
-      const { first, ids } = await prepareChain(this.#deps(), list, traceparent, (options as DispatchOptions).priority);
-      await this.#store([{ job: list[0]![0], payload: list[0]![1], prepared: first, chain: list.slice(1).map(([job, payload], index) => ({ job, payload, id: ids[index + 1]! })) }], options as DispatchOptions);
+      // The links run on the queue of the first, unless the dispatch names one.
+      const shared = withStatics(list[0]?.[0], withSharedConnection('chain', list, options as DispatchOptions, this.#defaultConnection()));
+      this.#acceptsConnection(shared);
+      await this.#acceptsPriority(shared);
+      const { first, ids } = await prepareChain(this.#deps(), list, traceparent, shared.priority);
+      await this.#store([{ job: list[0]![0], payload: list[0]![1], prepared: first, chain: list.slice(1).map(([job, payload], index) => ({ job, payload, id: ids[index + 1]! })) }], shared);
       return ids;
     }, (ids) => ids);
   }
@@ -128,14 +134,15 @@ export class QueueFake implements Queue {
   #traced<T>(kind: QueueDispatchMessage['kind'], pending: readonly (readonly [JobClass, unknown])[], options: DispatchOptions | UniqueDispatchOptions, run: (traceparent?: string) => Promise<T>, ids: (result: T) => (string | undefined)[]): Promise<T> {
     const container = this.#owner.#container;
     if (!dispatches.hasSubscribers || !container.has(Application)) return run();
+    const route = routeOf(kind, pending as readonly PendingJob[], options, { connection: FAKE_CONNECTION, shared: this.#defaultConnection(), queue: (name) => this.#defaultQueue(name === FAKE_CONNECTION ? undefined : name) });
     const message: QueueDispatchMessage = {
       ...messageBase(container.make(Application)),
       kind,
       jobs: pending.map(([job]) => (typeof job === 'function' && typeof job.job === 'string' ? job.job : String(job))),
       payloads: pending.map(([, payload]) => payload),
       encrypted: pending.map(([job]) => isEncryptedJob(job)),
-      connection: options.connection ?? FAKE_CONNECTION,
-      queue: options.queue ?? 'default',
+      connection: route.connection,
+      queue: route.queue,
       delaySeconds: 0,
       ...(options.unique === undefined ? {} : { unique: String(options.unique) }),
       jobIds: [],
@@ -154,11 +161,11 @@ export class QueueFake implements Queue {
     return new QueueFake(this.#container, this.#owner, transaction);
   }
 
-  async size(queue = 'default', options: { readonly connection?: string } = {}): Promise<number> {
+  async size(queue?: string, options: { readonly connection?: string } = {}): Promise<number> {
     if (typeof options !== 'object' || options === null) {
       throw new TypeError(`size(${JSON.stringify(queue)}, ${JSON.stringify(options)}) takes the connection in an options object — size(queue, { connection: ${JSON.stringify(options)} }).`);
     }
-    return this.#owner.#memory().size(queue);
+    return this.#owner.#memory().size(queue ?? this.#defaultQueue(options.connection));
   }
 
   // --- Inspection and assertions -------------------------------------------
@@ -315,6 +322,25 @@ export class QueueFake implements Queue {
     return this.#driver;
   }
 
+  /**
+   * The connection as configured in the app's queue config — read, never built: a provider's connection is known only to its driver
+   * factory, which the fake runs only to check a priority (`#acceptsPriority`), so it is `undefined` here.
+   */
+  #configured(name: string) {
+    const { connections } = this.#owner.#container.make(QueueConfig);
+    const options = Object.hasOwn(connections, name) ? connections[name] : undefined;
+    return options?.driver === 'custom' ? undefined : options;
+  }
+
+  /** The queue of a dispatch that names none: the connection's configured queue (`'default'` where only a provider's factory knows it). */
+  #defaultQueue(connection?: string): string {
+    return this.#configured(connection ?? this.#owner.#container.make(QueueConnections).default)?.queue ?? 'default';
+  }
+
+  #defaultConnection(): string {
+    return this.#owner.#container.make(QueueConnections).default;
+  }
+
   #deps() {
     const container = this.#owner.#container;
     const connections = container.make(QueueConnections);
@@ -323,23 +349,15 @@ export class QueueFake implements Queue {
 
   async #record(jobs: readonly PendingJob[], options: DispatchOptions | UniqueDispatchOptions, traceparent?: string): Promise<(string | undefined)[]> {
     const deps = this.#deps();
-    // Like the real queue: a transaction nothing reports on cannot carry a sync or unique job.
-    if (this.#transaction !== undefined && !followsTransaction(this.#transaction)) {
-      const connections = this.#owner.#container.make(QueueConnections);
-      if (connections.options(options.connection ?? connections.default).driver === 'sync') {
-        throw new QueueError('The sync queue cannot run a job for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
-      }
-      if (options.unique !== undefined) {
-        throw new QueueError('A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.');
-      }
-    }
+    this.#acceptsConnection(options);
     const unique = options.unique === undefined ? undefined : uniqueRecord(jobs[0]![0], options as UniqueDispatchOptions, deps.registry);
     await this.#acceptsPriority(options);
     // Checked like a real dispatch — registered, JSON, the schema — before any is recorded.
     const prepared = await Promise.all(
       jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(unique ? { unique } : {}), ...(traceparent ? { traceparent } : {}) })),
     );
-    const entries = prepared.map((record, index) => ({ job: jobs[index]![0], payload: jobs[index]![1], prepared: record, chain: [] }));
+    // Each entry its own queue: the option, else its class's.
+    const entries = prepared.map((record, index) => ({ job: jobs[index]![0], payload: jobs[index]![1], prepared: record, chain: [], queue: options.queue ?? (jobs[index]![0] as JobClass).queue }));
     if (!unique) return this.#store(entries, options);
 
     // Like the real queue: the lock now (the app's cache), freed by a rollback; a duplicate is not recorded.
@@ -364,6 +382,24 @@ export class QueueFake implements Queue {
     }
   }
 
+  /**
+   * Like the real queue: the connection must be configured (`QueueError`, as when the real queue resolves it), and a transaction nothing
+   * reports on cannot carry a sync or unique job.
+   */
+  #acceptsConnection(options: DispatchOptions | UniqueDispatchOptions): void {
+    const connections = this.#owner.#container.make(QueueConnections);
+    const name = options.connection ?? connections.default;
+    if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
+    if (this.#transaction !== undefined && !followsTransaction(this.#transaction)) {
+      if (this.#configured(name)?.driver === 'sync') {
+        throw new QueueError('The sync queue cannot run a job for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
+      }
+      if (options.unique !== undefined) {
+        throw new QueueError('A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.');
+      }
+    }
+  }
+
   /** Like the real queue: a priority other than 0 needs a connection that orders by it — checked only then, so no driver is built otherwise. */
   async #acceptsPriority(options: DispatchOptions | UniqueDispatchOptions): Promise<void> {
     const priority = priorityOf(options.priority);
@@ -378,7 +414,7 @@ export class QueueFake implements Queue {
   }
 
   async #store(
-    entries: readonly { job: JobClass; payload: unknown; prepared: { record: JobRecord; serialized: string }; chain: DispatchedJob['chain'] }[],
+    entries: readonly { job: JobClass; payload: unknown; prepared: { record: JobRecord; serialized: string }; chain: DispatchedJob['chain']; queue?: string | undefined }[],
     options: DispatchOptions | UniqueDispatchOptions,
   ): Promise<string[]> {
     const owner = this.#owner;
@@ -390,12 +426,12 @@ export class QueueFake implements Queue {
     const clock = this.#container.make(Clock);
     const availableAt = clock.now() + Math.round(delay * 1000);
     const record = async () => {
-      for (const { job, payload, prepared, chain } of entries) {
+      for (const { job, payload, prepared, chain, queue = options.queue } of entries) {
         const { record } = prepared;
         const unique = record.unique ? { key: record.unique.key, forSeconds: record.unique.for, until: record.unique.until } : undefined;
-        owner.#dispatched.push({ job, payload, id: record.uuid, queue: options.queue, connection: options.connection, delaySeconds: delay, priority: record.priority ?? 0, inTransaction: this.#inTransaction || ambient, unique, chain });
+        owner.#dispatched.push({ job, payload, id: record.uuid, queue, connection: options.connection, delaySeconds: delay, priority: record.priority ?? 0, inTransaction: this.#inTransaction || ambient, unique, chain });
         // Stamped like the real queue's push: the time it can first be claimed.
-        await owner.#memory().push(options.queue ?? 'default', JSON.stringify({ ...record, availableAt }), Math.max(0, availableAt - clock.now()) / 1000, record.priority === undefined ? undefined : { priority: record.priority });
+        await owner.#memory().push(queue ?? this.#defaultQueue(options.connection), JSON.stringify({ ...record, availableAt }), Math.max(0, availableAt - clock.now()) / 1000, record.priority === undefined ? undefined : { priority: record.priority });
       }
     };
     // Like the database queue: a job dispatched inside a transaction exists once it commits, never after a rollback. A
@@ -416,19 +452,19 @@ export class QueueFake implements Queue {
     }
     const delay = filter.delay === undefined ? undefined : delaySeconds(filter.delay);
     const connections = this.#owner.#container.make(QueueConnections);
-    if (filter.connection !== undefined) connections.options(filter.connection);
+    // Checked without building a provider's driver; options() only words the refusal.
+    if (filter.connection !== undefined && !connections.has(filter.connection)) connections.options(filter.connection);
     return entries.filter(
       (entry) =>
-        (filter.queue === undefined || this.#resolved(entry, connections).queue === filter.queue) &&
-        (filter.connection === undefined || this.#resolved(entry, connections).connection === filter.connection) &&
+        (filter.queue === undefined || this.#resolved(entry).queue === filter.queue) &&
+        (filter.connection === undefined || this.#resolved(entry).connection === filter.connection) &&
         (delay === undefined || entry.delaySeconds === delay),
     );
   }
 
-  /** The connection and queue a dispatch went to: the names it gave, else the configured defaults, as the real queue picks them. */
-  #resolved(entry: DispatchedJob, connections: QueueConnections): { readonly connection: string; readonly queue: string } {
-    const connection = entry.connection ?? connections.default;
-    return { connection, queue: entry.queue ?? connections.find(connection)?.queue ?? 'default' };
+  /** The connection and queue a dispatch went to, as `#store()` picked them: the recorded names (statics applied), else the defaults. */
+  #resolved(entry: DispatchedJob): { readonly connection: string; readonly queue: string } {
+    return { connection: entry.connection ?? this.#defaultConnection(), queue: entry.queue ?? this.#defaultQueue(entry.connection) };
   }
 
   #describeFilter(filter: DispatchFilter): string {
@@ -442,8 +478,7 @@ export class QueueFake implements Queue {
   /** What the candidates (matching the payload) did have, for the values that did not match. */
   #describeActual(candidates: readonly DispatchedJob[], filter: DispatchFilter): string {
     if (candidates.length === 0 || (filter.queue === undefined && filter.connection === undefined && filter.delay === undefined)) return '';
-    const connections = this.#owner.#container.make(QueueConnections);
-    const resolved = (entry: DispatchedJob) => this.#resolved(entry, connections);
+    const resolved = (entry: DispatchedJob) => this.#resolved(entry);
     const parts = candidates.map((entry) =>
       [
         filter.queue === undefined ? '' : `queue "${resolved(entry).queue}"`,

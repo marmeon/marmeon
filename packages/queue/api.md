@@ -192,6 +192,8 @@ export declare class JobReleased extends JobEvent {
 export interface JobStatics {
     readonly job: string;
     readonly schema: StandardSchemaV1;
+    readonly queue?: string;
+    readonly connection?: string;
     readonly tries?: number;
     readonly backoff?: Duration | readonly Duration[];
     readonly jitter?: number;
@@ -683,6 +685,8 @@ export type JobPayload<J extends JobStatics> = SchemaOutput<J['schema']>;
 export interface JobStatics {
     readonly job: string;
     readonly schema: StandardSchemaV1;
+    readonly queue?: string;
+    readonly connection?: string;
     readonly tries?: number;
     readonly backoff?: Duration | readonly Duration[];
     readonly jitter?: number;

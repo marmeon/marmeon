@@ -132,6 +132,7 @@ export interface JobEntryContent {
   readonly status: 'queued' | 'done' | 'failed' | 'released' | 'discarded';
   /** `static job`. */
   readonly name: string;
+  /** The queue; empty for a queued `bulk()` whose jobs went to different queues. */
   readonly queue: string;
   readonly connection: string;
   /** From 1 — attempts only. */
