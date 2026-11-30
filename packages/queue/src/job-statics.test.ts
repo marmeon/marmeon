@@ -376,6 +376,18 @@ describe('bulk() and chain() with static queues and connections', () => {
     expect(ctx.remote.entries()).toEqual([]);
   });
 
+  it('names each class once per connection when a bulk() of repeated jobs is refused, in the real queue and the fake', async () => {
+    await using ctx = await boot();
+    const jobs = [[PlainJob, { n: 1 }], [RemoteJob, { n: 2 }], [PlainJob, { n: 3 }], [RemoteMailJob, { n: 4 }], [RemoteJob, { n: 5 }], [PlainJob, { n: 6 }]] as const;
+    const message = 'bulk() queues its jobs on one connection, but they name different ones: PlainJob on "home-x"; RemoteJob, RemoteMailJob on "remote-x". Name one with the connection option, or queue them in separate calls.';
+    const fake = new QueueFake(ctx.application.container);
+    await expect(ctx.queue.bulk(jobs)).rejects.toMatchObject({ name: 'QueueError', message });
+    await expect(fake.bulk(jobs)).rejects.toMatchObject({ name: 'QueueError', message });
+    expect(ctx.home.entries()).toEqual([]);
+    expect(fake.pending()).toEqual([]);
+    fake.assertNothingDispatched();
+  });
+
   it('queues a bulk() of jobs on different connections when the options name one', async () => {
     await using ctx = await boot();
     await ctx.queue.bulk([[PlainJob, { n: 1 }], [RemoteJob, { n: 2 }]], { connection: 'remote-x' });

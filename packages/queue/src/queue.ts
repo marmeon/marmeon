@@ -177,16 +177,19 @@ export function withStatics<O extends DispatchOptions | UniqueDispatchOptions>(j
  */
 export function withSharedConnection<O extends DispatchOptions>(kind: 'bulk' | 'chain', jobs: readonly PendingJob[], options: O, fallback: string): O {
   if (options.connection !== undefined) return options;
-  const classes = new Map<string, string[]>();
+  // Each class once per connection, so a large bulk() of one class costs one look per job.
+  const classes = new Map<string, Set<string>>();
   let named: string | undefined;
   for (const [job] of jobs) {
     if (typeof job !== 'function') continue;
     if (job.connection !== undefined) named = job.connection;
     const name = job.connection ?? fallback;
-    classes.set(name, [...(classes.get(name) ?? []), nameOf(job)]);
+    const names = classes.get(name) ?? new Set<string>();
+    names.add(nameOf(job));
+    classes.set(name, names);
   }
   if (classes.size > 1) {
-    const list = [...classes].map(([name, names]) => `${names.join(', ')} on "${name}"`).join('; ');
+    const list = [...classes].map(([name, names]) => `${[...names].join(', ')} on "${name}"`).join('; ');
     throw new QueueError(`${kind}() queues its jobs on one connection, but they name different ones: ${list}. Name one with the connection option, or queue them in separate calls.`);
   }
   return named === undefined ? options : copyOptions(options, undefined, named);
