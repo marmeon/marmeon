@@ -6,10 +6,11 @@ import { describe, expect, it } from 'vitest';
 import { silent } from './__fixtures__/stores.ts';
 import { CACHE_MIGRATION } from './commands/make-cache-table.ts';
 import { CacheServiceProvider } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 async function appWith(env: Record<string, string>) {
   return createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, CacheServiceProvider] },
+    { root: tempDir('marmeon-cache-tables-'), discover: false, providers: [DatabaseServiceProvider, CacheServiceProvider] },
     { env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', ...env }, override: (container) => container.instance(Logger, silent) },
   );
 }

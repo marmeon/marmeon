@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
 import { queueUnderTest, redisConnections, REDIS_URL, silent } from '../__fixtures__/targets.ts';
 import { RedisQueueDriver } from './redis.ts';
+import { tempDir } from '../../../../scripts/test/temp-dir.js';
 
 // A connection that records what is asked of it: a refused name never reaches Redis.
 function untouched(): { connection: RedisConnection; calls: unknown[] } {
@@ -72,7 +73,7 @@ describe('the names of redis queues', () => {
 
   it('stops the app at its start when the default queue of the redis connection has a refused name', async () => {
     const start = createApplication(
-      { root: '/tmp', discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, RedisServiceProvider, EncryptionServiceProvider, QueueServiceProvider] },
+      { root: tempDir('marmeon-queue-redis-'), discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, RedisServiceProvider, EncryptionServiceProvider, QueueServiceProvider] },
       {
         env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=', NODE_ENV: 'test', QUEUE_DRIVER: 'redis', REDIS_URL: 'redis://127.0.0.1:1', REDIS_PREFIX: 'refused:', QUEUE_REDIS_QUEUE: 'jobs:delayed' },
         override: (container) => container.instance(Logger, silent),

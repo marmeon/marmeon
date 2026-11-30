@@ -12,6 +12,7 @@ import { QueueFake } from './fake.ts';
 import { Queue, QueueServiceProvider } from './index.ts';
 import { RECORD_OPTIONS } from './queue.ts';
 import { QueueSetupError } from './registry.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Queued listeners: `static queue` on a listener class — the dispatcher queues a `marmeon.listener` job with the
 // event's payload (its `static schema`), a worker runs the listener with it.
@@ -83,7 +84,7 @@ async function app(options: { listeners?: ModuleDefinition['listeners']; fake?: 
   const seen = new Seen();
   const clock = new TestClock();
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-queue-listeners-'),
     discover: false,
     providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider],
     modules: [{ name: 'shop', listeners: options.listeners ?? [listen(OrderShipped, SendShippingMail), listen(OrderShipped, UpdateWarehouse)] }],

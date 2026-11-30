@@ -14,6 +14,7 @@ import { QueueManager } from './queue.ts';
 import { QueueConnections } from './connections.ts';
 import { JobRegistry } from './registry.ts';
 import { JobRunner } from './runner.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Dispatching inside `connections.transaction()`: the database queue joins the transaction; every other
 // connection holds the job until the outermost commit and drops it on a rollback.
@@ -94,7 +95,7 @@ describe.each(databaseKinds)('dispatching inside connections.transaction() on %s
     const seen = new Seen();
     const database = target.kind === 'sqlite' ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: target.file } : { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: target.url };
     const application = await createApplication({
-      root: '/tmp',
+      root: tempDir('marmeon-queue-transactions-'),
       discover: false,
       providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider],
       modules: [{ name: 'test', jobs: [LookJob, ContextJob, RefusedJob] }],

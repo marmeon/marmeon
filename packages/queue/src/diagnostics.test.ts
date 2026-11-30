@@ -10,6 +10,7 @@ import { QueueConnections } from './connections.ts';
 import { QueueFake } from './fake.ts';
 import { Queue, QueueServiceProvider, type JobContext, type JobRecord } from './index.ts';
 import { cipherContext, isEncryptedJob, parseRecord } from './runner.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
@@ -66,7 +67,7 @@ class BrokenJob {
 
 async function boot(): Promise<Application> {
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-queue-diagnostics-'),
     discover: false,
     providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider],
     modules: [{ name: 'test', jobs: [StatsJob, BrokenJob, FanOutJob, TruthyJob, SecretStatsJob] }],

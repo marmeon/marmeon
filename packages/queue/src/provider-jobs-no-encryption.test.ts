@@ -6,6 +6,7 @@ import { silent } from './__fixtures__/targets.ts';
 import type { QueueDriverFactory } from './driver.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueServiceProvider } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // An app without @marmeon/encryption installed. Vitest wraps an error thrown by a mock factory for a package, so the import
 // itself cannot be made to fail like a missing package: this stands in for `importEncryption` and records what the boot hands it. The real
@@ -33,7 +34,7 @@ it("names the encrypted job and its provider when the encryption package is not 
     static queueDrivers = { 'memory-x': memory };
   };
   const error = await createApplication(
-    { root: '/tmp', discover: false, providers: [QueueServiceProvider, Driver as unknown as ServiceProviderClass, Provider as unknown as ServiceProviderClass] },
+    { root: tempDir('marmeon-queue-provider-jobs-no-encryption-'), discover: false, providers: [QueueServiceProvider, Driver as unknown as ServiceProviderClass, Provider as unknown as ServiceProviderClass] },
     { env: { NODE_ENV: 'test', QUEUE_DRIVER: 'memory-x', QUEUE_FAILED_DRIVER: 'null' }, override: (container) => container.instance(Logger, silent) },
   ).catch((caught: unknown) => caught);
   expect((error as Error).message).toBe('handed: SecretJob (pkg.secret, provider SecretProvider), an encrypted job (static encrypted),');
@@ -57,7 +58,7 @@ it('hands nothing, for the default words, when the first encrypted job is a modu
   };
   Object.defineProperty(Provider, 'name', { value: 'SecretProvider' });
   const error = await createApplication(
-    { root: '/tmp', discover: false, providers: [QueueServiceProvider, Provider as unknown as ServiceProviderClass], modules: [{ name: 'billing', jobs: [ModuleSecret] }] },
+    { root: tempDir('marmeon-queue-provider-jobs-no-encryption-'), discover: false, providers: [QueueServiceProvider, Provider as unknown as ServiceProviderClass], modules: [{ name: 'billing', jobs: [ModuleSecret] }] },
     { env: { NODE_ENV: 'test', QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'null' }, override: (container) => container.instance(Logger, silent) },
   ).catch((caught: unknown) => caught);
   expect((error as Error).message).toBe('handed: (nothing)');

@@ -9,6 +9,7 @@ import type { FailedJobStoreFactory, QueueDriver, QueueDriverFactory, QueuedPush
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
 import { Queue, QueueConfig, QueueServiceProvider, QueueSetupError, type JobPayload } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Drivers and failed-job stores that providers bring (`static queueDrivers`, `static failedJobDrivers`): they run jobs, see only
 // what the queue stores, and every wrong name — built-in, twice, unknown — stops the start.
@@ -68,7 +69,7 @@ const failedX: FailedJobStoreFactory = () => failedStore;
 
 function boot(providers: ServiceProviderClass[], env: Record<string, string> = {}, modules: ModuleDefinition[] = [{ name: 'test', jobs: [NoteJob, SecretJob] }]): Promise<Application> {
   return createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ...providers], modules },
+    { root: tempDir('marmeon-queue-custom-drivers-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ...providers], modules },
     { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test', ...env }, override: (container) => container.instance(Logger, silent) },
   );
 }
@@ -253,7 +254,7 @@ describe('fail closed', () => {
     });
     const lines: string[] = [];
     const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(`error: ${line}`), warn: () => {}, line: () => {} };
-    const code = await app.container.make(QueueRetryCommand).handle({ root: '/tmp', args: ['lost'], options: {}, output } as never);
+    const code = await app.container.make(QueueRetryCommand).handle({ root: tempDir('marmeon-queue-custom-drivers-'), args: ['lost'], options: {}, output } as never);
     expect(code).toBe(1);
     expect(lines[0]).toMatch(/connection "gone", which is not configured\. Known: sync, database, redis, memory-x/);
     expect(await app.container.make(Queue).size()).toBe(0);

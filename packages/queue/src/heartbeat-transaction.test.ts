@@ -11,6 +11,7 @@ import type { ReservedJob } from './driver.ts';
 import { DatabaseQueueDriver } from './drivers/database.ts';
 import { Queue, QueueServiceProvider, type JobPayload } from './index.ts';
 import { Worker } from './worker.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
@@ -88,7 +89,7 @@ describe.each(databaseKinds)('renewals of a claim on %s', (kind) => {
     hold = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>(), committedAt: undefined };
     const database = target.kind === 'sqlite' ? { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: target.file } : { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: target.url };
     const application = await createApplication(
-      { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [TransactionJob, WaitJob] }] },
+      { root: tempDir('marmeon-queue-heartbeat-transaction-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [TransactionJob, WaitJob] }] },
       { env: { APP_KEY: KEY, NODE_ENV: 'test', CACHE_DRIVER: 'memory', QUEUE_DATABASE_RETRY_AFTER_SECONDS: '3', ...database }, override: (container) => container.instance(Logger, silent) },
     );
     await sql`delete from jobs`.execute(application.container.make(Connections).get());

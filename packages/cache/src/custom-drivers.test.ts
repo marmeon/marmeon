@@ -5,6 +5,7 @@ import { Cache, StoreCache, type CacheDriver, type CacheDriverFactory, type Cach
 import { guardDriver } from './guarded.ts';
 import { CacheServiceProvider, CacheSetupError } from './index.ts';
 import { RateLimiter } from './rate-limiter.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Cache drivers that providers bring (`static cacheDrivers`): they carry the cache, the rate limiter and locks, see only keys and
 // owners the cache checked, and every wrong name — built-in, twice, unknown — or a lock store that does not exclude stops the start.
@@ -99,7 +100,7 @@ const dict = (store = new DictStore(), locks: LockStore = new DictLocks()): Cach
 
 function boot(providers: ServiceProviderClass[], env: Record<string, string> = {}): Promise<Application> {
   return createApplication(
-    { root: '/tmp', discover: false, providers: [CacheServiceProvider, ...providers] },
+    { root: tempDir('marmeon-cache-custom-drivers-'), discover: false, providers: [CacheServiceProvider, ...providers] },
     { env: { NODE_ENV: 'test', CACHE_DRIVER: 'dict', ...env }, override: (container) => container.instance(Logger, silent) },
   );
 }

@@ -13,6 +13,7 @@ import { JobRegistry } from '../registry.ts';
 import { JobRunner } from '../runner.ts';
 import { Worker } from '../worker.ts';
 import { migrate, silent } from './targets.ts';
+import { tempDir } from '../../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
@@ -216,7 +217,7 @@ export class ProbeDriver extends AckFailingDriver {
 
 export async function app(jobs: readonly (new (...args: never[]) => unknown)[] = []): Promise<Application> {
   const application = await createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [HoldJob, PoliteJob, StuckJob, ShortJob, ...jobs] as never }] },
+    { root: tempDir('marmeon-queue-concurrency-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [HoldJob, PoliteJob, StuckJob, ShortJob, ...jobs] as never }] },
     {
       env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NODE_ENV: 'test' },
       override: (container) => {

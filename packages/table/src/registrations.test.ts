@@ -13,6 +13,7 @@ import { DataTables, TableServiceProvider, type DataTable } from './index.ts';
 import { distinctRegistrations } from './tables.ts';
 import { pageOf } from './test-helpers/attached-page.ts';
 import type { TableData } from './client/index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const ADA = 1; // admin of team 1
 const EDSGER = 4; // exports, but is no admin
@@ -239,7 +240,7 @@ describe('the table provider', () => {
     await expect(
       createApplication(
         {
-          root: '/tmp',
+          root: tempDir('marmeon-table-registrations-'),
           discover: false,
           providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, DatabaseServiceProvider, TableServiceProvider],
           modules: [defineModule({ name: 'twice', routes })],

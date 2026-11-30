@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { silent } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { QueueServiceProvider } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 /** Makes the named connection answer with a driver the packages have no SQL for, and records every connection taken from it. */
 function onMysql(connection: string): { taken: string[]; restore: () => void } {
@@ -27,7 +28,7 @@ function onMysql(connection: string): { taken: string[]; restore: () => void } {
 }
 function boot(env: Record<string, string>) {
   return createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider] },
+    { root: tempDir('marmeon-queue-unsupported-driver-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider] },
     { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: generateKey(), NODE_ENV: 'test', ...env }, override: (container) => container.instance(Logger, silent) },
   );
 }

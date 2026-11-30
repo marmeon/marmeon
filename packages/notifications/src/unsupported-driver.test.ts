@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Faxed, KEY, silent, Welcome } from './__fixtures__/app.ts';
 import { NotificationServiceProvider } from './index.ts';
 import { NotificationStore } from './store.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 /** Makes the named connection answer with a driver the packages have no SQL for, and records every connection taken from it. */
 function onMysql(connection: string): { taken: string[]; restore: () => void } {
@@ -27,7 +28,7 @@ function onMysql(connection: string): { taken: string[]; restore: () => void } {
 
 const open = (notifications: unknown[], connection = 'default') =>
   createApplication(
-    { root: '/tmp', discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules: [{ name: 'a', notifications: notifications as never }] },
+    { root: tempDir('marmeon-notifications-unsupported-driver-'), discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules: [{ name: 'a', notifications: notifications as never }] },
     { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY, NOTIFICATIONS_CONNECTION: connection }, override: (c) => c.instance(Logger, silent) },
   );
 

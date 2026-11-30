@@ -12,6 +12,7 @@ import { QueueManager } from './queue.ts';
 import { JobRegistry, MAX_DELAY_SECONDS, QueueError, QueueSetupError } from './registry.ts';
 import { JobRunner } from './runner.ts';
 import { Worker } from './worker.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // What an app can hand the queue as a wait: nothing above 2147483647 seconds reaches a driver, which would refuse it.
 
@@ -68,7 +69,7 @@ async function app(): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   clock.freeze();
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-queue-delay-limits-'),
     discover: false,
     providers: [DatabaseServiceProvider, QueueServiceProvider],
     modules: [{ name: 'test', jobs }],

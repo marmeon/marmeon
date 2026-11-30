@@ -12,6 +12,7 @@ import * as v from 'valibot';
 import { NOTIFICATIONS_MIGRATION } from '../commands.ts';
 import { NotificationServiceProvider } from '../index.ts';
 import type { DatabaseInput, Notification, NotificationData, RecipientResolver } from '../notification.ts';
+import { tempDir } from '../../../../scripts/test/temp-dir.js';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`). */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
@@ -156,7 +157,7 @@ export async function notificationApp(
   const mail = new MailFake();
   let queue: QueueFake | undefined;
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-notifications-app-'),
     discover: false,
     providers: [DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider, MailServiceProvider, NotificationServiceProvider],
     modules: [{ name: 'shop', notifications: options.notifications ?? [OrderShipped, Welcome], recipients: options.recipients ?? { member: Members } }],

@@ -44,7 +44,7 @@ async function app(options: { env?: Record<string, string>; providers?: 'all' | 
         ? [CliServiceProvider, DatabaseServiceProvider, QueueServiceProvider]
         : [CliServiceProvider, DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider];
   const application = await createApplication({
-    root: options.cache?.root ?? '/tmp',
+    root: options.cache?.root ?? tempDir('marmeon-queue-commands-'),
     discover: false,
     providers: options.cache ? [...providers, CacheServiceProvider] : providers,
     modules: [{ name: 'test', jobs: (options.jobs ?? [PingJob]) as never }],
@@ -80,7 +80,7 @@ describe('the queue provider', () => {
 
   it('lists the queue commands while the app only registers (marmeon build)', async () => {
     const built = await createApplication({
-      root: '/tmp',
+      root: tempDir('marmeon-queue-commands-'),
       discover: false,
       providers: [CliServiceProvider, QueueServiceProvider],
     }, { phase: 'build', env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' } });
@@ -106,7 +106,7 @@ describe('the queue commands', () => {
 
   it('queue:work refuses to start with a timeout retryAfterSeconds cannot cover — a message, not a stack trace', async () => {
     await using application = await app({ env: { QUEUE_DATABASE_RETRY_AFTER_SECONDS: '30' } });
-    const { input: run, lines } = input('/tmp', [], { 'no-heartbeat': true });
+    const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { 'no-heartbeat': true });
     expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(1);
     expect(lines).toEqual([expect.stringMatching(/^✗ \[marmeon:Q4\] The queue connection "database" gives a claimed job 30s \(retryAfterSeconds\).*test\.ping \(timeout 60s\)/)]);
   });
@@ -151,7 +151,7 @@ describe('the queue commands', () => {
 
   it('queue:restart names the missing cache package registration instead of failing with a stack trace', async () => {
     await using application = await app();
-    const { input: run, lines } = input('/tmp');
+    const { input: run, lines } = input(tempDir('marmeon-queue-commands-'));
     expect(await application.container.make(QueueRestartCommand).handle(run)).toBe(1);
     expect(lines).toEqual(['✗ [marmeon:Q4] queue:restart keeps its signal in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).']);
   });
@@ -162,7 +162,7 @@ describe('the queue commands', () => {
     await using application = await app({ logger });
     vi.spyOn(process.memoryUsage, 'rss').mockReturnValue(500 * 1024 * 1024);
     await application.container.make(Queue).dispatch(PingJob, { n: 1 });
-    const { input: run } = input('/tmp', [], { memory: '100' });
+    const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { memory: '100' });
     expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
     expect(info).toContain('Worker stopped (memory): 0 processed, 0 released, 0 failed');
     expect(await application.container.make(QueueConnections).driver('database').size('default'), 'the job was never claimed').toBe(1);
@@ -170,13 +170,13 @@ describe('the queue commands', () => {
 
   it.each(['0', 'abc', '', '-5', 'NaN'])('queue:work refuses --memory=%j as a wrong call', async (value) => {
     await using application = await app();
-    const { input: run } = input('/tmp', [], { memory: value });
+    const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { memory: value });
     await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--memory must be a number of megabytes > 0, not ${value}.` });
   });
 
   it('queue:work refuses --block on a connection whose driver cannot wait, as a wrong call (exit 2)', async () => {
     await using application = await app();
-    const { input: run } = input('/tmp', [], { connection: 'database', block: '5', 'stop-when-empty': true });
+    const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { connection: 'database', block: '5', 'stop-when-empty': true });
     await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({
       name: 'CommandArgumentsError',
       message: '--block needs a queue driver that can wait for a push, such as redis: the "database" connection uses the database driver, which cannot.',
@@ -190,16 +190,16 @@ describe('the queue commands', () => {
     vi.spyOn(connections, 'driver').mockReturnValue({ ...real, wait: async () => {} } as never);
     const run = vi.fn(async (_options: unknown) => ({ processed: 0, released: 0, failed: 0, reason: 'stopped' }));
     vi.spyOn(connections, 'worker').mockReturnValue({ run } as never);
-    await application.container.make(QueueWorkCommand).handle(input('/tmp', [], { block: '5' }).input);
+    await application.container.make(QueueWorkCommand).handle(input(tempDir('marmeon-queue-commands-'), [], { block: '5' }).input);
     expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ block: 5 }));
-    await application.container.make(QueueWorkCommand).handle(input('/tmp', [], {}).input);
+    await application.container.make(QueueWorkCommand).handle(input(tempDir('marmeon-queue-commands-'), [], {}).input);
     expect(run.mock.lastCall![0]).not.toHaveProperty('block');
   });
 
   it('queue:work --block on the sync connection says what the connection is, as it does without the flag', async () => {
     await using application = await app({ env: { QUEUE_DRIVER: 'sync' } });
-    const plain = input('/tmp', [], {});
-    const blocked = input('/tmp', [], { block: '5' });
+    const plain = input(tempDir('marmeon-queue-commands-'), [], {});
+    const blocked = input(tempDir('marmeon-queue-commands-'), [], { block: '5' });
     expect(await application.container.make(QueueWorkCommand).handle(plain.input)).toBe(1);
     expect(await application.container.make(QueueWorkCommand).handle(blocked.input)).toBe(1);
     expect(blocked.lines).toEqual(plain.lines);
@@ -208,7 +208,7 @@ describe('the queue commands', () => {
 
   it.each(['0', 'abc', '', '-5', 'NaN'])('queue:work refuses --block=%j as a wrong call', async (value) => {
     await using application = await app();
-    const { input: run } = input('/tmp', [], { block: value });
+    const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { block: value });
     await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--block must be a number of seconds > 0, not ${value}.` });
   });
 
@@ -217,7 +217,7 @@ describe('the queue commands', () => {
     const queue = application.container.make(Queue);
     const connections = application.container.make(QueueConnections);
     const work = async (options: Record<string, unknown>) => {
-      const { input: run, lines } = input('/tmp', [], { 'stop-when-empty': true, ...options });
+      const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { 'stop-when-empty': true, ...options });
       const code = await application.container.make(QueueWorkCommand).handle(run);
       return { code, line: lines[0] };
     };
@@ -244,7 +244,7 @@ describe('the queue commands', () => {
       [' , ', '✗ --queue names no queue — leave it out to take every queue.'],
       ['*,mail,*', '✗ --queue names * more than once.'],
     ] as const) {
-      const { input: run } = input('/tmp', [], { queue: value, 'stop-when-empty': true });
+      const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { queue: value, 'stop-when-empty': true });
       await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: message.slice(2) });
     }
   });
@@ -252,7 +252,7 @@ describe('the queue commands', () => {
   it('queue:work takes --stop-timeout up to 24 days, as schedule:work does, and refuses more as a wrong call', async () => {
     await using application = await app();
     for (const value of ['2073601', '1e10', '-1', 'abc', 'Infinity', '', ' ']) {
-      const { input: run } = input('/tmp', [], { 'stop-timeout': value, 'stop-when-empty': true });
+      const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { 'stop-timeout': value, 'stop-when-empty': true });
       await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({
         name: 'CommandArgumentsError',
         message: `--stop-timeout must be a number of seconds from 0 to 2073600 (24 days), not ${value}.`,
@@ -262,7 +262,7 @@ describe('the queue commands', () => {
     const run = vi.fn(async (_options: unknown) => ({ processed: 0, released: 0, failed: 0, reason: 'stopped' }));
     vi.spyOn(connections, 'worker').mockReturnValue({ run } as never);
     for (const value of ['2073600', '0']) {
-      await application.container.make(QueueWorkCommand).handle(input('/tmp', [], { 'stop-timeout': value }).input);
+      await application.container.make(QueueWorkCommand).handle(input(tempDir('marmeon-queue-commands-'), [], { 'stop-timeout': value }).input);
       expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ stopTimeout: Number(value) }));
     }
   });
@@ -270,7 +270,7 @@ describe('the queue commands', () => {
   it('queue:work refuses a --concurrency that is not a whole number ≥ 1 as a wrong call', async () => {
     await using application = await app();
     for (const value of ['0', '1.5', 'many', '', '-2']) {
-      const { input: run } = input('/tmp', [], { concurrency: value, 'stop-when-empty': true });
+      const { input: run } = input(tempDir('marmeon-queue-commands-'), [], { concurrency: value, 'stop-when-empty': true });
       await expect(application.container.make(QueueWorkCommand).handle(run)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: `--concurrency must be a whole number ≥ 1, not ${value}.` });
     }
   });
@@ -279,14 +279,14 @@ describe('the queue commands', () => {
     await using application = await app();
     const queue = application.container.make(Queue);
     await queue.dispatch(PingJob, { n: 1 });
-    const { input: run, lines } = input('/tmp', [], { concurrency: '4', 'stop-when-empty': true });
+    const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { concurrency: '4', 'stop-when-empty': true });
     expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
     expect(lines[0]).toMatch(/^Processing jobs of the database connection: every queue \(oldest first\) — 4 jobs at a time — in /);
     expect(lines.filter((line) => line.startsWith('! '))).toEqual([expect.stringMatching(/^! --concurrency=4 on SQLite: the database connection "default" is one connection/)]);
     expect(await application.container.make(QueueConnections).driver('database').size('default')).toBe(0);
 
     // Without the flag, or with 1: no mention, no warning.
-    const plain = input('/tmp', [], { concurrency: '1', 'stop-when-empty': true });
+    const plain = input(tempDir('marmeon-queue-commands-'), [], { concurrency: '1', 'stop-when-empty': true });
     await application.container.make(QueueWorkCommand).handle(plain.input);
     expect(plain.lines).toEqual([expect.stringMatching(/^Processing jobs of the database connection: every queue \(oldest first\) — in /)]);
   });
@@ -296,7 +296,7 @@ describe('the queue commands', () => {
     expect(await sqlite.container.make(QueueConnections).poolLimit('database')).toEqual({ driver: 'sqlite', limit: 1, database: 'default' });
     // No connection is opened to read the pool's size: the app only has to register.
     await using pg = await createApplication(
-      { root: '/tmp', discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, QueueServiceProvider], modules: [] },
+      { root: tempDir('marmeon-queue-commands-'), discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, QueueServiceProvider], modules: [] },
       { phase: 'build', env: { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: 'postgres://u:p@127.0.0.1:1/none', DB_POOL_MAX: '4', NODE_ENV: 'test' } },
     );
     expect(await pg.container.make(QueueConnections).poolLimit('database')).toEqual({ driver: 'pgsql', limit: 4, database: 'default' });
@@ -314,7 +314,7 @@ describe('the queue commands', () => {
         worker: () => ({ run: async (options: unknown) => (ran.push(options), run()) }),
         poolLimit: pool,
       } as unknown as QueueConnections;
-      const { input: call, lines } = input('/tmp', [], { concurrency });
+      const { input: call, lines } = input(tempDir('marmeon-queue-commands-'), [], { concurrency });
       const outcome: { code?: number; error?: unknown } = await new QueueWorkCommand(connections, silent, application).handle(call).then(
         (code) => ({ code }),
         (error: unknown) => ({ error }),
@@ -372,7 +372,7 @@ describe('the queue commands', () => {
       await using application = await app({ jobs });
       application.container.make(JobRegistry);
       await afterRegistered?.(application.container.make(Queue));
-      const { input: run, lines } = input('/tmp', [], { 'stop-when-empty': true });
+      const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { 'stop-when-empty': true });
       break_?.((run as { output: { warn: (line: string) => void } }).output);
       const code = await application.container.make(QueueWorkCommand).handle(run);
       return { code, lines, size: await application.container.make(QueueConnections).driver('database').size('default') };
@@ -462,7 +462,7 @@ describe('the queue commands', () => {
     const connections = application.container.make(QueueConnections);
     const payload = JSON.stringify({ v: 1, uuid: 'counted', job: 'test.ping', data: { n: 1 }, tries: 5, backoff: [], dispatchedAt: 5, exceptions: 3 });
     await connections.failed().record({ uuid: 'counted', connection: 'database', queue: 'default', job: 'test.ping', payload, exception: 'Error: x', failedAt: application.clock.now() });
-    const retried = input('/tmp', ['counted']);
+    const retried = input(tempDir('marmeon-queue-commands-'), ['counted']);
     expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(0);
     const queued = JSON.parse((await connections.driver('database').reserve(['default']))!.payload) as Record<string, unknown>;
     expect(queued).toMatchObject({ uuid: 'counted', dispatchedAt: 5, availableAt: application.clock.now() });
@@ -478,7 +478,7 @@ describe('the queue commands', () => {
     await failed.record({ uuid: 'old', connection: 'database', queue: 'default', job: 'test.ping', payload: payload('old'), exception: 'Error: old\n    at x', failedAt: application.clock.now() - 200 * 3_600_000 });
     await failed.record({ uuid: 'new', connection: 'database', queue: 'mail', job: 'test.ping', payload: payload('new'), exception: 'Error: new', failedAt: application.clock.now() });
 
-    const listed = input('/tmp');
+    const listed = input(tempDir('marmeon-queue-commands-'));
     await application.container.make(QueueFailedCommand).handle(listed.input);
     expect(listed.lines).toEqual([
       '2026-10-02T12:00:00.000Z  new  test.ping  (database/mail)',
@@ -488,32 +488,32 @@ describe('the queue commands', () => {
       '2 failed jobs — marmeon queue:retry <id|all>, queue:forget <id>',
     ]);
 
-    const pruned = input('/tmp', [], { hours: '168' });
+    const pruned = input(tempDir('marmeon-queue-commands-'), [], { hours: '168' });
     await application.container.make(QueuePruneFailedCommand).handle(pruned.input);
     expect(pruned.lines).toEqual(['✓ Pruned 1 failed job older than 168 hours.']);
 
-    const retried = input('/tmp', ['new', 'missing']);
+    const retried = input(tempDir('marmeon-queue-commands-'), ['new', 'missing']);
     expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(1);
     expect(retried.lines).toEqual(['✓ Queued test.ping (new) again on database/mail', '✗ No failed job with the id missing.']);
     const job = await connections.driver('database').reserve(['mail']);
     expect(job).toMatchObject({ attempts: 1 });
     expect(JSON.parse(job!.payload)).toMatchObject({ uuid: 'new' });
 
-    const sized = input('/tmp', ['mail', 'default']);
+    const sized = input(tempDir('marmeon-queue-commands-'), ['mail', 'default']);
     await application.container.make(QueueSizeCommand).handle(sized.input);
     expect(sized.lines).toEqual(['database/mail: 1', 'database/default: 0']);
     // Without names: every queue that holds jobs, the default one first (also when empty).
     await application.container.make(Queue).dispatch(PingJob, { n: 2 }, { queue: 'reports' });
-    const all = input('/tmp');
+    const all = input(tempDir('marmeon-queue-commands-'));
     await application.container.make(QueueSizeCommand).handle(all.input);
     expect(all.lines).toEqual(['database/default: 0', 'database/mail: 1', 'database/reports: 1']);
 
     await failed.record({ uuid: 'x', connection: 'database', queue: 'default', job: 'test.ping', payload: payload('x'), exception: 'Error: x', failedAt: 0 });
-    const forgot = input('/tmp', ['x']);
+    const forgot = input(tempDir('marmeon-queue-commands-'), ['x']);
     expect(await application.container.make(QueueForgetCommand).handle(forgot.input)).toBe(0);
-    expect(await application.container.make(QueueForgetCommand).handle(input('/tmp', ['x']).input)).toBe(1);
+    expect(await application.container.make(QueueForgetCommand).handle(input(tempDir('marmeon-queue-commands-'), ['x']).input)).toBe(1);
     await failed.record({ uuid: 'y', connection: 'database', queue: 'default', job: 'test.ping', payload: payload('y'), exception: 'Error: y', failedAt: 0 });
-    const flushed = input('/tmp');
+    const flushed = input(tempDir('marmeon-queue-commands-'));
     await application.container.make(QueueFlushCommand).handle(flushed.input);
     expect(flushed.lines).toEqual(['✓ Deleted 1 failed job.']);
   });
@@ -532,7 +532,7 @@ describe('the queue commands', () => {
     await failed.record({ uuid: 'broken', connection: 'database', queue: 'default', job: 'test.ping', payload: payload('broken', '\u009b2J'), exception: 'Error: x', failedAt: 1 });
     const raw = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
-    const listed = input('/tmp');
+    const listed = input(tempDir('marmeon-queue-commands-'));
     await application.container.make(QueueFailedCommand).handle(listed.input);
     expect(listed.lines.slice(0, 2)).toEqual([
       '2026-10-02T12:00:00.000Z  sku\\u001b[8m  test.ping\\u202e  (database/mail\\u2028)',
@@ -541,7 +541,7 @@ describe('the queue commands', () => {
     expect(listed.lines.find((line) => line.includes(' gone '))).toBe('1970-01-01T00:00:00.002Z  gone  test.ping  (gone\\u001b]0;x\\u0007/default)');
     expect(listed.lines.filter((line) => raw.test(line))).toEqual([]);
 
-    const retried = input('/tmp', ['all']);
+    const retried = input(tempDir('marmeon-queue-commands-'), ['all']);
     expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(1);
     expect(retried.lines).toEqual([
       '✗ The failed job broken cannot be retried: The record\'s version (v) is "\\u009b2J", not a positive integer — it cannot run.',
@@ -553,9 +553,9 @@ describe('the queue commands', () => {
   it('refuses a missing id and an --hours that is no number as a wrong call, not a failure', async () => {
     await using application = await app();
     const refused = { name: 'CommandArgumentsError' };
-    await expect(application.container.make(QueueRetryCommand).handle(input('/tmp').input)).rejects.toMatchObject({ ...refused, message: expect.stringContaining('Pass the ids') });
-    await expect(application.container.make(QueueForgetCommand).handle(input('/tmp').input)).rejects.toMatchObject({ ...refused, message: expect.stringContaining('Pass the id') });
-    await expect(application.container.make(QueuePruneFailedCommand).handle(input('/tmp', [], { hours: 'x' }).input)).rejects.toMatchObject({ ...refused, message: '--hours must be a number ≥ 0.' });
+    await expect(application.container.make(QueueRetryCommand).handle(input(tempDir('marmeon-queue-commands-')).input)).rejects.toMatchObject({ ...refused, message: expect.stringContaining('Pass the ids') });
+    await expect(application.container.make(QueueForgetCommand).handle(input(tempDir('marmeon-queue-commands-')).input)).rejects.toMatchObject({ ...refused, message: expect.stringContaining('Pass the id') });
+    await expect(application.container.make(QueuePruneFailedCommand).handle(input(tempDir('marmeon-queue-commands-'), [], { hours: 'x' }).input)).rejects.toMatchObject({ ...refused, message: '--hours must be a number ≥ 0.' });
   });
 
   it('refuses to retry a failed job of a record without a version, and keeps it for reading', async () => {
@@ -567,14 +567,14 @@ describe('the queue commands', () => {
     await failed.record({ uuid: 'old', connection: 'database', queue: 'default', job: 'test.ping', payload: old, exception: 'Error: before versions', failedAt: 1 });
     await failed.record({ uuid: 'current', connection: 'database', queue: 'default', job: 'test.ping', payload: current, exception: 'Error: current', failedAt: 2 });
 
-    const retried = input('/tmp', ['old']);
+    const retried = input(tempDir('marmeon-queue-commands-'), ['old']);
     expect(await application.container.make(QueueRetryCommand).handle(retried.input)).toBe(1);
     expect(retried.lines).toEqual([expect.stringMatching(/^✗ The failed job old cannot be retried: .*before job records carried a version.*docs\/queues\.md#deploying-while-jobs-wait/)]);
     expect(await connections.driver('database').size('default')).toBe(0);
     expect((await failed.find('old'))?.payload).toBe(old);
 
     // `all` skips it, retries the rest, and says it failed.
-    const every = input('/tmp', ['all']);
+    const every = input(tempDir('marmeon-queue-commands-'), ['all']);
     expect(await application.container.make(QueueRetryCommand).handle(every.input)).toBe(1);
     expect(every.lines).toEqual([expect.stringMatching(/^✗ The failed job old cannot be retried/), '✓ Queued test.ping (current) again on database/default']);
     expect(await connections.driver('database').size('default')).toBe(1);
@@ -586,7 +586,7 @@ describe('the queue commands', () => {
     const connections = application.container.make(QueueConnections);
     const payload = JSON.stringify({ v: 2, uuid: 'later', job: 'test.ping', data: { n: 1 }, dispatchedAt: 1, availableAt: 2, extra: true });
     await connections.failed().record({ uuid: 'later', connection: 'database', queue: 'default', job: 'test.ping', payload, exception: 'Error: x', failedAt: 1 });
-    expect(await application.container.make(QueueRetryCommand).handle(input('/tmp', ['later']).input)).toBe(0);
+    expect(await application.container.make(QueueRetryCommand).handle(input(tempDir('marmeon-queue-commands-'), ['later']).input)).toBe(0);
     const job = await connections.driver('database').reserve(['default']);
     expect(JSON.parse(job!.payload)).toEqual({ ...JSON.parse(payload), availableAt: application.clock.now() });
   });

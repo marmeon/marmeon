@@ -24,6 +24,7 @@ import { JobKeyLockError, JobRegistry, QueueError, QueueSetupError } from './reg
 import { JOB_REGISTRY, JobOnceBusyError, withoutOverlapping } from './locks.ts';
 import { cipherContext, JobPayloadError, JobRunner, nextInChain, parseRecord, RECORD_READERS } from './runner.ts';
 import { JobStuckError, JobTimeoutError, Worker } from './worker.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
@@ -329,7 +330,7 @@ async function app(options: { env?: Record<string, string>; modules?: ModuleDefi
   const clock = options.clock ?? new TestClock();
   const seen = new Seen();
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-queue-queue-'),
     discover: false,
     providers: [DatabaseServiceProvider, EncryptionServiceProvider, ...(options.cache ? [CacheServiceProvider] : []), QueueServiceProvider],
     modules: options.modules ?? [{ name: 'test', jobs: allJobs }],

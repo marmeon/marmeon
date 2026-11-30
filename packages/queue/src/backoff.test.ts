@@ -12,6 +12,7 @@ import { Queue, QueueServiceProvider, withoutOverlapping, type JobContext } from
 import { JobOnceBusyError, ONCE_BUSY_DELAY } from './locks.ts';
 import type { JobRecord } from './driver.ts';
 import { checkJobClass, QueueError, QueueSetupError } from './registry.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -96,7 +97,7 @@ async function app(warnings: string[] = []): Promise<Application & { clock: Test
   clock.freeze();
   const capture: Logger = { ...silent, warn: (message) => void warnings.push(message), child: () => capture };
   const application = await createApplication({
-    root: '/tmp',
+    root: tempDir('marmeon-queue-backoff-'),
     discover: false,
     providers: [DatabaseServiceProvider, CacheServiceProvider, QueueServiceProvider],
     modules: [{ name: 'test', jobs }],

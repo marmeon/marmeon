@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, freshTarget, REDIS_URL, silent, type SharedTarget } from './__fixtures__/targets.ts';
 import { QUEUE_MIGRATION } from './commands/failed.ts';
 import { QueueServiceProvider } from './index.ts';
+import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const load = async (file: URL) => ((await import(file.href)) as { default: Migration }).default;
 
@@ -29,7 +30,7 @@ describe.each(databaseKinds)('the queue migration on %s', (kind) => {
 describe('the tables readiness waits for', () => {
   async function required(providers: Parameters<typeof createApplication>[0]['providers'], env: Record<string, string>) {
     await using application = await createApplication(
-      { root: '/tmp', discover: false, providers },
+      { root: tempDir('marmeon-queue-tables-'), discover: false, providers },
       { env: { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=', NODE_ENV: 'test', ...env }, override: (container) => container.instance(Logger, silent) },
     );
     return { tables: application.container.make(SchemaRequirements).all().map((requirement) => requirement.table), report: await application.container.make(HealthChecks).run(application.container) };

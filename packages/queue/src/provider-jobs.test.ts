@@ -62,7 +62,7 @@ const MemoryDriver = providerOf('MemoryDriver', { queueDrivers: { 'memory-x': me
 function boot(providers: ServiceProviderClass[], options: { modules?: ModuleDefinition[]; encryption?: boolean; root?: string; discover?: boolean } = {}): Promise<Application> {
   return createApplication(
     {
-      root: options.root ?? '/tmp',
+      root: options.root ?? tempDir('marmeon-queue-provider-jobs-'),
       discover: options.discover ?? false,
       providers: [...(options.encryption ? [EncryptionServiceProvider] : []), QueueServiceProvider, MemoryDriver, ...providers],
       modules: options.modules ?? [],
@@ -136,7 +136,7 @@ export class AcmeJobsServiceProvider {
   it('are the only thing a provider needs: it starts with and without the queue provider', async () => {
     const Only = providerOf('OnlyJobs', { [providerJobs]: [jobClass('pkg.only')] });
     await expect(boot([Only])).resolves.toBeDefined();
-    await using app = await createApplication({ root: '/tmp', discover: false, providers: [Only] }, { env: { NODE_ENV: 'test' } });
+    await using app = await createApplication({ root: tempDir('marmeon-queue-provider-jobs-'), discover: false, providers: [Only] }, { env: { NODE_ENV: 'test' } });
     expect(app.providers).toContain(Only);
   });
 
@@ -149,7 +149,7 @@ export class AcmeJobsServiceProvider {
       }
     };
     await using app = await createApplication(
-      { root: '/tmp', discover: false, providers: [Early as unknown as ServiceProviderClass, QueueServiceProvider, MemoryDriver, providerOf('Late', { [providerJobs]: [Job] })], modules: [] },
+      { root: tempDir('marmeon-queue-provider-jobs-'), discover: false, providers: [Early as unknown as ServiceProviderClass, QueueServiceProvider, MemoryDriver, providerOf('Late', { [providerJobs]: [Job] })], modules: [] },
       { env: { NODE_ENV: 'test', QUEUE_DRIVER: 'memory-x', QUEUE_FAILED_DRIVER: 'null' }, override: (container) => container.instance(Logger, silent) },
     );
     expect(seen).toEqual(['pkg.early']);
@@ -522,7 +522,7 @@ describe('a plain static named jobs', () => {
   });
 
   it.each(keys)('is not read by core either: a string static named %s does not count for the provider check', async (key) => {
-    await expect(createApplication({ root: '/tmp', discover: false, providers: [plainJobs('OnlyPlain', { value: [Real] }, false, key)] }, { env: { NODE_ENV: 'test' } })).rejects.toThrow('[marmeon:K9] OnlyPlain');
+    await expect(createApplication({ root: tempDir('marmeon-queue-provider-jobs-'), discover: false, providers: [plainJobs('OnlyPlain', { value: [Real] }, false, key)] }, { env: { NODE_ENV: 'test' } })).rejects.toThrow('[marmeon:K9] OnlyPlain');
   });
 });
 
@@ -559,7 +559,7 @@ describe('the key of a provider\'s jobs', () => {
   it('starts a provider with nothing else, with and without the queue provider', async () => {
     const Only = providerOf('OnlyKey', { [providerJobs]: [jobClass('pkg.only-key')] });
     await expect(boot([Only])).resolves.toBeDefined();
-    await using app = await createApplication({ root: '/tmp', discover: false, providers: [Only] }, { env: { NODE_ENV: 'test' } });
+    await using app = await createApplication({ root: tempDir('marmeon-queue-provider-jobs-'), discover: false, providers: [Only] }, { env: { NODE_ENV: 'test' } });
     expect(app.providers).toContain(Only);
   });
 });
@@ -579,7 +579,7 @@ describe('a registry that is not a JobRegistry, and an application stand-in', ()
     registry.add([Secret], 'module m');
     const run = async (encryption: boolean) =>
       createApplication(
-        { root: '/tmp', discover: false, providers: [...(encryption ? [EncryptionServiceProvider] : []), QueueServiceProvider, MemoryDriver], modules: [] },
+        { root: tempDir('marmeon-queue-provider-jobs-'), discover: false, providers: [...(encryption ? [EncryptionServiceProvider] : []), QueueServiceProvider, MemoryDriver], modules: [] },
         {
           env: { APP_KEY: KEY, NODE_ENV: 'test', QUEUE_DRIVER: 'memory-x', QUEUE_FAILED_DRIVER: 'null' },
           override: (container) => {
