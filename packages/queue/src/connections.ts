@@ -245,7 +245,7 @@ export class QueueConnections {
   }
 
   /**
-   * Keeps workers from claiming jobs of `queues` (a name or a list) on `options.connection` (default: `QUEUE_DRIVER`); running jobs end normally, and a worker follows within about a second.
+   * Keeps workers from claiming jobs of `queues` (a name or a list) on `options.connection` (default: `QUEUE_DRIVER`); running jobs end normally, and a worker follows within about a second. Only workers that share this cache see it: with `CACHE_DRIVER=memory`, only those of this process.
    * Throws a `QueueError` for a bad name or argument, more than 1000 paused queues, or a lock that another change holds for more than 5 s or that ran out during this change; a `QueueSetupError` (`Q4`) without a cache, for `sync` or an unknown connection; the cache's own error when it cannot be read or written.
    * See `docs/queues.md#pausing-a-queue`.
    */
@@ -253,7 +253,7 @@ export class QueueConnections {
     await this.#change(queues, options, (paused, names) => new Set([...paused, ...names]));
   }
 
-  /** Lets workers claim jobs of `queues` on `options.connection` (default: `QUEUE_DRIVER`) again; throws as {@link QueueConnections.pause} does, the cache's own error included. See `docs/queues.md#pausing-a-queue`. */
+  /** Lets workers claim jobs of `queues` on `options.connection` (default: `QUEUE_DRIVER`) again; only workers that share this cache see it (with `CACHE_DRIVER=memory`, only those of this process). Throws as {@link QueueConnections.pause} does, the cache's own error included. See `docs/queues.md#pausing-a-queue`. */
   async resume(queues: string | readonly string[], options: { readonly connection?: string } = {}): Promise<void> {
     await this.#change(queues, options, (paused, names) => new Set([...paused].filter((queue) => !names.includes(queue))));
   }

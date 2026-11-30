@@ -24,7 +24,13 @@ async function change(connections: QueueConnections, app: Application, { args, o
     else await connections.resume(args, { connection });
     const store = driver === 'file' ? `the file cache in ${isAbsolute(config.path) ? config.path : join(app.root, config.path)}` : `the ${driver} cache`;
     const paused = await connections.paused({ connection });
-    output.success(escapeControls(`Wrote the paused queues of ${connection} to ${store}: ${paused.length === 0 ? 'none' : paused.join(', ')}. Workers see it within about a second.`));
+    // A name with a comma is one queue, as given: the quotes show where names begin and end. Only `queue:pause` warns: `queue:resume` with the same name undoes the slip.
+    if (command === 'queue:pause') {
+      for (const name of args.filter((arg) => arg.includes(','))) {
+        output.warn(escapeControls(`${JSON.stringify(name)} contains a comma: it is one queue name. Separate queue names with spaces; marmeon queue:resume with the same name undoes this pause.`));
+      }
+    }
+    output.success(escapeControls(`Wrote the paused queues of ${connection} to ${store}: ${paused.length === 0 ? 'none' : paused.map((queue) => JSON.stringify(queue)).join(', ')}. Workers see it within about a second.`));
   } catch (error) {
     if (!(error instanceof QueueSetupError) && !(error instanceof QueueError)) throw error;
     output.error(error.message);

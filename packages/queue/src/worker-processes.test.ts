@@ -316,7 +316,7 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
       const pause = startPause(fixture.target, 'queue:pause', ['default']);
       fixture.workers.push(pause);
       expect(await pause.exited()).toBe(0);
-      await worker.waitFor(/Paused queues of \w+: default\./, 30_000);
+      await worker.waitFor(/Paused queues of \w+: "default"\./, 30_000);
       await fixture.driver.push('default', record('fixture.record', { n: 1 }), 0);
       // The same worker takes a job of another queue pushed after it: the paused job was there first and is still waiting.
       await fixture.driver.push('other', record('fixture.record', { n: 2 }), 0);

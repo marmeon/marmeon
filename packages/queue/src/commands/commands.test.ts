@@ -166,19 +166,39 @@ describe('the queue commands', () => {
     const store = `the file cache in ${join(root, 'storage/framework/cache')}`;
     const pause = input(root, ['mail', 'default']);
     expect(await application.container.make(QueuePauseCommand).handle(pause.input)).toBe(0);
-    expect(pause.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: default, mail. Workers see it within about a second.`]);
+    expect(pause.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: "default", "mail". Workers see it within about a second.`]);
     expect(await cache.get('queue:paused:database')).toEqual(['default', 'mail']);
     // No expiry: a worker that starts much later still finds the pause.
     application.clock.travel(10 * 365 * 24 * 3600);
     expect(await cache.get('queue:paused:database')).toEqual(['default', 'mail']);
     const resume = input(root, ['mail']);
     expect(await application.container.make(QueueResumeCommand).handle(resume.input)).toBe(0);
-    expect(resume.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: default. Workers see it within about a second.`]);
+    expect(resume.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: "default". Workers see it within about a second.`]);
     expect(await cache.get('queue:paused:database')).toEqual(['default']);
     const last = input(root, ['default']);
     expect(await application.container.make(QueueResumeCommand).handle(last.input)).toBe(0);
     expect(last.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: none. Workers see it within about a second.`]);
     expect(await cache.has('queue:paused:database')).toBe(false);
+  });
+
+  it('queue:pause quotes every name and warns about a comma: the name stays one queue, as given', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    const store = `the file cache in ${join(root, 'storage/framework/cache')}`;
+    const run = input(root, ['mail,default']);
+    expect(await application.container.make(QueuePauseCommand).handle(run.input)).toBe(0);
+    expect(run.lines).toEqual([
+      '! "mail,default" contains a comma: it is one queue name. Separate queue names with spaces; marmeon queue:resume with the same name undoes this pause.',
+      `✓ Wrote the paused queues of database to ${store}: "mail,default". Workers see it within about a second.`,
+    ]);
+    expect(await application.container.make(Cache).get('queue:paused:database')).toEqual(['mail,default']);
+    const spaced = input(root, ['a', 'b']);
+    expect(await application.container.make(QueuePauseCommand).handle(spaced.input)).toBe(0);
+    expect(spaced.lines.filter((line) => line.startsWith('!')), 'no warning without a comma').toEqual([]);
+    const resume = input(root, ['mail,default']);
+    expect(await application.container.make(QueueResumeCommand).handle(resume.input)).toBe(0);
+    expect(resume.lines.filter((line) => line.startsWith('!')), 'resume with the same name undoes the slip without a warning').toEqual([]);
+    expect(await application.container.make(Cache).get('queue:paused:database')).toEqual(['a', 'b']);
   });
 
   it('queue:pause and queue:resume without a queue name ask for one', async () => {

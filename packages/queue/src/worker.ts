@@ -522,7 +522,7 @@ export class Worker {
       const ended = pauseChanged;
       pauseChanged = new AbortController();
       ended.abort();
-      guardedLog(() => this.#deps.logger.info(next.size === 0 ? `No queue of ${this.#deps.connection} is paused.` : `Paused queues of ${this.#deps.connection}: ${[...next].sort().join(', ')}.`));
+      guardedLog(() => this.#deps.logger.info(next.size === 0 ? `No queue of ${this.#deps.connection} is paused.` : `Paused queues of ${this.#deps.connection}: ${[...next].sort().map((queue) => JSON.stringify(queue)).join(', ')}.`));
     };
     const pauseFailed = (error: unknown): void => {
       if (pauseNoCache(error)) {
@@ -815,6 +815,9 @@ export class Worker {
     // The claim in flight, and whether it found no job. It is not abandoned when the loop stops: a job it returns late is given back, not run.
     let inflight: Promise<void> | undefined;
     let idle = false;
+    let pausedHandedOut = false;
+    // Set when a driver handed out a paused queue's job although `except` named it: the loop naps before its next claim.
+    let pausedNap = false;
     // The looks that kept a queue out of the last claim that found nothing: once they have answered, that queue is claimed from before the worker sleeps.
     let recheck: Promise<void>[] = [];
     // The pause generation when the claim began: a change answered while the claim is out has aborted it, so the idle round after it does not wait for the next one.
@@ -833,10 +836,25 @@ export class Worker {
               return;
             }
             const stopping = (): boolean => failure !== undefined || stuck !== undefined || options.signal?.aborted === true;
+            // The pause is checked at the claim too: a driver whose `reserveAny` ignores `except`, or a pause that arrived while the claim was out, hands out a paused queue's job.
+            // Checked before the limit's count, so a paused job uses no slot of the window, and again after it, which may have waited for the cache while the pause arrived:
+            // a job caught there has used a slot, as a job given back at a stop has.
+            const pausedBack = async (): Promise<void> => {
+              if (!pausedHandedOut) {
+                pausedHandedOut = true;
+                guardedLog(() => this.#deps.logger.warn(`The queue driver returned a job of the paused ${job.queue} queue (reserveAny ignored its \`except\`, or the pause arrived while the claim was out): the job went back with its attempt given back, and no job of a paused queue starts (logged once per run).`, { queue: job.queue }));
+              }
+              // One second, whatever `--sleep` says: a resume reaches the job within about that, and 0 would be claimed again at once by a driver that ignores `except`.
+              await this.#giveBack(job, `the ${job.queue} queue is paused`, 1);
+              // The driver ignored `except` when the paused queues did not change meanwhile: the next claim would hand out the next such job at once, so the loop naps first.
+              if (claimGeneration === pauseChanged.signal) pausedNap = true;
+            };
+            if (!stopping() && paused.has(job.queue)) return pausedBack();
             const limit = limits?.queues.get(job.queue);
             // The count comes after the claim and before anything of the job: a job that starts has been counted, a stop that came meanwhile gives it back.
             if (!stopping() && limit && !(await gate(job, limit))) return;
             if (stopping()) await this.#giveBack(job, 'the worker was stopping');
+            else if (paused.has(job.queue)) await pausedBack();
             else start(job, askedAt);
           },
           (error: unknown) => {
@@ -1036,6 +1054,12 @@ export class Worker {
             await napFor(Math.max(0, Math.min((stopped.end ?? performance.now() + failedSeconds * 1000) - performance.now(), left)), slotEnded.signal, pauseChanged.signal);
             continue;
           }
+        }
+        if (pausedNap) {
+          pausedNap = false;
+          // The current generation: a resume ends the nap, and it cannot spin on an aborted one.
+          await napFor(1000, slotEnded.signal, pauseChanged.signal);
+          continue;
         }
         if (!idle) {
           claim();

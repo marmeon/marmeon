@@ -131,7 +131,7 @@ describe('a worker and the paused queues', () => {
     fake.values.set(KEY, ['default']);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], sleep: 0.01, signal: stop.signal });
-    await sawPaused(logs.info, 'Paused queues of memory: default.');
+    await sawPaused(logs.info, 'Paused queues of memory: "default".');
     await pushTo('default', 'a');
     vi.advanceTimersByTime(3000);
     await settle();
@@ -152,7 +152,7 @@ describe('a worker and the paused queues', () => {
     fake.values.set(KEY, ['default']);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], sleep: 3600, signal: stop.signal });
-    await sawPaused(logs.info, 'Paused queues of memory: default.');
+    await sawPaused(logs.info, 'Paused queues of memory: "default".');
     await pushTo('default', 'a');
     fake.values.set(KEY, []);
     vi.advanceTimersByTime(1100);
@@ -170,7 +170,7 @@ describe('a worker and the paused queues', () => {
     const run = worker.run({ queues: ['default'], sleep: 0.01, concurrency: 2, stopTimeout: 0.05, signal: stop.signal });
     await vi.waitFor(() => expect(gate.entered.length).toBe(2));
     fake.values.set(KEY, ['default']);
-    await sawPaused(logs.info, 'Paused queues of memory: default.');
+    await sawPaused(logs.info, 'Paused queues of memory: "default".');
     await pushTo('default', 'late');
     // Far past the stop timeout: a worker that treated the pause as a stop request has aborted the signal by now.
     vi.advanceTimersByTime(10_000);
@@ -228,7 +228,7 @@ describe('a worker and the paused queues', () => {
     fake.values.set(KEY, ['default']);
     const stop = new AbortController();
     const run = worker.run({ queues: ['default'], sleep: 0.01, signal: stop.signal });
-    await sawPaused(logs.info, 'Paused queues of memory: default.');
+    await sawPaused(logs.info, 'Paused queues of memory: "default".');
     fake.state.failing = true;
     const reads = fake.state.reads;
     await pushTo('default', 'a');
@@ -279,7 +279,7 @@ describe('a worker and the paused queues', () => {
     await until(() => fake.state.reads >= 4);
     expect(logs.warn, 'one warning over several reads').toHaveBeenCalledTimes(1);
     fake.values.set(KEY, ['mail']);
-    await sawPaused(logs.info, 'Paused queues of memory: mail.');
+    await sawPaused(logs.info, 'Paused queues of memory: "mail".');
     fake.values.set(KEY, [1]);
     const reads = fake.state.reads;
     await until(() => fake.state.reads >= reads + 3);
@@ -402,7 +402,7 @@ describe('a worker and the paused queues', () => {
       vi.advanceTimersByTime(1000);
       await settle();
     }
-    await soon(() => logs.info.mock.calls.some(([line]) => String(line).includes('Paused queues of memory: mail, x.')));
+    await soon(() => logs.info.mock.calls.some(([line]) => String(line).includes('Paused queues of memory: "mail", "x".')));
     expect(reserve, 'no claim while every queue is out').not.toHaveBeenCalled();
     expect(gate.entered).toEqual(['l0']);
     stop.abort();
@@ -448,7 +448,7 @@ describe('a worker and the paused queues', () => {
       await pushTo('mail', 'm');
       const stop = new AbortController();
       const run = worker.run({ block: 30, sleep: 3600, signal: stop.signal });
-      await sawPaused(logs.info, 'Paused queues of memory: mail.');
+      await sawPaused(logs.info, 'Paused queues of memory: "mail".');
       const claims = driver.any;
       for (let second = 0; second < 5; second++) {
         vi.advanceTimersByTime(1000);
@@ -523,6 +523,216 @@ describe('a worker and the paused queues', () => {
     await vi.waitFor(() => expect(gate.entered).toHaveLength(1));
     stop.abort();
     await run;
+  });
+
+  it('puts a job of a paused queue back, attempt given back and with one warning, when the driver ignores `except`', async () => {
+    class IgnoringDriver extends ProbeDriver {
+      override reserveAny(): ReturnType<ProbeDriver['reserve']> {
+        return this.reserve(['mail']);
+      }
+    }
+    const driver = new IgnoringDriver();
+    const { application, fake, logs, worker, pushTo } = await workerWith({ driver });
+    await using _application = application;
+    gate.releaseAll();
+    fake.values.set(KEY, ['mail']);
+    await pushTo('mail', 'm');
+    await pushTo('mail', 'n');
+    const stop = new AbortController();
+    const run = worker.run({ sleep: 0.01, signal: stop.signal });
+    await sawPaused(logs.info, 'Paused queues of memory: "mail".');
+    await until(() => driver.releases.length >= 2);
+    // Several rounds: the delay of a second keeps the job from being claimed again at once.
+    for (let round = 0; round < 6; round++) {
+      vi.advanceTimersByTime(1000);
+      await settle();
+    }
+    stop.abort();
+    await run;
+    expect(gate.entered, 'the job never runs').toEqual([]);
+    expect(driver.releases.length, 'both jobs went back').toBeGreaterThanOrEqual(2);
+    for (const release of driver.releases) expect(release).toMatchObject({ refund: true, delaySeconds: expect.any(Number) });
+    expect(driver.releases.every((release) => release.delaySeconds >= 1)).toBe(true);
+    expect(driver.entries().map((entry) => entry.attempts), 'their attempts are given back').toEqual([0, 0]);
+    expect(logs.warn, 'one warning for two jobs').toHaveBeenCalledTimes(1);
+    expect(String(logs.warn.mock.calls[0]![0])).toContain('paused mail queue');
+  });
+
+  it('with stopWhenEmpty, a worker keeps handing back the job of a paused queue that the driver hands out, and ends "empty" only after the resume', async () => {
+    class IgnoringDriver extends ProbeDriver {
+      override reserveAny(): ReturnType<ProbeDriver['reserve']> {
+        return this.reserve(['mail']);
+      }
+    }
+    // The driver counts the delay of a release on a clock the test moves: a job that goes back is due again at once, so only the worker's nap spaces the rounds.
+    const clock = new TestClock();
+    const driver = new IgnoringDriver({ clock });
+    driver.onRelease = (delaySeconds) => clock.travel(delaySeconds);
+    const { application, fake, worker, pushTo } = await workerWith({ driver });
+    await using _application = application;
+    gate.releaseAll();
+    fake.values.set(KEY, ['mail']);
+    await pushTo('mail', 'm');
+    let ended = false;
+    const run = worker.run({ stopWhenEmpty: true, sleep: 0.01 }).finally(() => void (ended = true));
+    const tick = async () => {
+      vi.advanceTimersByTime(1000);
+      await settle();
+    };
+    for (let round = 0; round < 40 && driver.releases.length < 3; round++) await tick();
+    expect(driver.releases.length, 'claimed and given back again and again').toBeGreaterThanOrEqual(3);
+    expect(gate.entered, 'the job has not run').toEqual([]);
+    expect(ended, 'the run does not end while the driver hands the job out').toBe(false);
+    fake.values.set(KEY, []);
+    for (let round = 0; round < 40 && !ended; round++) await tick();
+    expect(await run).toMatchObject({ processed: 1, reason: 'empty' });
+    expect(gate.entered, 'the job runs once its queue is resumed').toEqual(['m']);
+  });
+
+  it('starts no job of a queue after the line that says it is paused, when the pause became known while its claim was out', async () => {
+    const driver = new ProbeDriver();
+    const { application, fake, logs, worker, pushTo } = await workerWith({ driver });
+    await using _application = application;
+    gate.releaseAll();
+    const first = Promise.withResolvers<void>();
+    fake.state.hold = first;
+    await pushTo('mail', 'a');
+    driver.holdOn = 1;
+    const stop = new AbortController();
+    const run = worker.run({ queues: ['default', 'mail'], sleep: 3600, signal: stop.signal });
+    await vi.waitFor(() => expect(fake.state.reads).toBe(1));
+    vi.advanceTimersByTime(2000);
+    const second = Promise.withResolvers<void>();
+    fake.state.hold = second;
+    first.resolve();
+    await vi.waitFor(() => expect(driver.calls).toBe(1));
+    expect(fake.state.reads).toBe(2);
+    // The pause is answered while the claim of the queue is out: the job it returns belongs to a paused queue.
+    fake.values.set(KEY, ['mail']);
+    second.resolve();
+    await sawPaused(logs.info, 'Paused queues of memory: "mail".');
+    await pushTo('default', 'd');
+    driver.hold.resolve();
+    // The pause changed while the claim was out: the next claim follows at once, without a nap.
+    await soon(() => gate.entered.length === 1);
+    expect(driver.releases, 'the job of the paused queue went back').toHaveLength(1);
+    expect(gate.entered, 'only the job of the other queue starts').toEqual(['d']);
+    expect(driver.releases[0]).toMatchObject({ refund: true });
+    expect(logs.warn).toHaveBeenCalledTimes(1);
+    stop.abort();
+    await run;
+    expect(gate.entered).toEqual(['d']);
+  });
+
+  it('naps between the jobs of a paused queue that the driver hands out, instead of claiming and giving back at once', async () => {
+    class IgnoringDriver extends ProbeDriver {
+      override reserveAny(): ReturnType<ProbeDriver['reserve']> {
+        return this.reserve(['mail']);
+      }
+    }
+    const driver = new IgnoringDriver();
+    const { application, fake, logs, worker, pushTo } = await workerWith({ driver });
+    await using _application = application;
+    gate.releaseAll();
+    fake.values.set(KEY, ['mail']);
+    for (let job = 0; job < 10; job++) await pushTo('mail', `m${job}`);
+    const stop = new AbortController();
+    const run = worker.run({ sleep: 0.01, signal: stop.signal });
+    await sawPaused(logs.info, 'Paused queues of memory: "mail".');
+    // A spin would turn on microtasks and never let the test run again: the clock throws instead once it is asked far more often than naps ask it.
+    const now = performance.now.bind(performance);
+    let asked = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => {
+      if (++asked > 10_000) throw new Error('the worker spins');
+      return now();
+    });
+    await soon(() => driver.releases.length >= 1);
+    await settle();
+    // Without a nap every job would have gone back within these turns.
+    const first = driver.releases.length;
+    expect(first, 'one job per nap').toBeLessThanOrEqual(3);
+    // The nap lasts a second: nothing more before it ends, one more job right after.
+    vi.advanceTimersByTime(900);
+    await settle();
+    expect(driver.releases.length, 'still napping after 900 ms').toBe(first);
+    vi.advanceTimersByTime(100);
+    await soon(() => driver.releases.length > first);
+    await settle();
+    expect(driver.releases.length, 'one release after a nap of a second').toBe(first + 1);
+    stop.abort();
+    await run;
+    expect(gate.entered, 'no job of the paused queue runs').toEqual([]);
+  });
+
+  it('does not start the job of a queue whose pause became known while its limit was counted', async () => {
+    const counting = Promise.withResolvers<void>();
+    const counted = Promise.withResolvers<void>();
+    const cache = {
+      get: async () => 0,
+      increment: async () => {
+        counted.resolve();
+        await counting.promise;
+        return 1;
+      },
+      ttlSeconds: async () => 60,
+    } as unknown as Cache;
+    const limits = async () => ({ queues: new Map([['mail', { maxAttempts: 5, decaySeconds: 60 }]]), cache });
+    const driver = new ProbeDriver();
+    const { application, fake, logs, worker, pushTo } = await workerWith({ driver, limits });
+    await using _application = application;
+    gate.releaseAll();
+    const first = Promise.withResolvers<void>();
+    fake.state.hold = first;
+    await pushTo('mail', 'a');
+    const stop = new AbortController();
+    const run = worker.run({ queues: ['mail', 'default'], sleep: 3600, signal: stop.signal });
+    await vi.waitFor(() => expect(fake.state.reads).toBe(1));
+    vi.advanceTimersByTime(2000);
+    const second = Promise.withResolvers<void>();
+    fake.state.hold = second;
+    first.resolve();
+    await counted.promise;
+    expect(fake.state.reads).toBe(2);
+    // The pause is answered while the counter is out.
+    fake.values.set(KEY, ['mail']);
+    second.resolve();
+    await sawPaused(logs.info, 'Paused queues of memory: "mail".');
+    await pushTo('default', 'd');
+    counting.resolve();
+    // The pause changed while the counter was out: the next claim follows at once, without a nap.
+    await soon(() => gate.entered.length === 1);
+    expect(driver.releases, 'the job of the paused queue went back').toHaveLength(1);
+    expect(gate.entered, 'only the job of the other queue starts').toEqual(['d']);
+    expect(driver.releases[0]).toMatchObject({ refund: true });
+    stop.abort();
+    await run;
+    expect(gate.entered).toEqual(['d']);
+  });
+
+  it('hands a paused job back without counting it against its limit', async () => {
+    class IgnoringDriver extends ProbeDriver {
+      override reserveAny(): ReturnType<ProbeDriver['reserve']> {
+        return this.reserve(['mail']);
+      }
+    }
+    let increments = 0;
+    const cache = { get: async () => 0, increment: async () => ++increments, ttlSeconds: async () => 60 } as unknown as Cache;
+    const limits = async () => ({ queues: new Map([['mail', { maxAttempts: 5, decaySeconds: 60 }]]), cache });
+    const driver = new IgnoringDriver();
+    const { application, fake, logs, worker, pushTo } = await workerWith({ driver, limits });
+    await using _application = application;
+    gate.releaseAll();
+    fake.values.set(KEY, ['mail']);
+    await pushTo('mail', 'm');
+    const stop = new AbortController();
+    const run = worker.run({ sleep: 0.01, signal: stop.signal });
+    await sawPaused(logs.info, 'Paused queues of memory: "mail".');
+    await until(() => driver.releases.length >= 1);
+    stop.abort();
+    await run;
+    expect(driver.releases[0], 'the job went back with its attempt given back').toMatchObject({ refund: true });
+    expect(increments, 'a paused job uses no slot of the window').toBe(0);
+    expect(gate.entered).toEqual([]);
   });
 
   it('does not warn about jobs waiting on a queue that is paused, and still does about one that is not', async () => {
