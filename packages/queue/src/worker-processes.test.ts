@@ -114,6 +114,34 @@ async function withFixture(kind: SharedTarget['kind'], test: (fixture: Fixture) 
 }
 
 // The queue core with real `marmeon queue:work` processes on a shared database.
+
+/**
+ * DEBUG ONLY: on redis, resets the server's slow log first, runs the test, then fails it on purpose with the worker's stamped output,
+ * how long the test took, `SLOWLOG GET 50` and `LATENCY LATEST` — whether the test passed or not — so the CI log shows them.
+ */
+async function diagnosed(fixture: Fixture, name: string, body: () => Promise<void>): Promise<void> {
+  const { target } = fixture;
+  if (target.kind !== 'redis') return body();
+  const control = redisConnections(target.url, target.prefix);
+  const startedAt = performance.now();
+  let outcome = 'passed';
+  try {
+    await control.get().command(['SLOWLOG', 'RESET']);
+    try {
+      await body();
+    } catch (error) {
+      outcome = `failed: ${String(error)}`;
+    }
+    const took = Math.round(performance.now() - startedAt);
+    const slow = await control.get().command<unknown[]>(['SLOWLOG', 'GET', '50']);
+    const latency = await control.get().command<unknown[]>(['LATENCY', 'LATEST']);
+    const workers = fixture.workers.map((worker) => `--- worker ${worker.child.pid}\n${worker.stamped.join('\n')}`).join('\n');
+    throw new Error(`DIAG ${name}: ${outcome}, took ${took} ms\n${workers}\n--- SLOWLOG GET 50 (id, unix time, µs, command…)\n${JSON.stringify(slow, null, 0)}\n--- LATENCY LATEST\n${JSON.stringify(latency)}`);
+  } finally {
+    await control.close();
+  }
+}
+
 describe.each(processKinds)('queue:work processes on %s', (kind) => {
   it(
     'runs each of 200 jobs exactly once with two workers taking from one queue',
@@ -194,7 +222,7 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
   });
 
   it('ends a worker whose job ignores its timeout (after the grace period), and a second worker takes the job over after retryAfterSeconds', { timeout: 60_000 }, async () => {
-    await withFixture(kind, async (fixture) => {
+    await withFixture(kind, (fixture) => diagnosed(fixture, 'stuck', async () => {
       await fixture.driver.push('default', record('fixture.stubborn', { n: 1 }), 0);
       const env = fixture.retryAfterSeconds(3);
       const a = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
@@ -210,11 +238,11 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
       expect(done!.attempt).toBe(2);
       b.child.kill('SIGTERM');
       await b.exited();
-    });
+    }));
   });
 
   it('with --concurrency=2 ends a worker whose job ignores its timeout (70) after giving the other running job back with its attempt', { timeout: 60_000 }, async () => {
-    await withFixture(kind, async (fixture) => {
+    await withFixture(kind, (fixture) => diagnosed(fixture, 'concurrency=2', async () => {
       await fixture.driver.push('default', record('fixture.stubborn', { n: 1 }), 0);
       await fixture.driver.push('default', record('fixture.patient', { n: 2, ms: 60_000 }, { tries: 1 }), 0);
       const worker = fixture.worker(['--concurrency=2', '--stop-timeout=0.3', '--sleep=0.05'], { ...fixture.retryAfterSeconds(20), FIXTURE_PATIENT_TIMEOUT: '6' });
@@ -231,7 +259,7 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
         { attempts: 1, reserved: true },
       ]);
       expect(await fixture.failed()).toEqual([]);
-    });
+    }));
   });
 
   it('on SIGTERM finishes and acknowledges the running job, claims no other, and exits with 0', { timeout: 60_000 }, async () => {
