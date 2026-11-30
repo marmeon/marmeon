@@ -13,6 +13,13 @@ export const JOBS_COLUMNS = ['id', 'queue', 'payload', 'attempts', 'reserved_at'
 /** The column of the migration that adds priorities: not part of {@link JOBS_COLUMNS}, so a table without it stays ready and claims in the order of a table without priorities. */
 export const PRIORITY_COLUMN = 'priority';
 export const FAILED_JOBS_COLUMNS = ['uuid', 'connection', 'queue', 'job', 'payload', 'exception', 'failed_at'];
+/** The tables of job batches, flows and stored job results (their own migration): no part of readiness — the queue works and stays ready without them. */
+export const JOB_BATCHES_TABLE = 'job_batches';
+export const JOB_BATCH_MEMBERS_TABLE = 'job_batch_members';
+export const JOB_RESULTS_TABLE = 'job_results';
+export const JOB_BATCHES_COLUMNS = ['id', 'kind', 'name', 'total_jobs', 'pending_jobs', 'failed_jobs', 'options', 'created_at', 'cancelled_at', 'finished_at'];
+export const JOB_BATCH_MEMBERS_COLUMNS = ['batch_id', 'member', 'job_id', 'state', 'failed_job_id'];
+export const JOB_RESULTS_COLUMNS = ['uuid', 'batch_id', 'job', 'result', 'created_at', 'expires_at'];
 
 /** The database drivers the queue's and the failed-job store's SQL is written for: every caller that hands them a connection checks against this list. */
 export const DATABASE_QUEUE_DRIVERS = ['sqlite', 'pgsql'] as const;

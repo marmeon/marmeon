@@ -168,6 +168,10 @@
         "modules/system/migrations/2026_11_29_205844_add_priority_to_jobs_table.ts": {
           "sha256": "sha256:aed6f39ef0730db6f3344723945d771a858a99c6518f1a230a12edbcdd8ce21d",
           "stub": "stubs/migrations/0001_01_01_000001_add_priority_to_jobs_table.ts"
+        },
+        "modules/system/migrations/2026_11_30_120000_create_job_batch_tables.ts": {
+          "sha256": "sha256:bc29d6cc1740d3cfb21e4ac75e6d69f031ca24595aaa393f593f53dbec25d051",
+          "stub": "stubs/migrations/0001_01_01_000002_create_job_batch_tables.ts"
         }
       },
       "package": "@marmeon/queue",

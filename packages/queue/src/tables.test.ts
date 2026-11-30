@@ -7,7 +7,8 @@ import { RedisServiceProvider } from '@marmeon/redis';
 import { CliServiceProvider } from 'marmeon';
 import { describe, expect, it } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, freshTarget, migrate, REDIS_URL, silent, type SharedTarget } from './__fixtures__/targets.ts';
-import { QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from './commands/failed.ts';
+import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from './commands/failed.ts';
+import { JOB_BATCH_MEMBERS_COLUMNS, JOB_BATCH_MEMBERS_TABLE, JOB_BATCHES_COLUMNS, JOB_BATCHES_TABLE, JOB_RESULTS_COLUMNS, JOB_RESULTS_TABLE } from './drivers/database.ts';
 import { QueueServiceProvider } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -86,6 +87,130 @@ describe.each(databaseKinds)('the priority migration on %s', (kind) => {
   });
 });
 
+describe.each(databaseKinds)('the job batch tables migration on %s', (kind) => {
+  const TABLES = ['job_batches', 'job_batch_members', 'job_results'] as const;
+
+  /** What the catalog says of each table: its columns as `name type nullability` and the names of its indexes, both sorted. */
+  async function catalog(connections: ReturnType<typeof databaseConnections>) {
+    const db = connections.get();
+    const out: Record<string, { columns: string[]; indexes: string[] }> = {};
+    for (const table of TABLES) {
+      if (kind === 'sqlite') {
+        const columns = (await sql<{ name: string; type: string; notnull: number }>`select name, type, "notnull" from pragma_table_info(${table})`.execute(db)).rows;
+        const indexes = (await sql<{ name: string }>`select name from pragma_index_list(${table})`.execute(db)).rows;
+        out[table] = { columns: columns.map((column) => `${column.name} ${column.type.toLowerCase()} ${column.notnull ? 'not null' : 'null'}`).sort(), indexes: indexes.map((index) => index.name).sort() };
+      } else {
+        const columns = (await sql<{ column_name: string; data_type: string; character_maximum_length: number | null; is_nullable: string }>`select column_name, data_type, character_maximum_length, is_nullable from information_schema.columns where table_schema = current_schema() and table_name = ${table}`.execute(db)).rows;
+        const indexes = (await sql<{ indexname: string }>`select indexname from pg_indexes where schemaname = current_schema() and tablename = ${table}`.execute(db)).rows;
+        out[table] = { columns: columns.map((column) => `${column.column_name} ${column.data_type}${column.character_maximum_length ? `(${column.character_maximum_length})` : ''} ${column.is_nullable === 'YES' ? 'null' : 'not null'}`).sort(), indexes: indexes.map((index) => index.indexname).sort() };
+      }
+    }
+    return out;
+  }
+
+  // SQLite reports a text primary key as nullable; Postgres does not.
+  const EXPECTED = {
+    sqlite: {
+      job_batches: {
+        columns: ['cancelled_at integer null', 'created_at integer not null', 'failed_jobs integer not null', 'finished_at integer null', 'id varchar(36) null', 'kind varchar(8) not null', 'name varchar(255) null', 'options text not null', 'pending_jobs integer not null', 'total_jobs integer not null'],
+        indexes: ['job_batches_finished_at_created_at_index', 'sqlite_autoindex_job_batches_1'],
+      },
+      job_batch_members: {
+        columns: ['batch_id varchar(36) not null', 'failed_job_id varchar(36) null', 'job_id varchar(36) not null', 'member varchar(36) not null', 'state varchar(8) not null'],
+        indexes: ['job_batch_members_batch_id_member_unique'],
+      },
+      job_results: {
+        columns: ['batch_id varchar(36) null', 'created_at integer not null', 'expires_at integer not null', 'job varchar(255) not null', 'result text not null', 'uuid varchar(64) null'],
+        indexes: ['job_results_batch_id_index', 'job_results_expires_at_index', 'sqlite_autoindex_job_results_1'],
+      },
+    },
+    pgsql: {
+      job_batches: {
+        columns: ['cancelled_at bigint null', 'created_at bigint not null', 'failed_jobs integer not null', 'finished_at bigint null', 'id character varying(36) not null', 'kind character varying(8) not null', 'name character varying(255) null', 'options text not null', 'pending_jobs integer not null', 'total_jobs integer not null'],
+        indexes: ['job_batches_finished_at_created_at_index', 'job_batches_pkey'],
+      },
+      job_batch_members: {
+        columns: ['batch_id character varying(36) not null', 'failed_job_id character varying(36) null', 'job_id character varying(36) not null', 'member character varying(36) not null', 'state character varying(8) not null'],
+        indexes: ['job_batch_members_batch_id_member_unique'],
+      },
+      job_results: {
+        columns: ['batch_id character varying(36) null', 'created_at bigint not null', 'expires_at bigint not null', 'job character varying(255) not null', 'result text not null', 'uuid character varying(64) not null'],
+        indexes: ['job_results_batch_id_index', 'job_results_expires_at_index', 'job_results_pkey'],
+      },
+    },
+  } as const;
+
+  /** A target of the first two migrations alone: the three tables are not there. */
+  const withoutBatches = () => freshTarget(kind, { batches: false });
+
+  it('creates the three tables with the columns and indexes the constants name, and takes them away again', async () => {
+    const { target, drop } = await withoutBatches();
+    const connections = databaseConnections(connectionOptions(target as SharedTarget));
+    try {
+      expect(Object.values(await catalog(connections)).map((table) => table.columns)).toEqual([[], [], []]);
+      await runMigration(connections, await load(QUEUE_BATCHES_MIGRATION));
+      const after = await catalog(connections);
+      expect(after).toEqual(EXPECTED[kind]);
+      // The constants the drivers use are the catalog's names.
+      const names = (table: string) => after[table]!.columns.map((column) => column.split(' ')[0]).sort();
+      expect([JOB_BATCHES_TABLE, JOB_BATCH_MEMBERS_TABLE, JOB_RESULTS_TABLE]).toEqual([...TABLES]);
+      expect(names(JOB_BATCHES_TABLE)).toEqual([...JOB_BATCHES_COLUMNS].sort());
+      expect(names(JOB_BATCH_MEMBERS_TABLE)).toEqual([...JOB_BATCH_MEMBERS_COLUMNS].sort());
+      expect(names(JOB_RESULTS_TABLE)).toEqual([...JOB_RESULTS_COLUMNS].sort());
+      // The unique key is the gate: a member counts once.
+      await sql`insert into job_batch_members (batch_id, member, job_id, state, failed_job_id) values ('b', 'm', 'm', 'done', null)`.execute(connections.get());
+      await expect(sql`insert into job_batch_members (batch_id, member, job_id, state, failed_job_id) values ('b', 'm', 'm', 'failed', 'j')`.execute(connections.get())).rejects.toThrow();
+      await runMigration(connections, await load(QUEUE_BATCHES_MIGRATION), { direction: 'down' });
+      expect(Object.values(await catalog(connections)).map((table) => table.columns)).toEqual([[], [], []]);
+    } finally {
+      await connections.destroy();
+      await drop();
+    }
+  });
+
+  it.each(['job_results', 'job_batches'] as const)('stops with the database error where a %s table of your own exists, leaves your rows alone and creates none of the others', async (own) => {
+    const { target, drop } = await withoutBatches();
+    const connections = databaseConnections(connectionOptions(target as SharedTarget));
+    try {
+      await sql.raw(`create table ${own} (mine integer)`).execute(connections.get());
+      await sql.raw(`insert into ${own} (mine) values (7)`).execute(connections.get());
+      await expect(runMigration(connections, await load(QUEUE_BATCHES_MIGRATION))).rejects.toThrow(new RegExp(own));
+      const { rows } = await sql<{ mine: number }>`select mine from ${sql.id(own)}`.execute(connections.get());
+      expect(rows).toEqual([{ mine: 7 }]);
+      // The migration stopped as a whole: no table created before the clash is left behind.
+      const after = await catalog(connections);
+      for (const table of TABLES) expect(after[table]!.columns.length > 0, table).toBe(table === own);
+      expect(after[own]!.columns).toEqual(['mine integer null']);
+    } finally {
+      await connections.destroy();
+      await drop();
+    }
+  });
+});
+
+describe.each(databaseKinds)('the job batch tables migration after an own job_batches migration on %s', (kind) => {
+  it('stops with the database error, leaves the own table alone and creates no other', async () => {
+    const { target, drop } = await freshTarget(kind, { batches: false });
+    const connections = databaseConnections(connectionOptions(target as SharedTarget));
+    try {
+      await runMigration(connections, {
+        up: (schema) =>
+          schema.create('job_batches', (table) => {
+            table.string('title');
+          }),
+      });
+      await sql`insert into job_batches (title) values ('mine')`.execute(connections.get());
+      await expect(runMigration(connections, await load(QUEUE_BATCHES_MIGRATION))).rejects.toThrow(/job_batches/);
+      const { rows } = await sql<{ title: string }>`select title from job_batches`.execute(connections.get());
+      expect(rows).toEqual([{ title: 'mine' }]);
+      for (const table of ['job_batch_members', 'job_results']) await expect(sql.raw(`select 1 from ${table}`).execute(connections.get()), table).rejects.toThrow(new RegExp(table));
+    } finally {
+      await connections.destroy();
+      await drop();
+    }
+  });
+});
+
 describe('the tables readiness waits for', () => {
   async function required(providers: Parameters<typeof createApplication>[0]['providers'], env: Record<string, string>) {
     await using application = await createApplication(
@@ -106,7 +231,12 @@ describe('the tables readiness waits for', () => {
     expect(tables).toEqual(['jobs', 'failed_jobs']);
   });
 
-  it.each([false, true])('keep the queue ready on a jobs table with priorities: %s — the column is not one readiness asks for', async (priorities) => {
+  it.each([
+    { priorities: false, batches: true },
+    { priorities: true, batches: true },
+    { priorities: true, batches: false },
+    { priorities: false, batches: false },
+  ])('keep the queue ready with $priorities for the priority column and $batches for the job batch tables — neither is one readiness asks for', async (options) => {
     await using application = await createApplication(
       { root: tempDir('marmeon-queue-tables-'), discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider] },
       {
@@ -114,7 +244,9 @@ describe('the tables readiness waits for', () => {
         override: (container) => container.instance(Logger, silent),
       },
     );
-    await migrate(application.container.make(Connections), { priorities });
+    await migrate(application.container.make(Connections), options);
+    const names = (await sql<{ name: string }>`select name from sqlite_master where type = 'table' and name in ('job_batches', 'job_batch_members', 'job_results')`.execute(application.container.make(Connections).get())).rows.map((row) => row.name).sort();
+    expect(names, 'the tables the test says it has').toEqual(options.batches ? ['job_batch_members', 'job_batches', 'job_results'] : []);
     const report = await application.container.make(HealthChecks).run(application.container);
     expect(report.ok, JSON.stringify(report.checks)).toBe(true);
   });

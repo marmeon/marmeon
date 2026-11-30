@@ -100,9 +100,9 @@ it.each(MAKE_COMMANDS)('%s: its make command writes the same bytes as publish, t
   expect(files(made)).toHaveLength(files(published).length);
 });
 
-// The priority column of the queue is a second migration of @marmeon/queue. An app that published the first one with `publish` sees the
-// check ask for the second; an app that wrote its tables with `make:queue-table` records nothing, so the check has nothing to ask of it.
-describe('the second migration of @marmeon/queue', () => {
+// The priority column and the batch tables of the queue are a second and a third migration of @marmeon/queue. An app that published the
+// first one with `publish` sees the check ask for the others; an app that wrote its tables with `make:queue-table` records nothing, so the check has nothing to ask of it.
+describe('the later migrations of @marmeon/queue', () => {
   const queueApp = (): string => {
     const root = tempDir('marmeon-queue-priority-publish-');
     const name = '@marmeon/queue';
@@ -113,6 +113,51 @@ describe('the second migration of @marmeon/queue', () => {
   };
   const added = (root: string) => readdirSync(join(root, 'modules/system/migrations')).filter((file) => file.endsWith('_add_priority_to_jobs_table.ts'));
 
+  const batched = (root: string) => readdirSync(join(root, 'modules/system/migrations')).filter((file) => file.endsWith('_create_job_batch_tables.ts'));
+
+  it('names the third, the batch tables, as missing for an app that recorded the first two with publish', async () => {
+    const root = queueApp();
+    expect((await app.command('publish', { root, args: ['@marmeon/queue'] })).code).toBe(0);
+    const manifestPath = join(root, 'marmeon-stubs.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { sets: Record<string, { files: Record<string, unknown> }> };
+    for (const path of Object.keys(manifest.sets['@marmeon/queue:stubs/migrations']!.files)) {
+      if (path.endsWith('_create_job_batch_tables.ts')) delete manifest.sets['@marmeon/queue:stubs/migrations']!.files[path];
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    for (const file of batched(root)) unlinkSync(join(root, 'modules/system/migrations', file));
+    expect(added(root)).toHaveLength(1);
+
+    const checked = await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true, module: 'system' } });
+    expect(checked.code).toBe(1);
+    expect(checked.lines).toEqual(['✗ @marmeon/queue lacks 1: create_job_batch_tables — marmeon publish @marmeon/queue writes it']);
+    expect((await app.command('publish', { root, args: ['@marmeon/queue'], options: { module: 'system' } })).code).toBe(0);
+    expect(batched(root)).toHaveLength(1);
+  });
+
+  it("still writes the batch tables to an app whose own migration, in another module, is named create_job_batches_table", async () => {
+    const root = queueApp();
+    expect((await app.command('publish', { root, args: ['@marmeon/queue'] })).code).toBe(0);
+    const manifestPath = join(root, 'marmeon-stubs.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { sets: Record<string, { files: Record<string, unknown> }> };
+    for (const path of Object.keys(manifest.sets['@marmeon/queue:stubs/migrations']!.files)) {
+      if (path.endsWith('_create_job_batch_tables.ts')) delete manifest.sets['@marmeon/queue:stubs/migrations']!.files[path];
+    }
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    for (const file of batched(root)) unlinkSync(join(root, 'modules/system/migrations', file));
+    // An own table of another shape under the name the queue's migration does not have.
+    mkdirSync(join(root, 'modules/billing/migrations'), { recursive: true });
+    const own = "export default { up(schema) { schema.create('job_batches', (t) => { t.id(); t.string('title'); }); } };\n";
+    writeFileSync(join(root, 'modules/billing/migrations/2026_12_01_000000_create_job_batches_table.ts'), own);
+
+    const checked = await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true, module: 'system' } });
+    expect(checked.code).toBe(1);
+    expect(checked.lines).toEqual(['✗ @marmeon/queue lacks 1: create_job_batch_tables — marmeon publish @marmeon/queue writes it']);
+    expect((await app.command('make:queue-table', { root })).code).toBe(0);
+    expect(batched(root)).toHaveLength(1);
+    expect(readFileSync(join(root, 'modules/billing/migrations/2026_12_01_000000_create_job_batches_table.ts'), 'utf8')).toBe(own);
+    expect((await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true, module: 'system' } })).code).toBe(0);
+  });
+
   it('is missing, by name, for an app that recorded the first with publish', async () => {
     const root = queueApp();
     expect((await app.command('publish', { root, args: ['@marmeon/queue'] })).code).toBe(0);
@@ -120,18 +165,19 @@ describe('the second migration of @marmeon/queue', () => {
     const manifestPath = join(root, 'marmeon-stubs.json');
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { sets: Record<string, { files: Record<string, unknown> }> };
     for (const path of Object.keys(manifest.sets['@marmeon/queue:stubs/migrations']!.files)) {
-      if (path.endsWith('_add_priority_to_jobs_table.ts')) delete manifest.sets['@marmeon/queue:stubs/migrations']!.files[path];
+      if (/_(add_priority_to_jobs_table|create_job_batch_tables)\.ts$/.test(path)) delete manifest.sets['@marmeon/queue:stubs/migrations']!.files[path];
     }
     writeFileSync(manifestPath, JSON.stringify(manifest));
-    for (const file of added(root)) unlinkSync(join(root, 'modules/system/migrations', file));
+    for (const file of [...added(root), ...batched(root)]) unlinkSync(join(root, 'modules/system/migrations', file));
     expect(added(root)).toEqual([]);
 
     const checked = await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true, module: 'system' } });
     expect(checked.code).toBe(1);
-    expect(checked.lines).toEqual(['✗ @marmeon/queue lacks 1: add_priority_to_jobs_table — marmeon publish @marmeon/queue writes it']);
-    // publish writes the missing one alone, behind the files of the app.
+    expect(checked.lines).toEqual(['✗ @marmeon/queue lacks 2: add_priority_to_jobs_table, create_job_batch_tables — marmeon publish @marmeon/queue writes them']);
+    // publish writes the missing ones alone, behind the files of the app.
     expect((await app.command('publish', { root, args: ['@marmeon/queue'], options: { module: 'system' } })).code).toBe(0);
     expect(added(root)).toHaveLength(1);
+    expect(batched(root)).toHaveLength(1);
     expect((await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true, module: 'system' } })).code).toBe(0);
   });
 
@@ -139,6 +185,7 @@ describe('the second migration of @marmeon/queue', () => {
     const root = queueApp();
     expect((await app.command('make:queue-table', { root })).code).toBe(0);
     expect(added(root)).toHaveLength(1);
+    expect(batched(root)).toHaveLength(1);
     expect(existsSync(join(root, 'marmeon-stubs.json'))).toBe(false);
     expect(await app.command('publish', { root, options: { check: true } })).toMatchObject({ code: 0, lines: ['✓ Every package you publish from has its migrations in your app'] });
     expect(await app.command('publish', { root, args: ['@marmeon/queue'], options: { check: true } })).toMatchObject({ code: 0, lines: ['✓ Every migration of @marmeon/queue is in your app'] });

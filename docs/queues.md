@@ -595,7 +595,7 @@ only a `list` holds the jobs of `x:delayed`; a `zset` is the delayed set of the 
 
 The driver also writes the sorted set `queues-wake:a`, the marker that its `wait` blocks on (see [drivers](drivers.md#queue-drivers-and-failed-job-stores)). Its name does not begin with `queues:`, so it takes no queue name away. Jobs with a priority other than 0 wait in the sorted set `queues-priority:a`, which begins with `queues-priority:`, not `queues:`, so it takes no queue name away either.
 
-The `database` driver needs its tables, `jobs` and `failed_jobs`, and the column `priority` of `jobs` to order by [priority](#priorities). A new app has them. Otherwise write the migrations and run them:
+The `database` driver needs its tables, `jobs` and `failed_jobs`, and the column `priority` of `jobs` to order by [priority](#priorities). A third migration creates `job_batches`, `job_batch_members` and `job_results`, the tables of job batches, flows and stored job results. The queue works and stays ready without them. A new app has all of them. Otherwise write the migrations and run them:
 
 ```sh
 pnpm marmeon make:queue-table
@@ -603,11 +603,11 @@ pnpm marmeon migrate
 ```
 
 `make:queue-table` writes into the `system` module, or the module that `--module` names. It is `marmeon publish @marmeon/queue`: it writes every
-migration of the queue that your app lacks, so an app that has the tables gets the migration of the priority column alone, and when your app has
+migration of the queue that your app lacks, so an app that has the first two writes the migration of the batch tables alone, and when your app has
 them all, it writes nothing and ends with exit code 0. Run `migrate` before you deploy the code of a release that ships a new one: the processes of
-the release before keep claiming and writing as they did. Without the priority column the queue stays ready (`/up/ready` does not ask for it). An app that records the
+the release before keep claiming and writing as they did. Without the priority column or the batch tables the queue stays ready (`/up/ready` does not ask for them). An app that records the
 queue's migrations with `publish` sees `marmeon check` name the missing migration. The migration of the tables runs on
-`QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the one of the priority column on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
+`QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the ones of the priority column and the batch tables on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
 elsewhere.
 
 ### Queue drivers and failed-job stores

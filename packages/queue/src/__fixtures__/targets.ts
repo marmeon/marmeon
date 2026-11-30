@@ -11,7 +11,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql, type Connection, type ConnectionOptions, type Migration } from '@marmeon/database';
 import { requireDriver, runMigration, tableHasColumn } from '@marmeon/database/internal';
 import { RedisConnections } from '@marmeon/redis';
-import { QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
+import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
 import type { FailedJobStore, QueueDriver } from '../driver.ts';
 import { DatabaseFailedJobStore, DatabaseQueueDriver } from '../drivers/database.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from '../drivers/memory.ts';
@@ -53,11 +53,12 @@ export function redisConnections(url: string, prefix: string): RedisConnections 
 }
 
 /**
- * Runs the queue migrations (the files `make:queue-table` copies: the tables, then the priority of the jobs), the cache's (locks) and
- * the fixture table `handled`. `priorities: false` is a `jobs` table of the first migration alone.
+ * Runs the queue migrations (the files `make:queue-table` copies: the tables, the priority of the jobs, the tables of job batches and results), the cache's (locks) and
+ * the fixture table `handled`. `priorities: false` is a `jobs` table without the priority column; `batches: false` a database without
+ * `job_batches`, `job_batch_members` and `job_results`.
  */
-export async function migrate(connections: Connections, { priorities = true }: { priorities?: boolean } = {}): Promise<void> {
-  for (const file of [QUEUE_MIGRATION, ...(priorities ? [QUEUE_PRIORITY_MIGRATION] : []), CACHE_MIGRATION]) await runMigration(connections, ((await import(file.href)) as { default: Migration }).default);
+export async function migrate(connections: Connections, { priorities = true, batches = true }: { priorities?: boolean; batches?: boolean } = {}): Promise<void> {
+  for (const file of [QUEUE_MIGRATION, ...(priorities ? [QUEUE_PRIORITY_MIGRATION] : []), ...(batches ? [QUEUE_BATCHES_MIGRATION] : []), CACHE_MIGRATION]) await runMigration(connections, ((await import(file.href)) as { default: Migration }).default);
   await runMigration(connections, {
     up: (schema) =>
       schema.create('handled', (table) => {
@@ -71,8 +72,8 @@ export async function migrate(connections: Connections, { priorities = true }: {
   });
 }
 
-/** A fresh, empty, migrated target (a new SQLite file or Postgres database); `priorities: false`: with the `jobs` table of the first migration only. */
-export async function freshTarget(kind: QueueKind, options: { priorities?: boolean } = {}): Promise<{ target: QueueTarget; drop: () => Promise<void> }> {
+/** A fresh, empty, migrated target (a new SQLite file or Postgres database); `priorities: false`: a `jobs` table without the priority column; `batches: false`: without the tables of job batches and results. */
+export async function freshTarget(kind: QueueKind, options: { priorities?: boolean; batches?: boolean } = {}): Promise<{ target: QueueTarget; drop: () => Promise<void> }> {
   switch (kind) {
     case 'memory':
       return { target: { kind }, drop: async () => {} };

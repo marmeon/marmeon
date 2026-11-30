@@ -27,8 +27,8 @@ describe('migrations in an app', { timeout: 120_000 }, () => {
 
   beforeAll(async () => {
     app = mcpApp();
-    // The format fixture pins the migrations of the app's tables; the blank app's other migrations, and the one that adds the priority column to its jobs table, are not part of the format.
-    for (const file of readdirSync(join(app, 'modules/system/migrations'))) if (/_(create_(notifications|live_hints)|add_priority_to_jobs)_table\.ts$/.test(file)) rmSync(join(app, 'modules/system/migrations', file));
+    // The format fixture pins the migrations of the app's tables; the blank app's other migrations, and the ones that add the priority column and the batch tables to its queue tables, are not part of the format.
+    for (const file of readdirSync(join(app, 'modules/system/migrations'))) if (/_(create_(notifications|live_hints)_table|add_priority_to_jobs_table|create_job_batch_tables)\.ts$/.test(file)) rmSync(join(app, 'modules/system/migrations', file));
     // The tests' .env has an in-memory database, which would forget what ran; a file keeps it between processes.
     const dir = realpathSync(tempDir('marmeon-mcp-migrations-'));
     bootLog = join(dir, 'boots.log');

@@ -1420,7 +1420,7 @@ pnpm marmeon migrate
 | --- | --- | --- |
 | `make:cache-table` | `publish @marmeon/cache` | `cache`, `cache_locks`, on the cache's connection |
 | `make:session-table` | `publish @marmeon/session` | `sessions`, on the sessions' connection |
-| `make:queue-table` | `publish @marmeon/queue` | `jobs` (and its `priority` column, a migration of its own), `failed_jobs`, on the queue's connection |
+| `make:queue-table` | `publish @marmeon/queue` | `jobs` (and its `priority` column, a migration of its own), `failed_jobs`, and in a third migration `job_batches`, `job_batch_members`, `job_results`, on the queue's connection |
 | `make:notifications-table` | `publish @marmeon/notifications` | `notifications`, on the notifications' connection |
 | `make:uploads-table` | `publish @marmeon/storage` | `temporary_uploads`, on the uploads' connection |
 | `make:sign-ins-table` | `publish @marmeon/auth` | `sign_ins`, on the default connection |
@@ -1448,7 +1448,7 @@ with a message instead of creating the table where nothing looks. Split it then:
 `connection: '<the jobs' connection>'` in place of `queueTablesConnection`, and a migration of its own creates `failed_jobs` with
 the other `connection`, as in [migrations on another connection](#migrations-on-another-connection).
 
-`/up/ready` is red while a table of a driver you use lacks a column the code needs, and says which table and which command to run. The queue's `priority` column is the exception: without it the queue stays ready, claims without priorities and refuses a dispatch that has one.
+`/up/ready` is red while a table of a driver you use lacks a column the code needs, and says which table and which command to run. The queue's `priority` column and its job batch tables are the exception: without them the queue stays ready, and without the `priority` column it claims without priorities and refuses a dispatch that has one.
 After an update of the packages, run `marmeon publish` at a terminal, or the table's `make:*-table` command: the framework's migrations are append-only, so a change of one of these tables arrives as a new file, never as a changed one.
 
 ### Publishing the migrations of a package

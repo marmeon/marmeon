@@ -12,10 +12,13 @@ export const QUEUE_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000000
 /** The migration that adds `priority` to `jobs` — the second file `make:queue-table` copies, for an app that has the first. */
 export const QUEUE_PRIORITY_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000001_add_priority_to_jobs_table.ts', import.meta.url);
 
-/** `marmeon make:queue-table [--module=system]`: the migrations of `jobs` and `failed_jobs` (and their priority column) that an app module lacks. */
+/** The migration that creates `job_batches`, `job_batch_members` and `job_results` — the third file `make:queue-table` copies. */
+export const QUEUE_BATCHES_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000002_create_job_batch_tables.ts', import.meta.url);
+
+/** `marmeon make:queue-table [--module=system]`: the migrations of `jobs` and `failed_jobs` (their priority column, the tables of batches and results) that an app module lacks. */
 export class MakeQueueTableCommand {
   static command = 'make:queue-table';
-  static description = 'Create the migrations for the database queue (jobs, failed_jobs, the priority of jobs) that the app lacks';
+  static description = 'Create the migrations for the database queue (jobs, failed_jobs, the priority of jobs, batches and results) that the app lacks';
   static usage = '[--module=system]';
   static options = { module: { type: 'string', short: 'm' } } as const;
 
