@@ -149,7 +149,7 @@ The store queues a continuation, with `availableAt` set to now, in the step that
 - A batch of no job queues at `create` the continuations whose condition holds: `then` and `finally` for a batch, `parent` for a flow.
 - A queued continuation is gone from the store, so `finally` never runs twice, not even after a retry.
 
-The built-in `memory` and `redis` drivers apply these rules. A driver without `composition` needs none of this and keeps working as before.
+The built-in `memory`, `database` and `redis` drivers apply these rules. A driver without `composition` needs none of this and keeps working as before.
 
 `using` and `joinsTransaction` apply to drivers that keep jobs in the app's database. Any other driver leaves them out and gets
 the safe behaviour in the table.

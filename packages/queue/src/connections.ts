@@ -3,7 +3,7 @@ import { Application, Clock, durationToSeconds, ErrorReports, EventDispatcher, L
 import { collectDrivers } from '@marmeon/core/internal';
 import { QueueConfig } from './config.ts';
 import type { FailedJobStore, FailedJobStoreFactory, QueueConnection, QueueDriver, QueueDriverFactory } from './driver.ts';
-import { DATABASE_QUEUE_DRIVERS, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_DATABASE_DRIVER, JOBS_TABLE, PRIORITY_COLUMN, QUEUE_DATABASE_DRIVER, type DatabaseQueueConnection } from './drivers/database.ts';
+import { DATABASE_QUEUE_DRIVERS, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_DATABASE_DRIVER, JOBS_TABLE, PRIORITY_COLUMN, QUEUE_DATABASE_DRIVER, tablesFound, type DatabaseQueueConnection } from './drivers/database.ts';
 import { NullFailedJobStore } from './drivers/memory.ts';
 import { queueNameProblem, RedisQueueDriver } from './drivers/redis.ts';
 import type { JobEvent } from './events.ts';
@@ -394,6 +394,7 @@ export class QueueConnections {
       inTransaction: () => connections.inTransaction(connection),
       transaction: (work) => connections.transaction(() => work(), { connection }),
       hasPriority: (through) => tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer', through),
+      hasTables: (through) => tablesFound((table, column) => tableHasColumn(connections, connection, table, column, undefined, through)),
     };
   }
 }

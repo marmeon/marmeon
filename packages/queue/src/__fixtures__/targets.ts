@@ -14,7 +14,7 @@ import { RedisConnections } from '@marmeon/redis';
 import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
 import type { MemberState } from '../composition.ts';
 import type { FailedJobStore, QueueDriver } from '../driver.ts';
-import { DatabaseFailedJobStore, DatabaseQueueDriver } from '../drivers/database.ts';
+import { DatabaseFailedJobStore, DatabaseQueueDriver, tablesFound } from '../drivers/database.ts';
 import { MemoryFailedJobStore, memoryBatches, memoryMembers, MemoryQueueDriver } from '../drivers/memory.ts';
 import { RedisQueueDriver } from '../drivers/redis.ts';
 
@@ -135,7 +135,7 @@ export interface QueueUnderTest {
   close(): Promise<void>;
 }
 
-export async function queueUnderTest(kind: QueueKind, options: { retryAfterSeconds?: number; priorities?: boolean } = {}): Promise<QueueUnderTest> {
+export async function queueUnderTest(kind: QueueKind, options: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean } = {}): Promise<QueueUnderTest> {
   const { target, drop } = await freshTarget(kind, options);
   const clock = new TestClock();
   const retryAfterSeconds = options.retryAfterSeconds ?? 90;
@@ -171,6 +171,7 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
     db: connections.get(),
     driver: requireDriver(connections.options().driver, ['sqlite', 'pgsql'] as const, { what: 'A queue under test' }),
     hasPriority: (through?: Connection<any>) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through),
+    hasTables: (through?: Connection<any>) => tablesFound((table, column) => tableHasColumn(connections, 'default', table, column, undefined, through)),
   };
   const redis = target.kind === 'redis' ? redisConnections(target.url, target.prefix) : undefined;
   return {
@@ -179,24 +180,37 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
     clock,
     target,
     connections,
-    // The database drivers bring their own planting of a foreign version and member state with their composition.
     async markBatchFormat(id, v) {
-      if (target.kind !== 'redis') throw new Error(`markBatchFormat is not written for the ${target.kind} queue yet.`);
-      const hash = redis!.get().key(`queues-batch:${id}`);
-      // A number is a version as written; a text is written quoted, so that the text "1" is not the version 1.
-      if (v === undefined) await redis!.get().command(['HDEL', hash, 'v']);
-      else await redis!.get().command(['HSET', hash, 'v', typeof v === 'string' ? JSON.stringify(v) : String(v)]);
+      if (target.kind === 'redis') {
+        const hash = redis!.get().key(`queues-batch:${id}`);
+        // A number is a version as written; a text is written quoted, so that the text "1" is not the version 1.
+        if (v === undefined) await redis!.get().command(['HDEL', hash, 'v']);
+        else await redis!.get().command(['HSET', hash, 'v', typeof v === 'string' ? JSON.stringify(v) : String(v)]);
+        return;
+      }
+      const row = (await sql<{ options: string }>`select options from job_batches where id = ${id}`.execute(connections.get())).rows[0]!;
+      const stored = JSON.parse(row.options) as Record<string, unknown>;
+      if (v === undefined) delete stored.v;
+      else stored.v = v;
+      await sql`update job_batches set options = ${JSON.stringify(stored)} where id = ${id}`.execute(connections.get());
     },
     async rawBatch(id) {
-      if (target.kind !== 'redis') throw new Error(`rawBatch is not written for the ${target.kind} queue yet.`);
-      const flat = await redis!.get().command<string[]>(['HGETALL', redis!.get().key(`queues-batch:${id}`)]);
-      if (flat.length === 0) return undefined;
-      // The structure of the batch alone: the member states, failed jobs and results live in keys of their own.
-      return JSON.stringify(Object.fromEntries(Array.from({ length: flat.length / 2 }, (_, n) => [flat[2 * n]!, flat[2 * n + 1]!] as const).toSorted(([a], [b]) => (a < b ? -1 : 1))));
+      if (target.kind === 'redis') {
+        const flat = await redis!.get().command<string[]>(['HGETALL', redis!.get().key(`queues-batch:${id}`)]);
+        if (flat.length === 0) return undefined;
+        // The structure of the batch alone: the member states, failed jobs and results live in keys of their own.
+        return JSON.stringify(Object.fromEntries(Array.from({ length: flat.length / 2 }, (_, n) => [flat[2 * n]!, flat[2 * n + 1]!] as const).toSorted(([a], [b]) => (a < b ? -1 : 1))));
+      }
+      return (await sql<{ options: string }>`select options from job_batches where id = ${id}`.execute(connections.get())).rows[0]?.options;
     },
     async markMemberState(id, member, state) {
-      if (target.kind !== 'redis') throw new Error(`markMemberState is not written for the ${target.kind} queue yet.`);
-      await redis!.get().command(['HSET', redis!.get().key(`queues-batch-members:${id}`), member, state]);
+      if (target.kind === 'redis') {
+        await redis!.get().command(['HSET', redis!.get().key(`queues-batch-members:${id}`), member, state]);
+        return;
+      }
+      // A member that has not ended yet has no row in a plain batch: it gets one, as an ended member of a plain batch does (no job name, position 0).
+      await sql`insert into job_batch_members (batch_id, member, position, job, state, failed_job_id) values (${id}, ${member}, 0, '', ${state}, null)
+        on conflict (batch_id, member) do update set state = ${state}`.execute(connections.get());
     },
     close: async () => {
       await redis?.close();
@@ -207,13 +221,13 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
 }
 
 /** The queue driver of a shared target, as another process opens it (with the system clock). */
-export function openDriver(target: SharedTarget, connections: Connections, options: { retryAfterSeconds?: number } = {}): { driver: QueueDriver; close(): Promise<void> } {
+export function openDriver(target: SharedTarget, connections: Connections, options: { retryAfterSeconds?: number; clock?: Clock } = {}): { driver: QueueDriver; close(): Promise<void> } {
   const retryAfterSeconds = options.retryAfterSeconds ?? 90;
   if (target.kind === 'redis') {
     const redis = redisConnections(target.url, target.prefix);
-    return { driver: new RedisQueueDriver(redis.get(), { retryAfterSeconds }), close: () => redis.close() };
+    return { driver: new RedisQueueDriver(redis.get(), { retryAfterSeconds, ...(options.clock === undefined ? {} : { clock: options.clock }) }), close: () => redis.close() };
   }
-  return { driver: new DatabaseQueueDriver({ db: connections.get(), driver: target.kind, hasPriority: (through) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through) }, { retryAfterSeconds }), close: async () => {} };
+  return { driver: new DatabaseQueueDriver({ db: connections.get(), driver: target.kind, hasPriority: (through) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through), hasTables: (through) => tablesFound((table, column) => tableHasColumn(connections, 'default', table, column, undefined, through)) }, { retryAfterSeconds, ...(options.clock === undefined ? {} : { clock: options.clock }) }), close: async () => {} };
 }
 
 /** What a target's queue and cache settings are for an app process (the fixture app's environment). */

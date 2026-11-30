@@ -624,6 +624,10 @@ queue's migrations with `publish` sees `marmeon check` name the missing migratio
 `QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the ones of the priority column and the batch tables on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
 elsewhere.
 
+The `database` driver keeps job batches, flows and stored job results in `job_batches`, `job_batch_members` and `job_results`, on the connection of `jobs`. It writes the count of a job and its result in the transaction that ends the job's claim, and only while the worker still holds the claim. A job therefore counts once, and a `then`, `catch`, `finally` or parent is queued once, however many workers run and however often a job is delivered. The count of one job reads and writes its own row and the counters of its batch, so it does not grow with the size of the batch. The tables keep a job name of at most 255 characters: creating a flow with a member whose job name is longer is refused with a `QueueError`, and so is the settlement of a job whose stored result names a longer one, which then stays claimed.
+
+The driver offers batches and results once every column of the three tables exists, as it does for the priority column: it asks the schema once and remembers the answer, so restart the processes after `marmeon migrate`. While a table or column is missing, the driver offers no store, so the queue passes it no settlement and a job ends as it always did. A call that does pass a settlement is refused with a `QueueError` that names the migration, and the job stays claimed. A batch stored by a release that writes another format version is neither read nor written, and its jobs stay claimed. Your app needs no code change for this.
+
 ### Queue drivers and failed-job stores
 
 A package or an app can bring its own queue driver and failed-job store, such as one for SQS. Its provider lists them in
