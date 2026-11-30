@@ -5,3 +5,4 @@
 export { StoreCache, waitForLock } from './cache.ts';
 export { CACHE_MIGRATION } from './commands/make-cache-table.ts';
 export { MemoryStore } from './stores/memory.ts';
+export { limitOf } from './rate-limiter.ts';

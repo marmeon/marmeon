@@ -36,7 +36,7 @@ export class JobQueued extends JobEvent {
   }
 }
 
-/** A worker starts an attempt. */
+/** A worker starts an attempt: before its middleware runs, so a job that a middleware holds back is announced as well. */
 export class JobProcessing extends JobEvent {
   readonly #event = true;
   /** The attempt, from 1. */
@@ -74,9 +74,10 @@ export class JobReleased extends JobEvent {
   readonly delaySeconds: number;
   /**
    * `error`: the attempt failed and the job retries; `job`: the job (or a middleware) asked for it; `unknown`: no class for this name
-   * here; `stopping`: the worker stops; `busy`: `job.once` found its key running in another attempt — this attempt is given back.
+   * here; `stopping`: the worker stops; `busy`: `job.once` found its key running in another attempt — this attempt is given back;
+   * `rate-limited`: `rateLimited()` found a limit used up — this attempt is given back.
    */
-  readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy';
+  readonly reason: 'error' | 'job' | 'unknown' | 'stopping' | 'busy' | 'rate-limited';
   readonly ms: number | undefined;
 
   /** @internal Built by the worker and the queue. */

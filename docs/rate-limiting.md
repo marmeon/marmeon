@@ -251,6 +251,10 @@ The counts are entries of the app's cache, under `limiter:` and the key. They fo
 
 The [cache](cache.md#drivers) page covers the drivers.
 
+## Queued jobs
+
+Queued jobs take the same `Limit`, but count under `queue:rate:`, apart from these counters: see [rate-limited jobs](queues.md#rate-limited-jobs).
+
 ## Testing
 
 Tests run on the `memory` cache, and its windows follow the app's clock. `app.travel({ minutes: 1 })` lets a window pass without

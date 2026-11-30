@@ -13,7 +13,7 @@ export type JobPayloadArgument<J extends JobClass> = {} extends JobInput<J> ? [p
  */
 export interface Schedule {
   /**
-   * Queues a job when due — `s.job(PruneJob).daily()`. Unique until a worker starts it: while the one queued last
+   * Queues a job when due — `s.job(PruneJob).daily()`. Unique until right before its `handle()` runs: while the one queued last
    * time still waits (the workers are behind or down), the next is not queued — no pile of N waiting jobs.
    */
   job<J extends JobClass>(job: J & CheckJob<J>, ...payload: JobPayloadArgument<J>): UnscheduledTask<'job'>;

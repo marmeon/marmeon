@@ -1,4 +1,5 @@
 import { Registered } from '@marmeon/auth';
+import { Cache } from '@marmeon/cache';
 import { EventRegistry } from '@marmeon/core';
 import { createTestApp } from '@marmeon/testing';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -47,5 +48,19 @@ describe('the member numbers snapshot', () => {
     fail = false;
     await register(app, 'b@example.com');
     app.queue.assertDispatchedTimes(RebuildMemberStatsJob, 1);
+  });
+
+  it('a burst of registrations keeps ONE rebuild waiting while the rebuild is held back — it does not queue a new one per registration', async () => {
+    const app = await createTestApp(application, { database: 'refresh' });
+    // Another worker rebuilds right now: this one finds the key taken and puts the job back for later.
+    const lock = app.make(Cache).lock('queue:overlap:user-profile.rebuild-member-stats:member-stats', 600);
+    expect(await lock.get()).toBe(true);
+
+    await register(app, 'one@example.com');
+    expect(await app.queue.work()).toMatchObject({ released: 1, failed: 0 });
+    for (const email of ['two@example.com', 'three@example.com', 'four@example.com']) await register(app, email);
+    // The held job keeps its key (uniqueUntil: 'processing' means: until it really starts), so the burst queued nothing more.
+    expect(app.queue.pending().filter((entry) => entry.payload.includes('user-profile.rebuild-member-stats'))).toHaveLength(1);
+    await lock.release();
   });
 });

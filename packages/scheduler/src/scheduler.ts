@@ -460,7 +460,7 @@ export class Scheduler {
     switch (definition.kind) {
       case 'job': {
         const { Queue } = await importQueue();
-        // Unique until a worker starts it: while the last one still waits, no second one — workers that are behind
+        // Unique until right before its `handle()` runs: while the last one still waits, no second one — workers that are behind
         // or down find one waiting job, not one per tick. The lock outlives the next due time (by JOB_UNIQUE_FOR), so a
         // job lost on its way never blocks the task for longer than that.
         const next = nextDue(task.expression, dueAt, task.timeZone);

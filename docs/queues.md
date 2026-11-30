@@ -450,7 +450,7 @@ package stops the app at its start, with what to do.
 
 A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, a valid `priority`, `tries`,
 `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
-notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken and a chat webhook that answers
+notification. A `job.release()`, a `withoutOverlapping()` that finds its key taken, a `rateLimited()` over its limit and a chat webhook that answers
 429 or 503 with a `Retry-After` fail the job with a `QueueError`, because nothing runs a job a second time. A busy `job.once()` fails
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with
 `uniqueUntil: 'processing'`, and at the latest after `uniqueFor`. So it is no debounce. Queue a job that has to wait or retry on
@@ -585,12 +585,12 @@ export class SyncInventoryJob {
 }
 ```
 
-`retryFor` is the longest a job keeps retrying. It counts from the dispatch of the job, or from the dispatch of the chain for a link of a chain, so a `delay`, the time in the queue and the time the earlier links took all count. After an attempt throws, the job retries only when the next attempt starts before the window ends. A `job.release()`, including the one of `withoutOverlapping()`, follows the same rule. Otherwise the job fails at once and runs `failed()`: with the error of the attempt that threw, and the log line names `retryFor`; a release fails with an error that names `retryFor`.
+`retryFor` is the longest a job keeps retrying. It counts from the dispatch of the job, or from the dispatch of the chain for a link of a chain, so a `delay`, the time in the queue and the time the earlier links took all count. After an attempt throws, the job retries only when the next attempt starts before the window ends. A `job.release()`, including the one of `withoutOverlapping()`, and a wait for a `rateLimited()` limit follow the same rule. Otherwise the job fails at once and runs `failed()`: with the error of the attempt that threw, and the log line names `retryFor`; a release fails with an error that names `retryFor`.
 
-The window never keeps an attempt from starting: a job claimed after the window ended still runs once. When that attempt throws, calls `job.release()` or finds a `withoutOverlapping()` lock taken, the job fails for good. A busy `job.once()` and a stopping worker put it back without using that attempt. A job that ignores its timeout ends its worker and runs again until `tries` is used up. A failed job that you queue again with `queue:retry` keeps its dispatch time, so when the window is over it gets this one attempt.
+The window never keeps an attempt from starting: a job claimed after the window ended still runs once. When that attempt throws, calls `job.release()`, finds a `withoutOverlapping()` lock taken or a `rateLimited()` limit used up, the job fails for good. A busy `job.once()` and a stopping worker put it back without using that attempt. A job that ignores its timeout ends its worker and runs again until `tries` is used up. A failed job that you queue again with `queue:retry` keeps its dispatch time, so when the window is over it gets this one attempt.
 
 `maxExceptions` is the number of attempts that may end with a thrown error. A timeout counts when the job stops at it; a job that ignores its timeout ends its worker, and that attempt counts against `tries` only. A `job.release()`, a job that waits for
-a busy `job.once()` or `withoutOverlapping()` lock, and an attempt that a stopping worker gives back do not count. The job
+a busy `job.once()` or `withoutOverlapping()` lock, a wait for a `rateLimited()` limit, and an attempt that a stopping worker gives back do not count. The job
 fails with the error of the attempt that reaches the limit. The count travels in the stored payload as `exceptions`, and
 `queue:retry` starts it again. It is written only for a class that sets `maxExceptions`.
 
@@ -703,13 +703,13 @@ export class RefreshMemberStats {
 }
 ```
 
-Ten registrations in a burst queue one rebuild. The key belongs to the job class: `stats:1` of one job does not block another job.
+Ten registrations in a burst queue one rebuild, however long it waits for a free `withoutOverlapping()` key; the unique key is free once its `handle()` runs. The key belongs to the job class: `stats:1` of one job does not block another job.
 A unique key and a `withoutOverlapping()` key without `shared` are named by the job's name and the key, so `reports` with the key `daily:7` and `reports:daily` with the key `7` would name one lock. The queue refuses such a unique key with a `QueueError` at dispatch: with both jobs registered, `dispatch(ReportsJob, payload, { unique: 'daily:7' })` throws. A `withoutOverlapping()` key of `reports` that continues past `daily:` fails the job at once, without retrying, with the same error: it goes to the failed jobs (on `sync`, the dispatch call throws). Rename one of the jobs so it does not begin with the other's name and a colon, or build the key so it does not start with `daily:`. A rename does not change the stored jobs, so keep the old name registered until its waiting jobs are gone. `queue:work` also warns at its start when two job names meet that way. A job named `<name>:schedule` makes `s.job()` of the job `<name>` fail with a `ScheduleError`, because the unique key of a scheduled job starts with `schedule:`. Rename that job.
 A lock in the app's cache holds the key. It is taken at the dispatch, outside any transaction, so every process sees it at once, and
 it is freed again when the dispatch fails or the transaction around it rolls back. Otherwise it is freed:
 
 - with `uniqueUntil: 'done'`, the default, when the job leaves the queue: processed, failed or discarded,
-- with `uniqueUntil: 'processing'`, when a worker starts the job. A dispatch during the run queues the next one,
+- with `uniqueUntil: 'processing'`, when the job really starts: right before its `handle()` runs, after every middleware let it through. An attempt that a middleware holds back (a `rateLimited()` limit used up, a `withoutOverlapping()` key taken) keeps the key, so a dispatch meanwhile is turned away. A dispatch during the run queues the next one,
 - at the latest after `uniqueFor` seconds, 3600 by default, so a lost job never blocks new ones. `uniqueFor` is at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` at dispatch.
 
 A unique key keeps a second *dispatch* out, not a second *run* of the same job. Workers on several machines need a cache they
@@ -767,6 +767,57 @@ A middleware of your own implements `handle(context, next)`. `context` holds the
 the connection's `retryAfterSeconds`, `holdSeconds` and `cache()`. A lock of your own that guards one attempt is not renewed by the worker: let it hold `holdSeconds ?? retryAfterSeconds` seconds. `holdSeconds` is `retryAfterSeconds`, or the job's `timeout` plus `--stop-timeout` plus `retryAfterSeconds` when the worker renews claims, because an attempt may then run longer than a claim; it is `undefined` on the `sync` connection where `retryAfterSeconds` is. After a crash such a lock outlasts the claim, so the job is released for `releaseAfter` while it is held, and each wait is an attempt. `next()` throws the reason of `job.signal` when the attempt's signal aborted while your middleware waited (its timeout passed, or its claim was lost); the job then does not start. Call `next()` to run the job, or end the attempt with `context.job.release()` or
 `context.job.discard()`.
 
+### Rate-limited jobs
+
+`rateLimited()` lets at most a number of attempts run per window and key, across all workers. It takes the same `Limit` as [rate limiting](rate-limiting.md#defining-limiters), a list of limits, or a function of the payload that returns either, synchronously or as a promise:
+
+```ts title="modules/billing/jobs/SendReceiptJob.ts"
+import { Limit } from '@marmeon/cache';
+import { rateLimited, type JobPayload } from '@marmeon/queue';
+import { rules as r } from '@marmeon/validation';
+
+export class SendReceiptJob {
+  static readonly job = 'billing.send-receipt';
+  static readonly schema = r.object({ customerId: r.integer() });
+  static readonly middleware = [rateLimited<typeof SendReceiptJob>((payload) => Limit.perMinute(5).by(String(payload.customerId)))];
+
+  async handle(_payload: JobPayload<typeof SendReceiptJob>): Promise<void> {
+    // ...
+  }
+}
+```
+
+Every attempt adds one to a counter in the app's [cache](cache.md), named `queue:rate:<job>/<seconds of the window>/<key>`. The jobs of one class share a counter per key, and two classes never share one. Adding is one atomic step of the cache store. With 100 attempts at once against a limit of 10, ten run, on any number of processes. That holds when the cache is shared (`database` or `redis`): with `file` each machine counts on its own, and with `memory` each process.
+
+The key goes into the name of the counter as you give it. Use an id such as `String(payload.customerId)`, and never personal data: hash an address with a keyed HMAC (`createHmac('sha256', secret)`) if the address has to name the counter.
+
+With a list of limits, the shortest window is counted first, and the count stops at the first limit that is used up (limits with the same window keep the order of the list). So a refused attempt counts against the limit that refused it and the shorter ones, not against the longer ones. The job waits until the limits that are used up allow it again: the time left of the one that stopped it, or of a longer one whose counter has reached its maximum already (it is read, not counted). Limits with the same window and key share one counter: it takes the place of the first of them in the list and counts at most once per attempt, against the smallest of their maximums. `Limit.none()` neither counts nor stops, and writes no key.
+
+An attempt over the limit does not run. It goes back to the queue until the window ends, at least one second, and it does not use up a try: it is not counted in `attempts`, so a job with `tries = 1` can wait for any number of windows. `JobReleased` reports it with `reason: 'rate-limited'`. Waiting ends with `retryFor`, not with `tries`: a job whose next attempt would start after its `retryFor` fails, with an error that names it. A wait never counts toward `maxExceptions`. Errors count as always.
+
+The check fails closed. When the cache throws, or the middleware gets a value that is no `Limit` (a plain object with the same fields, a number, or a `Limit` whose numbers were changed into ones it could not have been made with), the attempt fails with that error and `handle()` does not run. `rateLimited()` needs `@marmeon/cache` and its provider: without them the attempt fails with the `QueueSetupError` that says so. A window is at most 2,147,483,647 seconds. On `sync` a job over its limit makes the dispatch throw a `QueueError` (in a request: the request fails), because nothing runs a job a second time, so rate-limit only jobs that a worker's connection runs.
+
+### Skipping a job
+
+`skipIf(condition)` discards a job without running it when `condition(payload)` returns `true`, and `skipUnless(condition)` when it returns `false`. The condition is a function of the payload, async if you like, and it returns a boolean: a function without a boolean answer fails the attempt, and a value that is not a function is a `QueueError` when the middleware is made.
+
+```ts title="modules/billing/jobs/SendReceiptJob.ts"
+import { skipIf, type JobPayload } from '@marmeon/queue';
+import { rules as r } from '@marmeon/validation';
+
+export class SendReceiptJob {
+  static readonly job = 'billing.send-receipt';
+  static readonly schema = r.object({ customerId: r.integer(), muted: r.boolean() });
+  static readonly middleware = [skipIf<typeof SendReceiptJob>((payload) => payload.muted)];
+
+  async handle(_payload: JobPayload<typeof SendReceiptJob>): Promise<void> {
+    // ...
+  }
+}
+```
+
+A skipped job ends like `job.discard()`: `JobProcessed` reports `discarded: true`, the rest of its chain is dropped, and a unique lock is freed. Put it before middleware that takes a lock or counts, so a skipped job costs neither.
+
 ## Job events
 
 Every step of a job is an event of the app's event dispatcher:
@@ -774,7 +825,7 @@ Every step of a job is an event of the app's event dispatcher:
 | Event | When | Fields besides `connection`, `queue`, `job` and `jobId` |
 | --- | --- | --- |
 | `JobQueued` | The job was queued, after the commit when it was dispatched in a transaction; never for a transaction you began yourself. | `delaySeconds`, as asked |
-| `JobProcessing` | An attempt starts. | `attempt` |
+| `JobProcessing` | An attempt starts, before its middleware runs, so an attempt that a middleware holds back is announced too. | `attempt` |
 | `JobProcessed` | An attempt ran to its end. | `attempt`, `ms`, `discarded` |
 | `JobReleased` | An attempt ended and the job went back to the queue, to run again after `delaySeconds`. | `attempt`, `delaySeconds`, `reason`, `ms` |
 | `JobFailed` | The job failed for good and is in the failed jobs now. The rest of its chain is dropped. | `attempt`, `error` |
@@ -788,9 +839,10 @@ Every step of a job is an event of the app's event dispatcher:
 | `unknown` | The worker cannot read the job, as during a rolling deploy: a newer record version, no class for its name, or a payload its schema rejects. The attempt is given back. |
 | `stopping` | The worker stops, and the running job goes back for another worker. |
 | `busy` | `job.once()` found its key running in another attempt. The attempt is given back, so it does not use up a try. |
+| `rate-limited` | `rateLimited()` found its limit used up. The attempt is given back, so it does not use up a try. |
 
 So a flaky job that succeeds on its second try sends `JobReleased` with `reason: 'error'` and then `JobProcessed`, never
-`JobFailed`. Count retries on `JobReleased`, and alert on `JobFailed`.
+`JobFailed`. Count retries on `JobReleased` with `reason: 'error'`, and alert on `JobFailed`.
 
 All of them extend `JobEvent`, so `listen(JobEvent, …)` hears every one. A listener runs where the event happens, in the worker or
 in the process that dispatched. Its error is logged and changes nothing about the job. Job events cannot have queued listeners,
