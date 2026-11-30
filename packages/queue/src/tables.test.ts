@@ -116,7 +116,7 @@ describe.each(databaseKinds)('the job batch tables migration on %s', (kind) => {
         indexes: ['job_batches_finished_at_created_at_index', 'sqlite_autoindex_job_batches_1'],
       },
       job_batch_members: {
-        columns: ['batch_id varchar(36) not null', 'failed_job_id varchar(36) null', 'job_id varchar(36) not null', 'member varchar(36) not null', 'state varchar(8) not null'],
+        columns: ['batch_id varchar(36) not null', 'failed_job_id varchar(36) null', 'job varchar(255) not null', 'member varchar(36) not null', 'position integer not null', 'state varchar(8) not null'],
         indexes: ['job_batch_members_batch_id_member_unique'],
       },
       job_results: {
@@ -130,7 +130,7 @@ describe.each(databaseKinds)('the job batch tables migration on %s', (kind) => {
         indexes: ['job_batches_finished_at_created_at_index', 'job_batches_pkey'],
       },
       job_batch_members: {
-        columns: ['batch_id character varying(36) not null', 'failed_job_id character varying(36) null', 'job_id character varying(36) not null', 'member character varying(36) not null', 'state character varying(8) not null'],
+        columns: ['batch_id character varying(36) not null', 'failed_job_id character varying(36) null', 'job character varying(255) not null', 'member character varying(36) not null', 'position integer not null', 'state character varying(8) not null'],
         indexes: ['job_batch_members_batch_id_member_unique'],
       },
       job_results: {
@@ -158,8 +158,8 @@ describe.each(databaseKinds)('the job batch tables migration on %s', (kind) => {
       expect(names(JOB_BATCH_MEMBERS_TABLE)).toEqual([...JOB_BATCH_MEMBERS_COLUMNS].sort());
       expect(names(JOB_RESULTS_TABLE)).toEqual([...JOB_RESULTS_COLUMNS].sort());
       // The unique key is the gate: a member counts once.
-      await sql`insert into job_batch_members (batch_id, member, job_id, state, failed_job_id) values ('b', 'm', 'm', 'done', null)`.execute(connections.get());
-      await expect(sql`insert into job_batch_members (batch_id, member, job_id, state, failed_job_id) values ('b', 'm', 'm', 'failed', 'j')`.execute(connections.get())).rejects.toThrow();
+      await sql`insert into job_batch_members (batch_id, member, position, job, state, failed_job_id) values ('b', 'm', 0, 'test.child', 'done', null)`.execute(connections.get());
+      await expect(sql`insert into job_batch_members (batch_id, member, position, job, state, failed_job_id) values ('b', 'm', 0, 'test.child', 'failed', 'j')`.execute(connections.get())).rejects.toThrow();
       await runMigration(connections, await load(QUEUE_BATCHES_MIGRATION), { direction: 'down' });
       expect(Object.values(await catalog(connections)).map((table) => table.columns)).toEqual([[], [], []]);
     } finally {

@@ -18,7 +18,7 @@ export const JOB_BATCHES_TABLE = 'job_batches';
 export const JOB_BATCH_MEMBERS_TABLE = 'job_batch_members';
 export const JOB_RESULTS_TABLE = 'job_results';
 export const JOB_BATCHES_COLUMNS = ['id', 'kind', 'name', 'total_jobs', 'pending_jobs', 'failed_jobs', 'options', 'created_at', 'cancelled_at', 'finished_at'];
-export const JOB_BATCH_MEMBERS_COLUMNS = ['batch_id', 'member', 'job_id', 'state', 'failed_job_id'];
+export const JOB_BATCH_MEMBERS_COLUMNS = ['batch_id', 'member', 'position', 'job', 'state', 'failed_job_id'];
 export const JOB_RESULTS_COLUMNS = ['uuid', 'batch_id', 'job', 'result', 'created_at', 'expires_at'];
 
 /** The database drivers the queue's and the failed-job store's SQL is written for: every caller that hands them a connection checks against this list. */

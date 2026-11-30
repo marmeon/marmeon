@@ -2,8 +2,9 @@ import { defineMigration } from '@marmeon/database';
 import { queueJobsConnection } from '@marmeon/queue';
 
 // The tables behind job batches, flows and `static result` (written by `marmeon make:queue-table`): a row per job batch with its
-// counters and options, a row per member of a job batch with the id of its job, its state (`pending`, `done` or
-// `failed`) and, for a failed one, the id of the failed job, and a row per stored job result with the time it expires, all times in epoch milliseconds.
+// counters and options, a row per member of a job batch with its position, the name of its job, its state (`pending`, `done` or
+// `failed`) and, for a failed one, the id of the failed job, and a row per stored job result with the time it expires, all times in
+// epoch milliseconds.
 // Nothing reads these tables until a job batch, a flow or a `static result` needs them, and a queue that uses none of them stays ready
 // without them. The tables are created, so tables of your own with one of these names stop this migration: rename them first.
 export default defineMigration({
@@ -26,7 +27,8 @@ export default defineMigration({
     schema.create('job_batch_members', (table) => {
       table.string('batch_id', 36);
       table.string('member', 36);
-      table.string('job_id', 36);
+      table.integer('position');
+      table.string('job');
       table.string('state', 8);
       table.string('failed_job_id', 36).nullable();
       // One row per member of a job batch: the unique key keeps a member to a single row.

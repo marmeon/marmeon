@@ -26,7 +26,8 @@ declare module '@marmeon/database' {
     job_batch_members: {
       batch_id: string;
       member: string;
-      job_id: string;
+      position: number;
+      job: string;
       state: string;
       failed_job_id: string | null;
     };
