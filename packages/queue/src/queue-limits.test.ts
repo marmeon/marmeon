@@ -9,7 +9,7 @@ import { app, gate, HoldJob, ProbeDriver, setup } from './__fixtures__/concurren
 import { SpyDriver } from './__fixtures__/heartbeat.ts';
 import { migrate, silent } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
-import { JobReleased, type JobEvent } from './events.ts';
+import { JobProcessed, JobReleased, type JobEvent } from './events.ts';
 import { Queue, QueueServiceProvider } from './index.ts';
 import { QueueSetupError } from './registry.ts';
 import { QUEUE_LIMIT_KEY, type QueueLimit } from './worker.ts';
@@ -590,20 +590,168 @@ describe('when everything the worker takes is out', () => {
     expect(await run).toMatchObject({ processed: 1, reason: 'empty' });
   });
 
-  it('with --stop-when-empty ends empty, with one warning, when the read of a limit fails and nothing else is there', async () => {
-    const { application, worker, shared, logs } = await rig({ queues: { limited: { maxAttempts: 2, decaySeconds: 60 } } });
+  /** Four jobs behind a limit of three a minute: what a run that stops when empty must not leave behind as if it were done. */
+  async function behindLimit(queues: string[] | undefined) {
+    const made = await rig({ queues: { default: { maxAttempts: 3, decaySeconds: 60 } } });
+    for (let i = 0; i < 4; i++) await made.push('cc.hold', free(`j${i}`));
+    const run = () => made.worker.run({ ...(queues ? { queues } : {}), stopWhenEmpty: true, sleep: 0.01 });
+    return { ...made, run };
+  }
+
+  it.each([['a list', ['default']], ['no list', undefined]])('with --stop-when-empty and %s, rejects with the error of the cache when its counter cannot be read — and leaves the four jobs', async (_name, queues) => {
+    const { application, driver, shared, run } = await behindLimit(queues);
     await using _ = application;
     shared.state.failRead = true;
-    expect(await worker.run({ stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({ processed: 0, reason: 'empty' });
-    expect(logs.warn).toHaveBeenCalledTimes(1);
+    await expect(run()).rejects.toThrow(/Could not read the limit counter of the default queue in the cache: cache read down/);
+    expect(driver.entries()).toHaveLength(4);
+    expect(gate.entered).toEqual([]);
+    expect(attemptsOfWaiting(driver)).toEqual([0, 0, 0, 0]);
   });
 
-  it('with a list and --stop-when-empty ends empty when the only queue could not be counted', async () => {
-    const { application, worker, shared, logs } = await rig({ queues: { limited: { maxAttempts: 2, decaySeconds: 60 } } });
+  it.each([['a list', ['default']], ['no list', undefined]])('with --stop-when-empty and %s, gives the claim back and then rejects when the count fails', async (_name, queues) => {
+    const { application, driver, shared, run } = await behindLimit(queues);
     await using _ = application;
+    shared.state.failIncrement = true;
+    await expect(run()).rejects.toThrow(/Could not count against the limit counter of the default queue in the cache: cache count down/);
+    expect(driver.releases).toEqual([{ payload: expect.any(String), refund: true, delaySeconds: 1 }]);
+    expect(driver.entries()).toHaveLength(4);
+    expect(attemptsOfWaiting(driver)).toEqual([0, 0, 0, 0]);
+    expect(gate.entered).toEqual([]);
+  });
+
+  it('with --stop-when-empty rejects when the cache hangs, with the timeout as the error', async () => {
+    const { application, driver, shared, run, pass } = await behindLimit(['default']);
+    await using _ = application;
+    shared.state.hold.get = new Promise(() => {});
+    const result = run().then(
+      () => 'ended' as const,
+      (error: unknown) => error as Error,
+    );
+    await settle();
+    pass(5);
+    await settle();
+    const error = await result;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/Could not read the limit counter of the default queue in the cache: no answer within 5 s/);
+    expect(driver.entries()).toHaveLength(4);
+    expect(attemptsOfWaiting(driver)).toEqual([0, 0, 0, 0]);
+    expect(gate.entered).toEqual([]);
+  });
+
+  it('lets the jobs that run end as they would, and rejects only afterwards, when the cache fails under --stop-when-empty', async () => {
+    const { application, push, worker, shared, events, pass, released } = await rig({ queues: { limited: { maxAttempts: 5, decaySeconds: 60 } } });
+    await using _ = application;
+    await push('cc.polite', { label: 'l0' }, {}, 'limited');
+    await push('cc.polite', { label: 'l1' }, {}, 'limited');
+    const state = { settled: false };
+    const run = worker.run({ queues: ['limited'], concurrency: 3, stopWhenEmpty: true, sleep: 0.01 }).then(
+      () => ((state.settled = true), 'ended' as const),
+      (error: unknown) => ((state.settled = true), error as Error),
+    );
+    await settle();
+    expect(gate.entered).toEqual(['l0', 'l1']);
+    pass(1.5);
     shared.state.failRead = true;
-    expect(await worker.run({ queues: ['limited'], stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({ reason: 'empty' });
-    expect(logs.warn).toHaveBeenCalledTimes(1);
+    // The end of one job wakes the loop: it looks at the counter again, the read fails, and the other job still runs.
+    gate.release('l0');
+    await settle();
+    expect(state.settled, 'the running job is not given up for a cache error').toBe(false);
+    // Far past the stop timeout: a worker that gave the job up for the error would have aborted it by now.
+    pass(15);
+    await settle();
+    expect(state.settled).toBe(false);
+    gate.release('l1');
+    await settle();
+    const error = await run;
+    expect((error as Error).message).toMatch(/Could not read the limit counter of the limited queue in the cache: cache read down/);
+    expect(events.filter((event) => event instanceof JobProcessed)).toHaveLength(2);
+    expect(released(), 'no job was given back as stopping').toEqual([]);
+  });
+
+  it('ends empty, after the window, when an old cache error is over and the window is used up', async () => {
+    const { application, push, worker, shared, pass } = await rig({ queues: { limited: { maxAttempts: 5, decaySeconds: 60 } } });
+    await using _ = application;
+    // The first look fails while a job on another queue runs: the worker cannot decide yet and waits for that job.
+    shared.state.failRead = true;
+    await push('cc.polite', { label: 'h' }, {}, 'other');
+    const state = { settled: false };
+    const run = worker.run({ concurrency: 2, stopWhenEmpty: true, sleep: 0.01 }).then((result) => ((state.settled = true), result));
+    await settle();
+    expect(gate.entered).toEqual(['h']);
+    // The cache is back and says the window is used up.
+    shared.state.failRead = false;
+    for (let i = 0; i < 5; i++) await shared.cache.increment(keyOf('limited'), 1, 60);
+    pass(1.5);
+    gate.release('h');
+    for (let i = 0; i < 3; i++) {
+      await settle();
+      pass(0.1);
+    }
+    await settle();
+    expect(state.settled, 'a used-up window is waited for, the old error is not the answer').toBe(false);
+    pass(60);
+    await settle();
+    expect(await run).toMatchObject({ reason: 'empty' });
+  });
+
+  it('keeps rejecting while three calls still hang, after the second of the last failure is over', async () => {
+    const { application, push, worker, shared, pass } = await rig({ queues: { limited: { maxAttempts: 5, decaySeconds: 60 } } });
+    await using _ = application;
+    shared.state.hold.get = new Promise(() => {});
+    await push('cc.polite', { label: 'B' }, {}, 'other');
+    await push('cc.polite', { label: 'A1' }, {}, 'other');
+    const run = worker.run({ queues: ['limited', 'other'], concurrency: 2, stopWhenEmpty: true, sleep: 0.01 }).then(
+      (result) => result,
+      (error: unknown) => error as Error,
+    );
+    await settle();
+    // Each job that ends wakes the loop, which starts a look that hangs and is given up after five seconds.
+    for (const [ended, next] of [['A1', 'A2'], ['A2', 'A3']] as const) {
+      pass(5);
+      await settle();
+      pass(2);
+      await push('cc.polite', { label: next }, {}, 'other');
+      gate.release(ended);
+      await settle();
+    }
+    for (let i = 0; i < 2; i++) {
+      pass(5);
+      await settle();
+    }
+    pass(2);
+    await settle();
+    expect(shared.state.reads, 'three looks hang').toBe(3);
+    gate.release('A3');
+    gate.release('B');
+    await settle();
+    pass(0.1);
+    await settle();
+    const error = await run;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/no answer within 5 s/);
+  });
+
+  it('with --stop-when-empty and a used-up window rejects with nothing: it waits, then ends empty', async () => {
+    const { application, driver, shared, run, pass } = await behindLimit(['default']);
+    await using _ = application;
+    for (let i = 0; i < 3; i++) await shared.cache.increment(KEY, 1, 60);
+    const state = { settled: false };
+    const running = run().then((result) => {
+      state.settled = true;
+      return result;
+    });
+    await settle();
+    expect(state.settled).toBe(false);
+    pass(60);
+    await settle();
+    expect(gate.entered, 'three of the four start in the next window').toHaveLength(3);
+    pass(60);
+    await settle();
+    expect(gate.entered).toHaveLength(4);
+    pass(60);
+    await settle();
+    expect(await running).toMatchObject({ reason: 'empty' });
+    expect(driver.entries()).toEqual([]);
   });
 });
 
@@ -629,6 +777,38 @@ describe('the cache that does not answer', () => {
     expect(logs.warn).toHaveBeenCalledTimes(1);
     stop.abort();
     await run;
+  });
+
+  it('gives the claim back at once on a stop request while the count hangs, without waiting for the cache', async () => {
+    const { application, driver, push, worker, shared, stop } = await rig();
+    await using _ = application;
+    shared.state.hold.increment = new Promise(() => {});
+    await push('cc.hold', free('a'));
+    const run = worker.run({ queues: ['default'], sleep: 0.01, stopTimeout: 2, signal: stop.signal });
+    await settle();
+    expect(shared.state.increments).toBe(1);
+    stop.abort();
+    // No time passes: the run ends because the stop request ends the wait for the count.
+    expect(await run).toMatchObject({ reason: 'stopped' });
+    expect(driver.releases).toEqual([{ payload: expect.any(String), refund: true, delaySeconds: 0 }]);
+    expect(attemptsOfWaiting(driver)).toEqual([0]);
+    expect(gate.entered).toEqual([]);
+  });
+
+  it('gives the claim back for a second on a stop request while the time left of a used-up window is asked', async () => {
+    const { application, driver, push, worker, shared, stop } = await rig();
+    await using _ = application;
+    for (let i = 0; i < 3; i++) await shared.cache.increment(KEY, 1, 60);
+    shared.state.blindRead = true;
+    shared.state.hold.ttl = new Promise(() => {});
+    await push('cc.hold', free('a'));
+    const run = worker.run({ queues: ['default'], sleep: 0.01, stopTimeout: 2, signal: stop.signal });
+    await settle();
+    expect(driver.releases).toEqual([]);
+    stop.abort();
+    expect(await run).toMatchObject({ reason: 'stopped' });
+    expect(driver.releases).toEqual([{ payload: expect.any(String), refund: true, delaySeconds: 1 }]);
+    expect(attemptsOfWaiting(driver)).toEqual([0]);
   });
 
   it('gives a look up after five seconds, drops its late failure, and warns once', async () => {
@@ -846,19 +1026,6 @@ describe('the answers that come late, and a cache that never answers', () => {
     expect(gate.entered, 'started after the nap, not after the five seconds of the look').toEqual(['o0']);
     stop.abort();
     await run;
-  });
-
-  it('does not take a worker with a queue that is out for hanging calls as not empty', async () => {
-    const { application, worker, shared, pass } = await rig({ queues: { limited: { maxAttempts: 5, decaySeconds: 60 } } });
-    await using _ = application;
-    shared.state.hold.get = new Promise(() => {});
-    const run = worker.run({ queues: ['limited'], stopWhenEmpty: true, sleep: 0.01 });
-    for (let i = 0; i < 4; i++) {
-      pass(5);
-      await settle();
-    }
-    // Three looks hang: the queue is out as long as they do, which says nothing about its jobs.
-    expect(await run).toMatchObject({ reason: 'empty' });
   });
 
   it('keeps a full window shut when a read fails during it, and the worker does not end empty before the window does', async () => {

@@ -25,8 +25,9 @@ export class AuthServiceProvider implements ServiceProvider {
   }
 
   boot(app: Application): void {
-    // The auth mails go to the `mail` queue, and the mail server behind it takes only so many: at most 600 of those jobs start a minute, all workers together
+    // The auth mails go to the `mail` queue, and the mail server behind it takes only so many: at most 600 of those jobs start in each fixed minute, all workers together
     // (docs/queues.md#limiting-a-queue) — with a cache the workers share (`CACHE_DRIVER=database` or `redis`; `file` counts per machine, `memory` per process).
+    // The window is fixed: across its border nearly twice that many can start in a short time, so pick the number for the worst case.
     // The `sync` connection runs jobs where they are dispatched and has no queue to limit.
     const queues = app.container.make(QueueConnections);
     if (queues.options(queues.default).driver !== 'sync') queues.limit('mail', Limit.perMinute(600));

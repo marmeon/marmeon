@@ -58,7 +58,7 @@ export interface WorkOptions {
   readonly block?: Duration;
   /**
    * Stop when no job is available and none is running (a running one may hand a successor on). A queue that a limit keeps out because its window is used up
-   * is not empty: the worker waits for the window (`docs/queues.md#limiting-a-queue`).
+   * is not empty: the worker waits for the window. One that is out because the cache failed ends the run with the cache's error (`docs/queues.md#limiting-a-queue`).
    */
   readonly stopWhenEmpty?: boolean;
   /**
@@ -206,6 +206,8 @@ export const QUEUE_LIMIT_KEY = 'queue:limit:';
 const LIMIT_LOOK_EVERY_MS = 1000;
 /** How long a read or a count of a queue limit may take before it counts as failed (milliseconds): the claim it guards waits meanwhile and holds no renewal yet. */
 const LIMIT_CACHE_TIMEOUT_MS = 5000;
+/** What `untilHalt` answers when the loop was halted first. */
+const HALTED = Symbol('halted');
 /** How many looks at a limit's counter that were given up on may still hang, per queue, before no new one starts. */
 const LIMIT_READS_LEFT_PENDING = 3;
 
@@ -546,10 +548,23 @@ export class Worker {
       }
       return { pending: listed.flatMap((queue) => states.get(queue)?.pending ?? []), end, full };
     };
+    /** A queue of this worker that is out only because the cache failed (an error, or calls that hang), not because its window is used up: its error. */
+    const failedOut = (): Error | undefined => {
+      const now = performance.now();
+      for (const [queue, error] of lastFailure) {
+        if (!inScope(queue)) continue;
+        const closed = shut.get(queue);
+        if ((closed && closed.until > now && !closed.full) || (states.get(queue)?.stuck ?? 0) >= LIMIT_READS_LEFT_PENDING) return error;
+      }
+      return undefined;
+    };
     // The span a failed count or read keeps a queue out, and a returned claim away: never below a second, so `--sleep=0` does not spin on a broken cache.
     const failedSeconds = Math.max(1, spans.sleep);
     let limitWarned = false;
+    // The last cache failure per queue, as the error `run()` rejects with when a `stopWhenEmpty` worker can no longer tell whether the queue holds jobs.
+    const lastFailure = new Map<string, Error>();
     const limitFailed = (queue: string, error: unknown, doing: string): void => {
+      lastFailure.set(queue, new Error(`Could not ${doing} the limit counter of the ${queue} queue in the cache: ${this.#message(error)}`, { cause: error }));
       shutFor(queue, failedSeconds, false);
       if (limitWarned) return;
       limitWarned = true;
@@ -559,6 +574,21 @@ export class Worker {
           { queue },
         ),
       );
+    };
+    /** `work`, or {@link HALTED} as soon as the loop is halted (a stop request, a failure); `work` is left to end on its own. */
+    const untilHalt = <T>(work: Promise<T>): Promise<T | typeof HALTED> => {
+      if (halt.signal.aborted) {
+        work.catch(() => {});
+        return Promise.resolve(HALTED);
+      }
+      return new Promise((resolve, reject) => {
+        const off = new AbortController();
+        halt.signal.addEventListener('abort', () => resolve(HALTED), { once: true, signal: off.signal });
+        work.then(
+          (value) => (off.abort(), resolve(value)),
+          (error: unknown) => (off.abort(), reject(error)),
+        );
+      });
     };
     const counterOf = (queue: string, limit: QueueLimit): string => QUEUE_LIMIT_KEY + JSON.stringify([this.#deps.connection, queue, limit.decaySeconds]);
     /**
@@ -622,7 +652,12 @@ export class Worker {
       let count: number;
       try {
         const hung = stateOf(queue);
-        const answer: unknown = await within(() => limits!.cache.increment(key, 1, limit.decaySeconds), LIMIT_CACHE_TIMEOUT_MS, { timedOut: () => void hung.stuck++, ended: () => void hung.stuck-- });
+        const answer: unknown = await untilHalt(within(() => limits!.cache.increment(key, 1, limit.decaySeconds), LIMIT_CACHE_TIMEOUT_MS, { timedOut: () => void hung.stuck++, ended: () => void hung.stuck-- }));
+        // A stop request does not wait for a cache that hangs: the claim goes back at once, and the answer, if it ever comes, is dropped.
+        if (answer === HALTED) {
+          await this.#giveBack(job, 'the worker was stopping');
+          return false;
+        }
         // Fails closed: anything but a count of 1 or more after adding one (a custom store's `undefined`, `NaN`, a text, a 0 of a dropped write) is no start.
         if (typeof answer !== 'number' || !Number.isSafeInteger(answer) || answer < 1) throw new Error(`the cache answered the counter with ${typeof answer === 'number' ? 'a number that is no count of 1 or more' : `a ${typeof answer}`}.`);
         count = answer;
@@ -632,7 +667,13 @@ export class Worker {
         return false;
       }
       if (count > limit.maxAttempts) {
-        const left = await windowLeft(key, limit.decaySeconds);
+        const asked = await untilHalt(windowLeft(key, limit.decaySeconds));
+        // A stop request does not wait for the time left: the claim goes back for a second, and nothing is shut — the worker takes no more claims anyway.
+        if (asked === HALTED) {
+          await this.#giveBack(job, `the limit of the ${queue} queue is used up and the worker was stopping`, 1);
+          return false;
+        }
+        const left = asked;
         shutFor(queue, left, true);
         // The queue is out now, so this is the one line of the window.
         guardedLog(() => this.#deps.logger.debug(`The ${queue} queue has started ${limit.maxAttempts} jobs in this window: the worker takes no job from it for ${left}s.`, { queue }));
@@ -885,10 +926,18 @@ export class Worker {
               await waitFor(stopped.pending, [slotEnded.signal, endingSet.signal]);
               continue;
             }
-            // A failed read or count says nothing about jobs: such a worker with nothing to run ends, only a used-up window is "not empty".
+            // A failed read or count says nothing about jobs: a `stopWhenEmpty` worker cannot call the queue empty, and says so — `run()` rejects with the
+            // cache's error, as it does for a claim that fails. Only a used-up window is "not empty", and waited for.
             if (options.stopWhenEmpty && !stopped.full) {
-              if (slots.size === 0) return result('empty');
-              await waitFor([], [slotEnded.signal]);
+              // Jobs that run now end as they would: a cache error never aborts them. The loop looks again after that (a shut that ran out is read anew).
+              if (slots.size > 0) {
+                await waitFor([], [slotEnded.signal]);
+                continue;
+              }
+              failure ??= { job: undefined, error: failedOut() ?? new Error('A queue limit could not be checked: the cache failed.') };
+              drain.abort();
+              halt.abort();
+              wake();
               continue;
             }
             // Every queue this worker may take is out: no claim, a sleep to the first end of a window — whatever `--sleep` says, and never past `maxTime`.
@@ -921,6 +970,15 @@ export class Worker {
         if (options.stopWhenEmpty) {
           if (slots.size > 0) {
             await waitFor([], [slotEnded.signal]);
+            continue;
+          }
+          // A queue kept out by a failing cache cannot be called empty: the run rejects with the cache's error (see above).
+          const cacheError = failedOut();
+          if (cacheError) {
+            failure ??= { job: undefined, error: cacheError };
+            drain.abort();
+            halt.abort();
+            wake();
             continue;
           }
           // A queue kept out because its window is used up is not empty: the jobs behind it start when the window ends.
