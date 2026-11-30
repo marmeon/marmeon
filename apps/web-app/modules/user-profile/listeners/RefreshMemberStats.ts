@@ -18,6 +18,9 @@ export class RefreshMemberStats {
   }
 
   async handle(_event: Registered): Promise<void> {
-    await this.#queue.dispatch(RebuildMemberStatsJob, {}, { unique: 'members', uniqueUntil: 'processing', uniqueFor: 600 });
+    // A rebuild is not urgent: `priority: 10` runs it after the jobs with the default 0. The built-in drivers accept it:
+    // `database` once its jobs table has the column `priority`, `redis`; `sync` ignores it. A driver of your own
+    // without `priorities()` refuses this dispatch.
+    await this.#queue.dispatch(RebuildMemberStatsJob, {}, { priority: 10, unique: 'members', uniqueUntil: 'processing', uniqueFor: 600 });
   }
 }

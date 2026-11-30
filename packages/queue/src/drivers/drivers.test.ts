@@ -15,8 +15,11 @@ async function withQueue(kind: (typeof queueKinds)[number], test: (queue: QueueU
   }
 }
 
-/** Whether a driver orders by priority: `priorities()` of a driver without it is `undefined`. */
-const ORDERS_BY_PRIORITY: Record<(typeof queueKinds)[number], boolean | undefined> = { memory: true, sqlite: true, pgsql: true, redis: undefined };
+/** Whether a driver orders by priority: `priorities()` of a driver without it is `undefined` (every driver of the suite orders). */
+const ORDERS_BY_PRIORITY: Record<(typeof queueKinds)[number], boolean | undefined> = { memory: true, sqlite: true, pgsql: true, redis: true };
+
+/** What a driver that orders by priority does among jobs of one priority: `due` takes the one that became due first (an expired claim by its time too), `list` is redis — see `docs/queues.md#priorities`. */
+const ORDER_WITHIN_PRIORITY: Record<(typeof queueKinds)[number], 'due' | 'list'> = { memory: 'due', sqlite: 'due', pgsql: 'due', redis: 'list' };
 
 /** The most values a statement binds, per database (the driver packs four to a row, five with the priority column). */
 const PARAMETER_LIMIT = { sqlite: 32_766, pgsql: 65_535 } as const;
@@ -54,15 +57,22 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
 
   describe.runIf(ORDERS_BY_PRIORITY[kind] === true)('that orders by priority', () => {
     const labels = (jobs: (ReservedJob | undefined)[]) => jobs.map((job) => job?.payload);
+    const reserveEach = async (driver: QueueUnderTest['driver'], count: number) => {
+      const jobs: (ReservedJob | undefined)[] = [];
+      for (let n = 0; n < count; n++) jobs.push(await driver.reserve(['default']));
+      return jobs;
+    };
     const reserveAll = async (driver: QueueUnderTest['driver']) => labels([await driver.reserve(['default']), await driver.reserve(['default']), await driver.reserve(['default']), await driver.reserve(['default'])]);
 
     it('hands out the lowest priority first, and among equals the oldest', async () => {
-      await withQueue(kind, async ({ driver }) => {
-        await driver.push('default', 'a', 0);
-        await driver.push('default', 'b', 0, { priority: -2 });
-        await driver.push('default', 'c', 0);
-        await driver.push('default', 'd', 0, { priority: -2 });
-        expect(await reserveAll(driver)).toEqual(['b', 'd', 'a', 'c']);
+      await withQueue(kind, async ({ driver, clock }) => {
+        // A millisecond between the pushes: what a driver may leave to chance is jobs that are due in the same one.
+        clock.freeze();
+        for (const [payload, priority] of [['a', 0], ['b', -2], ['c', 0], ['d', -2], ['e', 3], ['f', 3]] as const) {
+          await driver.push('default', payload, 0, priority === 0 ? undefined : { priority });
+          clock.travel({ milliseconds: 1 });
+        }
+        expect(labels(await reserveEach(driver, 6))).toEqual(['b', 'd', 'a', 'c', 'e', 'f']);
       });
     });
 
@@ -70,7 +80,7 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
       await withQueue(kind, async ({ driver }) => {
         await driver.pushMany!([
           { queue: 'default', payload: 'a', delaySeconds: 0 },
-          { queue: 'default', payload: 'b', delaySeconds: 0, priority: -2 },
+          { queue: 'default', payload: 'b', delaySeconds: 0, priority: -3 },
           { queue: 'default', payload: 'c', delaySeconds: 0 },
           { queue: 'default', payload: 'd', delaySeconds: 0, priority: -2 },
         ]);
@@ -84,7 +94,7 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
         const seed = await driver.reserve(['default']);
         await driver.ack(seed!, [
           { queue: 'default', payload: 'a', delaySeconds: 0 },
-          { queue: 'default', payload: 'b', delaySeconds: 0, priority: -2 },
+          { queue: 'default', payload: 'b', delaySeconds: 0, priority: -3 },
           { queue: 'default', payload: 'c', delaySeconds: 0 },
           { queue: 'default', payload: 'd', delaySeconds: 0, priority: -2 },
         ]);
@@ -94,6 +104,10 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
   });
 
   describe.runIf(ORDERS_BY_PRIORITY[kind] === true)('that orders by priority within a queue only', () => {
+    // A delayed job keeps its priority in its record, which is where a driver may read it from when the job is due.
+    const record = (label: string, priority?: number) => JSON.stringify({ label, ...(priority === undefined ? {} : { priority }) });
+    const labelOf = (job: ReservedJob | undefined) => (job === undefined ? undefined : (JSON.parse(job.payload) as { label: string }).label);
+
     it('gives a queue by priority and still takes the queues in the order given', async () => {
       await withQueue(kind, async ({ driver }) => {
         await driver.push('default', 'urgent', 0, { priority: -5 });
@@ -103,6 +117,57 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
       });
     });
 
+    it('leaves out the queues in except when it picks the heads', async () => {
+      await withQueue(kind, async ({ driver }) => {
+        await driver.push('a', 'a1', 0, { priority: -5 });
+        await driver.push('b', 'b1', 0);
+        await driver.push('c', 'c1', 0);
+        expect((await driver.reserveAny!(['a', 'b']))?.payload).toBe('c1');
+        expect((await driver.reserveAny!(['a', 'b', 'c']))?.payload).toBeUndefined();
+        expect((await driver.reserveAny!(['a']))?.payload).toBe('b1');
+      });
+    });
+
+    it('keeps a delayed job of a better priority back until its time, and it blocks no job behind it', async () => {
+      await withQueue(kind, async ({ driver, clock }) => {
+        clock.freeze();
+        await driver.push('default', record('delayed urgent', -5), 30, { priority: -5 });
+        await driver.push('default', record('now'), 0);
+        await driver.push('mail', record('delayed mail', -5), 30, { priority: -5 });
+        expect(labelOf(await driver.reserve(['default']))).toBe('now');
+        expect(await driver.reserve(['default'])).toBeUndefined();
+        expect(await driver.reserveAny!()).toBeUndefined();
+        clock.travel({ seconds: 30 });
+        expect(labelOf(await driver.reserveAny!())).toBe('delayed urgent');
+        expect(labelOf(await driver.reserve(['mail']))).toBe('delayed mail');
+      });
+    });
+
+    it('puts a due delayed job of a better priority before the jobs that wait', async () => {
+      await withQueue(kind, async ({ driver, clock }) => {
+        clock.freeze();
+        await driver.push('default', record('delayed urgent', -5), 5, { priority: -5 });
+        await driver.push('default', record('delayed late', 9), 5, { priority: 9 });
+        await driver.push('default', record('plain'), 0);
+        clock.travel({ seconds: 6 });
+        expect([labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default']))]).toEqual(['delayed urgent', 'plain', 'delayed late']);
+      });
+    });
+
+    it('keeps the priority of a job that is released', async () => {
+      await withQueue(kind, async ({ driver }) => {
+        await driver.push('default', record('urgent', -2), 0, { priority: -2 });
+        await driver.push('default', record('plain'), 0);
+        const urgent = (await driver.reserve(['default']))!;
+        expect(labelOf(urgent)).toBe('urgent');
+        expect(await driver.release(urgent, 0)).toBe(true);
+        expect(labelOf(await driver.reserve(['default']))).toBe('urgent');
+      });
+    });
+  });
+
+  // Memory and the databases take the job that became due first among equal priorities, an expired claim competing by its priority and due time.
+  describe.runIf(ORDERS_BY_PRIORITY[kind] === true && ORDER_WITHIN_PRIORITY[kind] === 'due')('that orders equal priorities by when the jobs became due', () => {
     it('lets an expired claim compete with its own priority in reserve — it does not come first', async () => {
       await withQueue(
         kind,
@@ -154,32 +219,6 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
       });
     });
 
-    it('leaves out the queues in except when it picks the heads', async () => {
-      await withQueue(kind, async ({ driver }) => {
-        await driver.push('a', 'a1', 0, { priority: -5 });
-        await driver.push('b', 'b1', 0);
-        await driver.push('c', 'c1', 0);
-        expect((await driver.reserveAny!(['a', 'b']))?.payload).toBe('c1');
-        expect((await driver.reserveAny!(['a', 'b', 'c']))?.payload).toBeUndefined();
-        expect((await driver.reserveAny!(['a']))?.payload).toBe('b1');
-      });
-    });
-
-    it('keeps a delayed job of a better priority back until its time, and it blocks no job behind it', async () => {
-      await withQueue(kind, async ({ driver, clock }) => {
-        clock.freeze();
-        await driver.push('default', 'delayed urgent', 30, { priority: -5 });
-        await driver.push('default', 'now', 0);
-        await driver.push('mail', 'delayed mail', 30, { priority: -5 });
-        expect((await driver.reserve(['default']))?.payload).toBe('now');
-        expect(await driver.reserve(['default'])).toBeUndefined();
-        expect(await driver.reserveAny!()).toBeUndefined();
-        clock.travel({ seconds: 30 });
-        expect((await driver.reserveAny!())?.payload).toBe('delayed urgent');
-        expect((await driver.reserve(['mail']))?.payload).toBe('delayed mail');
-      });
-    });
-
     it('orders equal priorities by when the jobs became due, then by arrival: a delayed job pushed first comes after a job that is due sooner', async () => {
       await withQueue(kind, async ({ driver, clock }) => {
         clock.freeze();
@@ -214,15 +253,86 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
         { retryAfterSeconds: 10 },
       );
     });
+  });
 
-    it('keeps the priority of a job that is released', async () => {
+  // Redis keeps priority 0 in a list (arrival order, due delayed jobs and expired claims at its end) and other priorities in a sorted set by due time.
+  describe.runIf(ORDERS_BY_PRIORITY[kind] === true && ORDER_WITHIN_PRIORITY[kind] === 'list')('that keeps priority 0 in a list', () => {
+    const record = (label: string, priority?: number) => JSON.stringify({ label, ...(priority === undefined ? {} : { priority }) });
+    const labelOf = (job: ReservedJob | undefined) => (job === undefined ? undefined : (JSON.parse(job.payload) as { label: string }).label);
+
+    it('takes the queues of reserveAny in turn, each by priority', async () => {
       await withQueue(kind, async ({ driver }) => {
-        await driver.push('default', 'urgent', 0, { priority: -2 });
-        await driver.push('default', 'plain', 0);
-        const urgent = (await driver.reserve(['default']))!;
-        expect(urgent.payload).toBe('urgent');
-        expect(await driver.release(urgent, 0)).toBe(true);
-        expect((await driver.reserve(['default']))?.payload).toBe('urgent');
+        await driver.push('a', 'a1 (p-5)', 0, { priority: -5 });
+        await driver.push('a', 'a2 (p0)', 0);
+        await driver.push('b', 'b1 (p0)', 0);
+        await driver.push('b', 'b2 (p-1)', 0, { priority: -1 });
+        const order = [] as (string | undefined)[];
+        for (let n = 0; n < 5; n++) order.push((await driver.reserveAny!())?.payload);
+        // a, then b, then a again — a priority orders the jobs of one queue and never moves a queue ahead of another.
+        expect(order).toEqual(['a1 (p-5)', 'b2 (p-1)', 'a2 (p0)', 'b1 (p0)', undefined]);
+      });
+    });
+
+    it.each([5, -3])('sends an expired claim of priority %i to the end of its priority', async (priority) => {
+      await withQueue(
+        kind,
+        async ({ driver, clock }) => {
+          clock.freeze();
+          await driver.push('default', record('lapsed', priority), 0, { priority });
+          expect(labelOf(await driver.reserve(['default']))).toBe('lapsed');
+          clock.travel({ seconds: 5 });
+          await driver.push('default', record('due later', priority), 0, { priority });
+          clock.travel({ seconds: 6 });
+          expect([labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default']))]).toEqual(['due later', 'lapsed']);
+        },
+        { retryAfterSeconds: 10 },
+      );
+    });
+
+    it('sends an expired claim of priority 0 to the end of the list', async () => {
+      await withQueue(
+        kind,
+        async ({ driver, clock }) => {
+          clock.freeze();
+          await driver.push('default', record('lapsed'), 0);
+          expect(labelOf(await driver.reserve(['default']))).toBe('lapsed');
+          clock.travel({ seconds: 5 });
+          await driver.push('default', record('waiting'), 0);
+          clock.travel({ seconds: 6 });
+          expect([labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default']))]).toEqual(['waiting', 'lapsed']);
+        },
+        { retryAfterSeconds: 10 },
+      );
+    });
+
+    it.each([
+      [5, ['b plain', 'a plain', 'lapsed']],
+      [-5, ['b plain', 'lapsed', 'a plain']],
+    ] as const)('puts an expired claim of priority %i in its place in its own queue in reserveAny, not first', async (priority, expected) => {
+      await withQueue(
+        kind,
+        async ({ driver, clock }) => {
+          clock.freeze();
+          await driver.push('a', record('lapsed', priority), 0, { priority });
+          await driver.push('b', record('b plain'), 0);
+          expect(labelOf(await driver.reserveAny!())).toBe('lapsed');
+          await driver.push('a', record('a plain'), 0);
+          clock.travel({ seconds: 11 });
+          // The turn is b's. In a, a positive priority comes after the list and a negative one before it.
+          expect([labelOf(await driver.reserveAny!()), labelOf(await driver.reserveAny!()), labelOf(await driver.reserveAny!())]).toEqual(expected);
+        },
+        { retryAfterSeconds: 10 },
+      );
+    });
+
+    it('puts a delayed job of priority 0 that came due behind the jobs in the list, at the next claim', async () => {
+      await withQueue(kind, async ({ driver, clock }) => {
+        clock.freeze();
+        await driver.push('default', 'delayed', 5);
+        await driver.push('default', 'first', 0);
+        clock.travel({ seconds: 6 });
+        await driver.push('default', 'second', 0);
+        expect([(await driver.reserve(['default']))?.payload, (await driver.reserve(['default']))?.payload, (await driver.reserve(['default']))?.payload]).toEqual(['first', 'second', 'delayed']);
       });
     });
   });
