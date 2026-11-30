@@ -88,13 +88,13 @@ async function firstUsedUp(cache: Cache, limits: readonly { maxAttempts: number;
 
 /** What `throttleExceptions()` takes; `docs/queues.md#pausing-after-errors`. */
 export interface ThrottleExceptionsOptions<P = unknown> {
-  /** How many errors in one `decay` window open the breaker — a whole number ≥ 1. */
+  /** How many errors in one window open the breaker: a whole number, 1 or more. */
   readonly allow: number;
-  /** How long the errors count and the breaker stays open, from the first error of the window: whole seconds, at most 2147483647. */
+  /** The window, from its first error: whole seconds from 1 to 2147483647, or a duration of them. */
   readonly decay: Duration;
-  /** Counts errors apart: an id (never personal data) or a function of the payload that returns one (not a promise). A function that returns no text fails the attempt. Without `by`, all attempts of the job share one count. */
+  /** Counts errors apart: an id (never personal data), or a function of the payload that returns one. Without it, the job has one count. */
   readonly by?: string | ((payload: P) => string);
-  /** Which errors count; default every one. An error it refuses (`false`) is thrown as usual and not counted; a `when` that throws, or answers anything but `false`, counts the error. */
+  /** Which errors count; without it, every error of the job. */
   readonly when?: (error: Error) => boolean;
 }
 
@@ -102,20 +102,8 @@ export interface ThrottleExceptionsOptions<P = unknown> {
 const counted = new WeakMap<object, Set<string>>();
 
 /**
- * Job middleware, a circuit breaker: after `allow` errors of this job (with the same `by`) within `decay`, further attempts do not run — they go back
- * to the queue until the window ends, and a wait does not use up a try (`retryFor` ends it, not `tries`). An error that counts is thrown on as usual,
- * so the job retries with its own `tries`, `backoff` and `maxExceptions`; a clean run of `handle()` clears the count. A job that releases, discards or
- * fails itself, or is held back by another middleware, clears nothing. The count is read, then the job runs, then an error is added:
- * not atomic, so workers that look at the same moment may add more than `allow` errors before the breaker opens — it opens after at least `allow` errors.
- * Two breakers of one job with the same window and `by` share a counter that an error raises once. On `sync` an open breaker fails the job with a `QueueError`.
- * The `by` text goes into the name of the counter as given: use an id, never personal data. Without `by`, the errors of every payload count together. A busy `job.once()` (its `JobOnceBusyError` reaching the worker as it is), a lost claim and a
- * stopping worker are no errors of the job and never count, however the job wraps what it threw for the last two; its own timeout does. A `when` that throws, or answers anything but `false`, counts the error. A wrong option is a `QueueError`
- * when the middleware is made. See `docs/queues.md#pausing-after-errors`.
- *
- * The cache failing, or answering with anything but a count, fails the attempt before `handle()`: the job never runs past a breaker that could not be read.
- * After an error of the job, a counter that cannot be raised never replaces or changes that error: the worker logs the cache's error as a warning and the job's error is thrown as it was.
- *
- * The type argument types the payload (the class is not known yet where its own static field is written). Only its `schema` is looked at.
+ * Job middleware, a circuit breaker: after `allow` errors of the job within `decay`, further attempts wait for the window to end without using up a try.
+ * The type argument types the payload. See `docs/queues.md#pausing-after-errors`.
  */
 export function throttleExceptions<J extends { readonly schema: StandardSchemaV1 } = { readonly schema: StandardSchemaV1 }>(
   options: ThrottleExceptionsOptions<SchemaOutput<J['schema']>>,
@@ -139,6 +127,7 @@ export function throttleExceptions<J extends { readonly schema: StandardSchemaV1
       // A job name has no `/` and the window is a number, so the key of one job never reads as the key of another.
       const counter = `queue:exceptions:${name}/${decay}/${given ?? ''}`;
       const cache = await context.cache();
+      // Read, run, then add: not one atomic step, so workers that look at the same moment may add more than `allow` errors before it opens.
       const count: unknown = await cache.get<unknown>(counter);
       // Fails closed: an answer that is no count would compare as "not open" and let the job run past a breaker that was not read.
       if (count !== undefined && count !== null && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0)) throw new QueueError(`The cache did not answer the counter of throttleExceptions() with a count, but with ${kindOf(count)}.`);
