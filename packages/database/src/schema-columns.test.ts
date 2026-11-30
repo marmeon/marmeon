@@ -23,9 +23,30 @@ describe.each(drivers)('tableHasColumn on %s', (driver) => {
           down: (schema) => schema.drop('things'),
         }),
       );
-      expect(await tableHasColumn(connections, 'default', 'things', 'rank')).toBe(true);
-      expect(await tableHasColumn(connections, 'default', 'things', 'priority')).toBe(false);
-      expect(await tableHasColumn(connections, 'default', 'others', 'rank')).toBe(false);
+      expect((await tableHasColumn(connections, 'default', 'things', 'rank')).found).toBe(true);
+      expect((await tableHasColumn(connections, 'default', 'things', 'priority')).found).toBe(false);
+      expect((await tableHasColumn(connections, 'default', 'others', 'rank')).found).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  it('does not let its answer be kept while a transaction of this process changes the schema, and says no again after the rollback', async () => {
+    const { connections, close } = await freshConnections(driver, { managed: false });
+    try {
+      await sql`create table things (id integer primary key)`.execute(connections.get());
+      expect((await tableHasColumn(connections, 'default', 'things', 'extra')).keep).toBe(true);
+      await connections
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          await sql`alter table things add column extra integer`.execute(trx);
+          const inside = await tableHasColumn(connections, 'default', 'things', 'extra', 'integer', trx);
+          expect(inside).toEqual({ found: true, keep: false });
+          throw new Error('rollback');
+        })
+        .catch(() => {});
+      expect(await tableHasColumn(connections, 'default', 'things', 'extra')).toEqual({ found: false, keep: true });
     } finally {
       await close();
     }
@@ -35,12 +56,12 @@ describe.each(drivers)('tableHasColumn on %s', (driver) => {
     const { connections, close } = await freshConnections(driver, { managed: false });
     try {
       await sql`create table things (id integer primary key, rank integer not null default 0, label varchar(20))`.execute(connections.get());
-      expect(await tableHasColumn(connections, 'default', 'things', 'rank')).toBe(true);
-      expect(await tableHasColumn(connections, 'default', 'things', 'rank', 'integer')).toBe(true);
-      expect(await tableHasColumn(connections, 'default', 'things', 'label', 'integer')).toBe(false);
-      expect(await tableHasColumn(connections, 'default', 'things', 'rank', 'integer')).toBe(true);
-      expect(await tableHasColumn(connections, 'default', 'things', 'rank', 'boolean')).toBe(false);
-      expect(await tableHasColumn(connections, 'default', 'things', 'priority')).toBe(false);
+      expect((await tableHasColumn(connections, 'default', 'things', 'rank')).found).toBe(true);
+      expect((await tableHasColumn(connections, 'default', 'things', 'rank', 'integer')).found).toBe(true);
+      expect((await tableHasColumn(connections, 'default', 'things', 'label', 'integer')).found).toBe(false);
+      expect((await tableHasColumn(connections, 'default', 'things', 'rank', 'integer')).found).toBe(true);
+      expect((await tableHasColumn(connections, 'default', 'things', 'rank', 'boolean')).found).toBe(false);
+      expect((await tableHasColumn(connections, 'default', 'things', 'priority')).found).toBe(false);
     } finally {
       await close();
     }

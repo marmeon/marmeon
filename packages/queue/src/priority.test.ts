@@ -365,10 +365,10 @@ describe('a priority on the database connection', () => {
     const connections = app.container.make(Connections);
     await migrate(connections, { priorities: false });
     const queue = app.container.make(Queue);
-    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no priority column yet: run marmeon make:queue-table .*marmeon migrate\./);
+    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no integer column `priority` that this process knows of: run marmeon make:queue-table .*marmeon migrate \(rename a column `priority` of your own first\), then restart the processes that dispatch or work jobs\./);
     await sql`alter table jobs add column priority integer not null default 0`.execute(connections.get());
     // Asked once, kept: this process still counts the table as it found it.
-    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no priority column yet/);
+    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no integer column `priority`/);
     expect(await queue.size()).toBe(0);
   });
 });
@@ -418,7 +418,7 @@ describe('a column priority of the app\'s own', () => {
     await migrate(connections, { priorities: false });
     await sql`alter table jobs add column priority varchar(20)`.execute(connections.get());
     const queue = app.container.make(Queue);
-    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no priority column yet/);
+    await expect(queue.dispatch(NoteJob, note('a'), { priority: 1 })).rejects.toThrow(/has no integer column `priority`/);
     await queue.dispatch(NoteJob, note('b'));
     const queues = app.container.make(QueueConnections);
     await queues.worker(queues.default, 10).run({ queues: ['default'], stopWhenEmpty: true });

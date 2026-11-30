@@ -45,15 +45,16 @@ export class MemoryQueueDriver implements QueueDriver {
 
   /**
    * The first of `queues` that has a claimable job (due, or with an expired claim) gives it: the one with the lowest priority, among equals the
-   * order of arrival. A priority orders the jobs of one queue; the order of `queues` decides between queues.
+   * one that became due first, then the oldest. A priority orders the jobs of one queue; the order of `queues` decides between queues.
    */
   async reserve(queues: readonly string[]): Promise<ReservedJob | undefined> {
     const now = this.#clock.now();
     for (const queue of queues) {
-      // Entries are kept in the order of arrival, so the first of the lowest priority is the oldest of it.
+      // Entries are kept in the order of arrival, so the first of equal priority and due time is the oldest.
       let entry: Entry | undefined;
       for (const candidate of this.#entries) {
-        if (candidate.queue !== queue || (entry !== undefined && candidate.priority >= entry.priority)) continue;
+        if (candidate.queue !== queue) continue;
+        if (entry !== undefined && (candidate.priority > entry.priority || (candidate.priority === entry.priority && candidate.availableAt >= entry.availableAt))) continue;
         if (candidate.reservedAt === undefined ? candidate.availableAt <= now : candidate.reservedAt <= now - this.#retryAfterSeconds * 1000) entry = candidate;
       }
       if (!entry) continue;

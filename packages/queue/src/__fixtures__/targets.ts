@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { CACHE_MIGRATION } from '@marmeon/cache/internal';
 import type { Clock, Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, sql, type ConnectionOptions, type Migration } from '@marmeon/database';
+import { Connections, sql, type Connection, type ConnectionOptions, type Migration } from '@marmeon/database';
 import { requireDriver, runMigration, tableHasColumn } from '@marmeon/database/internal';
 import { RedisConnections } from '@marmeon/redis';
 import { QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
@@ -138,7 +138,7 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
   const connection = {
     db: connections.get(),
     driver: requireDriver(connections.options().driver, ['sqlite', 'pgsql'] as const, { what: 'A queue under test' }),
-    hasPriority: () => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer'),
+    hasPriority: (through?: Connection<any>) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through),
   };
   const redis = target.kind === 'redis' ? redisConnections(target.url, target.prefix) : undefined;
   return {
@@ -162,7 +162,7 @@ export function openDriver(target: SharedTarget, connections: Connections, optio
     const redis = redisConnections(target.url, target.prefix);
     return { driver: new RedisQueueDriver(redis.get(), { retryAfterSeconds }), close: () => redis.close() };
   }
-  return { driver: new DatabaseQueueDriver({ db: connections.get(), driver: target.kind, hasPriority: () => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer') }, { retryAfterSeconds }), close: async () => {} };
+  return { driver: new DatabaseQueueDriver({ db: connections.get(), driver: target.kind, hasPriority: (through) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through) }, { retryAfterSeconds }), close: async () => {} };
 }
 
 /** What a target's queue and cache settings are for an app process (the fixture app's environment). */

@@ -51,7 +51,7 @@ describe.each(databaseKinds)('the priority migration on %s', (kind) => {
     return { connections, drop };
   }
 
-  it('adds the column as NOT NULL DEFAULT 0 to a jobs table that has rows, with both indexes, and takes them away again', async () => {
+  it('adds the column as NOT NULL DEFAULT 0 to a jobs table that has rows, with its index, and takes it away again', async () => {
     const { connections, drop } = await legacy();
     try {
       const before = await catalog(connections);
@@ -60,8 +60,8 @@ describe.each(databaseKinds)('the priority migration on %s', (kind) => {
       await runMigration(connections, await load(QUEUE_PRIORITY_MIGRATION));
       const after = await catalog(connections);
       expect(after.column).toEqual({ nullable: false, default: '0' });
-      expect(after.indexes).toEqual(expect.arrayContaining(['jobs_queue_priority_id_index', 'jobs_queue_reserved_at_priority_available_at_id_index']));
-      expect(after.indexes.length).toBe(before.indexes.length + 2);
+      expect(after.indexes).toEqual(expect.arrayContaining(['jobs_queue_reserved_at_priority_available_at_id_index']));
+      expect(after.indexes.length).toBe(before.indexes.length + 1);
       const { rows } = await sql<{ priority: number | string }>`select priority from jobs`.execute(connections.get());
       expect(rows.map((row) => Number(row.priority))).toEqual([0]);
       await runMigration(connections, await load(QUEUE_PRIORITY_MIGRATION), { direction: 'down' });

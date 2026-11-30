@@ -313,7 +313,7 @@ describe('the queue commands', () => {
       await application.container.make(Queue).dispatch(PingJob, { n: 1 });
       const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { 'stop-when-empty': true });
       expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
-      expect(priorityWarnings(lines)).toEqual([expect.stringMatching(/^! The jobs table of the "database" queue connection has no priority column yet: run marmeon make:queue-table .*marmeon migrate\. Until then the jobs are claimed in the order they arrive/)]);
+      expect(priorityWarnings(lines)).toEqual([expect.stringMatching(/^! The jobs table of the "database" queue connection has no integer column `priority` that this process knows of: run marmeon make:queue-table .*marmeon migrate \(rename a column `priority` of your own first\), then restart the processes that dispatch or work jobs\. Until then the jobs are claimed in the order of a table without priorities/)]);
       expect(lines[0]).toMatch(/^Processing jobs of the database connection/);
       expect(await application.container.make(QueueConnections).driver('database').size('default')).toBe(0);
     });

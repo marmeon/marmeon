@@ -138,7 +138,7 @@ export interface QueueDriver {
   reserve(queues: readonly string[]): Promise<ReservedJob | undefined>;
   /**
    * Claims a job of any queue but those in `except` — every queue taken fairly: what `queue:work` without `--queue` (or
-   * the `*` of `--queue=mail,*`) asks for. The `database` driver takes the oldest due job of all queues in one statement (with priorities: the head of each queue, the one that became due first), `redis`
+   * the `*` of `--queue=mail,*`) asks for. The `database` driver takes the oldest due job of all queues in one claim (with priorities: the head of each queue, the one that became due first), `redis`
    * goes round its queues (the one after the queue it took from last comes first). The same claim as `reserve` otherwise:
    * atomic, counts the attempt, takes expired claims again. A driver that orders by `priority` takes within each queue the lowest priority first, and picks the queue by when its head became due.
    * Optional: without it the worker goes round `queues()` itself.

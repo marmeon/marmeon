@@ -40,13 +40,15 @@ export interface DatabaseQueueConnection {
   /**
    * Whether the jobs table has an integer column `priority` (the migration `marmeon make:queue-table` writes adds it), read exactly from the
    * connection's schema metadata. Without it the connection counts as a table without the column: the driver claims in the order of a
-   * table without priorities and refuses a priority. A rejection is passed on, never taken for `false`.
+   * table without priorities and refuses a priority. A rejection is passed on, never taken for `false`. The answer may be `{ found, keep }`:
+   * with `keep: false` (a transaction of this process is changing the schema) the driver does not remember it.
    */
-  readonly hasPriority?: () => Promise<boolean>;
+  readonly hasPriority?: (through?: Connection<any>) => Promise<boolean | { readonly found: boolean; readonly keep: boolean }>;
 }
 
-/** What a dispatch with a priority is told while the jobs table has no column for it. */
-export const PRIORITY_COLUMN_MISSING = 'has no priority column yet: run marmeon make:queue-table (or marmeon publish @marmeon/queue, if your app publishes the queue\'s migrations) and marmeon migrate.';
+/** What a dispatch with a priority is told while the jobs table has no integer column for it that this process knows of. */
+export const PRIORITY_COLUMN_MISSING =
+  'has no integer column `priority` that this process knows of: run marmeon make:queue-table (or marmeon publish @marmeon/queue, if your app publishes the queue\'s migrations) and marmeon migrate (rename a column `priority` of your own first), then restart the processes that dispatch or work jobs.';
 
 /** The most values one statement binds. */
 const PARAMETERS = { sqlite: 32_766, pgsql: 65_535 } satisfies Record<DatabaseQueueConnection['driver'], number>;
@@ -62,9 +64,7 @@ async function use(connection: () => Promise<DatabaseQueueConnection>, cache: { 
 
 /** The index the fair claim needs (`make:queue-table`'s migration creates it). */
 export const FAIR_CLAIM_INDEX = 'jobs_reserved_at_available_at_id_index';
-/** The index of a claim by queue once `jobs` has a priority: a queue's jobs by priority, then by arrival. */
-export const PRIORITY_QUEUE_INDEX = 'jobs_queue_priority_id_index';
-/** The index that gives the first due job of one queue by priority, then by when it became due. */
+/** The index of every claim once `jobs` has a priority: a queue's priorities, and under each the jobs by when they became due. */
 export const PRIORITY_HEAD_INDEX = 'jobs_queue_reserved_at_priority_available_at_id_index';
 
 /** `for update skip locked` where the database has it: one entry per driver the queue runs on. */
@@ -73,55 +73,16 @@ function skipLocked(sql: Sql, driver: DatabaseQueueConnection['driver']) {
 }
 
 /**
- * The claim of `reserveAny`: one `UPDATE` whose row is the first of two subqueries — an expired claim (a worker died), else the
- * oldest due job — each `LIMIT 1` (`FOR UPDATE SKIP LOCKED` on Postgres), joined by `coalesce` (the second runs only when the
- * first found nothing). Not one `WHERE (reserved_at IS NULL AND available_at <= now) OR reserved_at <= expired`: an `OR` over
- * two ranges cannot walk one index in order, so both databases would read every due row and sort them. Both subqueries order
+ * The claim of `reserveAny` on a table without the column `priority`: one `UPDATE` whose row is the first of two subqueries — an expired
+ * claim (a worker died), else the oldest due job — each `LIMIT 1` (`FOR UPDATE SKIP LOCKED` on Postgres), joined by `coalesce` (the second
+ * runs only when the first found nothing). Not one `WHERE (reserved_at IS NULL AND available_at <= now) OR reserved_at <= expired`: an `OR`
+ * over two ranges cannot walk one index in order, so both databases would read every due row and sort them. Both subqueries order
  * by all three columns of {@link FAIR_CLAIM_INDEX}: Postgres does not treat `reserved_at IS NULL` as an equality, so
  * `ORDER BY available_at, id` alone makes it sort again. Exported for the EXPLAIN test.
- *
- * With `priority` (the jobs table has the column) the second subquery changes: every queue offers its head — its due job with the
- * lowest `(priority, available_at, id)` — and the head that became due first goes out. The queues come from a skip scan of
- * {@link PRIORITY_HEAD_INDEX} (`min(queue)` above the last queue found, one seek each) and each head is one seek of the same index,
- * so the work is the number of queues times a seek, whatever the backlog: a job with a large number cannot make the statement read
- * the queue's rows behind it, and no step sorts the due jobs. A seek passes over the jobs of its queue that are not due yet and have a
- * lower number, as a filter of the index, never as a sort. Only the heads are compared, and by two aggregates, not a sort. On
- * Postgres each head is locked where it is chosen (`FOR UPDATE SKIP LOCKED` repeating the whole condition of a due job, so a row another
- * worker claimed meanwhile is dropped when it is locked, and a locked head hands over to the next job of its queue); the locks last for
- * the statement, which updates one of the heads.
  */
-export function claimAnyStatement(
-  sql: Sql,
-  driver: DatabaseQueueConnection['driver'],
-  { now, expired, except, priority = false }: { now: number; expired: number; except: readonly string[]; priority?: boolean },
-) {
+export function claimAnyStatement(sql: Sql, driver: DatabaseQueueConnection['driver'], { now, expired, except }: { now: number; expired: number; except: readonly string[] }) {
   const lock = skipLocked(sql, driver);
   const others = except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`;
-  if (priority) {
-    const skipped = except.length === 0 ? sql`` : sql`and name not in (${sql.join(except)})`;
-    return sql<{ id: number | string; queue: string; payload: string; attempts: number | string }>`update jobs
-      set reserved_at = cast(${now} as bigint), attempts = attempts + 1
-      where id = coalesce(
-        (select id from jobs where reserved_at <= cast(${expired} as bigint) ${others}
-          order by reserved_at, available_at, id limit 1 ${lock}),
-        (with recursive queues(name) as (
-            select min(queue) from jobs
-            union all
-            select (select min(queue) from jobs where queue > queues.name) from queues where name is not null
-          ),
-          heads(id) as materialized (
-            select (select id from jobs
-                where queue = queues.name and reserved_at is null and available_at <= cast(${now} as bigint)
-                order by reserved_at, priority, available_at, id limit 1 ${lock})
-              from queues where name is not null ${skipped}
-          ),
-          due(id, available_at) as materialized (
-            select id, (select available_at from jobs where jobs.id = heads.id) from heads where id is not null
-          )
-          select min(id) from due where available_at = (select min(available_at) from due))
-      )
-      returning id, queue, payload, attempts`;
-  }
   return sql<{ id: number | string; queue: string; payload: string; attempts: number | string }>`update jobs
       set reserved_at = cast(${now} as bigint), attempts = attempts + 1
       where id = coalesce(
@@ -133,38 +94,214 @@ export function claimAnyStatement(
       returning id, queue, payload, attempts`;
 }
 
+/** How often a Postgres claim picks again after the job it picked was taken, or locked, by another worker. Exported for the tests. */
+export const PICK_ATTEMPTS = 4;
+
+type Claimed = { id: number | string; queue: string; payload: string; attempts: number | string };
+
 /**
- * The claim of `reserve` for one queue once `jobs` has a priority: the claimable job (due, or with an expired claim — it competes with
- * its own priority) with the lowest `(priority, id)`, through {@link PRIORITY_QUEUE_INDEX} in that order with the claimability as a filter, so
- * nothing is sorted. On Postgres the locking level holds the whole condition. Exported for the EXPLAIN test.
+ * The queues' heads for a table with the column `priority`, as common table expressions over a CTE `queues(name)` the caller defines.
+ * Each queue that has a due job (its earliest unreserved job, a seek on the index of the first migration, is due) lists its priorities in order, from the lowest,
+ * up to the first one that has a due job (`lanes`: one `priority > last … order by reserved_at, priority limit 1` seek each, never a scan of the queue's rows), and last a lane for
+ * jobs whose priority is NULL (a column of the app's own may be nullable: they come after every number); the due job of that
+ * lane with the lowest `(available_at, id)` is the queue's head (`heads`, `due`). The work is the queues times the distinct priorities
+ * they hold up to the first due one, one seek each, whatever the number of jobs that are not due: {@link PRIORITY_HEAD_INDEX} serves every
+ * seek. `excluded` are jobs a Postgres claim found taken or locked.
  */
-export function claimQueueStatement(sql: Sql, driver: DatabaseQueueConnection['driver'], { queue, now, expired }: { queue: string; now: number; expired: number }) {
-  return sql<{ id: number | string; queue: string; payload: string; attempts: number | string }>`update jobs
+function headsOf(sql: Sql, driver: DatabaseQueueConnection['driver'], { now, excluded, skipped }: { now: number; excluded: readonly number[]; skipped: ReturnType<Sql> }) {
+  // Postgres takes the index only when the order is the index's whole order (it does not see `reserved_at is null` as an equality); SQLite does so only without the equality column.
+  // Postgres reads `priority = x` as a constant and would drop it from the order; as a range the priority stays part of the order, which only this index gives.
+  const same = driver === 'pgsql' ? sql`priority >= lanes.priority and priority <= lanes.priority` : sql`priority = lanes.priority`;
+  const order = driver === 'pgsql' ? sql`order by reserved_at, priority, available_at, id` : sql`order by reserved_at, available_at, id`;
+  const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
+  // The seeks below name no due time: the first job of a priority by due time is read, and it is due or no job of that priority is. Without
+  // a bound on the due time no older index can answer a seek for one priority in order, so the planner has only this index to walk.
+  return sql`lanes(name, nul, priority) as (
+        select name, case when lowest is null then 1 else 0 end, lowest from (
+          select name, (select priority from jobs where queue = queues.name and reserved_at is null and priority is not null order by reserved_at, priority limit 1) as lowest
+            from queues
+            where name is not null ${skipped}
+              and (select available_at from jobs where queue = queues.name and reserved_at is null ${out} order by reserved_at, available_at limit 1) <= cast(${now} as bigint)
+        )
+        union all
+        select name,
+            case when (select priority from jobs where queue = lanes.name and reserved_at is null and priority > lanes.priority order by reserved_at, priority limit 1) is null then 1 else 0 end,
+            (select priority from jobs where queue = lanes.name and reserved_at is null and priority > lanes.priority order by reserved_at, priority limit 1)
+          from lanes
+          where nul = 0
+            and not coalesce((select available_at from jobs where queue = lanes.name and reserved_at is null and ${same} ${out} ${order} limit 1) <= cast(${now} as bigint), false)
+      ),
+      heads(name, nul, priority, id) as materialized (
+        select name, 0, priority, (select id from jobs
+            where queue = lanes.name and reserved_at is null and ${same} ${out}
+            ${order} limit 1)
+          from lanes where nul = 0
+        union all
+        select name, 1, null, (select id from jobs
+            where queue = lanes.name and reserved_at is null and priority is null ${out}
+            ${order} limit 1)
+          from lanes where nul = 1
+      ),
+      due(name, nul, priority, id, available_at) as materialized (
+        select name, nul, priority, id, available_at from (
+          select name, nul, priority, id, (select available_at from jobs where jobs.id = heads.id) as available_at from heads where id is not null
+        ) where available_at <= cast(${now} as bigint)
+      )`;
+}
+
+/**
+ * The id `reserveAny` picks from a table with the column `priority`, as a scalar: an expired claim first (the oldest claim, then the job
+ * that became due first), else the head of every queue (but `except`) that became due first, by `(available_at, id)` — two aggregates, not a sort.
+ * No step reads the jobs that are not due; see {@link headsOf}. `excluded` leaves out jobs a claim found taken or locked.
+ */
+function pickAny(sql: Sql, driver: DatabaseQueueConnection['driver'], { now, expired, except, excluded }: { now: number; expired: number; except: readonly string[]; excluded: readonly number[] }) {
+  const others = except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`;
+  const skipped = except.length === 0 ? sql`` : sql`and name not in (${sql.join(except)})`;
+  const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
+  return sql`coalesce(
+        (select id from jobs where reserved_at <= cast(${expired} as bigint) ${others} ${out} order by reserved_at, available_at, id limit 1),
+        (with recursive queues(name) as (
+            select min(queue) from jobs
+            union all
+            select (select min(queue) from jobs where queue > queues.name) from queues where name is not null
+          ),
+          ${headsOf(sql, driver, { now, excluded, skipped })}
+          select min(id) from due where available_at = (select min(available_at) from due))
+      )`;
+}
+
+/**
+ * The id `reserve` picks from `queue` on a table with the column `priority`, as a scalar: the claimable job (due, or with an expired
+ * claim, which competes with its own priority) with the lowest `(priority, available_at, id)`, a NULL priority after every number. The due
+ * candidate is the head of {@link headsOf}; the expired one comes from aggregates over the queue's expired claims (a range of
+ * {@link PRIORITY_HEAD_INDEX}, no sort: the work follows the number of claims that ran out); the lower of the two wins.
+ */
+function pickQueue(sql: Sql, driver: DatabaseQueueConnection['driver'], { queue, now, expired, excluded }: { queue: string; now: number; expired: number; excluded: readonly number[] }) {
+  const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
+  const ran = sql`queue = ${queue} and reserved_at <= cast(${expired} as bigint) ${out}`;
+  return sql`(with recursive queues(name) as (select cast(${queue} as text)),
+        ${headsOf(sql, driver, { now, excluded, skipped: sql`` })},
+        ep(priority) as (select min(priority) from jobs where ${ran}),
+        ea(nul, priority, available_at) as (
+          select 0, priority, (select min(available_at) from jobs where ${ran} and priority = ep.priority) from ep where priority is not null
+          union all
+          select 1, null, (select min(available_at) from jobs where ${ran} and priority is null) from ep where priority is null
+        ),
+        ex(nul, priority, available_at, id) as (
+          select nul, priority, available_at,
+              case when nul = 0 then (select min(id) from jobs where ${ran} and priority = ea.priority and available_at = ea.available_at)
+                   else (select min(id) from jobs where ${ran} and priority is null and available_at = ea.available_at) end
+            from ea where available_at is not null
+        )
+        select case
+            when d.id is null then e.id
+            when e.id is null then d.id
+            when e.nul < d.nul then e.id
+            when e.nul > d.nul then d.id
+            when coalesce(e.priority, 0) < coalesce(d.priority, 0) then e.id
+            when coalesce(e.priority, 0) > coalesce(d.priority, 0) then d.id
+            when e.available_at < d.available_at or (e.available_at = d.available_at and e.id < d.id) then e.id
+            else d.id
+          end
+          from (select 1 as one) o left join ex e on true left join due d on true)`;
+}
+
+/** What `reserveAny` picks on a table with the column `priority`: the id, or null. Exported for the EXPLAIN test. */
+export function pickAnyStatement(sql: Sql, driver: DatabaseQueueConnection['driver'], args: { now: number; expired: number; except: readonly string[]; excluded?: readonly number[] }) {
+  return sql<{ id: number | string | null }>`select ${pickAny(sql, driver, { excluded: [], ...args })} as id`;
+}
+
+/** What `reserve` picks from one queue on a table with the column `priority`: the id, or null. Exported for the EXPLAIN test. */
+export function pickQueueStatement(sql: Sql, driver: DatabaseQueueConnection['driver'], args: { queue: string; now: number; expired: number; excluded?: readonly number[] }) {
+  return sql<{ id: number | string | null }>`select ${pickQueue(sql, driver, { excluded: [], ...args })} as id`;
+}
+
+/**
+ * The claim of one picked job on Postgres: the locking level repeats the whole condition of a claimable job, so a row another worker
+ * claimed since the pick is dropped when it is locked, and a row that worker holds locked is skipped. Exported for the EXPLAIN test.
+ */
+export function claimByIdStatement(sql: Sql, { id, now, expired }: { id: number | string; now: number; expired: number }) {
+  return sql<Claimed>`update jobs
       set reserved_at = cast(${now} as bigint), attempts = attempts + 1
       where id = (
         select id from jobs
-        where queue = ${queue} and ((reserved_at is null and available_at <= cast(${now} as bigint)) or reserved_at <= cast(${expired} as bigint))
-        order by priority, id
-        limit 1 ${skipLocked(sql, driver)}
+        where id = cast(${id} as bigint) and ((reserved_at is null and available_at <= cast(${now} as bigint)) or reserved_at <= cast(${expired} as bigint))
+        for update skip locked
       )
       returning id, queue, payload, attempts`;
 }
 
 /**
+ * The claim a Postgres worker falls back on when its picks kept losing to other workers: it chooses and locks in one statement, one row,
+ * through the index of the first migration — an expired claim first, then the job of `queue` (or of any queue, without one, but those in `except`)
+ * that became due first (ties in any order: ordering by the id too would sort a group of jobs due at the same time). It ignores priorities: under such competition it takes what it can lock, so that a worker never finds nothing while
+ * a claimable job that no one holds exists. Exported for the EXPLAIN test.
+ */
+export function claimFallbackStatement(sql: Sql, { queue, now, expired, except = [] }: { queue?: string; now: number; expired: number; except?: readonly string[] }) {
+  const where = queue === undefined ? (except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`) : sql`and queue = ${queue}`;
+  const lock = skipLocked(sql, 'pgsql');
+  return sql<Claimed>`update jobs
+      set reserved_at = cast(${now} as bigint), attempts = attempts + 1
+      where id = coalesce(
+        (select id from jobs where reserved_at <= cast(${expired} as bigint) ${where}
+          order by reserved_at, available_at limit 1 ${lock}),
+        (select id from jobs where reserved_at is null and available_at <= cast(${now} as bigint) ${where}
+          order by reserved_at, available_at limit 1 ${lock})
+      )
+      returning id, queue, payload, attempts`;
+}
+
+/**
+ * Claims what `pick` chooses, on a table with the column `priority`. SQLite: one `UPDATE` under the write lock. Postgres: the pick takes no lock,
+ * so overlapping workers do not lock every queue's head; the picked job is claimed with {@link claimByIdStatement}, and when another worker
+ * got it first the pick runs again without it, at most {@link PICK_ATTEMPTS} times. Then {@link claimFallbackStatement} chooses and locks one
+ * job itself, also when the pick found only jobs this claim excluded: the result is `undefined` only when no claimable job is free of other
+ * workers' locks.
+ */
+async function claimPicked(
+  db: Connection<any>,
+  sql: Sql,
+  driver: DatabaseQueueConnection['driver'],
+  pick: (excluded: readonly number[]) => ReturnType<Sql>,
+  { now, expired, queue, except }: { now: number; expired: number; queue?: string; except?: readonly string[] },
+): Promise<Claimed | undefined> {
+  if (driver === 'sqlite') {
+    const { rows } = await sql<Claimed>`update jobs set reserved_at = cast(${now} as bigint), attempts = attempts + 1 where id = ${pick([])} returning id, queue, payload, attempts`.execute(db);
+    return rows[0];
+  }
+  const excluded: number[] = [];
+  for (let attempt = 0; attempt < PICK_ATTEMPTS; attempt += 1) {
+    const { rows } = await sql<{ id: number | string | null }>`select ${pick(excluded)} as id`.execute(db);
+    const id = rows[0]?.id;
+    if (id === null || id === undefined) {
+      // Nothing is left but jobs this claim excluded: another worker may have let one go since (a claim that ended without taking it).
+      if (excluded.length === 0) return undefined;
+      break;
+    }
+    const claimed = await claimByIdStatement(sql, { id, now, expired }).execute(db);
+    if (claimed.rows[0]) return claimed.rows[0];
+    excluded.push(Number(id));
+  }
+  return (await claimFallbackStatement(sql, { ...(queue === undefined ? {} : { queue }), now, expired, ...(except === undefined ? {} : { except }) }).execute(db)).rows[0];
+}
+
+/**
  * Jobs in the app's database (`QUEUE_DRIVER=database`) — the table `jobs`.
  *
- * **The claim is one atomic statement across any number of workers:** `UPDATE jobs … WHERE id = (SELECT id … LIMIT 1)` —
- * on Postgres with `FOR UPDATE SKIP LOCKED` (a row another worker claims is skipped, never taken twice); on SQLite the write
- * statement takes the single write lock before it reads (a `BEGIN` + `SELECT` + `UPDATE` would read before the lock). A
+ * **The claim is atomic across any number of workers:** one statement `UPDATE jobs … WHERE id = (SELECT id … LIMIT 1)` — on Postgres with
+ * `FOR UPDATE SKIP LOCKED` (a row another worker claims is skipped, never taken twice), on SQLite under the write
+ * lock the statement takes before it reads (a `BEGIN` + `SELECT` + `UPDATE` would read before the lock). With the column `priority` that
+ * holds on SQLite; on Postgres a claim picks a job without a lock and then claims that job with `FOR UPDATE SKIP LOCKED` ({@link claimPicked}),
+ * and a claim that kept losing falls back on one statement that chooses and locks a single row. Either way a job goes to one worker. A
  * claim counts the attempt; `ack` and `release` act only while the claim is still this worker's (`attempts` unchanged), so
  * a worker whose claim expired cannot touch the job another worker holds now. A worker without `--queue` claims with
  * `reserveAny` ({@link claimAnyStatement}). A dispatch inside `connections.transaction()` on the same connection is part
  * of that transaction.
  *
  * **Priorities need the column `priority`** (the migration `marmeon make:queue-table` writes): {@link priorities} says whether the table
- * has it, found once per driver in the connection's schema metadata and then kept — a process notices a migration that ran after its
- * start when it restarts. With the column every claim takes the lowest `(priority, …)` first, within a queue only: see {@link claimQueueStatement}
- * and {@link claimAnyStatement}. Without it every statement is the one of a table that never had priorities, and a priority is refused.
+ * has it, found once per driver in the connection's schema metadata and then kept (not while a transaction or migration of this process changes the schema) — a process notices a migration that ran after its
+ * start when it restarts. With the column every claim takes the lowest `(priority, …)` first, within a queue only: see {@link pickQueueStatement}
+ * and {@link pickAnyStatement}. Without it every statement is the one of a table that never had priorities, and a priority is refused.
  */
 export class DatabaseQueueDriver implements QueueDriver {
   readonly #connection: () => Promise<DatabaseQueueConnection>;
@@ -186,7 +323,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   /** The same driver, writing through `db` — a transaction: its dispatches commit or roll back with it. It knows about the column from this driver. */
   using(db: Connection<any>): DatabaseQueueDriver {
     const outer = this.#connection;
-    return new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => true, hasPriority: () => this.priorities() }), {
+    return new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => true, hasPriority: (through) => this.priorities(through ?? db) }), {
       retryAfterSeconds: this.#retryAfterSeconds,
       clock: this.#clock,
     });
@@ -194,12 +331,23 @@ export class DatabaseQueueDriver implements QueueDriver {
 
   /**
    * Whether the jobs table has the column `priority`: exactly what the connection's schema metadata says, asked once and kept (a failing
-   * load is not kept, it throws like any other operation). A connection that cannot tell counts as a table without it.
+   * load is not kept, it throws like any other operation; an answer taken while a transaction or migration of this process changes the
+   * schema is not kept either, and counts as no column). A connection that cannot tell counts as a table without it.
    */
-  priorities(): Promise<boolean> {
+  priorities(through?: Connection<any>): Promise<boolean> {
     if (this.#column) return this.#column;
     const asked = this.#connection()
-      .then(async (connection) => (await connection.hasPriority?.()) === true)
+      .then(async (connection) => {
+        const answer = await connection.hasPriority?.(through);
+        // An answer taken while a transaction of this process changes the schema cannot be kept: the change may roll back. It counts as
+        // `false` for everyone who shares the question, a priority is refused until the first answer that can be kept, and the statements
+        // of a table without the column run on either outcome.
+        if (typeof answer === 'object' && !answer.keep) {
+          if (this.#column === asked) this.#column = undefined;
+          return false;
+        }
+        return typeof answer === 'object' ? answer.found : answer === true;
+      })
       .catch((error: unknown) => {
         if (this.#column === asked) this.#column = undefined;
         throw error;
@@ -210,7 +358,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   /** The connection, and whether `jobs` has the column — asked first by every operation. */
   async #use(): Promise<DatabaseQueueConnection & { sql: Sql; column: boolean }> {
     const connection = await use(this.#connection, this.#cache);
-    return { ...connection, column: await this.priorities() };
+    return { ...connection, column: await this.priorities(connection.db) };
   }
 
   /** A priority as the table takes it: a whole number from -1000 to 1000, and other than 0 only with the column. Throws a `QueueError` before any SQL. */
@@ -278,9 +426,10 @@ export class DatabaseQueueDriver implements QueueDriver {
     for (const queue of queues) {
       const now = this.#clock.now();
       const expired = now - this.#retryAfterSeconds * 1000;
-      const { rows } = await (column
-        ? claimQueueStatement(sql, driver, { queue, now, expired })
-        : sql<{ id: number | string; queue: string; payload: string; attempts: number | string }>`update jobs
+      const row = column
+        ? await claimPicked(db, sql, driver, (excluded) => pickQueue(sql, driver, { queue, now, expired, excluded }), { now, expired, queue })
+        : (
+            await sql<Claimed>`update jobs
           set reserved_at = cast(${now} as bigint), attempts = attempts + 1
           where id = (
             select id from jobs
@@ -288,23 +437,27 @@ export class DatabaseQueueDriver implements QueueDriver {
             order by id
             limit 1 ${skipLocked(sql, driver)}
           )
-          returning id, queue, payload, attempts`).execute(db);
-      const row = rows[0];
+          returning id, queue, payload, attempts`.execute(db)
+          ).rows[0];
       if (row) return { id: String(row.id), queue: row.queue, payload: row.payload, attempts: Number(row.attempts), reservedAt: now };
     }
     return undefined;
   }
 
   /**
-   * The oldest due job of every queue (but `except`; with the priority column the head of each queue, see {@link claimAnyStatement}) in ONE statement — an idle round asks the database once, whatever
-   * the number of queues, and a queue that appears later is taken at once. Expired claims (a worker died) come first, then
-   * jobs by when they became due. See {@link claimAnyStatement} for why the statement looks the way it does.
+   * The oldest due job of every queue (but `except`) — an idle round is one statement, whatever
+   * the number of queues (a claim on Postgres with the column is a pick and a claim by id), and a queue that appears later is taken at once. Expired claims (a worker died) come first, then
+   * jobs by when they became due; with the column `priority` each queue offers its head, its lowest priority first, and the head that
+   * became due first goes out (on Postgres a claim that lost its job to another worker picks again, see {@link claimPicked}).
+   * See {@link claimAnyStatement} and {@link pickAnyStatement} for why the statements look the way they do.
    */
   async reserveAny(except: readonly string[] = []): Promise<ReservedJob | undefined> {
     const { db, sql, driver, column } = await this.#use();
     const now = this.#clock.now();
-    const { rows } = await claimAnyStatement(sql, driver, { now, expired: now - this.#retryAfterSeconds * 1000, except, priority: column }).execute(db);
-    const row = rows[0];
+    const expired = now - this.#retryAfterSeconds * 1000;
+    const row = column
+      ? await claimPicked(db, sql, driver, (excluded) => pickAny(sql, driver, { now, expired, except, excluded }), { now, expired, except })
+      : (await claimAnyStatement(sql, driver, { now, expired, except }).execute(db)).rows[0];
     return row ? { id: String(row.id), queue: row.queue, payload: row.payload, attempts: Number(row.attempts), reservedAt: now } : undefined;
   }
 

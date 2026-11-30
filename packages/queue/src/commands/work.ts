@@ -179,7 +179,7 @@ export class QueueWorkCommand {
       if (this.#connections.options(connection).driver !== 'database') return;
       if ((await this.#connections.driver(connection).priorities?.()) !== false) return;
       output.warn(
-        `The jobs table of the "${connection}" queue connection ${PRIORITY_COLUMN_MISSING} Until then the jobs are claimed in the order they arrive, and a dispatch with a priority throws a QueueError. A running process notices the migration after a restart (marmeon queue:restart).`,
+        `The jobs table of the "${connection}" queue connection ${PRIORITY_COLUMN_MISSING} Until then the jobs are claimed in the order of a table without priorities, and a dispatch with a priority throws a QueueError.`,
       );
     } catch {
       // A warning that cannot be made never stops the worker.

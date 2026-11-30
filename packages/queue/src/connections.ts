@@ -245,7 +245,7 @@ export class QueueConnections {
       driver,
       inTransaction: () => connections.inTransaction(connection),
       transaction: (work) => connections.transaction(() => work(), { connection }),
-      hasPriority: () => tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer'),
+      hasPriority: (through) => tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer', through),
     };
   }
 }
