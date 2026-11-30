@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { sql, type Kysely } from 'kysely';
+import { sql, type DatabaseConnection, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { drivers, freshConnections, freshDatabase, PGSQL_URL, silent, withMysql } from './__fixtures__/databases.ts';
 import { migratorConnection } from './migrator-connection.ts';
+import { InfrastructureDriver } from './infrastructure.ts';
+import type { MarmeonDriver } from './driver.ts';
 import { Connections, InfrastructureTransactionError, outsideTransaction, TransactionError } from './index.ts';
 import type { ConnectionOptions } from './config.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -175,6 +178,44 @@ describe('connections.infrastructure() on SQLite', () => {
   });
 });
 
+/** `promise`, or a failure after `ms`; the timer is cleared either way. */
+async function withinTimer<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(message)), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Shuts `connections` down while a statement runs on its infrastructure connection: `start` begins it with a marker in its text,
+ * `running` asks an observer whether a backend executes that marker. The statement still finishes, and the shutdown ends — its pool
+ * waits for every connection to come back.
+ */
+async function destroyDuringStatement(
+  connections: Connections,
+  start: (marker: string) => Promise<unknown>,
+  running: (marker: string) => Promise<boolean>,
+) {
+  const marker = `infra_release_${randomUUID().replaceAll('-', '')}`;
+  const outcome = start(marker).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  let stop = false;
+  const seen = async () => {
+    while (!stop && !(await running(marker))) await sleep(20);
+  };
+  try {
+    await withinTimer(seen(), 5000, 'the statement never started running');
+  } finally {
+    stop = true;
+  }
+  const ended = await withinTimer(connections.destroy().then(() => 'ended'), 3000, 'the shutdown hung').catch((error: unknown) => String(error));
+  return { ended, outcome: await withinTimer(outcome, 6000, 'the statement never finished') };
+}
+
 describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
   let drop: () => Promise<void>;
   let options: Extract<ConnectionOptions, { driver: 'pgsql' }>;
@@ -257,6 +298,21 @@ describe.runIf(PGSQL_URL)('connections.infrastructure() on Postgres', () => {
     expect(await count(connections.get())).toBe(0);
   });
 
+  it('a shutdown during a running statement ends: the connection goes back to the pool it came from', async () => {
+    const connections = connect();
+    const observer = connect();
+    const infrastructure = connections.infrastructure('default', USAGE);
+    await sql`select 1`.execute(infrastructure);
+    const { ended, outcome } = await destroyDuringStatement(
+      connections,
+      (marker) => sql`/* ${sql.raw(marker)} */ select pg_sleep(2)`.execute(infrastructure),
+      async (marker) =>
+        Number((await sql<{ n: string }>`select count(*) as n from pg_stat_activity where state = 'active' and pid <> pg_backend_pid() and query like ${`%${marker}%`}`.execute(observer.get())).rows[0]!.n) > 0,
+    );
+    expect(ended).toBe('ended');
+    expect(outcome).toEqual({ value: expect.objectContaining({ rows: [expect.anything()] }) });
+  }, 20_000);
+
   it('closes its pool with the connections', async () => {
     // Its own backend, by pid — not a count of the shared test database, which other test files use at the same time.
     const observer = connect();
@@ -308,6 +364,48 @@ withMysql('connections.infrastructure() on MySQL', () => {
     await expect(connections.infrastructure('default', USAGE).transaction().execute(async () => {})).rejects.toThrow(
       'The counter runs single statements on its own connection — it has no transactions.',
     );
+  });
+
+  it('a shutdown during a running statement ends: the connection goes back to the pool it came from', async () => {
+    const own = await freshConnections('mysql');
+    const infrastructure = own.connections.infrastructure('default', USAGE);
+    try {
+      await sql`select 1`.execute(infrastructure);
+      const { ended, outcome } = await destroyDuringStatement(
+        own.connections,
+        (marker) => sql`/* ${sql.raw(marker)} */ select sleep(2)`.execute(infrastructure),
+        async (marker) =>
+          Number((await sql<{ n: number }>`select count(*) as n from information_schema.processlist where id <> connection_id() and info like ${`%${marker}%`}`.execute(own.connections.get())).rows[0]!.n) > 0,
+      );
+      expect(ended).toBe('ended');
+      expect(outcome).toEqual({ value: expect.objectContaining({ rows: [expect.anything()] }) });
+    } finally {
+      await own.close();
+    }
+  }, 20_000);
+});
+
+describe('InfrastructureDriver without a database', () => {
+  it('returns a connection to the pool that issued it, after the connections are closed', async () => {
+    const issued = { id: 'from the pool' } as unknown as DatabaseConnection;
+    const returned: DatabaseConnection[] = [];
+    const pool = { init: async () => {}, acquireConnection: async () => issued, releaseConnection: async (connection: DatabaseConnection) => void returned.push(connection) };
+    const detached: DatabaseConnection[] = [];
+    const main = { sharesOneConnection: false, init: async () => {}, releaseDetached: async (connection: DatabaseConnection) => void detached.push(connection) };
+    let closed = false;
+    const driver = new InfrastructureDriver({
+      main: main as unknown as MarmeonDriver,
+      peers: () => [],
+      pool: () => {
+        if (closed) throw new Error('The database connections are closed');
+        return pool as unknown as MarmeonDriver;
+      },
+    });
+    const connection = await driver.acquireConnection();
+    closed = true;
+    await driver.releaseConnection(connection);
+    expect(returned).toEqual([issued]);
+    expect(detached).toEqual([]);
   });
 });
 
