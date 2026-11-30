@@ -291,6 +291,7 @@ export class QueueFake implements Queue {
     const worker = new Worker({
       driver,
       connection: FAKE_CONNECTION,
+      pausable: false,
       runner: new JobRunner(container, registry, () => connections.cipher(), () => connections.cache()),
       failed: owner.#failed,
       clock: container.make(Clock),

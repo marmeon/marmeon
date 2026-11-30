@@ -4,7 +4,7 @@ import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
 import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
-import { MAX_DELAY_SECONDS, QueueError, timeoutOf, type JobRegistry } from './registry.ts';
+import { MAX_DELAY_SECONDS, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
 export interface PayloadCipher {
@@ -177,7 +177,7 @@ export class JobRunner {
     this.#container = container;
     this.#registry = registry;
     this.#cipher = cipher;
-    this.#cache = cache ?? (() => Promise.reject(new QueueError('job.once() and job middleware need the app\'s cache — this runner was built without one.')));
+    this.#cache = cache ?? (() => Promise.reject(new QueueSetupError('job.once() and job middleware need the app\'s cache — this runner was built without one.')));
   }
 
   /** The cache this runner gives jobs (`job.once`, middleware). */

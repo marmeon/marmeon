@@ -4,6 +4,7 @@ import { isQueuedListener } from '@marmeon/core/internal';
 import type { CommandClass } from 'marmeon';
 import { MakeQueueTableCommand, QueueFailedCommand, QueueFlushCommand, QueueForgetCommand, QueuePruneFailedCommand, QueueRetryCommand, QueueSizeCommand } from './commands/failed.ts';
 import { QueueClearCommand } from './commands/clear.ts';
+import { QueuePauseCommand, QueueResumeCommand } from './commands/pause.ts';
 import { QueueRestartCommand } from './commands/restart.ts';
 import { QueueWorkCommand } from './commands/work.ts';
 import { QueueConfig } from './config.ts';
@@ -118,7 +119,7 @@ export class QueueServiceProvider implements ServiceProvider {
   static config = [QueueConfig];
   /** The default connection's driver answers, for `/up/ready`. */
   static health = [QueueHealthCheck];
-  static commands: readonly CommandClass[] = [QueueWorkCommand, QueueRestartCommand, QueueClearCommand, QueueFailedCommand, QueueRetryCommand, QueueForgetCommand, QueueFlushCommand, QueuePruneFailedCommand, QueueSizeCommand, MakeQueueTableCommand];
+  static commands: readonly CommandClass[] = [QueueWorkCommand, QueueRestartCommand, QueueClearCommand, QueuePauseCommand, QueueResumeCommand, QueueFailedCommand, QueueRetryCommand, QueueForgetCommand, QueueFlushCommand, QueuePruneFailedCommand, QueueSizeCommand, MakeQueueTableCommand];
   /** The migrations for the jobs tables, which `marmeon publish` and the `make:*-table` command copy into the app. */
   static migrations = { from: new URL('../stubs/migrations', import.meta.url), module: 'system' } satisfies ProviderMigrations;
 

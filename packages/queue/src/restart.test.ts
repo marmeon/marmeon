@@ -64,6 +64,9 @@ function fakeCache() {
   return { cache, values, state, source: async () => cache };
 }
 
+/** The cache as the restart tests want it: the worker's reads of the paused queues (`pause.test.ts` covers them) answer at once and are not counted, so a failing or hanging cache is about `queue:restart` alone. */
+const restartOnly = (cache: Cache): Cache => ({ get: (key: string) => (key.startsWith('queue:paused:') ? Promise.resolve(undefined) : cache.get(key)) }) as unknown as Cache;
+
 function spyLogger() {
   const warn = vi.fn();
   const info = vi.fn();
@@ -77,7 +80,7 @@ async function workerWith(options: { cache?: ReturnType<typeof fakeCache>; sourc
   const fake = options.cache ?? fakeCache();
   const logs = spyLogger();
   const driver = new ProbeDriver();
-  const { worker, push } = setup(application, driver, { logger: logs.logger, cache: options.source ?? fake.source });
+  const { worker, push } = setup(application, driver, { logger: logs.logger, cache: async () => restartOnly(await (options.source ?? fake.source)()) });
   return { application, fake, logs, driver, worker, push };
 }
 
@@ -227,10 +230,12 @@ describe('a worker that stops on restart', () => {
     await vi.waitFor(() => expect(gate.entered).toEqual(['a']));
     stop.abort();
     expect(await run).toMatchObject({ processed: 1, reason: 'stopped' });
-    expect(source).toHaveBeenCalledTimes(1);
+    // One look per watched key (the restart signal, the paused queues), none again.
+    expect(source).toHaveBeenCalledTimes(2);
     expect(logs.warn).not.toHaveBeenCalled();
-    expect(logs.debug).toHaveBeenCalledTimes(1);
+    expect(logs.debug).toHaveBeenCalledTimes(2);
     expect(logs.debug).toHaveBeenCalledWith(expect.stringContaining('CacheServiceProvider'));
+    expect(logs.debug).toHaveBeenCalledWith(expect.stringContaining('queue:restart is not watched'));
   });
 
   it('warns once for a cache source that fails with anything but a missing setup', async () => {
@@ -241,8 +246,10 @@ describe('a worker that stops on restart', () => {
     await using _application = application;
     await push('cc.hold', { label: 'a', free: true });
     expect(await worker.run({ queues: ['default'], stopOnRestart: true, stopWhenEmpty: true, sleep: 0.01 })).toMatchObject({ processed: 1, reason: 'empty' });
-    expect(logs.warn).toHaveBeenCalledTimes(1);
-    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('boom'));
+    // One warning for each key the worker watches: the source fails for both.
+    expect(logs.warn).toHaveBeenCalledTimes(2);
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read queue:restart from the cache: boom'));
+    expect(logs.warn).toHaveBeenCalledWith(expect.stringContaining('Could not read queue:paused:memory from the cache: boom'));
   });
 
   it('takes the first value it can read as the base when the read at start failed — an old signal does not stop it', async () => {

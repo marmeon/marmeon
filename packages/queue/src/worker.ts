@@ -59,6 +59,7 @@ export interface WorkOptions {
   /**
    * Stop when no job is available and none is running (a running one may hand a successor on). A queue that a limit keeps out because its window is used up
    * is not empty: the worker waits for the window. One that is out because the cache failed ends the run with the cache's error (`docs/queues.md#limiting-a-queue`).
+   * A paused queue counts as empty (`docs/queues.md#pausing-a-queue`).
    */
   readonly stopWhenEmpty?: boolean;
   /**
@@ -122,6 +123,8 @@ export interface WorkerDependencies {
    * that has `extend` and a `retryAfterSeconds`; default off here — `QueueConnections.worker()` turns it on. See `docs/queues.md#timeouts-and-retryafterseconds`.
    */
   readonly heartbeat?: boolean;
+  /** @internal `false`: the worker never reads the paused queues from the cache (the test queue's `work()`, which has no `queue:pause` to follow). Default `true`. */
+  readonly pausable?: boolean;
   /** Job events (`JobProcessing`, `JobProcessed`, `JobReleased`, `JobFailed`, `JobQueued` for the next of a chain) — the app's `EventDispatcher`. */
   readonly events?: JobEvents;
   /** What masks a failure's text in the failed jobs and the log — the app's, with the names its packages add (default: the core's list). */
@@ -189,9 +192,27 @@ interface WorkSpans {
   readonly memoryBytes: number | undefined;
 }
 
+/** The cache key of a connection's paused queues (`marmeon queue:pause`): a sorted list of queue names, without an expiry. */
+export const PAUSED_KEY = (connection: string): string => `queue:paused:${connection}`;
+/** The lock that serialises changes of {@link PAUSED_KEY}. */
+export const PAUSE_LOCK = (connection: string): string => `queue:pause-lock:${connection}`;
+
+/**
+ * The most queues that can be paused at once. A worker on every queue names each of them to the driver (`reserveAny(except)`), one SQL parameter
+ * per name, and a statement with thousands of parameters fails on SQLite and Postgres.
+ */
+export const MAX_PAUSED = 1000;
+
+/** The queue names a {@link PAUSED_KEY} value holds; none for a missing value, `undefined` for one that is no list of at most {@link MAX_PAUSED} non-empty names. */
+export function parsePaused(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_PAUSED || value.some((queue) => typeof queue !== 'string' || queue === '')) return undefined;
+  return [...new Set(value as string[])].sort();
+}
+
 /** The cache key `marmeon queue:restart` writes. */
 export const RESTART_KEY = 'queue:restart';
-/** How often a worker looks at {@link RESTART_KEY} at most, and how long a read may take before it is given up on (milliseconds). */
+/** How often a worker looks at each key it watches (the restart signal, the paused queues) at most, and how long a read may take before it is given up on (milliseconds). */
 const RESTART_READ_EVERY_MS = 1000;
 const RESTART_READ_TIMEOUT_MS = 5000;
 /** How far past its `seconds` a driver's `wait` may run before the worker gives up on it (milliseconds). */
@@ -342,8 +363,6 @@ export class Worker {
     const started = performance.now();
     const counts = { processed: 0, failed: 0, released: 0 };
     const result = (reason: WorkResult['reason']): WorkResult => ({ ...counts, reason });
-    const claims = this.#claims(options.queues);
-    const others = this.#others(options, spans.watchOtherQueues);
     // Aborted when a slot ends with an error: the other jobs get `stopTimeout` and are given back, like at a stop request.
     const drain = new AbortController();
     const signal = options.signal ? AbortSignal.any([options.signal, drain.signal]) : drain.signal;
@@ -407,15 +426,54 @@ export class Worker {
     // The value of `queue:restart` the worker compares with; `undefined` until a read has worked.
     let restartBase: { readonly value: unknown } | undefined;
     let cacheWarned = false;
-    let watching = options.stopOnRestart === true;
-    // The read in flight (at most one, never waited for by a claim) and when it began.
-    let reading: Promise<void> | undefined;
-    let lastRead: number | undefined;
-    let givenUp = 0;
-    const readFailed = (error: unknown): void => {
+    /**
+     * A key of the cache the loop looks at: at most one read in flight (never waited for by a claim, except the first of the paused queues) and
+     * one per {@link RESTART_READ_EVERY_MS}. `active` ends for good when the app has no cache. `watch` resolves once its read answered or was given up on.
+     */
+    const reader = (key: string, active: boolean, noCache: (error: unknown) => boolean, seen: (value: unknown) => void, failed: (error: unknown) => void) => {
+      const state = { active, reading: undefined as Promise<void> | undefined, lastRead: undefined as number | undefined, givenUp: 0 };
+      const watch = (): Promise<void> | undefined => {
+        // Reads given up on and still pending are counted: a cache that never answers is not asked again and again.
+        if (!state.active || state.reading || state.givenUp >= RESTART_READS_LEFT_PENDING) return undefined;
+        const now = performance.now();
+        if (state.lastRead !== undefined && now - state.lastRead < RESTART_READ_EVERY_MS) return undefined;
+        state.lastRead = now;
+        let settled = false;
+        let late = false;
+        const attempt = (async () => {
+          try {
+            const value = await (await this.#deps.runner.cache()).get(key);
+            settled = true;
+            // An answer after its bound changes nothing: the read was given up on.
+            if (!late) seen(value);
+          } catch (error) {
+            settled = true;
+            if (!late) {
+              if (noCache(error)) state.active = false;
+              failed(error);
+            }
+          }
+        })();
+        const mine: Promise<void> = attempt.finally(() => {
+          if (late) state.givenUp--;
+          if (state.reading === mine) state.reading = undefined;
+        });
+        state.reading = mine;
+        // A pending read must not keep the process up after the worker stopped (`unref`).
+        return bounded(attempt, RESTART_READ_TIMEOUT_MS, true).then(() => {
+          if (settled) return;
+          late = true;
+          state.givenUp++;
+          // Given up on: the next read may start (after its pause), and this one's answer, if it ever comes, is ignored.
+          if (state.reading === mine) state.reading = undefined;
+          failed(new Error(`no answer within ${RESTART_READ_TIMEOUT_MS / 1000} s.`));
+        });
+      };
+      return { state, watch };
+    };
+    const restartFailed = (error: unknown): void => {
       if (error instanceof QueueSetupError) {
         // No cache package or provider: nothing to watch, and `queue:restart` refuses loudly in such an app.
-        watching = false;
         guardedLog(() => this.#deps.logger.debug(`${RESTART_KEY} is not watched: ${this.#message(error)}`));
         return;
       }
@@ -423,7 +481,7 @@ export class Worker {
       cacheWarned = true;
       guardedLog(() => this.#deps.logger.warn(`Could not read ${RESTART_KEY} from the cache: ${this.#message(error)} The worker goes on; marmeon queue:restart will not reach it while the cache cannot be read.`));
     };
-    const readSeen = (value: unknown): void => {
+    const restartSeen = (value: unknown): void => {
       let won = false;
       if (!restartBase) {
         // No base yet (the start read is still out, or failed): a time between this process's start and now is a signal written while it booted or
@@ -441,41 +499,46 @@ export class Worker {
       } else if (value !== restartBase.value) won = setEnding('restart');
       if (won) guardedLog(() => this.#deps.logger.info(`${RESTART_KEY} was asked for: the worker claims no more jobs and ends once the running ones are done.`));
     };
-    /** Starts a read if none is out and the last began long enough ago. What it finds is looked at by the loop later: `ending`. */
-    const watch = (): void => {
-      // Reads given up on and still pending are counted: a cache that never answers is not asked again and again.
-      if (!watching || reading || ending !== undefined || givenUp >= RESTART_READS_LEFT_PENDING) return;
-      const now = performance.now();
-      if (lastRead !== undefined && now - lastRead < RESTART_READ_EVERY_MS) return;
-      lastRead = now;
-      let settled = false;
-      let late = false;
-      const attempt = (async () => {
-        try {
-          const value = await (await this.#deps.runner.cache()).get(RESTART_KEY);
-          settled = true;
-          // An answer after its bound changes nothing: the read was given up on.
-          if (!late) readSeen(value);
-        } catch (error) {
-          settled = true;
-          if (!late) readFailed(error);
-        }
-      })();
-      const mine: Promise<void> = attempt.finally(() => {
-        if (late) givenUp--;
-        if (reading === mine) reading = undefined;
-      });
-      reading = mine;
-      // A pending read must not keep the process up after the worker stopped (`unref`).
-      void bounded(attempt, RESTART_READ_TIMEOUT_MS, true).then(() => {
-        if (settled) return;
-        late = true;
-        givenUp++;
-        // Given up on: the next read may start (after its pause), and this one's answer, if it ever comes, is ignored.
-        if (reading === mine) reading = undefined;
-        readFailed(new Error(`no answer within ${RESTART_READ_TIMEOUT_MS / 1000} s.`));
-      });
+    // The queues paused now, as the last read found them: unchanged by a read that fails (a cache that hangs does not stop every queue, nor lift a pause), empty until one worked.
+    let paused: ReadonlySet<string> = new Set();
+    // Aborted, and replaced, whenever the paused queues change: a nap or a wait for a push ends, so a resumed queue is claimed without waiting out `--sleep`.
+    let pauseChanged = new AbortController();
+    let pauseWarned = false;
+    let pauseInvalid = false;
+    const claims = this.#claims(options.queues);
+    const others = this.#others(options, spans.watchOtherQueues, () => paused);
+    const pausedKey = PAUSED_KEY(this.#deps.connection);
+    // No cache package, no provider, or a runner built without a cache: nothing to watch, and a worker in such an app has nothing paused.
+    const pauseNoCache = (error: unknown): boolean => error instanceof QueueSetupError;
+    const pauseSeen = (value: unknown): void => {
+      const list = parsePaused(value);
+      if (list === undefined && !pauseInvalid) {
+        guardedLog(() => this.#deps.logger.warn(`The cache holds no list of at most ${MAX_PAUSED} queue names at ${pausedKey}: no queue counts as paused until it does. Fix it with marmeon queue:pause or queue:resume.`));
+      }
+      pauseInvalid = list === undefined;
+      const next = new Set(list ?? []);
+      if (next.size === paused.size && [...next].every((queue) => paused.has(queue))) return;
+      paused = next;
+      const ended = pauseChanged;
+      pauseChanged = new AbortController();
+      ended.abort();
+      guardedLog(() => this.#deps.logger.info(next.size === 0 ? `No queue of ${this.#deps.connection} is paused.` : `Paused queues of ${this.#deps.connection}: ${[...next].sort().map((queue) => JSON.stringify(queue)).join(', ')}.`));
     };
+    const pauseFailed = (error: unknown): void => {
+      if (pauseNoCache(error)) {
+        guardedLog(() => this.#deps.logger.debug(`${pausedKey} is not watched: ${this.#message(error)}`));
+        return;
+      }
+      if (pauseWarned) return;
+      pauseWarned = true;
+      guardedLog(() =>
+        this.#deps.logger.warn(`Could not read ${pausedKey} from the cache: ${this.#message(error)} The worker goes on with the queues it last knew as paused${paused.size === 0 ? ' (none)' : ''}; queue:pause and queue:resume will not reach it while the cache cannot be read.`),
+      );
+    };
+    const restartReader = reader(RESTART_KEY, options.stopOnRestart === true, (error) => error instanceof QueueSetupError, restartSeen, restartFailed);
+    const pauseReader = reader(pausedKey, this.#deps.pausable !== false, pauseNoCache, pauseSeen, pauseFailed);
+    // Whether a nap or a wait is cut into pieces of one read interval, so the cache is looked at while it lasts.
+    const observing = (): boolean => restartReader.state.active || pauseReader.state.active;
     /** The memory limit, and the signal's reading kept going — both synchronous: a claim never waits for the cache. */
     const lookForEnd = (): void => {
       if (ending !== undefined) return;
@@ -487,7 +550,8 @@ export class Worker {
           return;
         }
       }
-      watch();
+      restartReader.watch();
+      pauseReader.watch();
     };
     // The queues a limit keeps this worker from, each until a time (`performance.now()` scale). `full`: the window is used up, so the queue may hold jobs
     // that start when it ends; otherwise a read or a count failed and the worker only keeps away to be careful.
@@ -512,6 +576,12 @@ export class Worker {
       for (const [queue, state] of states) if (state.pending || state.stuck >= LIMIT_READS_LEFT_PENDING) out.add(queue);
       return out;
     };
+    /** What a claim and a wait for a push leave out: the queues a limit keeps out ({@link excluded}) and the paused ones. */
+    const leftOut = (): Set<string> => {
+      const out = excluded();
+      for (const queue of paused) out.add(queue);
+      return out;
+    };
     /** Keeps a queue out for `seconds` more. A shut is never shortened and stays `full` once it was: whatever answers later can only make the worker more careful (fail closed). */
     const shutFor = (queue: string, seconds: number, full: boolean): void => {
       const now = performance.now();
@@ -522,7 +592,8 @@ export class Worker {
     const listed = options.queues ?? [];
     // A worker on every queue, or with a `*` in its list, always has another queue to take from.
     const takesAny = listed.length === 0 || listed.includes('*');
-    const inScope = (queue: string): boolean => takesAny || listed.includes(queue);
+    // A paused queue is no part of the limit's decisions: it is neither looked at nor waited for, so a `stopWhenEmpty` worker calls it empty, as it does without a limit.
+    const inScope = (queue: string): boolean => !paused.has(queue) && (takesAny || listed.includes(queue));
     /** The looks in flight on queues of this worker. */
     const pendingInScope = (): Promise<void>[] => [...states].flatMap(([queue, state]) => (state.pending && inScope(queue) ? [state.pending] : []));
     /** When the first window ends that keeps a queue of this worker out (`fullOnly`: only a used-up one), or `undefined`. */
@@ -532,21 +603,25 @@ export class Worker {
       for (const [queue, { until, full }] of shut) if (until > now && inScope(queue) && (full || !fullOnly)) end = Math.min(end ?? Number.POSITIVE_INFINITY, until);
       return end;
     };
-    /** Every queue the worker may take is out (a list without `*`): what it waits for, when the first window ends, and whether one is used up. Otherwise `undefined`. */
+    /**
+     * Every queue the worker may take and that is not paused is out by a limit (a list without `*`): what it waits for, when the first window ends, and whether one
+     * is used up. Otherwise `undefined` — also when every queue is paused: the claim then finds nothing, as it does without a limit.
+     */
     const blocked = (): { readonly pending: Promise<void>[]; readonly end: number | undefined; readonly full: boolean } | undefined => {
       if (takesAny) return undefined;
+      const open = listed.filter((queue) => !paused.has(queue));
       const out = excluded();
-      if (!listed.every((queue) => out.has(queue))) return undefined;
+      if (open.length === 0 || !open.every((queue) => out.has(queue))) return undefined;
       const now = performance.now();
       let end: number | undefined;
       let full = false;
-      for (const queue of listed) {
+      for (const queue of open) {
         const closed = shut.get(queue);
         if (!closed || closed.until <= now) continue;
         end = Math.min(end ?? Number.POSITIVE_INFINITY, closed.until);
         full ||= closed.full;
       }
-      return { pending: listed.flatMap((queue) => states.get(queue)?.pending ?? []), end, full };
+      return { pending: open.flatMap((queue) => states.get(queue)?.pending ?? []), end, full };
     };
     /** A queue of this worker that is out only because the cache failed (an error, or calls that hang), not because its window is used up: its error. */
     const failedOut = (): Error | undefined => {
@@ -740,13 +815,19 @@ export class Worker {
     // The claim in flight, and whether it found no job. It is not abandoned when the loop stops: a job it returns late is given back, not run.
     let inflight: Promise<void> | undefined;
     let idle = false;
+    let pausedHandedOut = false;
+    // Set when a driver handed out a paused queue's job although `except` named it: the loop naps before its next claim.
+    let pausedNap = false;
     // The looks that kept a queue out of the last claim that found nothing: once they have answered, that queue is claimed from before the worker sleeps.
     let recheck: Promise<void>[] = [];
+    // The pause generation when the claim began: a change answered while the claim is out has aborted it, so the idle round after it does not wait for the next one.
+    let claimGeneration = pauseChanged.signal;
     const claim = (): void => {
       const askedAt = performance.now();
+      claimGeneration = pauseChanged.signal;
       const outBy = limits ? pendingInScope() : [];
       inflight = claims
-        .next(excluded())
+        .next(leftOut())
         .then(
           async (job) => {
             idle = job === undefined;
@@ -755,10 +836,25 @@ export class Worker {
               return;
             }
             const stopping = (): boolean => failure !== undefined || stuck !== undefined || options.signal?.aborted === true;
+            // The pause is checked at the claim too: a driver whose `reserveAny` ignores `except`, or a pause that arrived while the claim was out, hands out a paused queue's job.
+            // Checked before the limit's count, so a paused job uses no slot of the window, and again after it, which may have waited for the cache while the pause arrived:
+            // a job caught there has used a slot, as a job given back at a stop has.
+            const pausedBack = async (): Promise<void> => {
+              if (!pausedHandedOut) {
+                pausedHandedOut = true;
+                guardedLog(() => this.#deps.logger.warn(`The queue driver returned a job of the paused ${job.queue} queue (reserveAny ignored its \`except\`, or the pause arrived while the claim was out): the job went back with its attempt given back, and no job of a paused queue starts (logged once per run).`, { queue: job.queue }));
+              }
+              // One second, whatever `--sleep` says: a resume reaches the job within about that, and 0 would be claimed again at once by a driver that ignores `except`.
+              await this.#giveBack(job, `the ${job.queue} queue is paused`, 1);
+              // The driver ignored `except` when the paused queues did not change meanwhile: the next claim would hand out the next such job at once, so the loop naps first.
+              if (claimGeneration === pauseChanged.signal) pausedNap = true;
+            };
+            if (!stopping() && paused.has(job.queue)) return pausedBack();
             const limit = limits?.queues.get(job.queue);
             // The count comes after the claim and before anything of the job: a job that starts has been counted, a stop that came meanwhile gives it back.
             if (!stopping() && limit && !(await gate(job, limit))) return;
             if (stopping()) await this.#giveBack(job, 'the worker was stopping');
+            else if (paused.has(job.queue)) await pausedBack();
             else start(job, askedAt);
           },
           (error: unknown) => {
@@ -806,7 +902,8 @@ export class Worker {
       // A stop request, a failure, a freed slot or a restart ends the wait at once, as it ends a nap.
       // Aborted only when the wait overran its time by more than a second: the driver is told to let go of what it holds. Never after a regular end.
       const overran = new AbortController();
-      const ends = AbortSignal.any([halt.signal, generation, endingSet.signal, overran.signal]);
+      const changes = claimGeneration;
+      const ends = AbortSignal.any([halt.signal, generation, endingSet.signal, overran.signal, changes]);
       let failed = false;
       const warnOnce = (what: string): void => {
         failed = true;
@@ -814,9 +911,10 @@ export class Worker {
         blockWarned = true;
         guardedLog(() => this.#deps.logger.warn(`The queue driver ${what} This round sleeps ${spans.sleep}s instead; the next idle round waits again (logged once per run).`));
       };
-      // Only the queues a limit does not keep out: a push to one of them could not be claimed anyway. Without limits in the way a worker on every queue
-      // waits on every queue, new ones included; with one in the way it waits on the queues the driver lists, less those.
-      const out = excluded();
+      // Only the queues neither a limit keeps out nor a pause: a push to one of them could not be claimed anyway, and a paused queue's marker would end
+      // every wait at once. With none in the way a worker on every queue waits on every queue, new ones included; with one in the way it waits on the
+      // queues the driver lists, less those.
+      const out = leftOut();
       let open: readonly string[] | undefined;
       if (!every || out.size > 0) {
         let names: readonly string[] = named;
@@ -832,17 +930,17 @@ export class Worker {
           if ('error' in listed) {
             if (!queuesWarned) {
               queuesWarned = true;
-              guardedLog(() => this.#deps.logger.warn(`Could not list the queues of the queue driver to wait on the ones a limit leaves open: ${this.#message(listed.error)} The worker sleeps ${Math.max(1, spans.sleep)}s instead and tries again in the next idle round (logged once per run).`));
+              guardedLog(() => this.#deps.logger.warn(`Could not list the queues of the queue driver to wait on the ones that no limit keeps out and that are not paused: ${this.#message(listed.error)} The worker sleeps ${Math.max(1, spans.sleep)}s instead and tries again in the next idle round (logged once per run).`));
             }
-            await napFor(Math.max(1, spans.sleep) * 1000, generation);
+            await napFor(Math.max(1, spans.sleep) * 1000, generation, changes);
             return true;
           }
           names = listed.found;
         }
         open = names.filter((queue) => !out.has(queue));
-        // Nothing left to wait on: sleep at most as long as `block` would have waited — a queue that is new under `*` must not wait for a window.
+        // Nothing left to wait on: sleep at most as long as `block` would have waited — a queue that is new under `*` must not wait for a window, and a resume ends it.
         if (open.length === 0) {
-          await napFor(seconds * 1000, generation);
+          await napFor(seconds * 1000, generation, changes);
           return true;
         }
       }
@@ -857,13 +955,13 @@ export class Worker {
       let over = false;
       void waiting.then(() => void (over = true));
       // The look at the cache and at the memory goes on while the wait blocks, about once a second.
-      const looking = watching || spans.memoryBytes !== undefined;
+      const looking = observing() || spans.memoryBytes !== undefined;
       while (!over) {
         const piece = new AbortController();
         const remaining = until - performance.now();
-        await waitFor([waiting, pause(looking ? Math.min(remaining, RESTART_READ_EVERY_MS) : remaining, piece.signal)], [generation, endingSet.signal]);
+        await waitFor([waiting, pause(looking ? Math.min(remaining, RESTART_READ_EVERY_MS) : remaining, piece.signal)], [generation, endingSet.signal, changes]);
         piece.abort();
-        if (over || generation.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
+        if (over || generation.aborted || changes.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
         if (performance.now() >= until) {
           overran.abort();
           warnOnce(`did not end its wait within its time (${seconds}s and a second more).`);
@@ -875,22 +973,28 @@ export class Worker {
       return !failed;
     };
 
-    /** Sleeps `ms` in pieces of one read interval, so the look at the cache goes on; a freed slot, a restart or a stop ends it. */
-    const napFor = async (ms: number, generation: AbortSignal): Promise<void> => {
+    /**
+     * Sleeps `ms` in pieces of one read interval, so the look at the cache goes on; a freed slot, a restart or a stop ends it, and `changes` (a pause generation)
+     * when the paused queues change. A nap that follows no claim must pass the current generation, not the last claim's: an aborted one would make it spin.
+     */
+    const napFor = async (ms: number, generation: AbortSignal, changes?: AbortSignal): Promise<void> => {
       const woken = new AbortController();
       let napped = false;
       const napping = sleep(ms, woken.signal).then(() => void (napped = true));
       while (!napped) {
         const piece = new AbortController();
-        await waitFor(watching ? [napping, pause(RESTART_READ_EVERY_MS, piece.signal)] : [napping], [generation, endingSet.signal]);
+        await waitFor(observing() ? [napping, pause(RESTART_READ_EVERY_MS, piece.signal)] : [napping], changes ? [generation, endingSet.signal, changes] : [generation, endingSet.signal]);
         piece.abort();
-        if (napped || generation.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
+        if (napped || generation.aborted || changes?.aborted || endingSet.signal.aborted || halt.signal.aborted) break;
         lookForEnd();
       }
       woken.abort();
     };
 
     const main = async (): Promise<WorkResult> => {
+      // A worker that starts claims only once it knows which queues are paused (at most `RESTART_READ_TIMEOUT_MS`): a pause set before it started holds for it too.
+      const first = pauseReader.watch();
+      if (first) await waitFor([first]);
       for (;;) {
         if (failure || stuck || options.signal?.aborted) break;
         if (inflight) {
@@ -915,7 +1019,7 @@ export class Worker {
         if (slots.size >= spans.concurrency) {
           // Busy slots: the signal is still looked for, so a restart that came meanwhile is known when the next slot frees up — before it claims.
           const woken = new AbortController();
-          const look = watching ? [pause(RESTART_READ_EVERY_MS, woken.signal)] : [];
+          const look = observing() ? [pause(RESTART_READ_EVERY_MS, woken.signal)] : [];
           await waitFor(look, [slotEnded.signal, endingSet.signal]);
           woken.abort();
           continue;
@@ -946,9 +1050,16 @@ export class Worker {
             }
             // Every queue this worker may take is out: no claim, a sleep to the first end of a window — whatever `--sleep` says, and never past `maxTime`.
             const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
-            await napFor(Math.max(0, Math.min((stopped.end ?? performance.now() + failedSeconds * 1000) - performance.now(), left)), slotEnded.signal);
+            // A pause change ends it too: `blocked()` judged the paused queues as they are now, so the current generation (not the last claim's) cannot make it spin.
+            await napFor(Math.max(0, Math.min((stopped.end ?? performance.now() + failedSeconds * 1000) - performance.now(), left)), slotEnded.signal, pauseChanged.signal);
             continue;
           }
+        }
+        if (pausedNap) {
+          pausedNap = false;
+          // The current generation: a resume ends the nap, and it cannot spin on an aborted one.
+          await napFor(1000, slotEnded.signal, pauseChanged.signal);
+          continue;
         }
         if (!idle) {
           claim();
@@ -989,7 +1100,8 @@ export class Worker {
           const windowEnd = firstWindowEnd(true);
           if (windowEnd === undefined) return result('empty');
           const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime * 1000 - (performance.now() - started);
-          await napFor(Math.max(0, Math.min(windowEnd - performance.now(), left)), slotEnded.signal);
+          // A resume ends this nap too: the claim after it takes a new pause generation, so an aborted one cannot make it spin.
+          await napFor(Math.max(0, Math.min(windowEnd - performance.now(), left)), slotEnded.signal, claimGeneration);
           continue;
         }
         // A slot that ends during the look wakes the pause too: both wait on the generation taken here.
@@ -1004,7 +1116,7 @@ export class Worker {
         }
         if (!napNeeded) continue;
         // A long `--sleep` does not hold back the look at the cache: the nap is cut into pieces of one read interval.
-        await napFor(spans.sleep * 1000, generation);
+        await napFor(spans.sleep * 1000, generation, claimGeneration);
       }
 
       // A stop request or a failure: no new claims; every running job gets its `stopTimeout` at the same time. A claim in flight is waited for
@@ -1371,7 +1483,7 @@ export class Worker {
    * running — nobody takes it — is named once in a warning. Two looks, because another worker that takes it may simply not
    * have claimed a job pushed a moment ago.
    */
-  #others(options: WorkOptions, every: number | false): { look(): Promise<void> } {
+  #others(options: WorkOptions, every: number | false, paused: () => ReadonlySet<string>): { look(): Promise<void> } {
     const list = options.queues ?? [];
     if (every === false || list.length === 0 || list.includes('*')) return { look: async () => {} };
     const taken = new Set(list);
@@ -1386,7 +1498,7 @@ export class Worker {
         const now = new Set<string>();
         try {
           for (const queue of await driver.queues()) {
-            if (taken.has(queue) || named.has(queue)) continue;
+            if (taken.has(queue) || named.has(queue) || paused().has(queue)) continue;
             const counts = driver.counts ? await driver.counts(queue) : { ready: await driver.size(queue), reserved: 0 };
             if (counts.ready > 0 && counts.reserved === 0) now.add(queue);
           }

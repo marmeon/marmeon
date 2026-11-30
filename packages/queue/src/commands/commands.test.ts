@@ -16,6 +16,7 @@ import { MakeQueueTableCommand, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION, Queue
 import { JobRegistry } from '../registry.ts';
 import { MemoryQueueDriver } from '../drivers/memory.ts';
 import { QueueClearCommand } from './clear.ts';
+import { QueuePauseCommand, QueueResumeCommand } from './pause.ts';
 import { QueueRestartCommand } from './restart.ts';
 import { QueueWorkCommand } from './work.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
@@ -72,7 +73,7 @@ describe('the queue provider', () => {
     await using application = await app();
     const commands = application.container.make(CommandRegistry).all().map((command) => command.command);
     expect(commands).toEqual(
-      expect.arrayContaining(['queue:work', 'queue:restart', 'queue:clear', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:size', 'make:queue-table']),
+      expect.arrayContaining(['queue:work', 'queue:restart', 'queue:clear', 'queue:pause', 'queue:resume', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:size', 'make:queue-table']),
     );
     expect(application.container.make(DevProcesses).all()).toEqual([{ name: 'queue', args: ['queue:work', '--stop-timeout=5'] }]);
 
@@ -156,6 +157,140 @@ describe('the queue commands', () => {
     const { input: run, lines } = input(tempDir('marmeon-queue-commands-'));
     expect(await application.container.make(QueueRestartCommand).handle(run)).toBe(1);
     expect(lines).toEqual(['✗ [marmeon:Q4] queue:restart keeps its signal in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).']);
+  });
+
+  it('queue:pause writes the sorted list of paused queues to the cache without an expiry, queue:resume takes queues out of it', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    const cache = application.container.make(Cache);
+    const store = `the file cache in ${join(root, 'storage/framework/cache')}`;
+    const pause = input(root, ['mail', 'default']);
+    expect(await application.container.make(QueuePauseCommand).handle(pause.input)).toBe(0);
+    expect(pause.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: "default", "mail". Workers see it within about a second.`]);
+    expect(await cache.get('queue:paused:database')).toEqual(['default', 'mail']);
+    // No expiry: a worker that starts much later still finds the pause.
+    application.clock.travel(10 * 365 * 24 * 3600);
+    expect(await cache.get('queue:paused:database')).toEqual(['default', 'mail']);
+    const resume = input(root, ['mail']);
+    expect(await application.container.make(QueueResumeCommand).handle(resume.input)).toBe(0);
+    expect(resume.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: "default". Workers see it within about a second.`]);
+    expect(await cache.get('queue:paused:database')).toEqual(['default']);
+    const last = input(root, ['default']);
+    expect(await application.container.make(QueueResumeCommand).handle(last.input)).toBe(0);
+    expect(last.lines).toEqual([`✓ Wrote the paused queues of database to ${store}: none. Workers see it within about a second.`]);
+    expect(await cache.has('queue:paused:database')).toBe(false);
+  });
+
+  it('queue:pause quotes every name and warns about a comma: the name stays one queue, as given', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    const store = `the file cache in ${join(root, 'storage/framework/cache')}`;
+    const run = input(root, ['mail,default']);
+    expect(await application.container.make(QueuePauseCommand).handle(run.input)).toBe(0);
+    expect(run.lines).toEqual([
+      '! "mail,default" contains a comma: it is one queue name. Separate queue names with spaces; marmeon queue:resume with the same name undoes this pause.',
+      `✓ Wrote the paused queues of database to ${store}: "mail,default". Workers see it within about a second.`,
+    ]);
+    expect(await application.container.make(Cache).get('queue:paused:database')).toEqual(['mail,default']);
+    const spaced = input(root, ['a', 'b']);
+    expect(await application.container.make(QueuePauseCommand).handle(spaced.input)).toBe(0);
+    expect(spaced.lines.filter((line) => line.startsWith('!')), 'no warning without a comma').toEqual([]);
+    const resume = input(root, ['mail,default']);
+    expect(await application.container.make(QueueResumeCommand).handle(resume.input)).toBe(0);
+    expect(resume.lines.filter((line) => line.startsWith('!')), 'resume with the same name undoes the slip without a warning').toEqual([]);
+    expect(await application.container.make(Cache).get('queue:paused:database')).toEqual(['a', 'b']);
+  });
+
+  it('queue:pause and queue:resume without a queue name ask for one', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    await expect(application.container.make(QueuePauseCommand).handle(input(root).input)).rejects.toThrow('Pass the queues to pause');
+    await expect(application.container.make(QueueResumeCommand).handle(input(root).input)).rejects.toThrow('Pass the queues to resume');
+  });
+
+  it('queue:pause with CACHE_DRIVER=memory refuses with a message and writes nothing', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root }, env: { CACHE_DRIVER: 'memory' } });
+    for (const Command of [QueuePauseCommand, QueueResumeCommand]) {
+      const { input: run, lines } = input(root, ['mail']);
+      expect(await application.container.make(Command).handle(run)).toBe(1);
+      expect(lines).toEqual([`✗ ${Command.command} needs a cache the workers can read: CACHE_DRIVER=memory lives in one process only. Use file (workers that share this cache directory), database or redis.`]);
+    }
+    expect(await application.container.make(Cache).get('queue:paused:database')).toBeUndefined();
+  });
+
+  it('queue:pause names the missing cache package registration, and refuses a connection that keeps no jobs or a name the redis driver cannot use', async () => {
+    await using application = await app();
+    const missing = input(tempDir('marmeon-queue-commands-'), ['mail']);
+    expect(await application.container.make(QueuePauseCommand).handle(missing.input)).toBe(1);
+    expect(missing.lines).toEqual(['✗ [marmeon:Q4] queue:pause keeps its state in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).']);
+
+    const root = tempDir('marmeon-queue-pause-');
+    await using cached = await app({ cache: { root }, env: { QUEUE_DRIVER: 'sync' } });
+    const sync = input(root, ['mail']);
+    expect(await cached.container.make(QueuePauseCommand).handle(sync.input)).toBe(1);
+    expect(sync.lines).toEqual([expect.stringContaining('there is nothing to pause')]);
+
+    const config = (await resolveConfig([QueueConfig], { QUEUE_DRIVER: 'redis' })).get(QueueConfig) as QueueConfig;
+    const connections = new QueueConnections(cached.container, config);
+    await expect(connections.pause(['mail', 'x:delayed'])).rejects.toThrow('The queue "x:delayed" cannot be used with the redis driver');
+  });
+
+  it('queue:pause --connection writes the key of that connection and not the default\'s; an unknown connection exits 1', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    const cache = application.container.make(Cache);
+    const other = input(root, ['mail'], { connection: 'redis' });
+    expect(await application.container.make(QueuePauseCommand).handle(other.input)).toBe(0);
+    expect(other.lines[0]).toContain('paused queues of redis');
+    expect(await cache.get('queue:paused:redis')).toEqual(['mail']);
+    expect(await cache.get('queue:paused:database')).toBeUndefined();
+    const missing = input(root, ['mail'], { connection: 'nowhere' });
+    expect(await application.container.make(QueuePauseCommand).handle(missing.input)).toBe(1);
+    expect(missing.lines).toEqual([expect.stringMatching(/^✗ \[marmeon:Q4\] The queue connection "nowhere" is not configured\./)]);
+    expect(await cache.has('queue:paused:nowhere')).toBe(false);
+  });
+
+  it('queue:pause and queue:resume refuse a name that cannot be a queue with exit 1, and print a name with an escape sequence escaped', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    const star = input(root, ['mail', '*']);
+    expect(await application.container.make(QueuePauseCommand).handle(star.input)).toBe(1);
+    expect(star.lines).toEqual([expect.stringContaining('"*" is not a queue name')]);
+    const redis = input(root, ['x:delayed'], { connection: 'redis' });
+    // The cache keeps no redis rule: the name is only refused where the queue driver would use it.
+    expect(await application.container.make(QueuePauseCommand).handle(redis.input)).toBe(1);
+    expect(redis.lines).toEqual([expect.stringContaining('The queue "x:delayed" cannot be used with the redis driver')]);
+    expect(await application.container.make(Cache).get('queue:paused:database')).toBeUndefined();
+    const escape = String.fromCharCode(27);
+    const escaped = input(root, [`a${escape}[31mb`]);
+    expect(await application.container.make(QueuePauseCommand).handle(escaped.input)).toBe(0);
+    expect(escaped.lines.join('\n')).not.toContain(escape);
+  });
+
+  it('queue:size warns, with the text masked, when it cannot read the paused queues, and still prints the sizes', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    const password = ['hunt', 'er2'].join('');
+    vi.spyOn(application.container.make(Cache), 'get').mockRejectedValue(new Error(`connect refused for postgres://user:${password}@db.internal/cache`));
+    const sized = input(root, ['default']);
+    expect(await application.container.make(QueueSizeCommand).handle(sized.input)).toBe(0);
+    expect(sized.lines).toHaveLength(2);
+    expect(sized.lines[0]).toMatch(/^! Could not read the paused queues, so none is marked: connect refused/);
+    expect(sized.lines[0]).not.toContain(password);
+    expect(sized.lines[1]).toBe('database/default: 0');
+  });
+
+  it('queue:size marks the paused queues', async () => {
+    const root = tempDir('marmeon-queue-pause-');
+    await using application = await app({ cache: { root } });
+    const driver = application.container.make(QueueConnections).driver('database');
+    await driver.push('mail', '{}', 0);
+    await driver.push('default', '{}', 0);
+    await application.container.make(QueueConnections).pause('mail');
+    const sized = input(root);
+    await application.container.make(QueueSizeCommand).handle(sized.input);
+    expect(sized.lines).toEqual(['database/default: 1', 'database/mail: 1 (paused)']);
   });
 
   it('queue:work --memory reaches the worker: it claims nothing over the limit and logs why it stopped', async () => {

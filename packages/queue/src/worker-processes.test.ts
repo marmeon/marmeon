@@ -12,6 +12,7 @@ import {
   redisConnections,
   REDIS_URL,
   startDispatcher,
+  startPause,
   startRestart,
   startWorker,
   type SharedTarget,
@@ -303,6 +304,35 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
       expect(rows.filter((row) => row.n === 2), 'the second job never started').toEqual([]);
       expect(await fixture.jobs(), 'and still waits, untouched').toEqual([{ attempts: 0, reserved: false }]);
       expect(await fixture.failed()).toEqual([]);
+    });
+  });
+
+  it('leaves a job of a queue paused by queue:pause from another process unclaimed, and works it once queue:resume ran', { timeout: 60_000 }, async () => {
+    await withFixture(kind, async (fixture) => {
+      const worker = fixture.worker(['--stop-timeout=3', '--sleep=0.05'], fixture.retryAfterSeconds(200));
+      // A job that has run: the worker is up and has had its first look at the cache.
+      await fixture.driver.push('default', record('fixture.record', { n: 0 }), 0);
+      await fixture.until(async () => (await fixture.handled('done')).length === 1);
+      const pause = startPause(fixture.target, 'queue:pause', ['default']);
+      fixture.workers.push(pause);
+      expect(await pause.exited()).toBe(0);
+      await worker.waitFor(/Paused queues of \w+: "default"\./, 30_000);
+      await fixture.driver.push('default', record('fixture.record', { n: 1 }), 0);
+      // The same worker takes a job of another queue pushed after it: the paused job was there first and is still waiting.
+      await fixture.driver.push('other', record('fixture.record', { n: 2 }), 0);
+      await fixture.until(async () => (await fixture.handled('done')).some((row) => row.n === 2));
+      // `done` is written inside handle(), and a job that ran is deleted only after it (n=2 on a database queue, n=0 on redis): wait for that,
+      // so what is left is the paused job. A job claimed from the paused queue would leave fewer, which the checks below name.
+      await fixture.until(async () => (await fixture.jobs()).length <= 1);
+      expect((await fixture.handled()).filter((row) => row.n === 1), 'the paused queue is not claimed').toEqual([]);
+      expect(await fixture.jobs(), 'and its job waits, untouched').toEqual([{ attempts: 0, reserved: false }]);
+      const resume = startPause(fixture.target, 'queue:resume', ['default']);
+      fixture.workers.push(resume);
+      expect(await resume.exited()).toBe(0);
+      await fixture.until(async () => (await fixture.handled('done')).some((row) => row.n === 1));
+      expect(worker.child.exitCode).toBeNull();
+      // Acknowledged after handle() wrote `done`: the job is gone once the worker has deleted it.
+      await fixture.until(async () => (await fixture.jobs()).length === 0);
     });
   });
 
