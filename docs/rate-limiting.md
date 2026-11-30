@@ -253,7 +253,7 @@ The [cache](cache.md#drivers) page covers the drivers.
 
 ## Queued jobs
 
-Queued jobs take the same `Limit`, but count under `queue:rate:`, apart from these counters: see [rate-limited jobs](queues.md#rate-limited-jobs).
+Queued jobs take the same `Limit`, but count under `queue:rate:`, apart from these counters: see [rate-limited jobs](queues.md#rate-limited-jobs). A `Limit` also caps a whole queue with `QueueConnections.limit()`, counted under `queue:limit:`: see [limiting a queue](queues.md#limiting-a-queue).
 
 ## Testing
 

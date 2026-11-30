@@ -266,6 +266,9 @@ export declare class QueueConnections {
     names(): string[];
     options(name: string): QueueConnectionOptions;
     driver(name: string): QueueDriver;
+    limit(queue: string, limit: Limit, options?: {
+        readonly connection?: string;
+    }): this;
     worker(connection: string, stopTimeout: Duration, workerOptions?: {
         readonly heartbeat?: boolean;
     }): Worker;

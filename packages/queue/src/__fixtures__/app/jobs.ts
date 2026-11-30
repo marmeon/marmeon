@@ -22,7 +22,7 @@ export class RecordJob {
   }
 
   async handle(payload: JobPayload<typeof RecordJob>, job: JobContext): Promise<void> {
-    await sql`insert into handled (uuid, n, attempt, pid, event) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done')`.execute(this.#db);
+    await sql`insert into handled (uuid, n, attempt, pid, event, at) values (${job.id}, ${payload.n}, ${job.attempt}, ${process.pid}, 'done', ${Date.now()})`.execute(this.#db);
   }
 }
 

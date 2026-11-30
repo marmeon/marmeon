@@ -246,7 +246,7 @@ Some formats have no version of their own and are kept stable another way:
   no formula). The file is named `<name>-YYYY-MM-DD.csv`, the day being the UTC day. A new form of a cell arrives with a new kind of column, never as a new
   meaning of an old one; `csv/v1.csv` holds the form. The table's cursor is a pagination cursor under the context `table:<name>`.
 - **`history.state`** holds the URL, component, a key and the scroll position. An entry that does not match loads from the server.
-- **The names of keys** in the cache and the lock store (`limiter:…`, `queue:unique:…`, `queue:once-lock:…`, `queue:rate:…`, `queue:exceptions:…`, the scheduler's locks) and the names of
+- **The names of keys** in the cache and the lock store (`limiter:…`, `queue:unique:…`, `queue:once-lock:…`, `queue:rate:…`, `queue:exceptions:…`, `queue:limit:…`, the scheduler's locks) and the names of
   [encryption contexts](encryption.md#what-the-key-protects) are format: two nodes must agree on them. A release that renames one
   does so with the same care as a renamed column.
 

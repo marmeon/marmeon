@@ -280,7 +280,7 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | `--max-jobs` | none | Stop after this many attempts. With `--concurrency`, no more are claimed than this count, running ones included. |
 | `--max-time` | none | Stop after this many seconds, after the running jobs. |
 | `--memory` | none | Stop once the worker's resident memory reaches this many megabytes, after the running jobs. A number above 0; see [Restarting workers](#restarting-workers). |
-| `--stop-when-empty` | off | Stop when no job is ready and none is running. |
+| `--stop-when-empty` | off | Stop when no job is ready and none is running. A queue that is out because its [limit](#limiting-a-queue) is used up is not empty: the worker waits for the window. One that is out because the cache failed ends the worker with that error, once the running jobs have ended. |
 | `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout, from 0 to 2073600 (24 days). |
 | `--no-heartbeat` | off | Do not renew the claims of running jobs; see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds). |
 
@@ -380,7 +380,7 @@ The read is a convenience, not a protection. A worker that cannot read the cache
 
 ### Waiting for a push
 
-An idle worker sleeps `--sleep` seconds and asks again. With `--block=<seconds>` it asks the queue driver to wake it instead: the worker takes a job pushed to its queues as soon as it can be claimed, and still looks after `--block` seconds at the latest, and never later than `--max-time`. The `redis` driver can wait; with the `database` driver, or a custom driver without `wait`, `marmeon queue:work` refuses to start (exit code 2), and `worker.run({ block })` throws a `QueueError`. A `--stop-when-empty` worker never waits: an empty queue ends it.
+An idle worker sleeps `--sleep` seconds and asks again. With `--block=<seconds>` it asks the queue driver to wake it instead: the worker takes a job pushed to its queues as soon as it can be claimed, and still looks after `--block` seconds at the latest, and never later than `--max-time`. The `redis` driver can wait; with the `database` driver, or a custom driver without `wait`, `marmeon queue:work` refuses to start (exit code 2), and `worker.run({ block })` throws a `QueueError`. A `--stop-when-empty` worker never waits: an empty queue ends it (a queue kept out by a [limit](#limiting-a-queue) whose window is used up is not empty: that worker sleeps until the window ends; one kept out by a failing cache ends the worker with the cache's error).
 
 ```sh
 pnpm marmeon queue:work --connection=redis --block=30
@@ -420,6 +420,65 @@ A queue is no FIFO guarantee. Which job a worker takes next depends on the drive
 Where a driver orders by [priority](#priorities), a job with a lower number comes before every job of its queue with a higher one, and the driver's own order decides among jobs of one priority: the order above, or with the `database` priority column and `memory` the time a job became due, then its arrival.
 
 Several workers, retries and delays reorder jobs. A job that needs another to finish first belongs in a [chain](#chains), or checks the state itself before it works.
+
+### Limiting a queue
+
+`QueueConnections.limit()` caps how many jobs of one queue start per window, all workers together; [How a limit counts](#how-a-limit-counts) says what counts as a start. A downstream service that takes 600 mails a minute is the usual reason. Register the limit in the `boot()` of a provider, with a `Limit` of [rate limiting](rate-limiting.md#defining-limiters):
+
+```ts title="modules/mail/MailServiceProvider.ts"
+import { Limit } from '@marmeon/cache';
+import type { Application, ServiceProvider } from '@marmeon/core';
+import { QueueConnections } from '@marmeon/queue';
+
+export class MailServiceProvider implements ServiceProvider {
+  boot(app: Application): void {
+    const queues = app.container.make(QueueConnections);
+    if (queues.options(queues.default).driver !== 'sync') queues.limit('mail', Limit.perMinute(600));
+  }
+}
+```
+
+The `sync` connection runs each job where you dispatch it and has no workers, so `limit()` throws a `QueueSetupError` for it. If your app uses `sync` in development or tests, register the limit only for another connection, as the example does. With `{ connection: 'redis' }` the limit belongs to that connection, and you check that one instead of the default.
+
+The queue's provider is discovered with the package, so it boots before the providers of your app and of your modules, which is where `limit()` belongs. A provider that boots before it (another package's, or an app provider listed ahead of it in `providers`) registers its limit unchecked; see [the order](providers.md#the-order) and [what is refused](#what-is-refused).
+
+#### How a limit counts
+
+Every attempt that starts counts, retries too, and so does one that, for example, `rateLimited()`, `throttleExceptions()`, `withoutOverlapping()` or a busy `job.once()` gives back a moment later. Put jobs that often do that on a queue of their own, or the limit counts starts that do no work.
+
+The window is fixed: it begins with its first start and lasts its seconds, then the count begins again. Across the border of two windows nearly twice the limit can start within a short time, so for a hard ceiling choose a limit that is half of it. The count is a number in the app's [cache](cache.md), named `queue:limit:` and a JSON list of the connection, the queue and the seconds of the window. Adding one is a single atomic step of the cache store, so a limit of 600 lets 600 jobs start in a window on any number of processes. That holds when the cache is shared (`database` or `redis`): with `file` each machine counts on its own, and with `memory` each process.
+
+A worker reads the count of each limited queue it takes in the background, at most once a second per queue, and never waits for the answer in a claim: until the first answer is in, it claims from its other queues and leaves that one alone. A queue whose count has reached the limit is not claimed from until the window ends. A read that does not answer within five seconds counts as failed.
+
+That read is a shortcut. What decides is the count after a claim: only the first jobs of a window pass it. The worker that makes the last start of a window starts that job at once and keeps away from the queue until the cache has said how long the window lasts, then until its end. When another worker made the last start meanwhile, the claim goes back to the queue before anything of the job runs: its attempt is not used (not counted in `attempts`), it waits for the rest of the window (at least one second), and no event is emitted. So a worker gives back at most one claim per queue and window. A returned claim counts neither for `--max-jobs` nor in the result of `run()`. The rest of the window comes from the cache: when it answers without a time because the window has just ended, the claim waits one second; when it cannot be asked within five seconds, it waits the whole window.
+
+#### Several queues, idle workers and the order
+
+A queue that is limited does not hold up the others: a worker with `--queue=mail,default` goes on with `default` while the window of `mail` is full, and a worker that does not take a limited queue never reads its count. When every queue a worker takes (a list without `*`) is out, it does not claim at all: it sleeps until the first window ends, whatever `--sleep` says, and never past `--max-time`.
+
+With `--block`, the driver's wait covers the queues that are not out. It ends when the first queue that is out comes back (its window is over, or the second of a failed look), if that comes before `--block` is over, so that queue's jobs are taken when it is open again. A worker on every queue asks the driver for its queues and waits on those, less the ones that are out; with none left, it sleeps at most `--block` seconds, so a queue that is new does not wait for a window. When the driver cannot list its queues, or does not answer within five seconds, it sleeps `--sleep` seconds (at least one) and logs one warning per run; a stop request ends the wait for the listing at once.
+
+A worker with `--stop-when-empty` does not end while a queue is out because its window is used up, if nothing else is left to take. It cannot tell whether jobs wait behind the limit, so it sleeps until the window ends and looks again. It can therefore wait for the end of a window although no job is left. A queue that is out only because a read or a count failed is not empty either (also when another queue's window is used up), and the worker cannot wait it out: `run()` rejects with the cache's error (`marmeon queue:work` exits with code 1), after the running jobs have ended (a cache error never aborts them), and the jobs stay in the queue.
+
+The order of a queue changes: a job that went back waits for the end of the window, and jobs pushed after it can start first. A start that was counted and then cancelled (a stop request came meanwhile) keeps its slot of the window.
+
+#### When the cache fails
+
+The limit fails closed. When the cache cannot be read or counted, or answers a count that is not a whole number of 1 or more, no job of that queue starts: the worker takes no claim from it, gives back a claim it already made without using the attempt, logs one warning per run, and tries again after `--sleep` seconds (at least one). After three calls that still hang, the worker leaves the queue alone until one of them ends. A worker with `--stop-when-empty` does not retry: it ends with the error once its running jobs have ended, unless a read after them succeeds. A stop request does not wait for a count that hangs: the claim goes back at once.
+
+#### What is refused
+
+`limit()` throws a `QueueSetupError` (`Q4`) at once for:
+
+- an `options` that is not `{ connection }` with the name of a connection,
+- an unknown connection, and the `sync` connection,
+- a queue name that is empty, not text or `*` (a limit over several queues is not available),
+- a second limit for the same connection and queue,
+- a value that is no `Limit` of `@marmeon/cache`, a limit with a key (`Limit.perMinute(5).by('x')`), a limit of fewer than one start, and a window longer than 2,147,483,647 seconds.
+
+The last line holds once `@marmeon/cache` is installed and the queue's provider has booted. A provider that boots before it registers its limit unchecked, and the worker's `run()` rejects with the `QueueSetupError` before its first claim; that is also where a limit needs `@marmeon/cache` and its provider, and a missing one is refused. Once the queue's provider has booted, `Limit.none()` sets no limit and is no error, also when it comes twice or next to a real limit. Before that it takes the place of the queue like any limit, so a second limit for the queue is refused.
+
+`limit()` caps one queue. To limit a kind of job, or each customer, use [`rateLimited()`](#rate-limited-jobs): it takes a key and a group of jobs, and it counts when a job's attempt runs, not when a worker takes it.
 
 ## Connections and drivers
 

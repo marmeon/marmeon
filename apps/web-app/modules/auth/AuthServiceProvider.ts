@@ -1,7 +1,9 @@
 import { PasskeyStore } from '@marmeon/auth/passkeys';
 import { Auth, combineFactors, DatabaseEmailChanges, EmailChangeStore, TwoFactorState, TwoFactorStore, UserProvider } from '@marmeon/auth';
-import type { Container, ServiceProvider } from '@marmeon/core';
+import { Limit } from '@marmeon/cache';
+import type { Application, Container, ServiceProvider } from '@marmeon/core';
 import { LocalePreference } from '@marmeon/i18n';
+import { QueueConnections } from '@marmeon/queue';
 import { UserRepository } from './UserRepository.ts';
 
 // The limits of this module's routes (`throttle('auth.login')` …) are defined by @marmeon/auth. To change one, define the limiter of that
@@ -20,5 +22,14 @@ export class AuthServiceProvider implements ServiceProvider {
     container.singleton(EmailChangeStore, DatabaseEmailChanges);
     // The signed-in user's language — after the session's choice, before the browser's (SetLocale of @marmeon/i18n).
     container.scoped(LocalePreference, (c) => ({ preferredLocale: async () => (await c.make(Auth).user())?.locale }));
+  }
+
+  boot(app: Application): void {
+    // The auth mails go to the `mail` queue, and the mail server behind it takes only so many: at most 600 of those jobs start in each fixed minute, all workers together
+    // (docs/queues.md#limiting-a-queue) — with a cache the workers share (`CACHE_DRIVER=database` or `redis`; `file` counts per machine, `memory` per process).
+    // The window is fixed: across its border nearly twice that many can start in a short time, so pick the number for the worst case.
+    // The `sync` connection runs jobs where they are dispatched and has no queue to limit.
+    const queues = app.container.make(QueueConnections);
+    if (queues.options(queues.default).driver !== 'sync') queues.limit('mail', Limit.perMinute(600));
   }
 }
