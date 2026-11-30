@@ -11,6 +11,7 @@ import { SendQueuedMail } from './queued.ts';
 import { PostmarkTransport } from './drivers/postmark.ts';
 import { ResendTransport } from './drivers/resend.ts';
 import { ArrayTransport, LogTransport, MailTransport, SmtpTransport, type MailDriverFactory } from './transports.ts';
+import { importQueue } from './optional.ts';
 
 export { fromHtml, Html, html, raw } from './html.ts';
 export { fromMjml, Mjml, mjml, MjmlError } from './mjml.ts';
@@ -63,18 +64,6 @@ const API_MAIL_DRIVERS = {
 
 type ApiMailDriver = keyof typeof API_MAIL_DRIVERS;
 const isApiDriver = (driver: string): driver is ApiMailDriver => Object.hasOwn(API_MAIL_DRIVERS, driver);
-
-type QueueModule = typeof import('@marmeon/queue');
-
-/** @marmeon/queue is an optional peer: only `mailer.queue()` needs it. */
-async function importQueue(): Promise<QueueModule | undefined> {
-  try {
-    return await import('@marmeon/queue');
-  } catch (error) {
-    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && String((error as Error).message).includes('@marmeon/queue')) return undefined;
-    throw error;
-  }
-}
 
 /**
  * Registers the `Mailer` and its `MailTransport` (`MAIL_DRIVER`) — built on first use —, the `marmeon.mail` job for

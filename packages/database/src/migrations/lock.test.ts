@@ -37,6 +37,13 @@ function lockOf(connections: Connections) {
     MigrationLock.acquire(connections.get<any>(), { driver: options.driver, ...(options.driver === 'pgsql' || options.driver === 'mysql' ? { url: options.url } : {}), ...extra });
 }
 
+describe('--wait of migrate', () => {
+  it.each(['', '  '])('refuses --wait=%j as a wrong call: a blank value is not 0 seconds', async (wait) => {
+    const { input: command } = input({ wait, force: true });
+    await expect(new MigrateCommand({} as Migrator, {} as TypeGenerator).handle(command)).rejects.toMatchObject({ name: 'CommandArgumentsError', message: '--wait must be a whole number of seconds, 0 or more.' });
+  });
+});
+
 describe.each(drivers)('the migration lock on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;

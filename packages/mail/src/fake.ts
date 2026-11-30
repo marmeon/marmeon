@@ -1,8 +1,16 @@
 import { AssertionError } from 'node:assert';
-import type { Application } from '@marmeon/core';
+import type { Application, Duration } from '@marmeon/core';
 import type { Address, Mailable, MailMessage } from './message.ts';
 import { compose, type Mailer, type QueueMailOptions, type SentMail } from './mailer.ts';
 import { traceMail } from './trace.ts';
+import { importQueueInternal } from './optional.ts';
+
+/** The real queue's own check of a delay — its message and its limit —, skipped where @marmeon/queue is not installed (the fake needs it for nothing else). */
+async function checkDelay(delay: Duration | undefined): Promise<void> {
+  if (delay === undefined) return;
+  const queue = await importQueueInternal();
+  queue?.delaySeconds(delay);
+}
 
 type MailableClass<M extends Mailable> = abstract new (...args: any[]) => M;
 
@@ -60,8 +68,13 @@ export class MailFake implements Mailer {
     return `<fake-${++this.#ids}@marmeon.test>`;
   }
 
+  /** Composes the mail and records it as queued. A `delay` the real queue refuses (not a span of time, negative or above 2147483647 seconds) throws, as on the real queue — after the mail composed, so a broken template comes first. */
   async queue(mailable: Mailable, options: QueueMailOptions = {}): Promise<MailMessage> {
-    const message = await traceMail(this.#app, mailable.constructor.name, 'queue', () => compose(mailable, this.#from));
+    const message = await traceMail(this.#app, mailable.constructor.name, 'queue', async () => {
+      const composed = await compose(mailable, this.#from);
+      await checkDelay(options.delay);
+      return composed;
+    });
     this.#queued.push({ mailable, message, options });
     return message;
   }

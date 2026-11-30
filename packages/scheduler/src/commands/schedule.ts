@@ -66,7 +66,8 @@ export class ScheduleWorkCommand {
 
   async handle({ options, output }: CommandInput): Promise<number> {
     const stopTimeout = options['stop-timeout'] === undefined ? 30 : Number(options['stop-timeout']);
-    if (!Number.isFinite(stopTimeout) || stopTimeout < 0 || stopTimeout > 2_073_600) {
+    const blank = typeof options['stop-timeout'] === 'string' && options['stop-timeout'].trim() === '';
+    if (blank || !Number.isFinite(stopTimeout) || stopTimeout < 0 || stopTimeout > 2_073_600) {
       throw new CommandArgumentsError(`--stop-timeout must be a number of seconds from 0 to 2073600 (24 days), not ${String(options['stop-timeout'])}.`);
     }
     if (!(await checked(this.#scheduler, output, this.#redactor))) return 1;

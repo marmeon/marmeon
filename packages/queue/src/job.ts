@@ -35,7 +35,7 @@ export interface JobContext {
   fail(reason: string | Error): void;
   /**
    * Runs `fn` — a side effect that must not repeat, like sending a mail — unless it already ran for `key`: after it
-   * succeeds, a marker for `key` goes into the app's cache (kept for `options.for`, seconds or a duration; default a day). Resolves true when `fn`
+   * succeeds, a marker for `key` goes into the app's cache (kept for `options.for`, seconds or a duration, at most 2147483647 seconds, about 68 years; default a day; more throws a `QueueError`). Resolves true when `fn`
    * ran now, false when it was skipped. The marker is written after `fn`, so a worker that dies between the two runs `fn`
    * again: repeats get rare, not impossible. Needs @marmeon/cache. On `sync` a busy key fails the job with a `JobOnceBusyError`. See `docs/queues.md#at-least-once`.
    */
@@ -197,7 +197,7 @@ export type DispatchResult<O> = O extends { readonly unique: string } ? string |
 export interface UniqueDispatchOptions extends Omit<DispatchOptions, 'unique'> {
   /** The key (per job class): `stats:${userId}`. A key that would name the lock of another job — `reports` with `daily:7` while `reports:daily` exists — is refused with a `QueueError`. */
   readonly unique: string;
-  /** Seconds (or a duration) the lock holds at most — then a lost or stuck job no longer blocks new ones. Default 3600. */
+  /** Seconds (or a duration, at most 2147483647 seconds, about 68 years; more is a `QueueError` at dispatch) the lock holds at most — then a lost or stuck job no longer blocks new ones. Default 3600. */
   readonly uniqueFor?: Duration;
   /** When the lock is freed: when a worker starts the job (`processing`), or when the job is done (`done`, default). */
   readonly uniqueUntil?: 'processing' | 'done';

@@ -83,7 +83,7 @@ The queue gives you two tools for that:
 - **`job.id`** stays the same over every attempt and every retry, also after `queue:retry`. Pass it to an API that takes an
   idempotency key.
 - **`job.once(key, fn)`** runs `fn` unless it already ran for `key`. After `fn` succeeds, a marker for the key goes into the
-  app's cache for a day, or for `{ for }`: seconds, or a duration such as `{ hours: 1 }`. A later attempt, a retry or another job with the same key skips it, and
+  app's cache for a day, or for `{ for }`: seconds, or a duration such as `{ hours: 1 }`, at most 2,147,483,647 seconds (more is a `QueueError`). A later attempt, a retry or another job with the same key skips it, and
   `once()` resolves `false`. Put an id into the key: `` `welcome-mail:${user.id}` ``.
 
 `once()` makes repeats rare, not impossible: a worker that dies after `fn` and before the marker runs `fn` again. While one attempt
@@ -283,7 +283,7 @@ a worker that is `development` only because of the app's `.env` logs a warning a
 | `--stop-timeout` | `10` | Seconds each running job may still take after a stop, or after its timeout, from 0 to 2073600 (24 days). |
 | `--no-heartbeat` | off | Do not renew the claims of running jobs; see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds). |
 
-The flags take seconds, except `--memory`, which takes megabytes. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`,
+The flags take seconds, except `--memory`, which takes megabytes. A number flag with no value (`--sleep=`) or only spaces is a wrong call (exit code 2), not 0. Code that runs a `Worker` of `@marmeon/queue` itself passes a [`Duration`](time.md#spans-of-time) (seconds, or an object such as `{ minutes: 5 }`) as `sleep`, `maxTime`,
 `block` and `stopTimeout` of `worker.run({ … })` (which also takes `concurrency`, `memory` in megabytes and `stopOnRestart`), and as the `stopTimeout` of `QueueConnections.worker(connection, stopTimeout, { heartbeat })`. `worker.run` takes any finite `stopTimeout` of 0 or more; only the `--stop-timeout` flag refuses more than 2073600 seconds. `{ heartbeat: false }` is `--no-heartbeat`.
 
 ### Which queues a worker takes
@@ -519,7 +519,7 @@ export class SendInvoiceJob {
 The first argument is the first wait. `factor` (default `2`, at least `1`) multiplies each wait, and `max` (default one hour) caps
 the list: it ends with the first wait that reaches `max`, cut to `max`, and has at most 32 entries. A first wait above one hour needs
 a `max` of its own, because the default is one hour. A first wait of `0` or less, a `factor` below `1` and a `max` below the first
-wait throw a `QueueError` when the class is loaded. The last entry repeats, so `tries = 8` waits seven times, the last time 10 minutes. The list is stored with each job like any other `backoff`.
+wait throw a `QueueError` when the class is loaded, and so does a list whose waits reach more than 2,147,483,647 seconds (about 68 years), the longest wait a queue holds: give a shorter first wait, a smaller `max` or a smaller `factor`. A `max` above that is fine while no wait gets there. The last entry repeats, so `tries = 8` waits seven times, the last time 10 minutes. The list is stored with each job like any other `backoff`.
 
 `jitter` spreads retries so that jobs that failed together do not come back together. A wait of 60 seconds with `jitter = 0.2`
 becomes a random wait between 48 and 60 seconds. It applies to retries after an error, not to `job.release()` and not to a job
@@ -612,7 +612,7 @@ worker is not stopped.
 | `queue:retry <id…\|all>` | Puts failed jobs back on their queue, with the same id and their attempts from zero. |
 | `queue:forget <id>` | Deletes one failed job. |
 | `queue:flush` | Deletes every failed job. |
-| `queue:prune-failed [--hours=168]` | Deletes failed jobs older than the given hours. |
+| `queue:prune-failed [--hours=168]` | Deletes failed jobs older than the given hours. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. |
 | `queue:size [queue…] [--connection=…]` | Counts the jobs per queue. |
 
 What `queue:failed` and `queue:retry` print from the failed jobs (an error, a job's name and id, a connection or a queue) has its
@@ -681,7 +681,7 @@ it is freed again when the dispatch fails or the transaction around it rolls bac
 
 - with `uniqueUntil: 'done'`, the default, when the job leaves the queue: processed, failed or discarded,
 - with `uniqueUntil: 'processing'`, when a worker starts the job. A dispatch during the run queues the next one,
-- at the latest after `uniqueFor` seconds, 3600 by default, so a lost job never blocks new ones.
+- at the latest after `uniqueFor` seconds, 3600 by default, so a lost job never blocks new ones. `uniqueFor` is at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` at dispatch.
 
 A unique key keeps a second *dispatch* out, not a second *run* of the same job. Workers on several machines need a cache they
 share: `CACHE_DRIVER=database` or `redis`. `bulk()` and `chain()` take no unique key, which is a type error.
@@ -732,7 +732,7 @@ export class RebuildMemberStatsJob {
 An attempt that finds the key taken does not run. It goes back to the queue for `releaseAfter`, 5 seconds by default. That counts
 as an attempt, so a job with this middleware needs `tries`. Waiting for the key never counts toward `maxExceptions`: two waits do not end the job above, its second thrown error does. See [Limits by time and by errors](#limits-by-time-and-by-errors). The key can depend on the payload:
 `` withoutOverlapping<typeof RebuildStatsJob>((payload) => `stats:${payload.userId}`) ``. The lock expires after `expiresAfter`,
-by default the connection's `retryAfterSeconds`. When the worker renews claims, it takes the lock again with each renewal of the claim, so a long job keeps it. After a worker crashed, the lock ends a moment after the claim, because it is taken after the confirmed renewal and the cache's clock is not the queue's: the job runs again after `retryAfterSeconds`, and waits for the lock only when it is taken back within that moment. If a renewal finds the lock held by another, or the cache fails until the claim would count as lost, the claim is lost (see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds)). An `expiresAfter` you give is not renewed: the lock ends after that span, whatever the job does. With the default span two attempts never run at once; an `expiresAfter` shorter than the attempt lets them. `job.once` holds its lock the same way. `releaseAfter` and `expiresAfter` take seconds or a duration such as `{ minutes: 1 }`. `shared: true` shares the key with other jobs. A shared key is the same lock as the per-job key K of a job J whenever it reads `J:K`: the shared key `stats:1` and the key `1` of the job `stats` are one lock.
+by default the connection's `retryAfterSeconds`. When the worker renews claims, it takes the lock again with each renewal of the claim, so a long job keeps it. After a worker crashed, the lock ends a moment after the claim, because it is taken after the confirmed renewal and the cache's clock is not the queue's: the job runs again after `retryAfterSeconds`, and waits for the lock only when it is taken back within that moment. If a renewal finds the lock held by another, or the cache fails until the claim would count as lost, the claim is lost (see [Timeouts and `retryAfterSeconds`](#timeouts-and-retryafterseconds)). An `expiresAfter` you give is not renewed: the lock ends after that span, whatever the job does. With the default span two attempts never run at once; an `expiresAfter` shorter than the attempt lets them. `job.once` holds its lock the same way. `releaseAfter` and `expiresAfter` take seconds or a duration such as `{ minutes: 1 }`, at most 2,147,483,647 seconds (about 68 years); more is a `QueueError` when `withoutOverlapping()` is called. `shared: true` shares the key with other jobs. A shared key is the same lock as the per-job key K of a job J whenever it reads `J:K`: the shared key `stats:1` and the key `1` of the job `stats` are one lock.
 
 A middleware of your own implements `handle(context, next)`. `context` holds the `payload`, the `job` context, the job's timeout in `timeoutSeconds`,
 the connection's `retryAfterSeconds`, `holdSeconds` and `cache()`. A lock of your own that guards one attempt is not renewed by the worker: let it hold `holdSeconds ?? retryAfterSeconds` seconds. `holdSeconds` is `retryAfterSeconds`, or the job's `timeout` plus `--stop-timeout` plus `retryAfterSeconds` when the worker renews claims, because an attempt may then run longer than a claim; it is `undefined` on the `sync` connection where `retryAfterSeconds` is. After a crash such a lock outlasts the claim, so the job is released for `releaseAfter` while it is held, and each wait is an attempt. `next()` throws the reason of `job.signal` when the attempt's signal aborted while your middleware waited (its timeout passed, or its claim was lost); the job then does not start. Call `next()` to run the job, or end the attempt with `context.job.release()` or

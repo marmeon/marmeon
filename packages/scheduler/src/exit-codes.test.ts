@@ -42,6 +42,13 @@ describe('exit codes of the schedule commands', { timeout: 30_000 }, () => {
     expect(result.stdout).not.toContain('Running the schedule');
   });
 
+  it.each(['', ' '])('schedule:work --stop-timeout=%j exits with 2: a blank value is not 0 seconds', (value) => {
+    const result = marmeon('schedule:work', `--stop-timeout=${value}`);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(`--stop-timeout must be a number of seconds from 0 to 2073600 (24 days), not ${value}.`);
+    expect(result.stdout).not.toContain('Running the schedule');
+  });
+
   it('schedule:test without a name exits with 2 and lists the tasks', () => {
     const result = marmeon('schedule:test');
     expect(result.code).toBe(2);

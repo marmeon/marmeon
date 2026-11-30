@@ -60,7 +60,8 @@ export class PruneUploadsCommand {
 
   async handle({ options, output }: CommandInput): Promise<number> {
     const hours = options.hours === undefined ? 24 : Number(options.hours);
-    if (!Number.isFinite(hours) || hours < 0) {
+    // A blank value is `Number('') === 0`: `--hours=` with `--force` would delete every upload.
+    if ((typeof options.hours === 'string' && options.hours.trim() === '') || !Number.isFinite(hours) || hours < 0) {
       throw new CommandArgumentsError(`--hours must be a number ≥ 0 (uploads made longer ago than that are deleted), not ${String(options.hours)}.`);
     }
     const lifetime = this.#config.lifetimeMinutes; // minutes
