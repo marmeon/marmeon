@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createApplication, Logger } from '@marmeon/core';
 import { DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
@@ -8,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
 import { Queue, QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
 import { queueUnderTest, redisConnections, REDIS_URL, silent, targetEnv } from '../__fixtures__/targets.ts';
+import { storedPriority } from '../runner.ts';
 import { RedisQueueDriver } from './redis.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 
@@ -1074,8 +1076,9 @@ class PriorityNoteJob {
 
 describe('a dispatch with a priority on redis', () => {
   // Needs Redis (`pnpm test:redis`): the queue's own prefix, dropped when the test ends.
-  it.skipIf(!REDIS_URL)('is refused, and the queue stays empty', async () => {
+  it.skipIf(!REDIS_URL)('queues the job in the priority set, and a dispatch without one in the list', async () => {
     const { driver, target, close } = await queueUnderTest('redis');
+    const raw = redisConnections(REDIS_URL!, target.kind === 'redis' ? target.prefix : '');
     try {
       if (target.kind !== 'redis') throw new Error('expected a redis target');
       const app = await createApplication(
@@ -1087,17 +1090,464 @@ describe('a dispatch with a priority on redis', () => {
       );
       try {
         const queue = app.container.make(Queue);
-        const refused = await queue.dispatch(PriorityNoteJob, {}, { priority: 1 }).catch((error: unknown) => error);
-        expect(refused).toBeInstanceOf(QueueError);
-        expect((refused as Error).message).toMatch(/^The redis queue connection "[^"]+" does not order jobs by priority\.$/);
-        expect(await driver.size('default')).toBe(0);
-        await queue.dispatch(PriorityNoteJob, {});
+        await queue.dispatch(PriorityNoteJob, {}, { priority: 1 });
         expect(await driver.size('default')).toBe(1);
+        expect(await raw.get().command(['ZCARD', raw.get().key('queues-priority:default')])).toBe(1);
+        expect(await raw.get().command(['LLEN', raw.get().key('queues:default')])).toBe(0);
+        await queue.dispatch(PriorityNoteJob, {});
+        expect(await raw.get().command(['LLEN', raw.get().key('queues:default')])).toBe(1);
+        expect(JSON.parse((await driver.reserve(['default']))!.payload).priority).toBeUndefined();
+        expect(JSON.parse((await driver.reserve(['default']))!.payload).priority).toBe(1);
       } finally {
         await app[Symbol.asyncDispose]();
       }
     } finally {
+      await raw.close();
       await close();
     }
+  });
+});
+
+describe('the priority set of a redis queue', () => {
+  // Needs Redis (`pnpm test:redis`). Every test has the keys of its own queue under test (a prefix of its own, dropped at the end).
+  const SCALE = 2 ** 42;
+  const record = (extra: Record<string, unknown> = {}, label = 'x') => JSON.stringify({ v: 1, job: 'test.redis-priority-note', label, data: {}, ...extra });
+  const labelOf = (job: { payload: string } | undefined) => (job === undefined ? undefined : (JSON.parse(job.payload) as { label: string }).label);
+
+  /** The members of a sorted set with their scores, lowest first (a score is exact: below 2^53). */
+  async function scored(command: <T>(...command: (string | number)[]) => Promise<T>, name: string): Promise<[string, number][]> {
+    return (await command<[string, number | string][]>('ZRANGE', name, 0, -1, 'WITHSCORES')).map(([member, score]) => [member, Number(score)]);
+  }
+
+  async function withRedis(test: (context: Awaited<ReturnType<typeof queueUnderTest>> & { command: <T>(...command: (string | number)[]) => Promise<T>; key: (name: string) => string }) => Promise<void>, options: { retryAfterSeconds?: number } = {}): Promise<void> {
+    const queue = await queueUnderTest('redis', options);
+    if (queue.target.kind !== 'redis') throw new Error('expected a redis target');
+    const raw = redisConnections(REDIS_URL!, queue.target.prefix);
+    try {
+      await test({ ...queue, command: <T>(...command: (string | number)[]) => raw.get().command<T>(command.map(String)), key: (name) => raw.get().key(name) });
+    } finally {
+      await raw.close();
+      await queue.close();
+    }
+  }
+
+  it.skipIf(!REDIS_URL)('says it orders by priority', async () => {
+    await withRedis(async ({ driver }) => {
+      expect(await driver.priorities?.()).toBe(true);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('takes a negative priority, then the list, then a positive priority', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await driver.push('default', record({ priority: 5 }, 'five'), 0, { priority: 5 });
+      await driver.push('default', record({}, 'zero'), 0);
+      await driver.push('default', record({ priority: -5 }, 'minus five'), 0, { priority: -5 });
+      expect(await command('LLEN', key('queues:default'))).toBe(1);
+      expect(await command('ZCARD', key('queues-priority:default'))).toBe(2);
+      const order = [labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default']))];
+      expect(order).toEqual(['minus five', 'zero', 'five', undefined]);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('scores a job by priority and the millisecond it became due, and takes equal priorities in that order', async () => {
+    await withRedis(async ({ driver, clock, command, key }) => {
+      clock.freeze();
+      const now = clock.now();
+      await driver.push('default', record({ priority: 3 }, 'first'), 0, { priority: 3 });
+      clock.travel({ milliseconds: 1 });
+      await driver.push('default', record({ priority: 3 }, 'second'), 0, { priority: 3 });
+      await driver.push('default', record({ priority: -1000 }, 'lowest'), 0, { priority: -1000 });
+      expect((await scored(command, key('queues-priority:default'))).map(([, score]) => score)).toEqual([-1000 * SCALE + now + 1, 3 * SCALE + now, 3 * SCALE + now + 1]);
+      expect([labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default'])), labelOf(await driver.reserve(['default']))]).toEqual(['lowest', 'first', 'second']);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('takes jobs that became due in the same millisecond in the order of their member', async () => {
+    await withRedis(async ({ driver, clock }) => {
+      clock.freeze();
+      const ids = [await driver.push('default', record({ priority: 3 }), 0, { priority: 3 }), await driver.push('default', record({ priority: 3 }), 0, { priority: 3 }), await driver.push('default', record({ priority: 3 }), 0, { priority: 3 })];
+      const claimed = [(await driver.reserve(['default']))!.id, (await driver.reserve(['default']))!.id, (await driver.reserve(['default']))!.id];
+      expect(claimed).toEqual(ids.toSorted());
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a priority a job cannot have, and queues none of the jobs of pushMany or ack', async () => {
+    await withRedis(async ({ driver }) => {
+      await expect(driver.push('default', record(), 0, { priority: 1001 })).rejects.toBeInstanceOf(QueueError);
+      await expect(driver.push('default', record(), 0, { priority: 1.5 })).rejects.toBeInstanceOf(QueueError);
+      await expect(driver.pushMany!([{ queue: 'default', payload: record(), delaySeconds: 0, priority: 2 }, { queue: 'default', payload: record(), delaySeconds: 0, priority: -1001 }])).rejects.toBeInstanceOf(QueueError);
+      expect(await driver.size('default')).toBe(0);
+      await driver.push('default', record(), 0);
+      const seed = (await driver.reserve(['default']))!;
+      await expect(driver.ack(seed, [{ queue: 'default', payload: record(), delaySeconds: 0, priority: 5000 }])).rejects.toBeInstanceOf(QueueError);
+      expect(await driver.ack(seed)).toBe(true);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('moves a delayed job with a priority into the priority set when it is due, scored by its due time', async () => {
+    await withRedis(async ({ driver, clock, command, key }) => {
+      clock.freeze();
+      const due = clock.now() + 5000;
+      await driver.push('default', record({ priority: 7 }, 'delayed'), 5, { priority: 7 });
+      await driver.push('default', record({}, 'waiting'), 0);
+      expect(await command('ZCARD', key('queues-priority:default'))).toBe(0);
+      expect(await command('ZCARD', key('queues:default:delayed'))).toBe(1);
+      clock.travel({ seconds: 6 });
+      expect(labelOf(await driver.reserve(['default']))).toBe('waiting');
+      expect(await command('ZCARD', key('queues:default:delayed'))).toBe(0);
+      expect(await scored(command, key('queues-priority:default'))).toEqual([[expect.stringContaining('"delayed"'), 7 * SCALE + due]]);
+      expect(labelOf(await driver.reserve(['default']))).toBe('delayed');
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('puts a job released by its worker back into the priority set, and one retried through push', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await driver.push('default', record({ priority: 4 }, 'released'), 0, { priority: 4 });
+      const job = (await driver.reserve(['default']))!;
+      expect(await command('ZCARD', key('queues-priority:default'))).toBe(0);
+      expect(await driver.release(job, 0)).toBe(true);
+      await driver.push('default', record({}, 'plain'), 0);
+      expect(labelOf(await driver.reserve(['default']))).toBe('plain');
+      expect(await command('ZCARD', key('queues-priority:default'))).toBe(1);
+      // What `queue:retry` does for a failed job: its record carries the priority, and the push passes it.
+      await driver.push('default', record({ priority: -2 }, 'retried'), 0, { priority: -2 });
+      expect(labelOf(await driver.reserve(['default']))).toBe('retried');
+      expect(labelOf(await driver.reserve(['default']))).toBe('released');
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('puts the expired claim of a job with a priority back into the priority set, scored by the time of the claim after it', async () => {
+    await withRedis(
+      async ({ driver, clock, command, key }) => {
+        clock.freeze();
+        await driver.push('default', record({ priority: 7 }, 'lapsed'), 0, { priority: 7 });
+        expect(labelOf(await driver.reserve(['default']))).toBe('lapsed');
+        clock.travel({ seconds: 11 });
+        await driver.push('default', record({}, 'plain'), 0);
+        expect(labelOf(await driver.reserve(['default']))).toBe('plain');
+        expect(await command('ZCARD', key('queues:default:reserved'))).toBe(1);
+        expect(await scored(command, key('queues-priority:default'))).toEqual([[expect.stringContaining('"lapsed"'), 7 * SCALE + clock.now()]]);
+        expect(labelOf(await driver.reserve(['default']))).toBe('lapsed');
+      },
+      { retryAfterSeconds: 10 },
+    );
+  });
+
+  // The rule of `storedPriority` (runner.ts), applied by the script to the record of a delayed job or an expired claim. `where` is what a claim
+  // shows when a sentinel waits in the list and the job in question came due: 'list' — behind the sentinel; 'high' — in the set, after the
+  // list; 'low' — in the set, before the list.
+  // A backslash, built here: the escapes below are text that reaches Redis, never characters of this file.
+  const B = String.fromCharCode(92);
+  const lone = (hex: string) => `${B}u${hex}`;
+  // A row with a fourth element is an exception to that oracle. 'unread': `JSON.parse` reads a priority that the script does not (a key written with
+  // escapes). 'invalid': `JSON.parse` refuses the whole record while cjson reads some number forms that are no JSON; no worker runs such a job, it
+  // fails as invalid wherever it waits (reliability.test.ts proves that), so the row only asserts that it stays claimable.
+  const nested = (levels: number) => `{"v":1,"job":"x","data":${'['.repeat(levels - 1)}${']'.repeat(levels - 1)},"priority":5}`;
+  const CASES: [string, string, 'list' | 'high' | 'low', ('unread' | 'invalid')?][] = [
+    ['a priority in the record', record({ priority: 5 }), 'high'],
+    ['a negative priority', record({ priority: -5 }), 'low'],
+    ['the highest priority', record({ priority: 1000 }), 'high'],
+    ['the lowest priority', record({ priority: -1000 }), 'low'],
+    ['a whole number written with a fraction part', '{"v":1,"job":"x","data":{},"priority":5.0}', 'high'],
+    // The script decodes only a member that holds the text `"priority":` and a digit, the form JSON.stringify writes: a hand-written space is not read.
+    ['a priority with spaces around the colon', '{"v":1,"job":"x","data":{},"priority" : 3}', 'list', 'unread'],
+    ['a data field priority that is a string does not trigger a decode: the spaced top-level key stays unread', '{"v":1,"job":"x","data":{"priority":"high"},"priority" : 5}', 'list', 'unread'],
+    ['a data field priority that is a string, and a top-level number that is read', '{"v":1,"job":"x","data":{"priority":"high"},"priority":5}', 'high'],
+    ['a top-level priority after user data that has one too', '{"v":1,"job":"x","data":{"priority":-9},"priority":4}', 'high'],
+    ['a top-level priority before user data that has one too', '{"v":1,"job":"x","priority":4,"data":{"priority":-9}}', 'high'],
+    ['no priority but one in the data', record({ data: { priority: -5 } }), 'list'],
+    ['no priority but one in a nested chain link', record({ chain: [{ priority: -5 }] }), 'list'],
+    ['a priority of 0', record({ priority: 0 }), 'list'],
+    ['a priority above the limit', record({ priority: 1001 }), 'list'],
+    ['a priority below the limit', record({ priority: -1001 }), 'list'],
+    ['a priority that is no whole number', record({ priority: 1.5 }), 'list'],
+    ['a priority that is a string', record({ priority: '5' }), 'list'],
+    ['a priority that is null', record({ priority: null }), 'list'],
+    ['a priority that is true', record({ priority: true }), 'list'],
+    ['a priority that is an array', record({ priority: [5] }), 'list'],
+    ['a priority beyond any number', '{"v":1,"job":"x","data":{},"priority":1e999}', 'list'],
+    ['a negative zero', '{"v":1,"job":"x","data":{},"priority":-0}', 'list'],
+    ['a broken JSON that holds the word', '{"v":1,"priority":5,"data":{', 'list'],
+    ['a text that holds the word and is no JSON', 'a "priority" of five', 'list'],
+    ['an array whose element has a priority', '[{"priority":5}]', 'list'],
+    ['a string that holds the word', '"priority"', 'list'],
+    ['a lone high surrogate in the data', `{"v":1,"job":"x","data":{"t":"${lone('d83d')}"},"priority":5}`, 'high'],
+    ['a lone surrogate with capital hex digits', `{"v":1,"job":"x","data":{"t":"${lone('D83D')}"},"priority":5}`, 'high'],
+    ['a lone low surrogate in the data', `{"v":1,"job":"x","data":{"t":"${lone('dc00')}"},"priority":-5}`, 'low'],
+    ['a lone surrogate after the priority key', `{"v":1,"job":"x","priority":5,"data":{"t":"${lone('d83d')}"}}`, 'high'],
+    ['an escaped backslash before the text ud83d', `{"v":1,"job":"x","data":{"t":"${B}${B}ud83d"},"priority":4}`, 'high'],
+    ['a valid pair of escaped surrogates', `{"v":1,"job":"x","data":{"t":"${lone('d83d')}${lone('de00')}"},"priority":4}`, 'high'],
+    ['a lone surrogate and a priority only in the data', `{"v":1,"job":"x","data":{"t":"${lone('d83d')}","priority":5}}`, 'list'],
+    ['a key written with escapes (JSON.stringify never writes one)', `{"v":1,"job":"x","data":{},"${B}u0070riority":5}`, 'list', 'unread'],
+    ['a negative hexadecimal number', '{"v":1,"job":"x","data":{},"priority":-0x10}', 'list', 'invalid'],
+    ['a record nested 1000 levels deep', nested(1000), 'high'],
+    ['a record nested 1001 levels deep (the script stops where JSON.parse does not)', nested(1001), 'list', 'unread'],
+    ['a hexadecimal number', '{"v":1,"job":"x","data":{},"priority":0x10}', 'list', 'invalid'],
+    ['NaN', '{"v":1,"job":"x","data":{},"priority":NaN}', 'list'],
+    ['Infinity', '{"v":1,"job":"x","data":{},"priority":Infinity}', 'list'],
+    ['-Infinity', '{"v":1,"job":"x","data":{},"priority":-Infinity}', 'list'],
+    ['a number with a leading zero', '{"v":1,"job":"x","data":{},"priority":05}', 'list', 'invalid'],
+    ['a number with a plus sign', '{"v":1,"job":"x","data":{},"priority":+5}', 'list', 'invalid'],
+    ['a number that ends in a dot', '{"v":1,"job":"x","data":{},"priority":5.}', 'list', 'invalid'],
+  ];
+
+  async function placeAfterClaim(payload: string, viaClaimExpiry: boolean): Promise<{ claimed: string | undefined; next: string | undefined; list: number; set: number }> {
+    let result: { claimed: string | undefined; next: string | undefined; list: number; set: number } | undefined;
+    await withRedis(
+      async ({ driver, clock, command, key }) => {
+        clock.freeze();
+        if (viaClaimExpiry) {
+          await driver.push('default', payload, 0);
+          await driver.reserve(['default']);
+          clock.travel({ seconds: 11 });
+        } else {
+          await driver.push('default', payload, 5);
+          clock.travel({ seconds: 6 });
+        }
+        await driver.push('default', 'sentinel', 0);
+        const claimed = (await driver.reserve(['default']))?.payload;
+        const waiting = { list: await command<number>('LLEN', key('queues:default')), set: await command<number>('ZCARD', key('queues-priority:default')) };
+        result = { claimed, next: (await driver.reserve(['default']))?.payload, ...waiting };
+      },
+      { retryAfterSeconds: 10 },
+    );
+    return result!;
+  }
+
+  it.skipIf(!REDIS_URL).each(CASES)('reads the priority of %s like the worker does: %s', async (_name, payload, where, exception) => {
+    // The expectation is the worker's own rule, not a second opinion: what `storedPriority` makes of the record is where the script puts it.
+    let stored: number | undefined;
+    try {
+      stored = storedPriority((JSON.parse(payload) as { priority?: unknown } | null)?.priority);
+    } catch {
+      stored = undefined;
+    }
+    const oracle = stored === undefined ? 'list' : stored < 0 ? 'low' : 'high';
+    // The exception is explicit: the worker reads a priority there, and the script leaves the job in the list.
+    if (exception === 'unread') expect([oracle, where]).toEqual(['high', 'list']);
+    else if (exception === 'invalid') expect(oracle).toBe('list');
+    else expect(oracle).toBe(where);
+    for (const viaClaimExpiry of [false, true]) {
+      const { next, ...placed } = await placeAfterClaim(payload, viaClaimExpiry);
+      if (exception === 'invalid') {
+        // Wherever cjson put it, the job waits in the list or the set, and the next claim returns it: nothing is lost.
+        expect(placed.list + placed.set).toBe(1);
+        expect([placed.claimed, next].toSorted()).toEqual([payload, 'sentinel'].toSorted());
+        continue;
+      }
+      // A negative priority is claimed before the sentinel; the others wait behind it, in the list or in the set.
+      if (where === 'low') expect(placed).toEqual({ claimed: payload, list: 1, set: 0 });
+      else expect(placed).toEqual({ claimed: 'sentinel', list: where === 'list' ? 1 : 0, set: where === 'high' ? 1 : 0 });
+    }
+  });
+
+  it.skipIf(!REDIS_URL)('counts the priority set in size and counts', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await driver.push('default', record({ priority: 7 }), 0, { priority: 7 });
+      await driver.push('default', record({}), 0);
+      await driver.push('default', record({ priority: 7 }), 30, { priority: 7 });
+      expect(await command('ZCARD', key('queues-priority:default'))).toBe(1);
+      expect(await command('LLEN', key('queues:default'))).toBe(1);
+      expect(await driver.size('default')).toBe(3);
+      expect(await driver.counts!('default')).toEqual({ ready: 2, delayed: 1, reserved: 0 });
+      await driver.reserve(['default']);
+      expect(await driver.counts!('default')).toEqual({ ready: 1, delayed: 1, reserved: 1 });
+      expect(await driver.size('default')).toBe(3);
+    });
+  });
+
+  // Without the priority set in what `wait` asks for, a job only there is not seen as claimable, and the wait lasts its time (the test times out).
+  it.skipIf(!REDIS_URL)('returns from a wait at once when only the priority set holds a job', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await driver.push('default', record({ priority: 7 }), 0, { priority: 7 });
+      // The marker the push wrote is not what tells: take it away.
+      await command('DEL', key('queues-wake:default'));
+      const abort = new AbortController();
+      let done = false;
+      const waited = driver.wait!(['default'], { seconds: 30, signal: abort.signal }).then(() => (done = true));
+      try {
+        await vi.waitFor(() => expect(done).toBe(true), { timeout: 8000, interval: 5 });
+      } finally {
+        abort.abort();
+        await waited;
+      }
+      expect(labelOf(await driver.reserve(['default']))).toBe('x');
+    });
+  }, 10_000);
+
+  it.skipIf(!REDIS_URL)('writes the wake marker when a job is pushed into the priority set, and wakes a waiting caller', async () => {
+    await withRedis(async ({ driver, clock, command, key }) => {
+      clock.freeze();
+      await driver.push('default', record({ priority: 7 }), 0, { priority: 7 });
+      expect(await scored(command, key('queues-wake:default'))).toEqual([['w', clock.now()]]);
+      expect(await command('ZCARD', key('queues-priority:default'))).toBe(1);
+      expect(await command('LLEN', key('queues:default'))).toBe(0);
+    });
+    await withRedis(async ({ driver, command, key }) => {
+      let done = false;
+      const abort = new AbortController();
+      const waited = driver.wait!(['default'], { seconds: 30, signal: abort.signal }).then(() => (done = true));
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(done).toBe(false);
+        await driver.push('default', record({ priority: -7 }), 0, { priority: -7 });
+        expect(await command('ZCARD', key('queues-priority:default'))).toBe(1);
+        expect(await command('LLEN', key('queues:default'))).toBe(0);
+        await vi.waitFor(() => expect(done).toBe(true), { timeout: 8000, interval: 5 });
+      } finally {
+        abort.abort();
+        await waited;
+      }
+    });
+  }, 15_000);
+
+  it.skipIf(!REDIS_URL)('sets the wake marker again when a claim leaves a job in the priority set', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await driver.push('default', record({ priority: 7 }), 0, { priority: 7 });
+      await driver.push('default', record({ priority: 7 }), 0, { priority: 7 });
+      await command('DEL', key('queues-wake:default'));
+      await driver.reserve(['default']);
+      expect(await command('EXISTS', key('queues-wake:default'))).toBe(1);
+      await command('DEL', key('queues-wake:default'));
+      await driver.reserve(['default']);
+      expect(await command('EXISTS', key('queues-wake:default'))).toBe(0);
+    });
+  });
+
+  // Redis does not roll back a script that fails partway: every script checks its keys before it writes.
+  describe.skipIf(!REDIS_URL)('with a key of another type', () => {
+    const refused = /another type/;
+    const wrong = (queue: string) => ({
+      'the list': `queues:${queue}`,
+      'the priority set': `queues-priority:${queue}`,
+      'the delayed set': `queues:${queue}:delayed`,
+      'the claimed set': `queues:${queue}:reserved`,
+      'the wake marker': `queues-wake:${queue}`,
+      'the queue index': 'queues',
+    });
+    type Kind = keyof ReturnType<typeof wrong>;
+    const forClaim: Kind[] = ['the list', 'the priority set', 'the delayed set', 'the claimed set', 'the wake marker'];
+    const forPush: Kind[] = ['the list', 'the priority set', 'the delayed set', 'the wake marker', 'the queue index'];
+    const forRelease: Kind[] = ['the delayed set', 'the wake marker'];
+    type Context = Parameters<Parameters<typeof withRedis>[0]>[0];
+
+    /** Every key of the queues `a` and `b` with its type and content: a refused script must leave all of it as it was. */
+    async function dump({ command, key }: Context): Promise<unknown[]> {
+      const names = ['queues', ...['a', 'b'].flatMap((queue) => [`queues:${queue}`, `queues-priority:${queue}`, `queues:${queue}:delayed`, `queues:${queue}:reserved`, `queues-wake:${queue}`])];
+      return Promise.all(
+        names.map(async (name) => {
+          const type = await command<string>('TYPE', key(name));
+          const content = type === 'list' ? await command('LRANGE', key(name), 0, -1) : type === 'zset' ? await command('ZRANGE', key(name), 0, -1, 'WITHSCORES') : type === 'set' ? (await command<string[]>('SMEMBERS', key(name))).toSorted() : type === 'string' ? await command('GET', key(name)) : null;
+          return [name, type, content];
+        }),
+      );
+    }
+    const ruin = (context: Context, name: string) => context.command('SET', context.key(name), 'not a collection');
+
+    it.each(forClaim)('changes nothing, in any queue, when a claim finds %s of another type', async (kind) => {
+      await withRedis(async (context) => {
+        const { driver, clock } = context;
+        clock.freeze();
+        await driver.push('a', record({}, 'a plain'), 0);
+        await driver.push('b', record({}, 'b plain'), 0);
+        await driver.push('b', record({ priority: 7 }, 'b high'), 0, { priority: 7 });
+        await driver.push('b', record({}, 'b delayed'), 5);
+        clock.travel({ seconds: 6 });
+        await ruin(context, wrong('b')[kind]);
+        const before = await dump(context);
+        await expect(driver.reserve(['b'])).rejects.toThrow(refused);
+        // The queue `a` comes first in the round: it is not claimed or migrated before `b` refuses.
+        await expect(driver.reserveAny!()).rejects.toThrow(refused);
+        expect(await dump(context)).toEqual(before);
+        await context.command('DEL', context.key(wrong('b')[kind]));
+        expect(labelOf(await driver.reserve(['a']))).toBe('a plain');
+      });
+    });
+
+    it.each(forPush)('writes nothing when push finds %s of another type', async (kind) => {
+      await withRedis(async (context) => {
+        await context.driver.push('a', record({}, 'a plain'), 0);
+        await ruin(context, wrong('b')[kind]);
+        const before = await dump(context);
+        await expect(context.driver.push('b', record({ priority: 3 }, 'b'), 0, { priority: 3 })).rejects.toThrow(refused);
+        expect(await dump(context)).toEqual(before);
+      });
+    });
+
+    it.each(forPush)('queues none of the entries of pushMany when one finds %s of another type', async (kind) => {
+      await withRedis(async (context) => {
+        await ruin(context, wrong('b')[kind]);
+        const before = await dump(context);
+        const entries = [
+          { queue: 'a', payload: record({}, 'plain'), delaySeconds: 0 },
+          { queue: 'b', payload: record({ priority: 4 }, 'four'), delaySeconds: 0, priority: 4 },
+        ];
+        await expect(context.driver.pushMany!(entries)).rejects.toThrow(refused);
+        expect(await dump(context)).toEqual(before);
+      });
+    });
+
+    it.each(forPush)('keeps the claim and queues no successor when an acknowledgement finds %s of another type', async (kind) => {
+      await withRedis(async (context) => {
+        await context.driver.push('a', record({}, 'seed'), 0);
+        const seed = (await context.driver.reserve(['a']))!;
+        await ruin(context, wrong('b')[kind]);
+        const before = await dump(context);
+        const successors = [
+          { queue: 'a', payload: record({}, 'one'), delaySeconds: 0 },
+          { queue: 'b', payload: record({ priority: 3 }, 'two'), delaySeconds: 0, priority: 3 },
+        ];
+        await expect(context.driver.ack(seed, successors)).rejects.toThrow(refused);
+        expect(await dump(context)).toEqual(before);
+        expect(await context.command('ZCARD', context.key('queues:a:reserved'))).toBe(1);
+        await context.command('DEL', context.key(wrong('b')[kind]));
+        expect(await context.driver.ack(seed)).toBe(true);
+      });
+    });
+
+    it.each(forRelease)('keeps the claim when a release finds %s of another type', async (kind) => {
+      await withRedis(async (context) => {
+        await context.driver.push('a', record({}, 'seed'), 0);
+        const seed = (await context.driver.reserve(['a']))!;
+        await ruin(context, wrong('a')[kind]);
+        const before = await dump(context);
+        await expect(context.driver.release(seed, 0)).rejects.toThrow(refused);
+        expect(await dump(context)).toEqual(before);
+        await context.command('DEL', context.key(wrong('a')[kind]));
+        expect(await context.driver.release(seed, 0)).toBe(true);
+      });
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('lists a queue that holds priority jobs only, and takes it in reserveAny', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await driver.push('only-priority', record({ priority: 2 }, 'p'), 0, { priority: 2 });
+      expect(await command('ZCARD', key('queues-priority:only-priority'))).toBe(1);
+      expect(await command('LLEN', key('queues:only-priority'))).toBe(0);
+      expect(await driver.queues()).toEqual(['only-priority']);
+      expect(labelOf(await driver.reserveAny!())).toBe('p');
+    });
+  });
+
+  // What a worker of the release before does: it knows the list and the delayed set, and a member of the format that did not change.
+  it.skipIf(!REDIS_URL)('runs a job that another process queued with a plain RPUSH of a member of the stored format', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      const member = readFileSync(new URL('../__fixtures__/formats/redis-member/v1.txt', import.meta.url), 'utf8').trim();
+      await command('RPUSH', key('queues:default'), member);
+      await command('SADD', key('queues'), 'default');
+      const job = await driver.reserve(['default']);
+      expect(job).toMatchObject({ id: '5b0e1c2a-7d3f-4e9b-8a61-2c4d6e8f0a13', queue: 'default', attempts: 2 });
+      expect(await driver.size('default')).toBe(1);
+      expect(await driver.ack(job!)).toBe(true);
+      expect(await driver.size('default')).toBe(0);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('still refuses a queue named like the keys of another, and creates none of its keys', async () => {
+    await withRedis(async ({ driver, command, key }) => {
+      await expect(driver.push('a:reserved', record({ priority: 1 }), 0, { priority: 1 })).rejects.toThrow(/ends in ":reserved"/);
+      await expect(driver.reserve(['a:reserved'])).rejects.toThrow(/ends in ":reserved"/);
+      expect(await command<string[]>('KEYS', key('*'))).toEqual([]);
+    });
   });
 });

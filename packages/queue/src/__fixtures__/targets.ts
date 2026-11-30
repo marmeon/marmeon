@@ -186,6 +186,8 @@ export interface WorkerProcess {
   readonly child: ChildProcess;
   /** Every line it wrote so far (stdout and stderr). */
   readonly lines: string[];
+  /** The same lines, each after the milliseconds since the spawn — what a failure message shows. */
+  readonly stamped: string[];
   /** Waits for a line matching `pattern` (rejects after `ms`). */
   waitFor(pattern: RegExp, ms?: number): Promise<string>;
   /** Waits for the exit (rejects after `ms`): the exit code, or the signal's name. */
@@ -214,18 +216,26 @@ function startProcess(argv: readonly string[], env: Record<string, string>, stdi
     stdio: [stdin, 'pipe', 'pipe'],
   });
   const lines: string[] = [];
+  const stamped: string[] = [];
+  const spawnedAt = performance.now();
+  const since = () => `+${Math.round(performance.now() - spawnedAt)}ms`;
   const waiters = new Set<() => void>();
   for (const stream of [child.stdout!, child.stderr!]) {
     createInterface({ input: stream }).on('line', (line) => {
       lines.push(line);
+      stamped.push(`${since()} ${line}`);
       if (process.env.MARMEON_TEST_VERBOSE) console.log(`[worker ${child.pid}] ${line}`);
       for (const waiter of waiters) waiter();
     });
   }
-  const exit = once(child, 'exit').then(([code, signal]) => (code ?? signal) as number | string);
+  const exit = once(child, 'exit').then(([code, signal]) => {
+    stamped.push(`${since()} [exit] ${String(code ?? signal)}`);
+    return (code ?? signal) as number | string;
+  });
   return {
     child,
     lines,
+    stamped,
     waitFor: (pattern, ms = 15_000) =>
       new Promise((resolve, reject) => {
         const check = () => {
@@ -237,7 +247,7 @@ function startProcess(argv: readonly string[], env: Record<string, string>, stdi
         };
         const timer = setTimeout(() => {
           waiters.delete(check);
-          reject(new Error(`No line matching ${pattern} within ${ms} ms. Output:\n${lines.join('\n')}`));
+          reject(new Error(`No line matching ${pattern} within ${ms} ms. Output:\n${stamped.join('\n')}`));
         }, ms);
         waiters.add(check);
         check();
@@ -245,7 +255,7 @@ function startProcess(argv: readonly string[], env: Record<string, string>, stdi
     exited: (ms = 15_000) =>
       Promise.race([
         exit,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`The worker did not exit within ${ms} ms. Output:\n${lines.join('\n')}`)), ms).unref()),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`The worker did not exit within ${ms} ms. Output:\n${stamped.join('\n')}`)), ms).unref()),
       ]),
   };
 }

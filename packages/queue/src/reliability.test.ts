@@ -6,7 +6,7 @@ import { Connections, DatabaseServiceProvider, InfrastructureTransactionError } 
 import { RedisServiceProvider } from '@marmeon/redis';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, freshTarget, openDriver, PGSQL_URL, processKinds, REDIS_URL, silent, targetEnv, type SharedTarget } from './__fixtures__/targets.ts';
+import { connectionOptions, databaseConnections, databaseKinds, freshTarget, openDriver, PGSQL_URL, processKinds, REDIS_URL, redisConnections, silent, targetEnv, type SharedTarget } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { QueueFake } from './fake.ts';
 import {
@@ -205,6 +205,37 @@ describe.each(processKinds)('a job that fails for good on %s', (kind) => {
       await app.work();
       expect(app.seen.entries).toEqual([{ n: 7, attempt: 2, note: 'failed: refused' }]);
       expect(await app.container.make(QueueConnections).failed().all()).toHaveLength(1);
+    });
+  });
+});
+
+// The redis script reads a priority with cjson, which takes number forms that JSON.parse refuses (`-0x10`). Where it puts such a record may decide when the
+// worker finds it unreadable, never what happens to it.
+describe.runIf(REDIS_URL)('a delayed record with a number that is no JSON on redis', () => {
+  it('is claimed ahead of the list, failed as not a job record, and leaves the next job to run', async () => {
+    await withApp('redis', async (app) => {
+      if (app.target.kind !== 'redis') throw new Error('expected a redis target');
+      const raw = redisConnections(app.target.url, app.target.prefix);
+      try {
+        const bad = '{"v":1,"uuid":"6f1c2d4e-0b7a-4c1e-9a52-3d8f7e1a0b11","job":"test.note","data":{"n":9},"tries":3,"dispatchedAt":0,"priority":-0x10}';
+        await raw.get().command(['ZADD', raw.get().key('queues:default:delayed'), '0', `bad-job:0:${bad}`]);
+        await raw.get().command(['SADD', raw.get().key('queues'), 'default']);
+        await app.queue.dispatch(NoteJob, { n: 1 });
+        const connections = app.container.make(QueueConnections);
+        // One job: the one claimed first. cjson reads -16, so the script took the record into the priority set, ahead of the list; JSON.parse refuses it.
+        await connections.worker(connections.default, 1).run({ queues: ['default'], stopWhenEmpty: true, stopTimeout: 1, maxJobs: 1 });
+        const failed = await connections.failed().all();
+        expect(failed).toHaveLength(1);
+        expect(failed[0]).toMatchObject({ payload: bad });
+        expect(failed[0]!.exception).toContain('The payload is not a job record');
+        expect(app.seen.entries).toEqual([]);
+        await app.work();
+        expect(app.seen.entries).toEqual([{ n: 1, attempt: 1 }]);
+        expect(await connections.failed().all()).toHaveLength(1);
+        expect(await connections.driver(connections.default).size('default')).toBe(0);
+      } finally {
+        await raw.close();
+      }
     });
   });
 });

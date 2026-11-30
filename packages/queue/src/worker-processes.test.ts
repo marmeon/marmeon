@@ -85,7 +85,7 @@ async function withFixture(kind: SharedTarget['kind'], test: (fixture: Fixture) 
       for (;;) {
         const value = await check();
         if (value !== undefined && value !== false) return value as never;
-        if (Date.now() > deadline) throw new Error(`Timed out after ${ms} ms. Worker output:\n${workers.map((worker) => worker.lines.join('\n')).join('\n---\n')}`);
+        if (Date.now() > deadline) throw new Error(`Timed out after ${ms} ms. Worker output:\n${workers.map((worker) => worker.stamped.join('\n')).join('\n---\n')}`);
         await sleep(50);
       }
     },
@@ -225,8 +225,10 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
       await fixture.driver.push('default', record('fixture.stubborn', { n: 1 }), 0);
       const env = fixture.retryAfterSeconds(3);
       const a = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
+      // The time to boot varies with the machine's load; the deadline below counts from when the job started.
+      await fixture.until(async () => (await fixture.handled('started')).length > 0);
       // Timeout 1 s, grace 1 s: the worker must give up on its own, with the exit code supervisors see.
-      expect(await a.exited(8000)).toBe(70);
+      expect(await a.exited(4000)).toBe(70);
       expect(a.lines.join('\n')).toMatch(/fixture\.stubborn ignored its timeout of 1s/);
 
       const b = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);

@@ -26,6 +26,8 @@ describe('the member numbers snapshot', () => {
     await register(app, 'three@example.com');
     app.queue.assertDispatchedTimes(RebuildMemberStatsJob, 1).assertDispatched(RebuildMemberStatsJob, undefined, { unique: 'members' });
     expect(app.queue.dispatched(RebuildMemberStatsJob)[0]!.unique).toEqual({ key: 'members', forSeconds: 600, until: 'processing' });
+    // After the jobs with the default priority; the web app's jobs table has the priority column, so its connection accepts it.
+    expect(app.queue.dispatched(RebuildMemberStatsJob)[0]!.priority).toBe(10);
     // Until the job ran, the island reads the snapshot (no count per request).
     expect((await stats.current()).members).toBe(before);
 
