@@ -290,7 +290,7 @@ The flags take seconds, except `--memory`, which takes megabytes. A number flag 
 ### Which queues a worker takes
 
 Without `--queue`, a worker takes **every queue, fairly**. No queue waits for another to run empty, so a long `default` queue never
-holds the mails back. The `database` driver takes the oldest due job of all queues in one statement. The `redis` driver takes the
+holds the mails back. The `database` driver takes the oldest due job of all queues in one claim (with the [priority column](#priorities), the head of each queue that became due first). The `redis` driver takes the
 queues in turn.
 
 `--queue` narrows a worker down, in **strict order**:
@@ -399,23 +399,25 @@ await queue.dispatch(RebuildStatsJob, { userId }, { priority: 10 });   // after 
 
 A priority orders the jobs within one queue. Across queues the order of `--queue` decides (`--queue=mail,default` takes the first queue that has a job, whatever the priorities of the next), and a worker without `--queue` still takes the jobs of the queues fairly, as it does without a priority. Jobs of the same priority keep the order of the queue (see [Order within a queue](#order-within-a-queue)).
 
-Only a driver that orders jobs by priority takes a number other than 0. A dispatch with another number on a driver that does not fails with a `QueueError` before it queues anything, and so does a number that is not a whole number from -1000 to 1000. A driver of your own opts in with `priorities()`; see [Queue drivers and failed-job stores](drivers.md#queue-drivers-and-failed-job-stores). Without it, [name the queues](#which-queues-a-worker-takes) instead: `--queue=high,default` takes `high` first. `sync` ignores a valid priority, since it runs the job at once, and still refuses one that is not a whole number in range. [The queue fake](fakes.md) refuses a priority exactly as your configured connection does.
+Only a driver that orders jobs by priority takes a number other than 0. A dispatch with another number on a driver that does not fails with a `QueueError` before it queues anything, and so does a number that is not a whole number from -1000 to 1000. The `database` driver opts in when its table has the column (see below). A driver of your own opts in with `priorities()`; see [Queue drivers and failed-job stores](drivers.md#queue-drivers-and-failed-job-stores). Without it, [name the queues](#which-queues-a-worker-takes) instead: `--queue=high,default` takes `high` first. `sync` ignores a valid priority, since it runs the job at once, and still refuses one that is not a whole number in range. [The queue fake](fakes.md) refuses a priority exactly as your configured connection does.
 
 `queue:retry` queues a failed job with a priority again only on a connection that orders by priority. On any other it stays failed, and the command exits with 1.
 
 The built-in drivers:
 
-- **`memory`:** It orders by priority, and the queue fake uses it. With `--queue`, the first queue that has a job gives the one with the lowest priority, among equals the one that arrived first; an expired claim competes there at its own priority. A worker without `--queue` takes an expired claim first. Otherwise every queue offers its lowest priority, the due job that has waited longest among those, and the worker takes the offer that became due first. With every priority at 0 that is the job that became due first, and a job with a high number never keeps another queue from being taken.
+- **`memory`:** It orders by priority, and the queue fake uses it. With `--queue`, the first queue that has a job gives the one with the lowest priority, among equals the one that became due first, then the one that arrived first; an expired claim competes there at its own priority. A worker without `--queue` takes an expired claim first. Otherwise every queue offers its lowest priority, the due job that has waited longest among those, and the worker takes the offer that became due first. With every priority at 0 that is the job that became due first, and a job with a high number never keeps another queue from being taken.
+
+- **`database`:** It orders by priority once the `jobs` table has the column `priority`. A new app has it. In an existing app, run `marmeon make:queue-table` (or `marmeon publish @marmeon/queue`, if your app publishes the queue's migrations) and `marmeon migrate` before you deploy the code that uses it. The migration adds the column (`integer not null default 0`) and one index to `jobs`. When `jobs` already has a column `priority` of your own, the migration stops with the error of the database: rename that one first. A column `priority` that is not an integer is never used for ordering: the driver counts the table as one without the column. An integer column `priority` of your own is taken as it is, with its NULL values and without a default, so rename it before you deploy. Until the column is there, the driver claims jobs in the order of a table without priorities, a dispatch with a priority throws a `QueueError` that says what to run, and `queue:work` warns once at its start. The driver looks for the column when it first needs it and keeps the answer (not one taken while a transaction or migration of this process changes the schema), so a running process notices a migration after a restart: restart every process that dispatches or works jobs, your web processes included (`marmeon queue:restart` reaches the workers only). Workers of the release before the migration keep working: they write jobs without a priority (0) and claim without it, and a worker that has not seen the column takes the successor of a chain without its priority instead of refusing it. With the column, a worker with `--queue` takes from the first queue that has a claimable job (a due job, or one whose claim expired) the one with the lowest priority, among equals the one that became due first, then the lowest id; an expired claim competes at its own priority. A worker without `--queue` takes an expired claim first. Otherwise every queue offers its due job with the lowest priority, among equals the one that became due first, then the lowest id, and the worker takes the offer that became due first. Finding the queues and each offer take a few index seeks per queue and per priority (up to the first with a due job), besides the claims that ran out; a claim never reads the jobs that are not due yet. Heads that became due at the same time go in the order of their ids. On SQLite a claim is one statement. On Postgres it picks a job without locking anything, then claims that job; when another worker took it first, it picks again without it, and after four attempts it takes the first job it can lock, whatever its priority. So under competition a claim finds no job only when every claimable job is being claimed by another worker. A job whose `priority` is NULL (a column of your own that allows it) comes after every number. With every priority at 0 that is the order of a table without the column.
 
 ### Order within a queue
 
 A queue is no FIFO guarantee. Which job a worker takes next depends on the driver:
 
-- **`database`:** A worker on named queues (`--queue=mail,default`) takes the due job, or a job whose claim expired, with the lowest id of the first queue that has one, so it does not put expired claims first. A retried or released job keeps its id, so once it is due it runs before newer jobs. A worker on every queue does put jobs with an expired claim first, then the due job with the earliest `available_at`, then the lowest id. A retry therefore sorts by the time it became due.
+- **`database`:** A worker on named queues (`--queue=mail,default`) takes the due job, or a job whose claim expired, with the lowest id of the first queue that has one, so it does not put expired claims first. A retried or released job keeps its id, so once it is due it runs before newer jobs. A worker on every queue does put jobs with an expired claim first, then the due job with the earliest `available_at`, then the lowest id. A retry therefore sorts by the time it became due. With the [priority column](#priorities) a worker on named queues takes the lowest priority first, among equals the job that became due first, then the lowest id: a retried or delayed job sorts by when it becomes due, and an expired claim competes there with its own priority. A worker on every queue takes the head of each queue, its due job with the lowest priority and then the earliest `available_at`, that became due first.
 - **`redis`:** A worker takes the job at the front of the queue's list. A released or retried job waits in the delayed set and goes to the end of the list when it is due, behind the jobs that already wait. A job whose claim expired goes to the end too.
 - **`sync`:** The job runs at its dispatch, so the order is the order of your calls.
 
-Where a driver orders by [priority](#priorities), a job with a lower number comes before every job of its queue with a higher one, and the driver's own order, as above, decides among jobs of one priority.
+Where a driver orders by [priority](#priorities), a job with a lower number comes before every job of its queue with a higher one, and the driver's own order decides among jobs of one priority: the order above, or with the `database` priority column and `memory` the time a job became due, then its arrival.
 
 Several workers, retries and delays reorder jobs. A job that needs another to finish first belongs in a [chain](#chains), or checks the state itself before it works.
 
@@ -470,16 +472,19 @@ only a `list` holds the jobs of `x:delayed`; a `zset` is the delayed set of the 
 
 The driver also writes the sorted set `queues-wake:a`, the marker that its `wait` blocks on (see [drivers](drivers.md#queue-drivers-and-failed-job-stores)). Its name does not begin with `queues:`, so it takes no queue name away.
 
-The `database` driver needs its tables, `jobs` and `failed_jobs`. A new app has them. Otherwise write the migration and run it:
+The `database` driver needs its tables, `jobs` and `failed_jobs`, and the column `priority` of `jobs` to order by [priority](#priorities). A new app has them. Otherwise write the migrations and run them:
 
 ```sh
 pnpm marmeon make:queue-table
 pnpm marmeon migrate
 ```
 
-`make:queue-table` writes into the `system` module, or the module that `--module` names. It is `marmeon publish @marmeon/queue`:
-when your app has the migration already, it writes nothing and ends with exit code 0. The migration runs on
-`QUEUE_DATABASE_CONNECTION`, and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
+`make:queue-table` writes into the `system` module, or the module that `--module` names. It is `marmeon publish @marmeon/queue`: it writes every
+migration of the queue that your app lacks, so an app that has the tables gets the migration of the priority column alone, and when your app has
+them all, it writes nothing and ends with exit code 0. Run `migrate` before you deploy the code of a release that ships a new one: the processes of
+the release before keep claiming and writing as they did. Without the priority column the queue stays ready (`/up/ready` does not ask for it). An app that records the
+queue's migrations with `publish` sees `marmeon check` name the missing migration. The migration of the tables runs on
+`QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the one of the priority column on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
 elsewhere.
 
 ### Queue drivers and failed-job stores

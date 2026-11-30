@@ -1420,7 +1420,7 @@ pnpm marmeon migrate
 | --- | --- | --- |
 | `make:cache-table` | `publish @marmeon/cache` | `cache`, `cache_locks`, on the cache's connection |
 | `make:session-table` | `publish @marmeon/session` | `sessions`, on the sessions' connection |
-| `make:queue-table` | `publish @marmeon/queue` | `jobs`, `failed_jobs`, on the queue's connection |
+| `make:queue-table` | `publish @marmeon/queue` | `jobs` (and its `priority` column, a migration of its own), `failed_jobs`, on the queue's connection |
 | `make:notifications-table` | `publish @marmeon/notifications` | `notifications`, on the notifications' connection |
 | `make:uploads-table` | `publish @marmeon/storage` | `temporary_uploads`, on the uploads' connection |
 | `make:sign-ins-table` | `publish @marmeon/auth` | `sign_ins`, on the default connection |
@@ -1443,12 +1443,12 @@ reads its connection from the configuration when it runs: `CACHE_CONNECTION`, `S
 `NOTIFICATIONS_CONNECTION`, `UPLOADS_CONNECTION` and `LIVE_CONNECTION`. So its tables land on the
 [connection](database.md#infrastructure-connections) the driver reads and writes.
 
-The queue's migration creates `failed_jobs` next to `jobs`. With `QUEUE_FAILED_CONNECTION` set to another connection, it stops
+The queue's first migration creates `failed_jobs` next to `jobs`. With `QUEUE_FAILED_CONNECTION` set to another connection, it stops
 with a message instead of creating the table where nothing looks. Split it then: the written migration keeps `jobs` with
 `connection: '<the jobs' connection>'` in place of `queueTablesConnection`, and a migration of its own creates `failed_jobs` with
 the other `connection`, as in [migrations on another connection](#migrations-on-another-connection).
 
-`/up/ready` is red while a table of a driver you use lacks a column the code needs, and says which table and which command to run.
+`/up/ready` is red while a table of a driver you use lacks a column the code needs, and says which table and which command to run. The queue's `priority` column is the exception: without it the queue stays ready, claims without priorities and refuses a dispatch that has one.
 After an update of the packages, run `marmeon publish` at a terminal, or the table's `make:*-table` command: the framework's migrations are append-only, so a change of one of these tables arrives as a new file, never as a changed one.
 
 ### Publishing the migrations of a package

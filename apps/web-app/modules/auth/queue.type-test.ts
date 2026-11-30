@@ -13,6 +13,16 @@ export async function Dispatching(queue: Queue) {
     [SendWelcomeMailJob, { userId: 1 }],
     [SendWelcomeMailJob, { userId: 2 }],
   ]);
+  // A priority is a number, for a dispatch, a bulk and a chain.
+  await queue.dispatch(SendWelcomeMailJob, { userId: 3 }, { priority: -10 });
+  await queue.bulk([[SendWelcomeMailJob, { userId: 4 }]], { priority: 5 });
+  await queue.chain([[SendWelcomeMailJob, { userId: 5 }]], { priority: -1 });
+  // @ts-expect-error — not a string
+  await queue.dispatch(SendWelcomeMailJob, { userId: 6 }, { priority: '1' });
+  // @ts-expect-error — in a bulk as well
+  await queue.bulk([[SendWelcomeMailJob, { userId: 6 }]], { priority: '1' });
+  // @ts-expect-error — and in a chain
+  await queue.chain([[SendWelcomeMailJob, { userId: 6 }]], { priority: '1' });
   // @ts-expect-error — the payload comes from static schema: userId is a number
   await queue.dispatch(SendWelcomeMailJob, { userId: 'x' });
   // @ts-expect-error — and it is required

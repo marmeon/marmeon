@@ -106,6 +106,7 @@ declare module '@marmeon/database' {
       reserved_at: number | null;
       available_at: number;
       created_at: number;
+      priority: Generated<number>;
     };
     /**
      * Owned by `lab`.

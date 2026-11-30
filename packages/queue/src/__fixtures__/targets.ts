@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { CACHE_MIGRATION } from '@marmeon/cache/internal';
 import type { Clock, Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, sql, type ConnectionOptions, type Migration } from '@marmeon/database';
-import { requireDriver, runMigration } from '@marmeon/database/internal';
+import { Connections, sql, type Connection, type ConnectionOptions, type Migration } from '@marmeon/database';
+import { requireDriver, runMigration, tableHasColumn } from '@marmeon/database/internal';
 import { RedisConnections } from '@marmeon/redis';
-import { QUEUE_MIGRATION } from '../commands/failed.ts';
+import { QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
 import type { FailedJobStore, QueueDriver } from '../driver.ts';
 import { DatabaseFailedJobStore, DatabaseQueueDriver } from '../drivers/database.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from '../drivers/memory.ts';
@@ -52,9 +52,12 @@ export function redisConnections(url: string, prefix: string): RedisConnections 
   return new RedisConnections({ connections: { default: { url, prefix } }, logger: silent });
 }
 
-/** Runs the queue migration (the file `make:queue-table` copies), the cache's (locks) and the fixture table `handled`. */
-export async function migrate(connections: Connections): Promise<void> {
-  for (const file of [QUEUE_MIGRATION, CACHE_MIGRATION]) await runMigration(connections, ((await import(file.href)) as { default: Migration }).default);
+/**
+ * Runs the queue migrations (the files `make:queue-table` copies: the tables, then the priority of the jobs), the cache's (locks) and
+ * the fixture table `handled`. `priorities: false` is a `jobs` table of the first migration alone.
+ */
+export async function migrate(connections: Connections, { priorities = true }: { priorities?: boolean } = {}): Promise<void> {
+  for (const file of [QUEUE_MIGRATION, ...(priorities ? [QUEUE_PRIORITY_MIGRATION] : []), CACHE_MIGRATION]) await runMigration(connections, ((await import(file.href)) as { default: Migration }).default);
   await runMigration(connections, {
     up: (schema) =>
       schema.create('handled', (table) => {
@@ -68,8 +71,8 @@ export async function migrate(connections: Connections): Promise<void> {
   });
 }
 
-/** A fresh, empty, migrated target (a new SQLite file or Postgres database). */
-export async function freshTarget(kind: QueueKind): Promise<{ target: QueueTarget; drop: () => Promise<void> }> {
+/** A fresh, empty, migrated target (a new SQLite file or Postgres database); `priorities: false`: with the `jobs` table of the first migration only. */
+export async function freshTarget(kind: QueueKind, options: { priorities?: boolean } = {}): Promise<{ target: QueueTarget; drop: () => Promise<void> }> {
   switch (kind) {
     case 'memory':
       return { target: { kind }, drop: async () => {} };
@@ -78,7 +81,7 @@ export async function freshTarget(kind: QueueKind): Promise<{ target: QueueTarge
       const directory = mkdtempSync(join(tmpdir(), 'marmeon-queue-'));
       const file = join(directory, 'queue.sqlite');
       const connections = databaseConnections({ driver: 'sqlite', database: file });
-      await migrate(connections);
+      await migrate(connections, options);
       await connections.destroy();
       const removeFile = async () => rmSync(directory, { recursive: true, force: true });
       if (kind === 'sqlite') return { target: { kind, file }, drop: removeFile };
@@ -101,7 +104,7 @@ export async function freshTarget(kind: QueueKind): Promise<{ target: QueueTarge
       const url = new URL(PGSQL_URL!);
       url.pathname = `/${name}`;
       const connections = databaseConnections({ driver: 'pgsql', url: url.href, poolMax: 2 });
-      await migrate(connections);
+      await migrate(connections, options);
       await connections.destroy();
       return {
         target: { kind, url: url.href },
@@ -124,15 +127,19 @@ export interface QueueUnderTest {
   close(): Promise<void>;
 }
 
-export async function queueUnderTest(kind: QueueKind, options: { retryAfterSeconds?: number } = {}): Promise<QueueUnderTest> {
-  const { target, drop } = await freshTarget(kind);
+export async function queueUnderTest(kind: QueueKind, options: { retryAfterSeconds?: number; priorities?: boolean } = {}): Promise<QueueUnderTest> {
+  const { target, drop } = await freshTarget(kind, options);
   const clock = new TestClock();
   const retryAfterSeconds = options.retryAfterSeconds ?? 90;
   if (target.kind === 'memory') {
     return { driver: new MemoryQueueDriver({ clock, retryAfterSeconds }), failed: new MemoryFailedJobStore(), clock, target, connections: undefined, close: drop };
   }
   const connections = databaseConnections(connectionOptions(target));
-  const connection = { db: connections.get(), driver: requireDriver(connections.options().driver, ['sqlite', 'pgsql'] as const, { what: 'A queue under test' }) };
+  const connection = {
+    db: connections.get(),
+    driver: requireDriver(connections.options().driver, ['sqlite', 'pgsql'] as const, { what: 'A queue under test' }),
+    hasPriority: (through?: Connection<any>) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through),
+  };
   const redis = target.kind === 'redis' ? redisConnections(target.url, target.prefix) : undefined;
   return {
     driver: redis ? new RedisQueueDriver(redis.get(), { retryAfterSeconds, clock: clock as Clock }) : new DatabaseQueueDriver(connection, { retryAfterSeconds, clock: clock as Clock }),
@@ -155,7 +162,7 @@ export function openDriver(target: SharedTarget, connections: Connections, optio
     const redis = redisConnections(target.url, target.prefix);
     return { driver: new RedisQueueDriver(redis.get(), { retryAfterSeconds }), close: () => redis.close() };
   }
-  return { driver: new DatabaseQueueDriver({ db: connections.get(), driver: target.kind }, { retryAfterSeconds }), close: async () => {} };
+  return { driver: new DatabaseQueueDriver({ db: connections.get(), driver: target.kind, hasPriority: (through) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through) }, { retryAfterSeconds }), close: async () => {} };
 }
 
 /** What a target's queue and cache settings are for an app process (the fixture app's environment). */

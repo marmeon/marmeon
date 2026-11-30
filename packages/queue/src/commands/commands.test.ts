@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate, silent } from '../__fixtures__/targets.ts';
 import { QueueConnections } from '../connections.ts';
 import { Queue, QueueConfig, QueueServiceProvider } from '../index.ts';
-import { MakeQueueTableCommand, QUEUE_MIGRATION, QueueFailedCommand, QueueFlushCommand, QueueForgetCommand, QueuePruneFailedCommand, QueueRetryCommand, QueueSizeCommand } from './failed.ts';
+import { MakeQueueTableCommand, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION, QueueFailedCommand, QueueFlushCommand, QueueForgetCommand, QueuePruneFailedCommand, QueueRetryCommand, QueueSizeCommand } from './failed.ts';
 import { JobRegistry } from '../registry.ts';
 import { QueueRestartCommand } from './restart.ts';
 import { QueueWorkCommand } from './work.ts';
@@ -35,7 +35,7 @@ class SecretJob {
   handle() {}
 }
 
-async function app(options: { env?: Record<string, string>; providers?: 'all' | 'no-database' | 'no-encryption'; jobs?: unknown[]; cache?: { root: string }; logger?: Logger } = {}): Promise<Application & { clock: TestClock }> {
+async function app(options: { env?: Record<string, string>; providers?: 'all' | 'no-database' | 'no-encryption'; jobs?: unknown[]; cache?: { root: string }; logger?: Logger; priorities?: boolean } = {}): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   const providers =
     options.providers === 'no-database'
@@ -55,7 +55,7 @@ async function app(options: { env?: Record<string, string>; providers?: 'all' | 
       container.instance(Logger, options.logger ?? silent);
     },
   });
-  if (application.container.has(Connections)) await migrate(application.container.make(Connections));
+  if (application.container.has(Connections)) await migrate(application.container.make(Connections), { priorities: options.priorities ?? true });
   return Object.assign(application, { clock });
 }
 
@@ -303,6 +303,40 @@ describe('the queue commands', () => {
     const plain = input(tempDir('marmeon-queue-commands-'), [], { concurrency: '1', 'stop-when-empty': true });
     await application.container.make(QueueWorkCommand).handle(plain.input);
     expect(plain.lines).toEqual([expect.stringMatching(/^Processing jobs of the database connection: every queue \(oldest first\) — in /)]);
+  });
+
+  describe('queue:work on a database queue without the priority column', () => {
+    const priorityWarnings = (lines: string[]) => lines.filter((line) => line.startsWith('! ') && /priority/.test(line));
+
+    it('warns exactly once at the start, says what to run, and works the jobs', async () => {
+      await using application = await app({ priorities: false });
+      await application.container.make(Queue).dispatch(PingJob, { n: 1 });
+      const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { 'stop-when-empty': true });
+      expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
+      expect(priorityWarnings(lines)).toEqual([expect.stringMatching(/^! The jobs table of the "database" queue connection has no integer column `priority` that this process knows of: run marmeon make:queue-table .*marmeon migrate \(rename a column `priority` of your own first\), then restart the processes that dispatch or work jobs\. Until then the jobs are claimed in the order of a table without priorities/)]);
+      expect(lines[0]).toMatch(/^Processing jobs of the database connection/);
+      expect(await application.container.make(QueueConnections).driver('database').size('default')).toBe(0);
+    });
+
+    it('stays quiet once the table has the column', async () => {
+      await using application = await app();
+      const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { 'stop-when-empty': true });
+      expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
+      expect(priorityWarnings(lines)).toEqual([]);
+    });
+
+    it('does not stop for a warning it cannot make: a failing load of the table says nothing and the worker runs', async () => {
+      await using application = await app({ priorities: false });
+      const connections = application.container.make(QueueConnections);
+      const driver = connections.driver('database');
+      // The start asks and fails; the worker's own operations ask again (the answer of a failed load is not kept) and the table says no.
+      const spy = vi.spyOn(driver, 'priorities').mockRejectedValueOnce(new Error('database unreachable'));
+      const { input: run, lines } = input(tempDir('marmeon-queue-commands-'), [], { 'stop-when-empty': true });
+      expect(await application.container.make(QueueWorkCommand).handle(run)).toBe(0);
+      expect(spy).toHaveBeenCalled();
+      expect(priorityWarnings(lines)).toEqual([]);
+      spy.mockRestore();
+    });
   });
 
   it('QueueConnections.poolLimit: the pool of Postgres, one for SQLite, nothing for Redis', async () => {
@@ -609,19 +643,25 @@ describe('the queue commands', () => {
     expect(JSON.parse(job!.payload)).toEqual({ ...JSON.parse(payload), availableAt: application.clock.now() });
   });
 
-  it("the queue tables of the web app, the blank app and the starter come from the stub — made with the fair claim's index", () => {
+  it("the queue tables of the web app, the blank app and the starter come from the stubs — made with the fair claim's index and the priority column", () => {
     const stub = readFileSync(QUEUE_MIGRATION, 'utf8');
+    const priority = readFileSync(QUEUE_PRIORITY_MIGRATION, 'utf8');
     const index = "      // A worker without --queue claims the oldest due job of every queue in one statement — this index serves it.\n      table.index(['reserved_at', 'available_at', 'id']);\n";
     expect(stub, 'make:queue-table writes a new table with the index').toContain(index);
+    expect(priority).toContain("table.integer('priority').default(0);");
     const repo = new URL('../../../../', import.meta.url);
     const filesOf = (dir: string) => readdirSync(new URL(dir, repo)).filter((file) => /jobs_table/.test(file));
-    for (const [dir, file] of [
-      ['apps/web-app/modules/system/migrations/', '2026_10_02_211222_create_jobs_table.ts'],
-      ['apps/blank-app/modules/system/migrations/', '2026_10_03_002234_create_jobs_table.ts'],
-      ['packages/create-marmeon/template/base/modules/system/migrations/', '2026_10_03_002234_create_jobs_table.ts'],
+    for (const [dir, created, added] of [
+      ['apps/web-app/modules/system/migrations/', '2026_10_02_211222_create_jobs_table.ts', /^2026_\d\d_\d\d_\d{6}_add_priority_to_jobs_table\.ts$/],
+      ['apps/blank-app/modules/system/migrations/', '2026_10_03_002234_create_jobs_table.ts', /^2026_\d\d_\d\d_\d{6}_add_priority_to_jobs_table\.ts$/],
+      ['packages/create-marmeon/template/base/modules/system/migrations/', '2026_10_03_002234_create_jobs_table.ts', /^2026_\d\d_\d\d_\d{6}_add_priority_to_jobs_table\.ts$/],
     ] as const) {
-      expect(filesOf(dir), dir).toEqual([file]);
-      expect(readFileSync(new URL(`${dir}${file}`, repo), 'utf8'), dir).toBe(stub);
+      const files = filesOf(dir);
+      expect(files, dir).toHaveLength(2);
+      expect(files[0], dir).toBe(created);
+      expect(files[1], dir).toMatch(added);
+      expect(readFileSync(new URL(`${dir}${created}`, repo), 'utf8'), dir).toBe(stub);
+      expect(readFileSync(new URL(`${dir}${files[1]}`, repo), 'utf8'), dir).toBe(priority);
     }
   });
 
@@ -642,14 +682,31 @@ describe('the queue commands', () => {
     );
   });
 
+  it("the priority migration runs on QUEUE_DATABASE_CONNECTION alone — a failed_jobs connection of its own does not stop it", async () => {
+    const { default: migration } = (await import(QUEUE_PRIORITY_MIGRATION.href)) as { default: Migration };
+    const on = async (env: Record<string, string>) => {
+      const config = (await resolveConfig([QueueConfig], env)).get(QueueConfig);
+      const container = { make: () => config } as unknown as Resolver;
+      return typeof migration.connection === 'function' ? migration.connection(container) : (migration.connection ?? 'default');
+    };
+    expect(await on({ QUEUE_DATABASE_CONNECTION: 'queue' })).toBe('queue');
+    expect(await on({})).toBe('default');
+    expect(await on({ QUEUE_DATABASE_CONNECTION: 'queue', QUEUE_FAILED_CONNECTION: 'archive' })).toBe('queue');
+    expect(await on({ QUEUE_FAILED_CONNECTION: 'archive' })).toBe('default');
+  });
+
   it('make:queue-table writes the migration of jobs and failed_jobs into the system module', async () => {
     const root = tempDir('marmeon-queue-table-');
     mkdirSync(join(root, 'bootstrap'));
     writeFileSync(join(root, 'bootstrap/app.ts'), "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n");
     const { input: run, lines } = input(root);
     expect(await command().handle(run)).toBe(0);
-    const [migration] = readdirSync(join(root, 'modules/system/migrations'));
+    const [migration, addition, ...rest] = readdirSync(join(root, 'modules/system/migrations'));
     expect(migration).toMatch(/^\d{4}_\d{2}_\d{2}_\d{6}_create_jobs_table\.ts$/);
+    // The migration of the priority column goes behind the one that creates the table.
+    expect(addition).toMatch(/^\d{4}_\d{2}_\d{2}_\d{6}_add_priority_to_jobs_table\.ts$/);
+    expect(rest).toEqual([]);
+    expect(readFileSync(join(root, 'modules/system/migrations', addition!), 'utf8')).toBe(readFileSync(QUEUE_PRIORITY_MIGRATION, 'utf8'));
     const contents = readFileSync(join(root, 'modules/system/migrations', migration!), 'utf8');
     expect(contents).toContain("schema.create('jobs'");
     expect(contents).toContain("schema.create('failed_jobs'");
@@ -662,7 +719,28 @@ describe('the queue commands', () => {
     const second = input(root);
     expect(await command().handle(second.input)).toBe(0);
     expect(second.lines.at(-1)).toBe('✓ Nothing to publish — every migration of @marmeon/queue is in your app');
-    expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(1);
+    expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(2);
+  });
+
+  it('make:queue-table writes only the migration the app lacks: an app with its own copy of the jobs table, under another stamp, gets the priority column alone', async () => {
+    const root = tempDir('marmeon-queue-table-');
+    mkdirSync(join(root, 'bootstrap'));
+    writeFileSync(join(root, 'bootstrap/app.ts'), "import { defineApplication } from '@marmeon/core';\n\nexport default defineApplication({ root: '', modules: [] });\n");
+    mkdirSync(join(root, 'modules/system/migrations'), { recursive: true });
+    writeFileSync(join(root, 'modules/system/index.ts'), "import { defineModule } from '@marmeon/core';\n\nexport default defineModule({ name: 'system', migrations: new URL('./migrations/', import.meta.url) });\n");
+    writeFileSync(join(root, 'modules/system/migrations/2026_01_05_101010_create_jobs_table.ts'), readFileSync(QUEUE_MIGRATION, 'utf8'));
+    const { input: run } = input(root);
+    expect(await command().handle(run)).toBe(0);
+    const files = readdirSync(join(root, 'modules/system/migrations'));
+    expect(files).toHaveLength(2);
+    expect(files[0]).toBe('2026_01_05_101010_create_jobs_table.ts');
+    expect(files[1]).toMatch(/_add_priority_to_jobs_table\.ts$/);
+    // Behind the migration the app has, so a copy never sorts before one that ran.
+    expect(files[1]! > files[0]!).toBe(true);
+    const second = input(root);
+    expect(await command().handle(second.input)).toBe(0);
+    expect(second.lines.at(-1)).toBe('✓ Nothing to publish — every migration of @marmeon/queue is in your app');
+    expect(readdirSync(join(root, 'modules/system/migrations'))).toHaveLength(2);
   });
 
   it('make:queue-table takes --module=<name> to a module of its own, and refuses a name that leaves modules/', async () => {
@@ -670,7 +748,7 @@ describe('the queue commands', () => {
     expect(await command().handle(input(root, [], { module: '../x' }).input)).toBe(1);
     expect(existsSync(join(root, 'modules'))).toBe(false);
     expect(await command().handle(input(root, [], { module: 'jobs' }).input)).toBe(0);
-    expect(readdirSync(join(root, 'modules/jobs/migrations'))).toHaveLength(1);
+    expect(readdirSync(join(root, 'modules/jobs/migrations'))).toHaveLength(2);
   });
 
   it('make:queue-table adds `migrations` to an existing system module that lacks it', async () => {

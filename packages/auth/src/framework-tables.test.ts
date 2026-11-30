@@ -16,14 +16,14 @@ const repo = new URL('../../../', import.meta.url);
 /** The migrations of the starter kit, which `make:auth` copies into `modules/auth`. */
 const AUTH = new URL('../stubs/react/modules/auth/migrations/', import.meta.url);
 /**
- * The file each `make:*-table` command copies into `modules/system`, found in the stubs of its package (these packages are no dependency of
- * this one). Each package ships exactly one.
+ * The files each `make:*-table` command copies into `modules/system`, found in the stubs of its package (these packages are no dependency of
+ * this one), in the order of their stamps: a package ships one or more.
  */
-const SYSTEM = ['cache', 'session', 'queue', 'notifications', 'storage'].map((name) => {
+const SYSTEM = ['cache', 'session', 'queue', 'notifications', 'storage'].flatMap((name) => {
   const directory = new URL(`../../${name}/stubs/migrations/`, import.meta.url);
-  const files = readdirSync(directory).filter((file) => file.endsWith('.ts'));
-  if (files.length !== 1) throw new Error(`${name} ships ${files.length} migrations in stubs/migrations, the test expects one.`);
-  return new URL(files[0]!, directory);
+  const files = readdirSync(directory).filter((file) => file.endsWith('.ts')).sort();
+  if (files.length === 0) throw new Error(`${name} ships no migration in stubs/migrations.`);
+  return files.map((file) => new URL(file, directory));
 });
 
 /** What the migrations of the `make:*-table` commands ask of the configuration to pick their connection: everything on `default`. */

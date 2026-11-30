@@ -2,6 +2,7 @@ import { CommandArgumentsError, environment, Application, Logger } from '@marmeo
 import { environmentChecks, exitAfterShutdown } from '@marmeon/core/internal';
 import type { CommandInput } from 'marmeon';
 import { QueueConnections } from '../connections.ts';
+import { PRIORITY_COLUMN_MISSING } from '../drivers/database.ts';
 import { lockNamePairs } from '../job-lock-names.ts';
 import type { JobClass } from '../job.ts';
 import { JobRegistry, nameOf, QueueSetupError } from '../registry.ts';
@@ -122,6 +123,7 @@ export class QueueWorkCommand {
     // The environment it assumed: `in production (APP_ENV=staging)`, `in production (APP_ENV=production, NODE_ENV unset)`.
     output.line(`Processing jobs of the ${connection} connection: ${describeQueues(queues, this.#connections.options(connection).driver)}${jobsAtOnce > 1 ? ` — ${jobsAtOnce} jobs at a time` : ''} — in ${environment.describe()}`);
     if (jobsAtOnce > 1) await this.#warnPool(connection, jobsAtOnce, output);
+    await this.#warnPriority(connection, output);
     this.#warnLockNames(output);
     try {
       let result;
@@ -166,6 +168,19 @@ export class QueueWorkCommand {
           `--concurrency=${jobs} is not below the pool of the queue's database connection "${pool.database}" (${pool.limit}; poolMax, DB_POOL_MAX for the default connection): the jobs and the worker's claims wait for a free connection. Raise the pool above the concurrency.`,
         );
       }
+    } catch {
+      // A warning that cannot be made never stops the worker.
+    }
+  }
+
+  /** A database queue whose jobs table has no `priority` column yet: it claims in the order of a table without priorities and refuses a priority — said once, at the start. A warning never stops the worker. */
+  async #warnPriority(connection: string, output: CommandInput['output']): Promise<void> {
+    try {
+      if (this.#connections.options(connection).driver !== 'database') return;
+      if ((await this.#connections.driver(connection).priorities?.()) !== false) return;
+      output.warn(
+        `The jobs table of the "${connection}" queue connection ${PRIORITY_COLUMN_MISSING} Until then the jobs are claimed in the order of a table without priorities, and a dispatch with a priority throws a QueueError.`,
+      );
     } catch {
       // A warning that cannot be made never stops the worker.
     }
