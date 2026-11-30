@@ -168,6 +168,33 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
     },
   );
 
+  it('lets two workers start no more jobs of a limited queue than its limit allows in a window, and leaves the others untouched', { timeout: 90_000 }, async () => {
+    await withFixture(kind, async (fixture) => {
+      const window = 4;
+      const env = { FIXTURE_QUEUE_LIMIT: '2', FIXTURE_QUEUE_WINDOW: String(window) };
+      const a = fixture.worker(['--sleep=0.05'], env);
+      const b = fixture.worker(['--sleep=0.05'], env);
+      await Promise.all([a.waitFor(/^Processing jobs of the /), b.waitFor(/^Processing jobs of the /)]);
+      for (let n = 0; n < 6; n++) await fixture.driver.push('default', record('fixture.record', { n }), 0);
+      const ran = async () => (await fixture.handled('done')).filter((row) => row.n >= 0);
+      await fixture.until(async () => (await ran()).length >= 2);
+      // The jobs behind the limit have not started: their attempts are as they were, whatever a worker holds for the moment it takes to give one back.
+      expect((await fixture.jobs()).filter((job) => !job.reserved).every((job) => job.attempts === 0)).toBe(true);
+      await fixture.until(async () => (await ran()).length === 6, 60_000);
+      const rows = (await ran()).sort((x, y) => x.at - y.at);
+      expect(rows).toHaveLength(6);
+      // No attempt was used up by waiting for a window, and no job started a third time in the span of one window.
+      expect(rows.every((row) => row.attempt === 1)).toBe(true);
+      // Two start together at the beginning of a window, not one by one: the limit is a count per window.
+      for (const i of [0, 2]) expect(rows[i + 1]!.at - rows[i]!.at, `jobs ${i} and ${i + 1} started in the same window`).toBeLessThan(window * 1000 - 1500);
+      for (const i of [0, 2]) expect(rows[i + 2]!.at - rows[i]!.at, `job ${i + 2} started within a window of job ${i}`).toBeGreaterThanOrEqual(window * 1000 - 1500);
+      a.child.kill('SIGTERM');
+      b.child.kill('SIGTERM');
+      expect(await a.exited()).toBe(0);
+      expect(await b.exited()).toBe(0);
+    });
+  });
+
   it('runs a job again after retryAfterSeconds when its worker was killed mid-job (SIGKILL) — attempt 2, same id', { timeout: 60_000 }, async () => {
     await withFixture(kind, async (fixture) => {
       await fixture.driver.push('default', record('fixture.stubborn', { n: 1 }), 0);

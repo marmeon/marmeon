@@ -189,6 +189,7 @@ The framework keeps its own counters and locks in the same cache:
 | Live validations | Their own limit, 30 a minute per route and address. | [Validation](validation.md#live-validation) |
 | Unique jobs, `withoutOverlapping` and `job.once` | `queue:unique:…`, `queue:overlap:…`, `queue:once:…`, `queue:once-lock:…` | [Queues](queues.md#unique-jobs) |
 | `rateLimited()` jobs | `queue:rate:<job>/<seconds>/<key>`, a whole number per window. | [Queues](queues.md#rate-limited-jobs) |
+| Queue limits | `queue:limit:` and a JSON list of connection, queue and seconds, such as `queue:limit:["redis","mail",60]`, a whole number per window. | [Queues](queues.md#limiting-a-queue) |
 | `throttleExceptions()` jobs | `queue:exceptions:<job>/<seconds>/<by>`, a whole number per window. | [Queues](queues.md#pausing-after-errors) |
 | Routes that `block()` | `session:<key>`, the session's store key, never its id. | [Session](session.md#requests-that-must-not-overlap) |
 | `onOneServer()`, `withoutOverlapping()` and missed runs of the scheduler | `schedule:…` | [Task scheduling](scheduling.md#several-servers-and-long-runs) |

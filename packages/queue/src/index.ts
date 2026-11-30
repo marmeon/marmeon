@@ -171,6 +171,8 @@ export class QueueServiceProvider implements ServiceProvider {
     // An unknown driver name, or a built-in name a provider takes, stops the start — with the names there are.
     const connections = app.container.make(QueueConnections);
     connections.verify();
+    // Lets `limit()` judge a limit at once (providers that boot after this one); without `@marmeon/cache` nothing is loaded.
+    await connections.preload();
     // A driver whose package is missing fails the start with what to install — not the first dispatch.
     const used = connections.options(config.default);
     const databases = [...(used.driver === 'database' ? [used.connection] : []), ...(config.failed.driver === 'database' ? [config.failed.connection] : [])];

@@ -1,4 +1,4 @@
-import type { Cache } from '@marmeon/cache';
+import type { Cache, Limit } from '@marmeon/cache';
 import { Application, Clock, durationToSeconds, ErrorReports, EventDispatcher, Logger, Redactor, type Container, type Duration } from '@marmeon/core';
 import { collectDrivers } from '@marmeon/core/internal';
 import { QueueConfig } from './config.ts';
@@ -8,9 +8,9 @@ import { NullFailedJobStore } from './drivers/memory.ts';
 import { RedisQueueDriver } from './drivers/redis.ts';
 import type { JobEvent } from './events.ts';
 import type { QueueConnectionOptions } from './queue.ts';
-import { JobRegistry, providerSourceOf, QueueSetupError, timeoutOf } from './registry.ts';
+import { JobRegistry, kindOf, MAX_DELAY_SECONDS, providerSourceOf, QueueSetupError, timeoutOf } from './registry.ts';
 import { JobRunner, type PayloadCipher } from './runner.ts';
-import { Worker } from './worker.ts';
+import { Worker, type QueueLimit } from './worker.ts';
 import { withCode } from '@marmeon/core/internal';
 
 /** A queue driver's package is missing — what to install, said at startup (the CLI prints it without a stack trace). */
@@ -50,6 +50,9 @@ export class QueueConnections {
   readonly #failedFactories: ReadonlyMap<string, FailedJobStoreFactory>;
   readonly #custom = new Map<string, QueueConnection>();
   readonly #failures = new Map<string, unknown>();
+  /** The limits `limit()` registered: connection, then queue. Checked right away when `preload()` has run (they need `@marmeon/cache`, which is optional), else when a worker runs. */
+  readonly #limits = new Map<string, Map<string, { readonly raw: unknown; readonly checked: QueueLimit | undefined }>>();
+  #limitOf: (typeof import('@marmeon/cache/internal'))['limitOf'] | undefined;
   #failed: FailedJobStore | undefined;
   #runner: JobRunner | undefined;
 
@@ -170,6 +173,71 @@ export class QueueConnections {
     return this.#runner;
   }
 
+  /**
+   * Caps how many jobs of `queue` start per window across every worker of the connection (`Limit.perMinute(10)`); a job over the cap waits in the queue,
+   * its attempt not used. `options.connection` names the connection, default the default connection. Call it in the `boot()` of a provider that boots after
+   * `QueueServiceProvider` (the app's own and the modules' do, when the queue's provider is discovered, the default): it applies to workers built after it.
+   *
+   * Throws a `QueueSetupError` (`Q4`) at once for an `options` that is no `{ connection }`, an unknown connection, `sync` (no workers), a queue name that is
+   * empty, not text or `*`, a second limit for the same connection and queue — and, when `@marmeon/cache` is installed and `QueueServiceProvider` has booted, for a
+   * value that is no `Limit` of it, a key (`.by()`), fewer than one start or a window past the longest delay. `Limit.none()` sets no limit. Called earlier (a provider that
+   * boots before the queue's), those last checks wait until a worker runs, before its first claim. See `docs/queues.md#limiting-a-queue`.
+   */
+  limit(queue: string, limit: Limit, options: { readonly connection?: string } = {}): this {
+    const refuse = (message: string): never => {
+      throw new QueueSetupError(withCode('Q4', message));
+    };
+    if (typeof options !== 'object' || options === null || Array.isArray(options)) refuse(`QueueConnections.limit() takes its options as { connection }, not ${kindOf(options)}.`);
+    const unknown = Object.keys(options).filter((key) => key !== 'connection');
+    if (unknown.length > 0) refuse(`QueueConnections.limit() has no option ${unknown.map((key) => JSON.stringify(key)).join(', ')}; it takes { connection } only.`);
+    if (options.connection !== undefined && (typeof options.connection !== 'string' || options.connection === '')) refuse(`QueueConnections.limit() takes the name of a connection in { connection }, not ${kindOf(options.connection)}.`);
+    if (typeof queue !== 'string' || queue === '' || queue === '*') {
+      refuse(`QueueConnections.limit() takes the name of one queue, not ${typeof queue === 'string' ? JSON.stringify(queue) : kindOf(queue)}. A limit over several queues is not available; rateLimited() limits a group of jobs.`);
+    }
+    const connection = options.connection ?? this.default;
+    if (this.options(connection).driver === 'sync') {
+      refuse(`QueueConnections.limit() cannot limit the sync queue connection "${connection}": it runs each job when it is dispatched and has no workers.`);
+    }
+    // With the cache's reader loaded, a limit is judged now; `Limit.none()` is no limit and registers nothing, so it can come twice or next to a real one.
+    const checked = this.#limitOf ? checkedLimit(this.#limitOf, limit, `QueueConnections.limit('${queue}') of the ${connection} connection`) : undefined;
+    if (checked === null) return this;
+    const registered = this.#limits.get(connection) ?? new Map<string, { readonly raw: unknown; readonly checked: QueueLimit | undefined }>();
+    if (registered.has(queue)) refuse(`The "${queue}" queue of the ${connection} connection has a limit already: QueueConnections.limit() takes one per queue. Register it once, in one provider.`);
+    registered.set(queue, { raw: limit, checked });
+    this.#limits.set(connection, registered);
+    return this;
+  }
+
+  /** @internal Loads what `limit()` needs of `@marmeon/cache` to judge a limit at once; nothing happens (and no error) without the package — a missing cache is the `QueueSetupError` of the worker's `run()`. */
+  async preload(): Promise<void> {
+    try {
+      await importCache();
+    } catch (error) {
+      if (error instanceof QueueSetupError) return;
+      throw error;
+    }
+    this.#limitOf = (await import('@marmeon/cache/internal')).limitOf;
+  }
+
+  /** The limits of one connection for a worker: what `run()` resolves before its first claim. `undefined` when none was registered. */
+  #limitsOf(connection: string): (() => Promise<{ readonly queues: ReadonlyMap<string, QueueLimit>; readonly cache: Cache } | undefined>) | undefined {
+    const registered = this.#limits.get(connection);
+    if (!registered || registered.size === 0) return undefined;
+    const snapshot = new Map(registered);
+    const what = 'A queue limit (QueueConnections.limit())';
+    return async () => {
+      await importCache(what);
+      const { limitOf } = await import('@marmeon/cache/internal');
+      const queues = new Map<string, QueueLimit>();
+      for (const [queue, { raw, checked }] of snapshot) {
+        const found = checked ?? checkedLimit(limitOf, raw, `QueueConnections.limit('${queue}') of the ${connection} connection`);
+        if (found !== null) queues.set(queue, found);
+      }
+      if (queues.size === 0) return undefined;
+      return { queues, cache: await this.cache(what, 'keeps its counter') };
+    };
+  }
+
   /** @internal The app's cache (@marmeon/cache) — for unique jobs, `withoutOverlapping`, `job.once`, `rateLimited` and `throttleExceptions`; `what` and `keeps` name another use in the messages that say it is missing. */
   async cache(what = 'Unique jobs, withoutOverlapping, job.once, rateLimited() and throttleExceptions()', keeps = 'keep their locks and counters'): Promise<Cache> {
     const { Cache } = await importCache(what);
@@ -203,6 +271,7 @@ export class QueueConnections {
     // Only a driver whose `extend` is a function can renew: anything else (or `heartbeat: false`) keeps the timeout check.
     const heartbeat = workerOptions.heartbeat !== false && typeof driver.extend === 'function';
     if (!heartbeat) checkTimeouts(this.#container.make(JobRegistry), connection, options.retryAfterSeconds, durationToSeconds(stopTimeout));
+    const limits = this.#limitsOf(connection);
     return new Worker({
       driver,
       heartbeat,
@@ -213,6 +282,7 @@ export class QueueConnections {
       logger: this.#container.make(Logger).child({ channel: 'queue' }),
       retryAfterSeconds: options.retryAfterSeconds,
       events: this.events,
+      ...(limits ? { limits } : {}),
       ...(this.#container.has(ErrorReports) ? { errors: this.#container.make(ErrorReports) } : {}),
       // The app's: the names its packages add (the session's cookie) are masked in failed jobs and their log lines too.
       ...(this.#container.has(Redactor) ? { redactor: this.#container.make(Redactor) } : {}),
@@ -248,6 +318,18 @@ export class QueueConnections {
       hasPriority: (through) => tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer', through),
     };
   }
+}
+
+/** A limit as the worker counts it, or `null` for `Limit.none()`; anything the queue cannot honour is a `QueueSetupError` (`Q4`). */
+function checkedLimit(limitOf: (value: unknown) => { readonly maxAttempts: number; readonly decaySeconds: number; readonly key: string } | undefined, value: unknown, where: string): QueueLimit | null {
+  const found = limitOf(value);
+  if (!found) throw new QueueSetupError(withCode('Q4', `${where} needs a Limit of @marmeon/cache (\`Limit.perMinute(10)\`), not ${kindOf(value)}.`));
+  if (found.maxAttempts === Number.POSITIVE_INFINITY) return null;
+  if (found.key !== '') throw new QueueSetupError(withCode('Q4', `${where} limits a whole queue and takes no key (\`.by('${found.key}')\`). For a limit per key or per group of jobs, use rateLimited() with Limit.by().`));
+  // Fewer than one start per window could never be met: the queue would wait for ever.
+  if (found.maxAttempts < 1) throw new QueueSetupError(withCode('Q4', `${where} allows at least 1 start per window, not ${found.maxAttempts}.`));
+  if (found.decaySeconds > MAX_DELAY_SECONDS) throw new QueueSetupError(withCode('Q4', `${where}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`));
+  return { maxAttempts: found.maxAttempts, decaySeconds: found.decaySeconds };
 }
 
 const DRIVER_MEMBERS = ['push', 'reserve', 'ack', 'release', 'fail', 'size', 'queues'] as const;
