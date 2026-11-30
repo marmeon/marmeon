@@ -961,7 +961,7 @@ A result can be read for `resultFor`, one day by default, counted from the momen
 
 ### Waiting for a result
 
-`queue.result(Job, id, { wait: { seconds: 10 }, signal })` looks at once, and again after 50 ms, 100 ms, 200 ms and so on, up to one second between looks, until the job has run, for at most `wait` or until `signal` aborts. Then it resolves with `undefined`. Do not wait in a request that may block for long: the request holds its connection for as long as the job takes. Return the id, and let the page ask again.
+`queue.result(Job, id, { wait: { seconds: 10 }, signal })` looks at once, and again after 50 ms, 100 ms, 200 ms and so on, up to one second between looks, until the job has run, for about `wait` or until `signal` aborts. Then it resolves with `undefined`, also while a look is still running. A look gets the time that is left of `wait`, but at least 50 ms, so a call can take up to 50 ms longer than `wait`. Do not wait in a request that may block for long: the request holds its connection for as long as the job takes. Return the id, and let the page ask again.
 
 ### The id is no permission
 

@@ -4,7 +4,7 @@ import type { QueueComposition, ResultWrite, StoredResult } from './driver.ts';
 import type { JobClass } from './job.ts';
 import { MAX_DELAY_SECONDS, QueueError, spanSeconds } from './registry.ts';
 import { describeIssues, isEncryptedJob, schemaMismatch, type PayloadCipher, type Prepared } from './runner.ts';
-import { sleep } from './timers.ts';
+import { longTimeout, sleep } from './timers.ts';
 
 /** The version of the envelope a stored result is wrapped in; written by this release. */
 export const RESULT_VERSION = 1;
@@ -172,14 +172,52 @@ export function waitSeconds(wait: Duration | undefined): number | undefined {
   return seconds;
 }
 
-/** The first look, and again after 50 ms, 100 ms, 200 ms … up to a second, until `seconds` have passed or `signal` aborts. @internal */
+/**
+ * `promise`, or `undefined` as soon as `ms` pass or `signal` aborts — whichever comes first; the timer and the listener end with it. What the
+ * promise brings after that, a value or an error, is dropped.
+ */
+function within<T>(promise: Promise<T>, ms: number, signal: AbortSignal | undefined): Promise<{ readonly value: T } | undefined> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      // The look runs on: what it brings is dropped, a rejection too (unhandled, it would end the process).
+      promise.catch(() => {});
+      return resolve(undefined);
+    }
+    let settled = false;
+    const finish = (end: () => void): void => {
+      if (settled) return;
+      settled = true;
+      timer.clear();
+      signal?.removeEventListener('abort', stop);
+      end();
+    };
+    const stop = (): void => finish(() => resolve(undefined));
+    const timer = longTimeout(stop, ms);
+    signal?.addEventListener('abort', stop, { once: true });
+    promise.then(
+      (value) => finish(() => resolve({ value })),
+      (error: unknown) => finish(() => reject(error)),
+    );
+  });
+}
+
+/** The least time a look gets, also when the wait is nearly over: a look at its very end still reads a result that is there. */
+const LOOK_MS = 50;
+
+/**
+ * The first look, and again after 50 ms, 100 ms, 200 ms … up to a second, until `seconds` have passed or `signal` aborts. With `seconds`, a look
+ * that has not answered by then (or within {@link LOOK_MS}, when less is left) ends the call too: a store or a schema that is slow or never
+ * settles cannot hold it past its wait. @internal
+ */
 export async function pollResult(look: () => Promise<Read>, seconds: number | undefined, signal: AbortSignal | undefined): Promise<Read> {
-  const end = performance.now() + (seconds ?? 0) * 1000;
+  if (seconds === undefined) return look();
+  const end = performance.now() + seconds * 1000;
   let pause = 50;
   for (;;) {
-    if (seconds !== undefined && signal?.aborted) return undefined;
-    const found = await look();
-    if (found !== undefined || seconds === undefined) return found;
+    if (signal?.aborted) return undefined;
+    const looked = await within(look(), Math.max(LOOK_MS, end - performance.now()), signal);
+    if (looked === undefined) return undefined;
+    if (looked.value !== undefined) return looked.value;
     const left = end - performance.now();
     if (left <= 0) return undefined;
     await sleep(Math.min(pause, left), signal);

@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { Clock, createApplication, Logger, type ServiceProviderClass } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
@@ -12,7 +13,7 @@ import { MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueFake } from './fake.ts';
 import { JobResultError, Queue, QueueError, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
 import { JobRegistry, QueueSetupError } from './registry.ts';
-import { MAX_RESULT_BYTES, RESULT_READERS, resultContext, writeResult } from './results.ts';
+import { MAX_RESULT_BYTES, pollResult, RESULT_READERS, resultContext, writeResult } from './results.ts';
 import { JobRunner } from './runner.ts';
 import { Worker } from './worker.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -755,6 +756,49 @@ describe.each(kinds)('job results on the %s queue', (kind) => {
       expect(await ctx.queue.result(ReportJob, id, { wait: { hours: 1 }, signal: abort.signal })).toBeUndefined();
     });
 
+    it('ends a look that never answers when the time is over, and when its signal aborts', async () => {
+      await using ctx = await setup();
+      const id = await ctx.queue.dispatch(ReportJob, { id: 7 });
+      const asked = vi.spyOn(await storeOf(ctx.under.driver), 'result').mockImplementation(() => new Promise(() => {}));
+      expect(await ctx.queue.result(ReportJob, id, { wait: 0.1 })).toBeUndefined();
+      const abort = new AbortController();
+      const reading = ctx.queue.result(ReportJob, id, { wait: { hours: 1 }, signal: abort.signal });
+      await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+      abort.abort();
+      expect(await reading).toBeUndefined();
+    });
+
+    it('bounds a driver that never hands over its store by the wait and the signal, and asks none when the signal has aborted', async () => {
+      await using ctx = await setup();
+      const id = await ctx.queue.dispatch(ReportJob, { id: 8 });
+      const composition = vi.spyOn(ctx.under.driver, 'composition').mockImplementation(() => new Promise(() => {}));
+      expect(await ctx.queue.result(ReportJob, id, { wait: 0.1 })).toBeUndefined();
+      expect(composition).toHaveBeenCalledTimes(1);
+      const abort = new AbortController();
+      abort.abort();
+      expect(await ctx.queue.result(ReportJob, id, { wait: { hours: 1 }, signal: abort.signal })).toBeUndefined();
+      expect(composition).toHaveBeenCalledTimes(1);
+      // A driver without a store: an aborted wait asks nothing and gives undefined; a wait that looks gets the QueueError.
+      composition.mockResolvedValue(undefined);
+      expect(await ctx.queue.result(ReportJob, id, { wait: { hours: 1 }, signal: abort.signal })).toBeUndefined();
+      await expect(ctx.queue.result(ReportJob, id, { wait: 0.1 })).rejects.toThrow(/cannot keep job results/);
+    });
+
+    it('reads nothing from a store that is handed over after the call ended', async () => {
+      await using ctx = await setup();
+      const id = await ctx.queue.dispatch(ReportJob, { id: 9 });
+      await ctx.work();
+      const store = await storeOf(ctx.under.driver);
+      const read = vi.spyOn(store, 'result');
+      let handOver!: () => void;
+      vi.spyOn(ctx.under.driver, 'composition').mockImplementation(() => new Promise((resolve) => (handOver = () => resolve(store))));
+      expect(await ctx.queue.result(ReportJob, id, { wait: 0.05 })).toBeUndefined();
+      handOver();
+      // The dropped look resumes in microtasks: past a macrotask, any read it would start has started.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(read).not.toHaveBeenCalled();
+    });
+
     it('refuses a wait that is no span above zero', async () => {
       await using ctx = await setup();
       for (const wait of [0, -1, Number.NaN, 2_147_483_648, 'soon' as never]) {
@@ -932,6 +976,121 @@ describe('job results on the sync connection', () => {
     await expect(ctx.queue.dispatch(ReportJob, { id: 2 })).resolves.toEqual(expect.any(String));
     // A discard returns no result to check.
     await expect(ctx.queue.dispatch(DiscardingJob, {})).resolves.toEqual(expect.any(String));
+  });
+});
+
+describe('pollResult', () => {
+  const never = () => new Promise<never>(() => {});
+  /** Runs `body` on fake timers, so that `vi.getTimerCount()` counts only the timers the code under test armed. */
+  const onFakeTimers = async (body: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      await body();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it('gives undefined at the end of the wait while a look has not answered, and leaves no timer behind', async () => {
+    await onFakeTimers(async () => {
+      let looks = 0;
+      let found: unknown = 'pending';
+      void pollResult(() => (looks++, never()), 0.05, undefined).then((read) => (found = read));
+      await vi.advanceTimersByTimeAsync(50);
+      expect(found).toBeUndefined();
+      expect(looks).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  it('gives a later look only the time that is left of the wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      let looks = 0;
+      let ended = false;
+      // The first look finds nothing; the second, 50 ms in, never answers: the call ends at 1000 ms, not 50 ms plus a whole wait.
+      void pollResult(() => (++looks === 1 ? Promise.resolve(undefined) : never()), 1, undefined).then(() => (ended = true));
+      await vi.advanceTimersByTimeAsync(999);
+      expect(looks).toBe(2);
+      expect(ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ended).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives a look at the very end of the wait 50 ms to answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      let found: unknown = 'pending';
+      void pollResult(() => new Promise((resolve) => setTimeout(() => resolve({ value: 1 }), 40)), 0.001, undefined).then((read) => (found = read));
+      await vi.advanceTimersByTimeAsync(40);
+      expect(found).toEqual({ value: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends a look that aborts the signal itself, and handles its later rejection', async () => {
+    const abort = new AbortController();
+    // A rejection nothing handles would fail the run (an unhandled rejection).
+    expect(await pollResult(() => (abort.abort(), Promise.reject(new Error('late'))), 3600, abort.signal)).toBeUndefined();
+  });
+
+  it('gives undefined at once when the signal aborts during a look, and leaves no timer or listener behind', async () => {
+    const abort = new AbortController();
+    const added = vi.spyOn(abort.signal, 'addEventListener');
+    const removed = vi.spyOn(abort.signal, 'removeEventListener');
+    await onFakeTimers(async () => {
+      let looked!: () => void;
+      const started = new Promise<void>((resolve) => (looked = resolve));
+      const reading = pollResult(() => (looked(), never()), 3600, abort.signal);
+      await started;
+      expect(vi.getTimerCount()).toBe(1);
+      abort.abort();
+      expect(await reading).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+    expect(removed.mock.calls.length).toBe(added.mock.calls.length);
+    expect(getEventListeners(abort.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('drops a value that a look delivers after the signal aborted', async () => {
+    const abort = new AbortController();
+    let answer!: (value: { value: unknown }) => void;
+    const reading = pollResult(() => new Promise((resolve) => (answer = resolve)), 3600, abort.signal);
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+    abort.abort();
+    answer({ value: { url: 'late' } });
+    expect(await reading).toBeUndefined();
+  });
+
+  it('drops an error that a look throws after the wait ended, and passes on one thrown before', async () => {
+    let fail!: (error: Error) => void;
+    expect(await pollResult(() => new Promise((_, reject) => (fail = reject)), 0.02, undefined)).toBeUndefined();
+    fail(new Error('late'));
+    await expect(pollResult(() => Promise.reject(new JobResultError('early')), 3600, undefined)).rejects.toThrow('early');
+  });
+
+  it('does not look at all when the signal has already aborted', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    let looks = 0;
+    expect(await pollResult(async () => (looks++, { value: 1 }), 3600, abort.signal)).toBeUndefined();
+    expect(looks).toBe(0);
+  });
+
+  it('cleans up after a look that answers in time', async () => {
+    const abort = new AbortController();
+    const added = vi.spyOn(abort.signal, 'addEventListener');
+    const removed = vi.spyOn(abort.signal, 'removeEventListener');
+    await onFakeTimers(async () => {
+      expect(await pollResult(async () => ({ value: 1 }), 3600, abort.signal)).toEqual({ value: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+    expect(removed.mock.calls.length).toBe(added.mock.calls.length);
+    expect(getEventListeners(abort.signal, 'abort')).toHaveLength(0);
   });
 });
 

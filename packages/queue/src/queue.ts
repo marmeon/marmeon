@@ -2,7 +2,7 @@ import { afterCommit, afterRollback, currentJob, currentRequest, inTransaction, 
 import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
 import { followsTransaction, guardedLog, messageBase, startedByReporter, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
-import type { JobRecord, QueueDriver, UniqueRecord } from './driver.ts';
+import type { JobRecord, QueueComposition, QueueDriver, UniqueRecord } from './driver.ts';
 import { isCompositionId } from './composition.ts';
 import { PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
@@ -360,13 +360,26 @@ export class QueueManager implements Queue {
     const seconds = waitSeconds(options.wait);
     // Before the store, and before any wait: an id that is no UUID names no result, however long it is waited for.
     if (!isCompositionId(id)) return undefined;
-    const store = await this.#driver(name).composition?.();
-    if (store === undefined) throw new QueueError(`The queue connection "${name}" cannot keep job results (its driver has no store for them), so there is no result to read.`);
     const deps = {
       cipher: this.#deps.cipher,
       warn: (message: string) => guardedLog(() => this.#deps.logger.child({ job: job.job }).warn(message)),
     };
-    const found = await pollResult(() => fetchResult(store, job, id, deps), seconds, options.signal);
+    // The store is asked for within the look: `wait` and `signal` bound a driver's `composition()` as they bound the read.
+    // A look still waiting for the store when the call ends reads nothing after it (it may run in the app's transaction).
+    let store: QueueComposition | undefined;
+    let ended = false;
+    const look = async () => {
+      store ??= await this.#driver(name).composition?.();
+      if (ended) return undefined;
+      if (store === undefined) throw new QueueError(`The queue connection "${name}" cannot keep job results (its driver has no store for them), so there is no result to read.`);
+      return fetchResult(store, job, id, deps);
+    };
+    let found;
+    try {
+      found = await pollResult(look, seconds, options.signal);
+    } finally {
+      ended = true;
+    }
     return found?.value as JobResult<J> | undefined;
   }
 
