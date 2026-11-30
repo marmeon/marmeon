@@ -1,0 +1,68 @@
+{
+  "batch": "3f6c9a52-81d4-4b7e-a0c3-5e2d7b9f1a64",
+  "members": [
+    "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c01",
+    "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c02",
+    "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c03"
+  ],
+  "failedJob": "9d2e7f10-5c3a-4b86-8e41-7a6b5c4d3e22",
+  "afterCreate": {
+    "hash": {
+      "v": "1",
+      "kind": "flow",
+      "name": "import:customers 日本",
+      "total": "3",
+      "pending": "3",
+      "failed": "0",
+      "allow": "1",
+      "created": "1790000000000",
+      "parent.queue": "default",
+      "parent.payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000009\",\"job\":\"test.welcome\",\"data\":{\"userId\":9},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}",
+      "parent.priority": "-5"
+    },
+    "members": {
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c01": "pending",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c02": "pending",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c03": "pending"
+    },
+    "order": [
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c01:test.child",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c02:test.child",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c03:test.child"
+    ]
+  },
+  "midway": {
+    "hash": {
+      "v": "1",
+      "kind": "flow",
+      "name": "import:customers 日本",
+      "total": "3",
+      "pending": "2",
+      "failed": "1",
+      "allow": "1",
+      "created": "1790000000000",
+      "parent.queue": "default",
+      "parent.payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000009\",\"job\":\"test.welcome\",\"data\":{\"userId\":9},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}",
+      "parent.priority": "-5"
+    },
+    "failed": {
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c02": "9d2e7f10-5c3a-4b86-8e41-7a6b5c4d3e22"
+    },
+    "members": {
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c01": "pending",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c02": "failed:9d2e7f10-5c3a-4b86-8e41-7a6b5c4d3e22",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c03": "done"
+    },
+    "order": [
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c01:test.child",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c02:test.child",
+      "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c03:test.child"
+    ]
+  },
+  "result": {
+    "id": "6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c01",
+    "value": "{\"v\":1,\"data\":\"first\"}",
+    "expiresAt": 1790000060000,
+    "stored": "{\"v\":1,\"id\":\"6a1f0c2e-3b54-4d8a-9c70-1e2f3a4b5c01\",\"job\":\"test.child\",\"value\":\"{\\\"v\\\":1,\\\"data\\\":\\\"first\\\"}\",\"expiresAt\":1790000060000,\"batch\":\"3f6c9a52-81d4-4b7e-a0c3-5e2d7b9f1a64\"}"
+  }
+}

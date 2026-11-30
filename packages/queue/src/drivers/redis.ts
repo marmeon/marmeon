@@ -1,8 +1,28 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
+import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, settlementProblem, startBatch, toStoredBatch } from '../composition.ts';
+import { QueueError } from '../registry.ts';
 import { PRIORITY_LIMIT, priorityOf } from '../runner.ts';
 import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
-import { availableAtOf, withReleaseFields, type PushOptions, type QueueCounts, type QueuedPush, type QueueDriver, type QueueWaitOptions, type ReleaseOptions, type ReservedJob } from '../driver.ts';
+import {
+  availableAtOf,
+  withReleaseFields,
+  type BatchMember,
+  type NewBatch,
+  type PruneBatchesOptions,
+  type PushOptions,
+  type QueueComposition,
+  type QueueCounts,
+  type QueuedPush,
+  type QueueDriver,
+  type QueueWaitOptions,
+  type ReleaseOptions,
+  type ReservedJob,
+  type Settlement,
+  type StoredBatch,
+  type StoredPush,
+  type StoredResult,
+} from '../driver.ts';
 
 /**
  * Writes the wake marker of a queue: a sorted set with the one member `w`, scored by the earliest time something there can be
@@ -146,6 +166,153 @@ end
 `;
 
 /**
+ * The rules of a batch in Lua, mirroring `applyBatchEvent` in composition.ts rule by rule (`docs/drivers.md#counting-rules-of-a-batch`). The
+ * script reads and writes numbers and text and never JSON: a batch is a hash of plain fields, a continuation is three fields of its own
+ * (`then.queue`, `then.priority`, `then.payload`), and the member states are fields of a second hash (`pending`, `done` or `failed:<job>`).
+ * A script that uses it checks the types of its keys first, so it refuses before it writes. The codes the scripts return for a refusal are
+ * negative: -1 a stored batch this release cannot read, -2 a member state it does not know, -5 a batch that exists already.
+ */
+const BATCH = `local MAX = 9007199254740991
+local HEX = '[0-9a-f]'
+local UUID = string.rep(HEX, 8) .. '%-' .. string.rep(HEX, 4) .. '%-' .. string.rep(HEX, 4) .. '%-' .. string.rep(HEX, 4) .. '%-' .. string.rep(HEX, 12)
+local function whole(value)
+  if not value or #value > 16 or not string.find(value, '^%d+$') then return nil end
+  local n = tonumber(value)
+  if n > MAX then return nil end
+  return n
+end
+local function written(n) return string.format('%.0f', n) end
+local function readBatch(key)
+  if redis.call('exists', key) == 0 then return nil end
+  local f = redis.call('hmget', key, 'v', 'kind', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished')
+  if f[1] ~= '1' then return false end
+  local b = { kind = f[2], total = whole(f[3]), pending = whole(f[4]), failed = whole(f[5]), created = whole(f[7]) }
+  if b.kind ~= 'batch' and b.kind ~= 'flow' then return false end
+  if not b.total or not b.pending or not b.failed or not b.created or b.failed > b.pending then return false end
+  if f[6] == '1' then b.allow = true elseif f[6] == '0' then b.allow = false else return false end
+  if f[8] then
+    b.cancelled = whole(f[8])
+    if not b.cancelled then return false end
+  end
+  if f[9] then
+    b.finished = whole(f[9])
+    if not b.finished then return false end
+  end
+  return b
+end
+local function memberState(key, member)
+  local value = redis.call('hget', key, member)
+  if not value then return nil end
+  if value == 'pending' or value == 'done' then return value end
+  if string.find(value, '^failed:' .. UUID .. '$') then return 'failed' end
+  return false
+end
+local function apply(b, event, member, now, added)
+  local unknown = b.kind == 'flow' and member == nil
+  local total, pending, failed, cancelled = b.total, b.pending, b.failed, b.cancelled
+  local write, first
+  if event == 'succeeded' or event == 'skipped' then
+    if unknown or member == 'done' then return nil end
+    if member == 'failed' then
+      if failed < 1 or pending < 1 then return nil end
+      failed = failed - 1
+    elseif pending <= failed then
+      return nil
+    end
+    write = 'done'
+    pending = pending - 1
+  elseif event == 'failed' then
+    if unknown or (member ~= nil and member ~= 'pending') or failed >= pending then return nil end
+    write = 'failed'
+    first = b.failed == 0
+    failed = failed + 1
+    if not b.allow and cancelled == nil then cancelled = now end
+  elseif event == 'cancelled' then
+    if cancelled ~= nil or b.pending == b.failed then return nil end
+    cancelled = now
+  elseif event == 'added' then
+    if b.kind == 'flow' or cancelled ~= nil or b.finished ~= nil or b.pending == b.failed or added < 1 then return nil end
+    total = total + added
+    pending = pending + added
+  else
+    return nil
+  end
+  local take = {}
+  local ran = pending == failed
+  if b.kind == 'batch' then
+    if pending == 0 and cancelled == nil then take[#take + 1] = 'then' end
+    if first then take[#take + 1] = 'catch' end
+    if ran then take[#take + 1] = 'finally' end
+  elseif cancelled ~= nil or (b.allow and ran) or (not b.allow and pending == 0) then
+    take[#take + 1] = 'parent'
+  end
+  local finished = b.finished
+  if finished == nil and ran then finished = now end
+  return { total = total, pending = pending, failed = failed, cancelled = cancelled, finished = finished, write = write, take = take }
+end
+local function plan(key, take, conts)
+  local payloads = {}
+  for _, name in ipairs(take) do
+    local queue = redis.call('hget', key, name .. '.queue')
+    if queue then
+      local payload = redis.call('hget', key, name .. '.payload')
+      local priority = redis.call('hget', key, name .. '.priority') or '0'
+      local cont = conts[name]
+      if not payload or string.sub(payload, 1, 1) ~= '{' or string.find(payload, '^{%s*}') or not cont or cont.queue ~= queue or cont.priority ~= priority then return false end
+      payloads[name] = payload
+    end
+  end
+  return payloads
+end
+local function store(key, applied, payloads, conts, index, nowText)
+  local fields = { 'total', written(applied.total), 'pending', written(applied.pending), 'failed', written(applied.failed) }
+  if applied.cancelled ~= nil then fields[#fields + 1] = 'cancelled'; fields[#fields + 1] = written(applied.cancelled) end
+  if applied.finished ~= nil then fields[#fields + 1] = 'finished'; fields[#fields + 1] = written(applied.finished) end
+  redis.call('hset', key, unpack(fields))
+  for _, name in ipairs(applied.take) do
+    local payload = payloads[name]
+    if payload then
+      local cont = conts[name]
+      redis.call('hdel', key, name .. '.queue', name .. '.priority', name .. '.payload')
+      push(cont.keys[1], cont.keys[2], cont.keys[4], cont.keys[3], index, cont.queue, cont.id .. ':0:{"availableAt":' .. nowText .. ',' .. string.sub(payload, 2), nowText, nowText, cont.priority)
+    end
+  end
+end
+local kc, ac = 0, 0
+local function key()
+  kc = kc + 1
+  return KEYS[kc]
+end
+local function arg()
+  ac = ac + 1
+  return ARGV[ac]
+end
+local function targets()
+  local list = key()
+  local delayed = key()
+  local marker = key()
+  local prio = key()
+  return { list, delayed, marker, prio }
+end
+local function continuations(n)
+  local conts = {}
+  for _ = 1, n do
+    local cont = {}
+    local name = arg()
+    cont.queue = arg()
+    cont.priority = arg()
+    cont.id = arg()
+    cont.keys = targets()
+    conts[name] = cont
+  end
+  return conts
+end
+local function refuseContinuations(conts)
+  for _, cont in pairs(conts) do refuseWrite(cont.keys[1], cont.keys[2], cont.keys[4], cont.keys[3]) end
+end
+`;
+
+/**
  * The scripts, defined once per process with `defineRedisScript` (run by hash, loaded when Redis does not know them).
  * @marmeon/redis is an optional peer of the queue — imported when the redis driver is first used.
  */
@@ -161,6 +328,14 @@ interface Scripts {
   readonly wake: RedisScript;
   readonly size: RedisScript;
   readonly clear: RedisScript;
+  readonly settle: RedisScript;
+  readonly createBatches: RedisScript;
+  readonly findBatch: RedisScript;
+  readonly cancelBatch: RedisScript;
+  readonly addToBatch: RedisScript;
+  readonly batchResults: RedisScript;
+  readonly pruneBatch: RedisScript;
+  readonly pruneResults: RedisScript;
 }
 let scripts: Promise<Scripts> | undefined;
 
@@ -268,6 +443,309 @@ return 1`),
 local count = redis.call('llen', KEYS[1]) + redis.call('zcard', KEYS[2]) + redis.call('zcard', KEYS[3])
 redis.call('unlink', KEYS[1], KEYS[2], KEYS[3])
 return count`),
+    // The acknowledgement or failure of a job with a settlement: the claim, the next jobs of a chain, the counting of the job's member, the
+    // continuations that became due and the result, in one step — only while this claim is held, and nothing is written when a check
+    // refuses. KEYS: reserved, queue index, result index, then (with a batch) the batch hash, its failed hash, its members hash and its
+    // results hash, then (with a result) the result key, then 4 keys (list, delayed, wake marker, priority set) for each continuation a
+    // reading before the script found and for each next job. ARGV: the claimed member, now (ms), the outcome ('' for none, else
+    // succeeded, skipped or failed), the job's member id, its job id, the batch id, whether a batch block follows (1/0), whether a result
+    // follows (1/0), the number of continuations, the number of next jobs; then (with a result) its id, its expiry (ms, whole), the
+    // milliseconds it lives (0: none), its JSON without the closing brace, whether that JSON names its batch (1/0); then per
+    // continuation: its name, its queue, its priority as stored, a fresh job id; then per next job: queue name, member, available at, priority.
+    // Returns 1, 0 when the claim is not held, -1 for a batch this release cannot read, -2 for a member state it does not know.
+    settle: defineRedisScript(
+      'queue.settle',
+      `${PUSH_ONE}${BATCH}local reserved = key()
+local index = key()
+local resultIndex = key()
+local claim = arg()
+local nowText = arg()
+local outcome = arg()
+local member = arg()
+local job = arg()
+local batchId = arg()
+local hasBlock = arg() == '1'
+local hasResult = arg() == '1'
+local nConts = tonumber(arg())
+local nNext = tonumber(arg())
+local now = tonumber(nowText)
+local batchKey, failedKey, membersKey, resultsKey
+if hasBlock then
+  batchKey = key()
+  failedKey = key()
+  membersKey = key()
+  resultsKey = key()
+end
+local result
+if hasResult then
+  result = { key = key() }
+  result.id = arg()
+  result.at = arg()
+  result.px = arg()
+  result.head = arg()
+  result.explicit = arg() == '1'
+end
+local conts = continuations(nConts)
+local nexts = {}
+for i = 1, nNext do
+  local n = {}
+  n.queue = arg()
+  n.member = arg()
+  n.available = arg()
+  n.priority = arg()
+  n.keys = targets()
+  nexts[i] = n
+end
+refuse(reserved, 'zset', index, 'set', resultIndex, 'zset')
+if hasBlock then refuse(batchKey, 'hash', failedKey, 'hash', membersKey, 'hash', resultsKey, 'hash') end
+if hasResult then refuse(result.key, 'string') end
+refuseContinuations(conts)
+for _, n in ipairs(nexts) do refuseWrite(n.keys[1], n.keys[2], n.keys[4], n.keys[3]) end
+if not redis.call('zscore', reserved, claim) then return 0 end
+local b, applied, payloads
+if hasBlock then
+  b = readBatch(batchKey)
+  if outcome ~= '' and b == false then return -1 end
+  if b == false then b = nil end
+  if outcome ~= '' and b then
+    local state = memberState(membersKey, member)
+    if state == false then return -2 end
+    applied = apply(b, outcome, state, now, 0)
+    if applied then
+      payloads = plan(batchKey, applied.take, conts)
+      if not payloads then return -1 end
+    end
+  end
+end
+redis.call('zrem', reserved, claim)
+for _, n in ipairs(nexts) do
+  push(n.keys[1], n.keys[2], n.keys[4], n.keys[3], index, n.queue, n.member, n.available, nowText, n.priority)
+end
+if applied then
+  store(batchKey, applied, payloads, conts, index, nowText)
+  if applied.write == 'done' then
+    redis.call('hset', membersKey, member, 'done')
+    redis.call('hdel', failedKey, member)
+  elseif applied.write == 'failed' then
+    redis.call('hset', membersKey, member, 'failed:' .. job)
+    redis.call('hset', failedKey, member, job)
+  end
+end
+if result then
+  local value = result.head
+  if outcome ~= '' and b and b.kind == 'flow' and not result.explicit then value = value .. ',"batch":"' .. batchId .. '"' end
+  value = value .. '}'
+  -- Only a member of a flow keeps its result past its expiry, in the flow's results hash; any other result is listed in the index until a prune.
+  if b and b.kind == 'flow' and redis.call('hexists', membersKey, result.id) == 1 then
+    redis.call('hset', resultsKey, result.id, result.at .. ' ' .. value)
+  else
+    redis.call('zadd', resultIndex, result.at, result.id)
+  end
+  if tonumber(result.px) > 0 then redis.call('set', result.key, value, 'PX', result.px) end
+end
+return 1`,
+    ),
+    // Creates batches and queues jobs, all or nothing. KEYS: queue index, batch index, then per batch its hash, members hash and order list,
+    // then 4 keys (list, delayed, wake marker, priority set) per job. ARGV: now (ms), the number of batches, the number of jobs; per batch: its
+    // id, its created time, the number of field/value pairs and the pairs, the number of members and per member its id and its order entry;
+    // per job: queue name, member, available at, priority. Returns the number of batches, or -5 when one exists already.
+    createBatches: defineRedisScript(
+      'queue.create-batches',
+      `${PUSH_ONE}${BATCH}local index = key()
+local batches = key()
+local nowText = arg()
+local nBatches = tonumber(arg())
+local nJobs = tonumber(arg())
+local created = {}
+for i = 1, nBatches do
+  local batch = { hash = key(), members = key(), order = key() }
+  batch.id = arg()
+  batch.created = arg()
+  batch.fields = {}
+  for j = 1, tonumber(arg()) * 2 do batch.fields[j] = arg() end
+  batch.ids = {}
+  batch.entries = {}
+  for j = 1, tonumber(arg()) do
+    batch.ids[j] = arg()
+    batch.entries[j] = arg()
+  end
+  created[i] = batch
+end
+local jobs = {}
+for i = 1, nJobs do
+  local n = {}
+  n.queue = arg()
+  n.member = arg()
+  n.available = arg()
+  n.priority = arg()
+  n.keys = targets()
+  jobs[i] = n
+end
+refuse(index, 'set', batches, 'zset')
+for _, batch in ipairs(created) do refuse(batch.hash, 'hash', batch.members, 'hash', batch.order, 'list') end
+for _, n in ipairs(jobs) do refuseWrite(n.keys[1], n.keys[2], n.keys[4], n.keys[3]) end
+for _, batch in ipairs(created) do
+  if redis.call('exists', batch.hash) == 1 then return -5 end
+end
+for _, batch in ipairs(created) do
+  for j = 1, #batch.fields, 100 do redis.call('hset', batch.hash, unpack(batch.fields, j, math.min(j + 99, #batch.fields))) end
+  redis.call('zadd', batches, batch.created, batch.id)
+  for j = 1, #batch.ids, 100 do
+    local pending = {}
+    for k = j, math.min(j + 99, #batch.ids) do
+      pending[#pending + 1] = batch.ids[k]
+      pending[#pending + 1] = 'pending'
+    end
+    redis.call('hset', batch.members, unpack(pending))
+    redis.call('rpush', batch.order, unpack(batch.entries, j, math.min(j + 99, #batch.ids)))
+  end
+end
+for _, n in ipairs(jobs) do
+  push(n.keys[1], n.keys[2], n.keys[4], n.keys[3], index, n.queue, n.member, n.available, nowText, n.priority)
+end
+return nBatches`,
+    ),
+    // KEYS: batch hash, its failed hash, its order list. Reads the batch as one step: false when there is none, else the fields
+    // v, kind, name, total, pending, failed, allow, created, cancelled and finished, the failed hash (member, job, ...) and the members of a flow in order.
+    findBatch: defineRedisScript(
+      'queue.find-batch',
+      `if redis.call('exists', KEYS[1]) == 0 then return false end
+return {
+  redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished'),
+  redis.call('hgetall', KEYS[2]),
+  redis.call('lrange', KEYS[3], 0, -1),
+}`,
+    ),
+    // KEYS: queue index, batch hash, then 4 keys per continuation the reading before the script found. ARGV: now (ms), the number of
+    // continuations, then per continuation: name, queue, priority as stored, a fresh job id. Returns 1 for a cancel, 0 when nothing changed,
+    // -1 for a batch this release cannot read.
+    cancelBatch: defineRedisScript(
+      'queue.cancel-batch',
+      `${PUSH_ONE}${BATCH}local index = key()
+local batchKey = key()
+local nowText = arg()
+local now = tonumber(nowText)
+local conts = continuations(tonumber(arg()))
+refuse(index, 'set', batchKey, 'hash')
+refuseContinuations(conts)
+local b = readBatch(batchKey)
+if b == nil then return 0 end
+if b == false then return -1 end
+local applied = apply(b, 'cancelled', nil, now, 0)
+if not applied then return 0 end
+local payloads = plan(batchKey, applied.take, conts)
+if not payloads then return -1 end
+store(batchKey, applied, payloads, conts, index, nowText)
+return 1`,
+    ),
+    // KEYS: queue index, batch hash, then 4 keys per continuation, then 4 keys per job. ARGV: now (ms), the number of jobs, the number of
+    // continuations, then per continuation: name, queue, priority as stored, a fresh job id; then per job: queue name, member, available at,
+    // priority. Counts and queues the jobs. Returns 1, 0 when nothing changed, -1 for a batch this release cannot read.
+    addToBatch: defineRedisScript(
+      'queue.add-to-batch',
+      `${PUSH_ONE}${BATCH}local index = key()
+local batchKey = key()
+local nowText = arg()
+local now = tonumber(nowText)
+local nJobs = tonumber(arg())
+local conts = continuations(tonumber(arg()))
+local jobs = {}
+for i = 1, nJobs do
+  local n = {}
+  n.queue = arg()
+  n.member = arg()
+  n.available = arg()
+  n.priority = arg()
+  n.keys = targets()
+  jobs[i] = n
+end
+refuse(index, 'set', batchKey, 'hash')
+refuseContinuations(conts)
+for _, n in ipairs(jobs) do refuseWrite(n.keys[1], n.keys[2], n.keys[4], n.keys[3]) end
+local b = readBatch(batchKey)
+if b == nil then return 0 end
+if b == false then return -1 end
+local applied = apply(b, 'added', nil, now, nJobs)
+if not applied then return 0 end
+local payloads = plan(batchKey, applied.take, conts)
+if not payloads then return -1 end
+store(batchKey, applied, payloads, conts, index, nowText)
+for _, n in ipairs(jobs) do
+  push(n.keys[1], n.keys[2], n.keys[4], n.keys[3], index, n.queue, n.member, n.available, nowText, n.priority)
+end
+return 1`,
+    ),
+    // KEYS: batch hash, its results hash. Returns the results (member, "<expiry> <JSON>", ...) of a flow, 0 for no flow or no batch, -1 for a
+    // batch this release cannot read.
+    batchResults: defineRedisScript(
+      'queue.batch-results',
+      `${PUSH_ONE}${BATCH}refuse(KEYS[1], 'hash', KEYS[2], 'hash')
+local b = readBatch(KEYS[1])
+if b == nil then return 0 end
+if b == false then return -1 end
+if b.kind ~= 'flow' then return 0 end
+return redis.call('hgetall', KEYS[2])`,
+    ),
+    // Removes one batch if it is due, with everything it keeps, in one step. KEYS: batch index, batch hash, failed hash, members hash,
+    // results hash, order list, then the result key of each result id of the flow. ARGV: batch id, now (ms), finished-before, cancelled-before,
+    // unfinished-before ('' for none), then the result ids. Returns { 1 removed, 0 stays, 2 gone from the index only; the number of expired results it held } — a batch this
+    // release cannot read stays.
+    pruneBatch: defineRedisScript(
+      'queue.prune-batch',
+      `${PUSH_ONE}${BATCH}local batches = key()
+local batchKey = key()
+local failedKey = key()
+local membersKey = key()
+local resultsKey = key()
+local orderKey = key()
+local id = arg()
+local now = tonumber(arg())
+local finishedBefore = tonumber(arg())
+local cancelledBefore = tonumber(arg())
+local unfinishedBefore = tonumber(arg())
+refuse(batches, 'zset', batchKey, 'hash', failedKey, 'hash', membersKey, 'hash', resultsKey, 'hash', orderKey, 'list')
+local b = readBatch(batchKey)
+if b == nil then
+  redis.call('zrem', batches, id)
+  return { 2, 0 }
+end
+if b == false then return { 0, 0 } end
+local due
+if b.finished ~= nil then
+  due = finishedBefore ~= nil and b.finished < finishedBefore
+else
+  due = (b.cancelled ~= nil and cancelledBefore ~= nil and b.cancelled < cancelledBefore) or (unfinishedBefore ~= nil and b.created < unfinishedBefore)
+end
+if not due then return { 0, 0 } end
+local expired = 0
+local keysFrom, argsFrom = kc, ac
+for i = 1, #KEYS - keysFrom do
+  local entry = redis.call('hget', resultsKey, ARGV[argsFrom + i])
+  local at = entry and tonumber(string.match(entry, '^(%-?%d+) '))
+  if at and at <= now then
+    expired = expired + 1
+    redis.call('del', KEYS[keysFrom + i])
+  end
+end
+redis.call('del', batchKey, failedKey, membersKey, resultsKey, orderKey)
+redis.call('zrem', batches, id)
+return { 1, expired }`,
+    ),
+    // Removes results that expired. KEYS: result index, then the result key of each id. ARGV: now (ms), then the ids. Returns how many.
+    pruneResults: defineRedisScript(
+      'queue.prune-results',
+      `${GUARD}refuse(KEYS[1], 'zset')
+local removed = 0
+for i = 2, #KEYS do
+  local score = redis.call('zscore', KEYS[1], ARGV[i])
+  if score and tonumber(score) <= tonumber(ARGV[1]) then
+    redis.call('zrem', KEYS[1], ARGV[i])
+    redis.call('del', KEYS[i])
+    removed = removed + 1
+  end
+end
+return removed`,
+    ),
   }));
   return scripts;
 }
@@ -418,10 +896,13 @@ export class RedisQueueDriver implements QueueDriver {
     return undefined;
   }
 
-  async ack(job: ReservedJob, next: readonly QueuedPush[] = []): Promise<boolean> {
+  async ack(job: ReservedJob, next: readonly QueuedPush[] = [], settlement?: Settlement): Promise<boolean> {
     assertQueueName(job.queue);
     for (const push of next) assertQueueName(push.queue);
     const priorities = next.map((push) => priorityOf(push.priority));
+    const problem = settlementProblem(settlement);
+    if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
+    if (settlement?.batch !== undefined || settlement?.result !== undefined) return this.#settle(job, next, priorities, settlement);
     const [redis, { ack }] = await Promise.all([this.#connection(), loadScripts()]);
     const now = this.#clock.now();
     const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues')];
@@ -443,10 +924,17 @@ export class RedisQueueDriver implements QueueDriver {
     return Number(await redis.run(release, [keys.reserved, keys.delayed, keys.marker], [member(job), availableAtOf(this.#clock.now(), delaySeconds), back])) === 1;
   }
 
-  async fail(job: ReservedJob): Promise<boolean> {
+  async fail(job: ReservedJob, settlement?: Settlement): Promise<boolean> {
     assertQueueName(job.queue);
+    const problem = settlementProblem(settlement);
+    if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
+    if (settlement?.batch !== undefined || settlement?.result !== undefined) return this.#settle(job, [], [], settlement);
     const redis = await this.#connection();
     return Number(await redis.command(['ZREM', this.#keys(redis, job.queue).reserved, member(job)])) === 1;
+  }
+
+  async composition(): Promise<QueueComposition> {
+    return this.#composition;
   }
 
   async extend(job: ReservedJob): Promise<boolean> {
@@ -641,6 +1129,380 @@ export class RedisQueueDriver implements QueueDriver {
     const list = redis.key(`queues:${queue}`);
     return { list, delayed: `${list}:delayed`, reserved: `${list}:reserved`, marker: redis.key(`queues-wake:${queue}`), priority: redis.key(`queues-priority:${queue}`) };
   }
+
+  /** The keys of the batch `id`, built from nothing but a UUID: an id that is not one never reaches a key. */
+  #batchKeys(redis: RedisConnection, id: string) {
+    if (!isCompositionId(id)) throw new TypeError('The keys of a batch are built from a UUID.');
+    const hash = redis.key(`queues-batch:${id}`);
+    return { hash, failed: `${hash}:failed`, results: `${hash}:results`, order: `${hash}:order`, members: redis.key(`queues-batch-members:${id}`) };
+  }
+
+  #resultKey(redis: RedisConnection, id: string): string {
+    if (!isCompositionId(id)) throw new TypeError('The key of a result is built from a UUID.');
+    return redis.key(`queues-result:${id}`);
+  }
+
+  /** The time the batch scripts work with: a whole number of milliseconds, since it is written into job records as text. */
+  #now(): number {
+    return Math.floor(this.#clock.now());
+  }
+
+  /**
+   * The continuations a batch owes, read before a script runs: their queues are fixed when the batch is created, and the script takes the keys
+   * of those queues from here (the script checks that what it reads is what was read here). A batch of another format version has none: the script refuses it.
+   */
+  async #continuations(redis: RedisConnection, hash: string): Promise<Candidate[]> {
+    const fields = await redis.command<(string | null)[]>(['HMGET', hash, 'v', ...CONTINUATIONS.flatMap((name) => [`${name}.queue`, `${name}.priority`])]);
+    if (fields[0] !== null && fields[0] !== String(BATCH_FORMAT)) return [];
+    const found: Candidate[] = [];
+    for (const [index, name] of CONTINUATIONS.entries()) {
+      const queue = fields[1 + 2 * index];
+      if (queue === null || queue === undefined) continue;
+      const priority = fields[2 + 2 * index] ?? '0';
+      const named = queueNameProblem(queue);
+      if (named !== undefined) throw new QueueError(`${named} The stored ${name} of a batch names it. Nothing was changed.`);
+      if (!/^-?\d+$/.test(priority)) throw new QueueError(`The stored priority of the ${name} of a batch is not a whole number. Nothing was changed.`);
+      priorityOf(Number(priority));
+      found.push({ name, queue, priority });
+    }
+    return found;
+  }
+
+  /** The keys (list, delayed set, wake marker, priority set of each) and the arguments (name, queue, priority, a fresh job id) the batch scripts take for the continuations. */
+  #targets(redis: RedisConnection, candidates: readonly Candidate[]): { keys: string[]; args: string[] } {
+    const keys: string[] = [];
+    const args: string[] = [];
+    for (const { name, queue, priority } of candidates) {
+      const target = this.#keys(redis, queue);
+      keys.push(target.list, target.delayed, target.marker, target.priority);
+      args.push(name, queue, priority, crypto.randomUUID());
+    }
+    return { keys, args };
+  }
+
+  /** `ack` and `fail` with a settlement: the claim, the chain, the counting, the continuations and the result in one script. */
+  async #settle(job: ReservedJob, next: readonly QueuedPush[], priorities: readonly number[], settlement: Settlement): Promise<boolean> {
+    const { batch, result } = settlement;
+    const [redis, { settle }] = await Promise.all([this.#connection(), loadScripts()]);
+    const now = this.#now();
+    const id = batch?.id ?? result?.batch;
+    const block = id === undefined ? undefined : this.#batchKeys(redis, id);
+    const candidates = batch === undefined || block === undefined ? [] : await this.#continuations(redis, block.hash);
+    const continuations = this.#targets(redis, candidates);
+    const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues'), redis.key('queues-results')];
+    const args: (string | number)[] = [member(job), now, batch?.outcome ?? '', batch?.member ?? '', batch?.job ?? '', id ?? '', block === undefined ? 0 : 1, result === undefined ? 0 : 1, candidates.length, next.length];
+    if (block !== undefined) keys.push(block.hash, block.failed, block.members, block.results);
+    if (result !== undefined) {
+      keys.push(this.#resultKey(redis, result.id));
+      const life = Math.ceil(result.expiresAt - now);
+      // A result that has expired already is listed (or kept with its flow) but never written as a key: SET refuses a time of 0 or less.
+      // Redis keeps the key a moment longer than the result lives, so that its own clock never ends a result earlier than `expiresAt` says; `result` compares the time.
+      args.push(result.id, clampTime(result.expiresAt), life >= 1 ? Math.min(life + RESULT_GRACE_MS, Number.MAX_SAFE_INTEGER) : 0, storedResultHead(result), result.batch === undefined ? 0 : 1);
+    }
+    keys.push(...continuations.keys);
+    args.push(...continuations.args);
+    for (const [index, push] of next.entries()) {
+      const target = this.#keys(redis, push.queue);
+      keys.push(target.list, target.delayed, target.marker, target.priority);
+      args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAtOf(now, push.delaySeconds), priorities[index]!);
+    }
+    const code = Number(await redis.run(settle, keys, args));
+    if (code < 0) throw refusal(code, id);
+    return code === 1;
+  }
+
+  /** A batch as `find` reports it, or a `QueueError` for a stored structure this release cannot read. */
+  #read(id: string, scalars: readonly (string | null)[]): BatchState {
+    const [v, kind, name, total, pending, failed, allow, created, cancelled, finished] = scalars;
+    const count = (text: string | null | undefined) => (text === null || text === undefined ? undefined : /^\d{1,16}$/.test(text) ? Number(text) : text);
+    const read = readBatchState({
+      v: count(v),
+      id,
+      kind,
+      name: name ?? undefined,
+      totalJobs: count(total),
+      pendingJobs: count(pending),
+      failedJobs: count(failed),
+      allowFailures: allow === '1' ? true : allow === '0' ? false : allow,
+      createdAt: count(created),
+      cancelledAt: count(cancelled),
+      finishedAt: count(finished),
+    });
+    if (read.state === undefined) throw new QueueError(`The stored batch ${id} cannot be read: ${read.reason}. Nothing was changed.`);
+    return read.state;
+  }
+
+  readonly #composition: QueueComposition = {
+    create: async (batches: readonly NewBatch[], jobs: readonly QueuedPush[]) => {
+      const seen = new Set<string>();
+      for (const batch of batches) {
+        const problem = newBatchProblem(batch);
+        if (problem !== undefined) throw new QueueError(problem);
+        if (seen.has(batch.id)) throw new QueueError(`The batch ${batch.id} exists already.`);
+        seen.add(batch.id);
+        for (const name of CONTINUATIONS) {
+          const continuation = batch[name];
+          if (continuation !== undefined) assertContinuation(continuation);
+        }
+      }
+      for (const { queue } of jobs) assertQueueName(queue);
+      const priorities = jobs.map(({ priority }) => priorityOf(priority));
+      const [redis, { createBatches }] = await Promise.all([this.#connection(), loadScripts()]);
+      const now = this.#now();
+      const available = jobs.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
+      const keys = [redis.key('queues'), redis.key('queues-batches')];
+      const batchArgs: (string | number)[] = [];
+      const pushKeys: string[] = [];
+      const pushArgs: (string | number)[] = [];
+      let pushes = 0;
+      const add = (queue: string, member: string, availableAt: number, priority: number) => {
+        const target = this.#keys(redis, queue);
+        pushKeys.push(target.list, target.delayed, target.marker, target.priority);
+        pushArgs.push(queue, member, availableAt, priority);
+        pushes++;
+      };
+      for (const batch of batches) {
+        const { state, push, members } = startBatch(batch, now);
+        const target = this.#batchKeys(redis, state.id);
+        keys.push(target.hash, target.members, target.order);
+        const fields = batchFields(state);
+        batchArgs.push(state.id, state.createdAt, fields.length / 2, ...fields, members.length);
+        for (const { member: id, job } of members) batchArgs.push(id, `${id}:${job}`);
+        for (const continuation of push) add(continuation.queue, `${crypto.randomUUID()}:0:${withAvailableAt(continuation.payload, now)}`, now, priorityOf(continuation.priority));
+      }
+      for (const [index, job] of jobs.entries()) add(job.queue, `${crypto.randomUUID()}:0:${job.payload}`, available[index]!, priorities[index]!);
+      const code = Number(await redis.run(createBatches, [...keys, ...pushKeys], [now, batches.length, pushes, ...batchArgs, ...pushArgs]));
+      if (code === -5) throw new QueueError('A batch exists already. Nothing was created.');
+      if (code < 0) throw refusal(code, undefined);
+    },
+
+    find: async (id: string): Promise<StoredBatch | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const [redis, { findBatch }] = await Promise.all([this.#connection(), loadScripts()]);
+      const keys = this.#batchKeys(redis, id);
+      const found = await redis.run<[(string | null)[], string[], string[]] | null>(findBatch, [keys.hash, keys.failed, keys.order]);
+      if (!Array.isArray(found)) return undefined;
+      const state = this.#read(id, found[0]);
+      const failed = new Map<string, string>();
+      for (let index = 0; index + 1 < found[1].length; index += 2) failed.set(found[1][index]!, found[1][index + 1]!);
+      if (state.kind === 'batch') return toStoredBatch(state, [...failed.values()].toSorted(), undefined);
+      const members = found[2].map((entry): BatchMember => {
+        if (entry.length < 38 || entry[36] !== ':' || !isCompositionId(entry.slice(0, 36))) throw new QueueError(`The stored batch ${id} cannot be read: a member of the flow is not an id and a job name. Nothing was changed.`);
+        return { id: entry.slice(0, 36), job: entry.slice(37) };
+      });
+      return toStoredBatch(
+        state,
+        members.flatMap((entry) => failed.get(entry.id) ?? []),
+        members,
+      );
+    },
+
+    cancel: async (id: string): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      const [redis, { cancelBatch }] = await Promise.all([this.#connection(), loadScripts()]);
+      const keys = this.#batchKeys(redis, id);
+      const candidates = await this.#continuations(redis, keys.hash);
+      const continuations = this.#targets(redis, candidates);
+      const code = Number(await redis.run(cancelBatch, [redis.key('queues'), keys.hash, ...continuations.keys], [this.#now(), candidates.length, ...continuations.args]));
+      if (code < 0) throw refusal(code, id);
+      return code === 1;
+    },
+
+    add: async (id: string, jobs: readonly QueuedPush[]): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      for (const { queue } of jobs) assertQueueName(queue);
+      const priorities = jobs.map(({ priority }) => priorityOf(priority));
+      const [redis, { addToBatch }] = await Promise.all([this.#connection(), loadScripts()]);
+      const now = this.#now();
+      const available = jobs.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
+      const keys = this.#batchKeys(redis, id);
+      const candidates = await this.#continuations(redis, keys.hash);
+      const continuations = this.#targets(redis, candidates);
+      const jobKeys: string[] = [];
+      const jobArgs: (string | number)[] = [];
+      for (const [index, job] of jobs.entries()) {
+        const target = this.#keys(redis, job.queue);
+        jobKeys.push(target.list, target.delayed, target.marker, target.priority);
+        jobArgs.push(job.queue, `${crypto.randomUUID()}:0:${job.payload}`, available[index]!, priorities[index]!);
+      }
+      const code = Number(await redis.run(addToBatch, [redis.key('queues'), keys.hash, ...continuations.keys, ...jobKeys], [now, jobs.length, candidates.length, ...continuations.args, ...jobArgs]));
+      if (code < 0) throw refusal(code, id);
+      return code === 1;
+    },
+
+    result: async (id: string): Promise<StoredResult | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const redis = await this.#connection();
+      const text = await redis.command<string | null>(['GET', this.#resultKey(redis, id)]);
+      const stored = typeof text === 'string' ? parseStoredResult(text) : undefined;
+      return stored !== undefined && stored.id === id && stored.expiresAt > this.#clock.now() ? stored : undefined;
+    },
+
+    results: async (batch: string): Promise<StoredResult[]> => {
+      if (!isCompositionId(batch)) return [];
+      const [redis, { batchResults }] = await Promise.all([this.#connection(), loadScripts()]);
+      const keys = this.#batchKeys(redis, batch);
+      const found = await redis.run<string[] | number>(batchResults, [keys.hash, keys.results]);
+      if (Array.isArray(found)) {
+        const results: StoredResult[] = [];
+        for (let index = 0; index + 1 < found.length; index += 2) {
+          const stored = parseStoredResult(found[index + 1]!.slice(found[index + 1]!.indexOf(' ') + 1));
+          if (stored !== undefined && stored.id === found[index] && stored.batch === batch) results.push(stored);
+        }
+        return results;
+      }
+      if (Number(found) < 0) throw refusal(Number(found), batch);
+      return [];
+    },
+
+    prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
+      const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore];
+      if (!Number.isFinite(options.now) || cutoffs.some((cutoff) => cutoff !== undefined && !Number.isFinite(cutoff))) throw new QueueError('Pruning takes finite times (epoch ms).');
+      const [redis, { pruneBatch, pruneResults }] = await Promise.all([this.#connection(), loadScripts()]);
+      let batches = 0;
+      let results = 0;
+      // Every batch that is due was created before the latest of its cutoffs, so the pages stop there.
+      const ceiling = Math.max(...cutoffs.filter((cutoff): cutoff is number => cutoff !== undefined));
+      if (Number.isFinite(ceiling)) {
+        const index = redis.key('queues-batches');
+        const cutoffArgs = cutoffs.map((cutoff) => cutoff ?? '');
+        // A page of batches that stay keeps its place: the next page starts behind them.
+        for (let offset = 0; ; ) {
+          const page = await redis.command<string[]>(['ZRANGEBYSCORE', index, '-inf', `(${ceiling}`, 'LIMIT', offset, PRUNE_PAGE]);
+          let kept = 0;
+          for (const id of page) {
+            if (!isCompositionId(id)) {
+              kept++;
+              continue;
+            }
+            const keys = this.#batchKeys(redis, id);
+            const held = (await redis.command<string[]>(['HKEYS', keys.results])).filter(isCompositionId);
+            const [removed, expired] = await redis.run<[number, number]>(
+              pruneBatch,
+              [index, keys.hash, keys.failed, keys.members, keys.results, keys.order, ...held.map((result) => this.#resultKey(redis, result))],
+              [id, options.now, ...cutoffArgs, ...held],
+            );
+            if (Number(removed) === 1) {
+              batches++;
+              results += Number(expired);
+            } else if (Number(removed) === 0) {
+              kept++;
+            }
+          }
+          if (page.length < PRUNE_PAGE) break;
+          offset += kept;
+        }
+      }
+      const index = redis.key('queues-results');
+      for (;;) {
+        const page = await redis.command<string[]>(['ZRANGEBYSCORE', index, '-inf', options.now, 'LIMIT', 0, PRUNE_PAGE]);
+        const valid = page.filter(isCompositionId);
+        const invalid = page.filter((id) => !isCompositionId(id));
+        if (invalid.length > 0) await redis.command(['ZREM', index, ...invalid]);
+        const removed = valid.length === 0 ? 0 : Number(await redis.run(pruneResults, [index, ...valid.map((id) => this.#resultKey(redis, id))], [options.now, ...valid]));
+        results += removed;
+        // A page that removed nothing would be asked again forever.
+        if (page.length < PRUNE_PAGE || (removed === 0 && invalid.length === 0)) break;
+      }
+      return { batches, results };
+    },
+  };
+}
+
+const CONTINUATIONS = ['then', 'catch', 'finally', 'parent'] as const;
+/** A continuation a batch still owes, as the reading before a script found it: the priority is the text stored. */
+interface Candidate {
+  readonly name: (typeof CONTINUATIONS)[number];
+  readonly queue: string;
+  readonly priority: string;
+}
+
+/** How many batches or results one page of a prune holds. */
+const PRUNE_PAGE = 100;
+
+/** How long (ms) the key of a result outlives its `expiresAt`. */
+const RESULT_GRACE_MS = 1000;
+
+/** The format of the result a queue keeps under `queues-result:<id>`: the key's own `v`, apart from the envelope in `value`. */
+const RESULT_FORMAT = 1;
+
+/** A time as a whole number a sorted set scores exactly. */
+function clampTime(time: number): number {
+  return Math.min(Math.max(Math.ceil(time), -Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+}
+
+/**
+ * The JSON of a stored result without its closing brace: a script closes it, after it added the batch the result belongs to when the job
+ * settled a flow's member. A JSON encoder runs here, never in Lua.
+ */
+function storedResultHead(result: NonNullable<Settlement['result']>): string {
+  return JSON.stringify({ v: RESULT_FORMAT, id: result.id, job: result.job, value: result.value, expiresAt: result.expiresAt, ...(result.batch === undefined ? {} : { batch: result.batch }) }).slice(0, -1);
+}
+
+function parseStoredResult(text: string): StoredResult | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+    const { v, id, job, value: envelope, expiresAt, batch } = value as Record<string, unknown>;
+    if (v !== RESULT_FORMAT || !isCompositionId(id) || typeof job !== 'string' || typeof envelope !== 'string' || typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return undefined;
+    if (batch !== undefined && !isCompositionId(batch)) return undefined;
+    return { id, job, value: envelope, expiresAt, ...(batch === undefined ? {} : { batch }) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The fields of the batch hash for a state: plain text, a continuation as three fields of its own. A priority of 0 has no field. */
+function batchFields(state: BatchState): string[] {
+  const fields = ['v', String(state.v), 'kind', state.kind, 'total', String(state.totalJobs), 'pending', String(state.pendingJobs), 'failed', String(state.failedJobs), 'allow', state.allowFailures ? '1' : '0', 'created', String(state.createdAt)];
+  if (state.name !== undefined) fields.push('name', state.name);
+  if (state.cancelledAt !== undefined) fields.push('cancelled', String(state.cancelledAt));
+  if (state.finishedAt !== undefined) fields.push('finished', String(state.finishedAt));
+  for (const name of CONTINUATIONS) {
+    const continuation = state[name];
+    if (continuation === undefined) continue;
+    fields.push(`${name}.queue`, continuation.queue, `${name}.payload`, continuation.payload);
+    if (continuation.priority !== undefined && continuation.priority !== 0) fields.push(`${name}.priority`, String(continuation.priority));
+  }
+  return fields;
+}
+
+/**
+ * What a continuation's payload has to be for the script that queues it: the JSON text of an object that has fields and no `availableAt` of
+ * its own, since the script writes `{"availableAt":<now>,` and the rest of the text after the first brace. JSON.parse decides what is a key, so a `data`
+ * field that holds the word, or a key written with escapes, is judged right.
+ */
+function assertContinuation(continuation: StoredPush): void {
+  assertQueueName(continuation.queue);
+  priorityOf(continuation.priority);
+  const problem = payloadProblem(continuation.payload);
+  if (problem !== undefined) throw new QueueError(`The payload of a continuation ${problem}.`);
+}
+
+function payloadProblem(payload: string): string | undefined {
+  if (!payload.startsWith('{')) return 'must be the JSON text of an object, which starts with a brace';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return 'is not valid JSON';
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 'must be the JSON text of an object';
+  if (Object.keys(parsed).length === 0) return 'must be a job record with fields, not an empty object';
+  if (Object.hasOwn(parsed, 'availableAt')) return 'must not have an availableAt of its own: the queue sets it when it queues the job';
+  return undefined;
+}
+
+/** `payload` with `availableAt` first, by text: the script writes the same prefix, so the record stays as it was written. */
+function withAvailableAt(payload: string, now: number): string {
+  return `{"availableAt":${now},${payload.slice(1)}`;
+}
+
+/** The error for a refusal code of a batch script: nothing was written. */
+function refusal(code: number, id: string | undefined): QueueError {
+  const batch = id === undefined ? 'A stored batch' : `The stored batch ${id}`;
+  if (code === -2) return new QueueError(`A member of ${id === undefined ? 'a batch' : `the batch ${id}`} has a state this release does not know. Nothing was changed.`);
+  return new QueueError(`${batch} cannot be read: it has a format version this release does not read, or a field is missing or wrong, and a newer release may own it. Nothing was changed.`);
 }
 
 /** The claimed member a job came from — `<id>:<attempts>:<payload>`, attempts as claimed (the claim's token). */

@@ -1,0 +1,33 @@
+{
+  "batch": "5d8e1a30-9c47-4b2f-8a16-3e7f0b2c6d41",
+  "stored": {
+    "hash": {
+      "v": "1",
+      "kind": "batch",
+      "total": "2",
+      "pending": "2",
+      "failed": "0",
+      "allow": "0",
+      "created": "1790000000000",
+      "cancelled": "1790000004000",
+      "then.queue": "default",
+      "then.payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000007\",\"job\":\"test.welcome\",\"data\":{\"label\":\"then\"},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}",
+      "finally.queue": "default",
+      "finally.payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000009\",\"job\":\"test.welcome\",\"data\":{\"label\":\"finally\"},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}"
+    },
+    "failed": {},
+    "members": {}
+  },
+  "expected": {
+    "v": 1,
+    "id": "5d8e1a30-9c47-4b2f-8a16-3e7f0b2c6d41",
+    "kind": "batch",
+    "totalJobs": 2,
+    "pendingJobs": 2,
+    "failedJobs": 0,
+    "failedJobIds": [],
+    "allowFailures": false,
+    "createdAt": 1790000000000,
+    "cancelledAt": 1790000004000
+  }
+}
