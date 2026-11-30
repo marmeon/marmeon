@@ -170,7 +170,7 @@ describe('signing in at a provider', { timeout: 30_000 }, () => {
       await signIn(app.keepingCookies(), fakeOAuth(app).user('github', { id: email, email, emailVerified: false })).then((back) => back.assertRedirect('/login'));
     }
     // Both requests queue the job and are answered alike; a worker decides, and nothing is rendered in the request.
-    app.queue.assertDispatched(SendSocialAccountExistsMailJob, { email: 'ada@example.com' });
+    app.queue.assertDispatched(SendSocialAccountExistsMailJob, { email: 'ada@example.com' }, { queue: 'mail', delay: 0 });
     app.queue.assertDispatched(SendSocialAccountExistsMailJob, { email: 'new@example.com' });
     app.mail.assertNothingQueued();
     await app.queue.work();

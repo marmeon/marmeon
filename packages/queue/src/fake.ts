@@ -1,6 +1,6 @@
 import { AssertionError } from 'node:assert';
 import { isDeepStrictEqual } from 'node:util';
-import { afterCommit, afterRollback, Application, Clock, ErrorReports, inTransaction, Logger, Redactor, type Container, type QueuedListenerClass } from '@marmeon/core';
+import { afterCommit, afterRollback, Application, Clock, ErrorReports, inTransaction, Logger, Redactor, type Container, type Duration, type QueuedListenerClass } from '@marmeon/core';
 import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
 import { followsTransaction, messageBase, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
@@ -50,6 +50,16 @@ export interface DispatchedJob<J extends JobClass = JobClass> {
 
 /** Which dispatches an assertion means: a part of the payload (`{ userId: 7 }`), or a test of the whole dispatch. */
 export type DispatchMatch<J extends JobClass> = Partial<JobInput<J>> | ((payload: JobInput<J>, dispatched: DispatchedJob<J>) => boolean);
+
+/** Which dispatches an assertion narrows to besides the payload; see `docs/fakes.md#queue`. */
+export interface DispatchFilter {
+  /** The queue the job went to; a dispatch that named none went to the queue of its connection (`QUEUE_DATABASE_QUEUE`, `QUEUE_REDIS_QUEUE`; `default` for `sync`). Only the filter resolves it: the fake keeps a dispatch that named no queue under `default`. */
+  readonly queue?: string;
+  /** The connection the job went to; a dispatch that named none went to the configured default connection. A name that is no configured connection throws a `QueueSetupError`. */
+  readonly connection?: string;
+  /** The delay, seconds or a duration, compared as seconds; an invalid one throws what a dispatch with it throws: a `QueueError` when out of range, a `TypeError` for NaN or a value that is no number. */
+  readonly delay?: Duration;
+}
 
 /** One job of an expected chain: its class, or its class and a part of its payload. */
 export type ChainMatch = JobClass | readonly [job: JobClass, payload: Record<string, unknown>];
@@ -160,14 +170,15 @@ export class QueueFake implements Queue {
 
   /**
    * At least one dispatch of `job` (matching the payload part, if given). `{ unique }`: dispatched with that unique key —
-   * `assertDispatched(RebuildStatsJob, { userId: 7 }, { unique: 'stats:7' })`.
+   * `assertDispatched(RebuildStatsJob, { userId: 7 }, { unique: 'stats:7' })`. `{ queue, connection, delay }` narrow it further:
+   * `assertDispatched(WelcomeJob, undefined, { queue: 'mail', delay: { minutes: 5 } })`.
    */
-  assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options: { readonly unique?: string } = {}): this {
-    const found = this.dispatched(job, match).filter((entry) => options.unique === undefined || entry.unique?.key === options.unique);
+  assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options: DispatchFilter & { readonly unique?: string } = {}): this {
+    const found = this.#filtered(this.dispatched(job, match), options, ['unique']).filter((entry) => options.unique === undefined || entry.unique?.key === options.unique);
     if (found.length === 0) {
-      const what = [match ? 'matching the given payload' : '', options.unique === undefined ? '' : `with the unique key "${options.unique}"`].filter(Boolean).join(' and ');
+      const what = [match ? 'matching the given payload' : '', options.unique === undefined ? '' : `with the unique key "${options.unique}"`, this.#describeFilter(options)].filter(Boolean).join(' and ');
       const keys = options.unique === undefined ? '' : ` (unique keys dispatched: ${this.dispatched(job).map((entry) => entry.unique?.key ?? 'none').join(', ') || 'none'})`;
-      throw new AssertionError({ message: `Expected ${job.name} (${job.job}) to be dispatched${what ? ` ${what}` : ''}${keys}. Dispatched: ${this.#summary()}.` });
+      throw new AssertionError({ message: `Expected ${job.name} (${job.job}) to be dispatched${what ? ` ${what}` : ''}${keys}.${this.#describeActual(this.dispatched(job, match), options)} Dispatched: ${this.#summary()}.` });
     }
     return this;
   }
@@ -226,16 +237,29 @@ export class QueueFake implements Queue {
     return this;
   }
 
-  assertDispatchedTimes<J extends JobClass>(job: J, times: number, match?: DispatchMatch<J>): this {
-    const actual = this.dispatched(job, match).length;
-    if (actual !== times) throw new AssertionError({ message: `Expected ${times} × ${job.name} (${job.job}), dispatched ${actual}.`, actual, expected: times });
+  /**
+   * Exactly `times` dispatches of `job`, matching the payload part and the `{ queue, connection, delay }` options when given
+   * (see `docs/fakes.md#queue`). An unknown option key, an unknown connection or an invalid delay throws, not an `AssertionError`.
+   */
+  assertDispatchedTimes<J extends JobClass>(job: J, times: number, match?: DispatchMatch<J>, options: DispatchFilter = {}): this {
+    const candidates = this.dispatched(job, match);
+    const actual = this.#filtered(candidates, options).length;
+    if (actual !== times) {
+      const what = this.#describeFilter(options);
+      throw new AssertionError({ message: `Expected ${times} × ${job.name} (${job.job})${what ? ` ${what}` : ''}, dispatched ${actual}.${this.#describeActual(candidates, options)}`, actual, expected: times });
+    }
     return this;
   }
 
-  assertNotDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): this {
-    const found = this.dispatched(job, match);
+  /**
+   * No dispatch of `job` matching the payload part and the `{ queue, connection, delay }` options when given (see
+   * `docs/fakes.md#queue`). An unknown option key, an unknown connection or an invalid delay throws, not an `AssertionError`.
+   */
+  assertNotDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options: DispatchFilter = {}): this {
+    const found = this.#filtered(this.dispatched(job, match), options);
     if (found.length > 0) {
-      throw new AssertionError({ message: `Expected no ${job.name} (${job.job})${match ? ' matching the given payload' : ''} to be dispatched, found ${found.length}: ${found.map((entry) => JSON.stringify(entry.payload)).join(', ')}.` });
+      const what = [match ? 'matching the given payload' : '', this.#describeFilter(options)].filter(Boolean).join(' and ');
+      throw new AssertionError({ message: `Expected no ${job.name} (${job.job})${what ? ` ${what}` : ''} to be dispatched, found ${found.length}: ${found.map((entry) => JSON.stringify(entry.payload)).join(', ')}.` });
     }
     return this;
   }
@@ -380,6 +404,54 @@ export class QueueFake implements Queue {
     if (ambient || followed) await afterCommit(record);
     else await record();
     return entries.map(({ prepared }) => prepared.record.uuid);
+  }
+
+  /**
+   * The dispatches that also meet `queue`, `connection` and `delay`. A key the filter does not know, a connection nobody
+   * configured, or an invalid `delay` throws (the error a dispatch with it would throw), so no typo is a quiet mismatch.
+   */
+  #filtered<J extends JobClass>(entries: DispatchedJob<J>[], filter: DispatchFilter, extra: readonly string[] = []): DispatchedJob<J>[] {
+    for (const key of Object.keys(filter)) {
+      if (!['queue', 'connection', 'delay', ...extra].includes(key)) throw new TypeError(`Unknown option "${key}" — an assertion narrows by ${['queue', 'connection', 'delay', ...extra].join(', ')}.`);
+    }
+    const delay = filter.delay === undefined ? undefined : delaySeconds(filter.delay);
+    const connections = this.#owner.#container.make(QueueConnections);
+    if (filter.connection !== undefined) connections.options(filter.connection);
+    return entries.filter(
+      (entry) =>
+        (filter.queue === undefined || this.#resolved(entry, connections).queue === filter.queue) &&
+        (filter.connection === undefined || this.#resolved(entry, connections).connection === filter.connection) &&
+        (delay === undefined || entry.delaySeconds === delay),
+    );
+  }
+
+  /** The connection and queue a dispatch went to: the names it gave, else the configured defaults, as the real queue picks them. */
+  #resolved(entry: DispatchedJob, connections: QueueConnections): { readonly connection: string; readonly queue: string } {
+    const connection = entry.connection ?? connections.default;
+    return { connection, queue: entry.queue ?? connections.find(connection)?.queue ?? 'default' };
+  }
+
+  #describeFilter(filter: DispatchFilter): string {
+    return [
+      filter.queue === undefined ? '' : `on the queue "${filter.queue}"`,
+      filter.connection === undefined ? '' : `on the connection "${filter.connection}"`,
+      filter.delay === undefined ? '' : `with a delay of ${delaySeconds(filter.delay)} s`,
+    ].filter(Boolean).join(' and ');
+  }
+
+  /** What the candidates (matching the payload) did have, for the values that did not match. */
+  #describeActual(candidates: readonly DispatchedJob[], filter: DispatchFilter): string {
+    if (candidates.length === 0 || (filter.queue === undefined && filter.connection === undefined && filter.delay === undefined)) return '';
+    const connections = this.#owner.#container.make(QueueConnections);
+    const resolved = (entry: DispatchedJob) => this.#resolved(entry, connections);
+    const parts = candidates.map((entry) =>
+      [
+        filter.queue === undefined ? '' : `queue "${resolved(entry).queue}"`,
+        filter.connection === undefined ? '' : `connection "${resolved(entry).connection}"`,
+        filter.delay === undefined ? '' : `delay ${entry.delaySeconds} s`,
+      ].filter(Boolean).join(', '),
+    );
+    return ` Found: ${parts.join('; ')}.`;
   }
 
   #summary(): string {
