@@ -1,6 +1,18 @@
+import { join } from 'node:path';
+import { defineApplication } from '@marmeon/core';
 import { createTestApp, type TestApp } from '@marmeon/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import application from '../../bootstrap/app.ts';
+import site from '#modules/site';
+import { AppConfig } from '../../config/app.ts';
+
+// The site module alone: the docs module renders every page while it boots, which these tests do not check; the island, its
+// cache headers and the group's middleware all come from the site module.
+const application = defineApplication({
+  root: join(import.meta.dirname, '../..'),
+  config: [AppConfig],
+  modules: [site],
+  clientRoutes: { include: ['site.*'] },
+});
 
 let app: TestApp;
 beforeAll(async () => {
