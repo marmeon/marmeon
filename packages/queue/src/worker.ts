@@ -794,9 +794,13 @@ export class Worker {
     /** An idle round that waits for a push: `true` when the driver's `wait` ran to its end or was cut short, `false` when it failed (the caller naps). */
     const blockForPush = async (generation: AbortSignal): Promise<boolean> => {
       const left = spans.maxTime === undefined ? Number.POSITIVE_INFINITY : spans.maxTime - (performance.now() - started) / 1000;
-      const seconds = Math.min(spans.block!, left);
+      const blockSeconds = Math.min(spans.block!, left);
       // Nothing left of `maxTime`: the loop ends the run at its next turn.
-      if (seconds <= 0) return true;
+      if (blockSeconds <= 0) return true;
+      // A queue kept out by a limit comes back when its shut ends, and nothing wakes the wait then: it lasts until the first of those ends at most. Never below 50 ms, so a
+      // shut that is about to end makes a short wait and no busy loop.
+      const shutEnd = firstWindowEnd(false);
+      const seconds = shutEnd === undefined ? blockSeconds : Math.min(blockSeconds, Math.max(0.05, (shutEnd - performance.now()) / 1000));
       const named = options.queues ?? [];
       const every = named.length === 0 || named.includes('*');
       // A stop request, a failure, a freed slot or a restart ends the wait at once, as it ends a nap.
@@ -927,8 +931,8 @@ export class Worker {
               continue;
             }
             // A failed read or count says nothing about jobs: a `stopWhenEmpty` worker cannot call the queue empty, and says so — `run()` rejects with the
-            // cache's error, as it does for a claim that fails. Only a used-up window is "not empty", and waited for.
-            if (options.stopWhenEmpty && !stopped.full) {
+            // cache's error, as it does for a claim that fails — also when another queue of the list has a used-up window. Only a used-up window is "not empty", and waited for.
+            if (options.stopWhenEmpty && (!stopped.full || failedOut() !== undefined)) {
               // Jobs that run now end as they would: a cache error never aborts them. The loop looks again after that (a shut that ran out is read anew).
               if (slots.size > 0) {
                 await waitFor([], [slotEnded.signal]);

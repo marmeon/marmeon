@@ -33,7 +33,7 @@ async function settle(rounds = 40): Promise<void> {
 /** The counters of a cache of one process, shared by the workers of a test: atomic like the real ones, windows on the (fake) `performance` clock. */
 function counters() {
   const entries = new Map<string, { count: number; end: number }>();
-  const state = { increments: 0, reads: 0, failIncrement: false, failRead: false, failTtl: false, blindRead: false, noTtl: false, readValue: undefined as { value: unknown } | undefined, answer: undefined as { value: unknown } | undefined, hold: {} as { get?: Promise<unknown>; increment?: Promise<unknown>; ttl?: Promise<unknown> } };
+  const state = { increments: 0, reads: 0, failIncrement: false, failRead: false, failTtl: false, blindRead: false, noTtl: false, failReadFor: undefined as string | undefined, readValue: undefined as { value: unknown } | undefined, answer: undefined as { value: unknown } | undefined, hold: {} as { get?: Promise<unknown>; increment?: Promise<unknown>; ttl?: Promise<unknown> } };
   const live = (key: string) => {
     const entry = entries.get(key);
     if (entry && entry.end <= performance.now()) {
@@ -46,7 +46,7 @@ function counters() {
     async get(key: string) {
       state.reads++;
       await state.hold.get;
-      if (state.failRead) throw new Error('cache read down');
+      if (state.failRead || (state.failReadFor !== undefined && key.includes(state.failReadFor))) throw new Error('cache read down');
       if (state.readValue) return state.readValue.value;
       return state.blindRead ? undefined : live(key)?.count;
     },
@@ -731,6 +731,15 @@ describe('when everything the worker takes is out', () => {
     expect((error as Error).message).toMatch(/no answer within 5 s/);
   });
 
+  it('with a list, rejects with the error of one queue though another has a used-up window', async () => {
+    const { application, driver, shared, worker } = await rig({ queues: { a: { maxAttempts: 1, decaySeconds: 60 }, b: { maxAttempts: 5, decaySeconds: 60 } } });
+    await using _ = application;
+    await shared.cache.increment(keyOf('a'), 1, 60);
+    shared.state.failReadFor = '"b"';
+    await expect(worker.run({ queues: ['a', 'b'], stopWhenEmpty: true, sleep: 0.01 })).rejects.toThrow(/Could not read the limit counter of the b queue in the cache: cache read down/);
+    expect(driver.entries()).toEqual([]);
+  });
+
   it('with --stop-when-empty and a used-up window rejects with nothing: it waits, then ends empty', async () => {
     const { application, driver, shared, run, pass } = await behindLimit(['default']);
     await using _ = application;
@@ -1087,8 +1096,10 @@ describe('the answers that come late, and a cache that never answers', () => {
 describe('--block with a limit in the way', () => {
   class WaitingDriver extends ProbeDriver {
     readonly waits: (readonly string[] | undefined)[] = [];
+    readonly seconds: number[] = [];
     async wait(queues: readonly string[] | undefined, options: { readonly seconds: number; readonly signal: AbortSignal }): Promise<void> {
       this.waits.push(queues);
+      this.seconds.push(options.seconds);
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, options.seconds * 1000);
         options.signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true });
@@ -1141,6 +1152,83 @@ describe('--block with a limit in the way', () => {
     expect(gate.entered).toEqual(['n0']);
     // Now `new` is listed and open: the wait names it, and not `limited`.
     expect(driver.waits.every((queues) => queues !== undefined && !queues.includes('limited'))).toBe(true);
+    stop.abort();
+    await run;
+  });
+
+  it.each([['a list', ['limited', 'other']], ['no list', undefined]])('with %s waits no longer than the window of a queue that is out, and takes its job when the window is over', async (_name, queues) => {
+    const driver = new WaitingDriver();
+    const { application, push, worker, shared, stop, pass } = await rig({ queues: { limited: { maxAttempts: 1, decaySeconds: 1 } }, driver });
+    await using _ = application;
+    await shared.cache.increment(keyOf('limited', 1), 1, 1);
+    await push('cc.hold', free('l0'), {}, 'limited');
+    // `other` is known to the driver, but holds nothing that is due.
+    await driver.push('other', '{}', 3600);
+    const run = worker.run({ ...(queues ? { queues } : {}), block: 300, sleep: 0.01, signal: stop.signal });
+    await settle();
+    expect(driver.seconds.length).toBeGreaterThan(0);
+    expect(driver.seconds.every((seconds) => seconds <= 1), 'the wait ends with the window, not with --block').toBe(true);
+    pass(1.1);
+    await settle();
+    expect(gate.entered).toEqual(['l0']);
+    stop.abort();
+    await run;
+  });
+
+  it('waits at least 50 ms when the window of a queue that is out is about to end', async () => {
+    const driver = new WaitingDriver();
+    const { application, push, worker, shared, stop, pass } = await rig({ queues: { limited: { maxAttempts: 1, decaySeconds: 1 } }, driver });
+    await using _ = application;
+    await shared.cache.increment(keyOf('limited', 1), 1, 1);
+    await push('cc.polite', { label: 'h' }, {}, 'other');
+    await push('cc.hold', free('l0'), {}, 'limited');
+    const run = worker.run({ queues: ['limited', 'other'], concurrency: 2, block: 300, sleep: 0.01, signal: stop.signal });
+    await settle();
+    expect(gate.entered).toEqual(['h']);
+    // Ten milliseconds of the window are left when the end of the running job wakes the loop.
+    pass(0.99);
+    gate.release('h');
+    await settle();
+    expect(driver.seconds.length).toBeGreaterThan(1);
+    expect(Math.min(...driver.seconds), 'no wait of 0, which would loop').toBeGreaterThanOrEqual(0.05);
+    pass(0.1);
+    await settle();
+    expect(gate.entered).toEqual(['h', 'l0']);
+    stop.abort();
+    await run;
+  });
+
+  it('waits no longer than the second a failed look keeps a queue out', async () => {
+    const driver = new WaitingDriver();
+    const { application, push, worker, shared, stop, pass } = await rig({ queues: { limited: { maxAttempts: 5, decaySeconds: 60 } }, driver });
+    await using _ = application;
+    shared.state.failRead = true;
+    await push('cc.hold', free('l0'), {}, 'limited');
+    await driver.push('other', '{}', 3600);
+    const run = worker.run({ queues: ['limited', 'other'], block: 300, sleep: 0.01, signal: stop.signal });
+    await settle();
+    shared.state.failRead = false;
+    expect(driver.seconds.length).toBeGreaterThan(0);
+    expect(driver.seconds.every((seconds) => seconds <= 1)).toBe(true);
+    pass(1.1);
+    await settle();
+    expect(gate.entered).toEqual(['l0']);
+    stop.abort();
+    await run;
+  });
+
+  it('sleeps no longer than the window either when no queue is left to wait on', async () => {
+    const driver = new WaitingDriver();
+    const { application, push, worker, shared, stop, pass } = await rig({ queues: { limited: { maxAttempts: 1, decaySeconds: 1 } }, driver });
+    await using _ = application;
+    await shared.cache.increment(keyOf('limited', 1), 1, 1);
+    await push('cc.hold', free('l0'), {}, 'limited');
+    const run = worker.run({ block: 300, sleep: 0.01, signal: stop.signal });
+    await settle();
+    expect(driver.waits, 'the only queue there is is out: no wait, a sleep').toEqual([]);
+    pass(1.1);
+    await settle();
+    expect(gate.entered).toEqual(['l0']);
     stop.abort();
     await run;
   });
