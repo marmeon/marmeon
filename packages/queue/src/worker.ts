@@ -27,6 +27,9 @@ export class JobClaimLostError extends Error {
   override name = 'JobClaimLostError';
 }
 
+/** The reason `job.signal` carries when the worker stops and the attempt is interrupted: a `JobTimeoutError` for an app, and one that `throttleExceptions()` can tell from the job's own timeout. */
+class WorkerStoppingError extends JobTimeoutError {}
+
 export interface WorkOptions {
   /**
    * Which queues, and how. Missing, empty or `['*']`: **every queue, fairly** — the driver's `reserveAny` (the database:
@@ -891,7 +894,7 @@ export class Worker {
       const availableAt = this.#deps.clock.now() + Math.round(requested.delay * 1000);
       // The claim is held here (`#holds`): a refund gives back this attempt of this claim only, the same as for a busy `job.once`.
       await this.#deps.driver.release(reserved, requested.delay, uncounted ? { refund: true, availableAt } : { availableAt });
-      guardedLog(() => logger.info(`Released ${record.job} (${uncounted ? 'rate limited' : 'by the job'}), again in ${requested.delay}s${uncounted ? ', without using up a try' : ''}`, context));
+      guardedLog(() => logger.info(`Released ${record.job} (${uncounted ? (requested.reason === 'throttled' ? 'paused after errors' : 'rate limited') : 'by the job'}), again in ${requested.delay}s${uncounted ? ', without using up a try' : ''}`, context));
       await this.#emit(new JobReleased({ ...this.#about(reserved, record), attempt: reserved.attempts, delaySeconds: requested.delay, reason: requested.reason ?? 'job', ms }));
       return 'released';
     }
@@ -1076,6 +1079,10 @@ export class Worker {
         ...(claim.locks ? { locks: claim.locks } : {}),
         // A job unique until processing frees its key when its `handle()` is about to run, not before the middleware: an attempt held back keeps it.
         started: () => this.#releaseUnique(prepared.record, 'processing'),
+        // A lost claim and a stop end the attempt without the job having failed: a middleware that counts errors leaves them out.
+        interruption: (reason) => reason instanceof JobClaimLostError || reason instanceof WorkerStoppingError,
+        bookkeeping: (error) =>
+          guardedLog(() => this.#deps.logger.child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts }).warn(`A middleware of ${prepared.record.job} could not do its bookkeeping in the cache: ${this.#message(error)}`, { queue: reserved.queue })),
       })
       .then(
         (requested) => ({ kind: 'done' as const, requested }),
@@ -1128,7 +1135,7 @@ export class Worker {
         guardedLog(() => this.#deps.logger.child({ job: prepared.record.job, jobId: prepared.record.uuid, attempt: reserved.attempts }).error(error.message));
         throw error;
       }
-      if (first.kind === 'interrupted') abort.abort(new JobTimeoutError('the worker is stopping'));
+      if (first.kind === 'interrupted') abort.abort(new WorkerStoppingError('the worker is stopping'));
       if (first.kind === 'error' && abort.signal.aborted && abort.signal.reason instanceof JobTimeoutError && !(first.error instanceof JobTimeoutError)) {
         // The job stopped because of its timeout: say so, with what it threw as the cause.
         return { kind: 'error', error: new JobTimeoutError(abort.signal.reason.message, { cause: first.error }) };
