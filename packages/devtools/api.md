@@ -196,7 +196,7 @@ export interface JobEntryContent {
     readonly queue: string;
     readonly connection: string;
     readonly attempt?: number;
-    readonly kind?: 'dispatch' | 'bulk' | 'chain';
+    readonly kind?: 'dispatch' | 'bulk' | 'chain' | 'batch' | 'flow';
     readonly delaySeconds?: number;
     readonly unique?: string;
     readonly payload?: unknown;
@@ -450,7 +450,7 @@ export interface JobEntryContent {
     readonly queue: string;
     readonly connection: string;
     readonly attempt?: number;
-    readonly kind?: 'dispatch' | 'bulk' | 'chain';
+    readonly kind?: 'dispatch' | 'bulk' | 'chain' | 'batch' | 'flow';
     readonly delaySeconds?: number;
     readonly unique?: string;
     readonly payload?: unknown;

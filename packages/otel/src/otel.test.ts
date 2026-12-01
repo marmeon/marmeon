@@ -333,6 +333,24 @@ describe('@marmeon/otel', () => {
     expect('messaging.destination.name' in sends[1]!.attributes).toBe(false);
   });
 
+  it('names a batch and a flow by their kind, and ties the span to the batch id', async () => {
+    const { app: booting } = boot({ QUEUE_DRIVER: 'sync' });
+    await using app = await booting;
+    await spans();
+    const queue = app.container.make(Queue);
+    // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded, as in the batch options
+    const batch = await queue.batch([[MailedJob, {}], [MailedJob, {}]], { then: [MailedJob, {}] });
+    const flow = await queue.flow(MailedJob, {}, [[MailedJob, {}]]);
+    await queue.bulk([[MailedJob, {}], [MailedJob, {}]]);
+    const sends = (await spans()).filter((span) => span.kind === SpanKind.PRODUCER);
+    expect(sends.map((span) => span.attributes['messaging.operation.name'])).toEqual(['batch', 'flow', 'bulk']);
+    expect(sends.map((span) => span.attributes['marmeon.queue.batch'])).toEqual([batch.id, flow.id, undefined]);
+    expect(sends[0]!.attributes['marmeon.queue.jobs']).toEqual(['test.mailed', 'test.mailed', 'test.mailed']);
+    // A flow of one child lists two jobs (the child, then its parent) and queues one: no single message id, a count of two.
+    expect('messaging.message.id' in sends[1]!.attributes).toBe(false);
+    expect(sends[1]!.attributes['messaging.batch.message_count']).toBe(2);
+  });
+
   it("starts a trace of its own for every request — a caller's traceparent is a link, never the parent", async () => {
     const { app: booting } = boot();
     await using app = await booting;

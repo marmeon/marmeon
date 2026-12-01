@@ -51,7 +51,7 @@ Each recording is an entry with a type, a time, tags to filter by, and the reque
 | --- | --- |
 | `request` | Method, URL, route, controller, status, time, the headers and the input the app read, the page with the size of each prop, server rendering. |
 | `query` | Connection, SQL, parameters, time, and the `slow` flag. |
-| `job` | Each dispatch, and each attempt with its outcome, time and error. The payload, redacted. |
+| `job` | Each dispatch (with its kind: `dispatch`, `bulk`, `chain`, `batch` or `flow`), and each attempt with its outcome, time and error. The payload, redacted. |
 | `mail` | The mailable, whether it was sent or queued, the addresses, the subject, the text and the HTML, the attachments by name and size. |
 | `notification` | The notification, the recipient, the channels and the outcome. |
 | `log` | Level, message and context. |

@@ -69,6 +69,7 @@ export async function prepareBatch(
   jobs: readonly PendingJob[],
   options: BatchDispatchOptions<any, any, any>,
   defaults: { readonly queue: string },
+  traceparent?: string,
 ): Promise<{ batch: NewBatch; pushes: QueuedPush[]; ids: string[] }> {
   const continuations = continuationsOf(options);
   for (const [job] of jobs) checkJobName(job);
@@ -77,7 +78,7 @@ export async function prepareBatch(
   const priority = priorityOf(options.priority);
   const id = crypto.randomUUID();
   const availableAt = deps.clock.now() + Math.round(delay * 1000);
-  const extra = { version: COMPOSED_RECORD_VERSION, priority } as const;
+  const extra = { version: COMPOSED_RECORD_VERSION, priority, ...(traceparent ? { traceparent } : {}) } as const;
 
   // Every payload is checked before anything is queued: a bad one queues none.
   const members = await Promise.all(
@@ -211,6 +212,25 @@ export function checkFlowTree(parent: PendingJob, children: unknown, options: Fl
   return walk({ parent, children, options }, 1);
 }
 
+/**
+ * The jobs of a flow as its `queue.dispatch` message lists them: the jobs queued at once (the children of each node, the outer one first), in the order of the ids `flow()` resolves with, then those that wait
+ * (the parents of the nested flows, the outer parent last). @internal
+ */
+export function jobsOfFlow(tree: FlowTree): PendingJob[] {
+  const waiting = (node: FlowTree): PendingJob[] => [...node.flows.flatMap(waiting), node.parent];
+  return [...queuedJobsOfFlow(tree), ...waiting(tree)];
+}
+
+/** The jobs a flow queues at once: the children of each node, the outer one first. @internal */
+export function queuedJobsOfFlow(tree: FlowTree): PendingJob[] {
+  return [...tree.children, ...tree.flows.flatMap(queuedJobsOfFlow)];
+}
+
+/** The ids of the jobs a flow queued at once, in the order of {@link jobsOfFlow}. @internal */
+export function queuedIdsOf(flow: DispatchedFlow): string[] {
+  return [...flow.childIds, ...flow.flows.flatMap(queuedIdsOf)];
+}
+
 /** Every job of a tree — each parent and each child — as the pairs they were given. */
 export function jobsOfTree(tree: FlowTree): PendingJob[] {
   return [tree.parent, ...tree.children, ...tree.flows.flatMap(jobsOfTree)];
@@ -225,13 +245,14 @@ export async function prepareFlow(
   deps: BatchDependencies,
   tree: FlowTree,
   defaults: { readonly queue: string },
+  traceparent?: string,
 ): Promise<{ batches: NewBatch[]; pushes: QueuedPush[]; queued: { job: string; id: string }[]; dispatched: DispatchedFlow }> {
   for (const [job] of jobsOfTree(tree)) checkJobName(job);
   const { options: outer } = tree;
   const delay = delaySeconds(outer.delay);
   const priority = priorityOf(outer.priority);
   const availableAt = deps.clock.now() + Math.round(delay * 1000);
-  const extra = { version: COMPOSED_RECORD_VERSION, priority } as const;
+  const extra = { version: COMPOSED_RECORD_VERSION, priority, ...(traceparent ? { traceparent } : {}) } as const;
 
   // Every payload is checked before anything is queued: a bad one queues none.
   interface Built {

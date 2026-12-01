@@ -116,21 +116,27 @@ export interface DbQueryMessage extends MessageBase, Ended {
 }
 
 /**
- * `tracing:marmeon:queue.dispatch` — one `dispatch()`, `bulk()` or `chain()` of the `Queue`.
+ * `tracing:marmeon:queue.dispatch` — one `dispatch()`, `bulk()`, `chain()`, `batch()` or `flow()` of the `Queue`.
  */
 export interface QueueDispatchMessage extends MessageBase, Ended {
-  readonly kind: 'dispatch' | 'bulk' | 'chain';
-  /** The jobs' names (`static job`), in order. */
+  readonly kind: 'dispatch' | 'bulk' | 'chain' | 'batch' | 'flow';
+  /**
+   * The jobs' names (`static job`), in order. A `batch()` lists its members, then its `then`, `catch` and `finally` jobs. A `flow()` lists its children, then the children of its nested flows,
+   * then the parents of the nested flows (the deepest first), then its parent. The jobs that wait (`then`, `catch`, `finally`, parents) are released later by the driver and get no `queue.dispatch`
+   * message of their own: like the later links of a chain, they show up on `queue.job` when they run.
+   */
   readonly jobs: readonly string[];
   readonly connection: string;
-  /** The queue the jobs go to — `''` for a `bulk()` across queues (each class's `static queue`), or for a connection without one; a chain's links share one. */
+  /** The queue the jobs go to — `''` for a `bulk()` across queues (each class's `static queue`), or for a connection without one; a chain's links share one. A `batch()` and a `flow()` report the queue of the jobs they queue at once (members, children), `''` when those differ. */
   readonly queue: string;
   /** Seconds before they may run, as asked (for a chain, the first job's); the `sync` connection ignores it. */
   readonly delaySeconds: number;
   /** A unique dispatch's key. */
   readonly unique?: string;
-  /** Their ids, once queued — none when a unique job with the key was queued already. */
+  /** Their ids, once queued — none when a unique job with the key was queued already. A `batch()` and a `flow()` give ids for the jobs they queue at once (members, children), in the order of `jobs`; the jobs that wait have none. */
   jobIds: string[];
+  /** The id of the batch or flow, once it is created — only for `kind` `batch` and `flow`. */
+  batchId?: string;
   /** Their payloads as given, in order — raw: shown only through the redactor, an encrypted one never. */
   readonly payloads?: readonly unknown[];
   /** Which of them are encrypted (`static encrypted`), in order. */

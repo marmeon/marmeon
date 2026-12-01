@@ -132,13 +132,13 @@ export interface JobEntryContent {
   readonly status: 'queued' | 'done' | 'failed' | 'released' | 'discarded';
   /** `static job`. */
   readonly name: string;
-  /** The queue; empty for a queued `bulk()` whose jobs went to different queues. */
+  /** The queue; empty for a queued `bulk()`, `batch()` or `flow()` whose jobs queued at once went to different queues. */
   readonly queue: string;
   readonly connection: string;
   /** From 1 — attempts only. */
   readonly attempt?: number;
-  /** `dispatch`, `bulk` or `chain` — dispatches only. */
-  readonly kind?: 'dispatch' | 'bulk' | 'chain';
+  /** `dispatch`, `bulk`, `chain`, `batch` or `flow` — dispatches only. */
+  readonly kind?: 'dispatch' | 'bulk' | 'chain' | 'batch' | 'flow';
   /** Seconds before it may run, as asked — dispatches only; the `sync` connection ignores it. */
   readonly delaySeconds?: number;
   readonly unique?: string;
