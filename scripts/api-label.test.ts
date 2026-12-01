@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { formatProblems, isShippedMigration, labelProblems, migrationDirectoryProblems, migrationProblems, stable } from './api-label.ts';
+import { fixtureChanges, formatProblems, isShippedMigration, labelProblems, latestReleaseTag, migrationDirectoryProblems, migrationProblems, stable } from './api-label.ts';
 import { compareSnapshots, renderSnapshot, type ApiItem, type ApiSection } from './api-snapshot.ts';
 import { tempDir } from './test/temp-dir.js';
 
@@ -123,8 +123,54 @@ describe('formatProblems', () => {
     expect(formatProblems(change('R100'), [])).toHaveLength(1);
   });
 
+  it('asks "breaking" only for a fixture that a release ships: one that no release has is free to change', () => {
+    const shipped = (file: string) => file.endsWith('v1.json');
+    const other = 'packages/queue/src/__fixtures__/formats/job/v2-new.json';
+    for (const status of ['M', 'D', 'R100']) {
+      expect(formatProblems(change(status), ['fix'], shipped)).toHaveLength(1);
+      expect(formatProblems(change(status, other), ['fix'], shipped), status).toEqual([]);
+    }
+    // Without the answer of a release every fixture counts as shipped.
+    expect(formatProblems(change('M', other), ['fix'])).toHaveLength(1);
+  });
+
   it('names every fixture it refuses', () => {
     expect(formatProblems([...change('M'), ...change('D', 'packages/http/src/__fixtures__/formats/page/v1.json'), ...change('A', 'x')], ['feature'])).toHaveLength(2);
+  });
+});
+
+describe('fixtureChanges', () => {
+  it('reads the NUL-separated list of git, with the old path of a rename and the names that git would quote', () => {
+    const list = ['M', 'packages/a/src/__fixtures__/formats/x/v1-ünï.json', 'D', 'packages/a/src/__fixtures__/formats/x/v2 with space.json', 'R087', 'packages/a/src/__fixtures__/formats/x/old\nname.json', 'packages/a/src/__fixtures__/formats/x/new.json', 'A', 'packages/a/src/__fixtures__/formats/x/v3.json', ''].join('\0');
+    expect(fixtureChanges(list)).toEqual([
+      { status: 'M', path: 'packages/a/src/__fixtures__/formats/x/v1-ünï.json' },
+      { status: 'D', path: 'packages/a/src/__fixtures__/formats/x/v2 with space.json' },
+      { status: 'R087', path: 'packages/a/src/__fixtures__/formats/x/old\nname.json' },
+      { status: 'A', path: 'packages/a/src/__fixtures__/formats/x/v3.json' },
+    ]);
+    expect(fixtureChanges('')).toEqual([]);
+  });
+});
+
+describe('latestReleaseTag', () => {
+  it('takes the highest version of the releases, by number and not by text, and none of the pre-releases', () => {
+    expect(latestReleaseTag(['v1.2.3', 'v1.10.0', 'v1.9.9', 'v1.0.0-rc.8', 'v2.0.0-rc.1'])).toBe('v1.10.0');
+    expect(latestReleaseTag(['v1.0.0-rc.5', 'v1.0.0'])).toBe('v1.0.0');
+  });
+
+  it('compares the patch of two releases that differ only in it, whatever the order of the tags', () => {
+    expect(latestReleaseTag(['v1.2.9', 'v1.2.10', 'v1.2.3'])).toBe('v1.2.10');
+    expect(latestReleaseTag(['v1.2.3', 'v1.2.10', 'v1.2.9'])).toBe('v1.2.10');
+    expect(latestReleaseTag(['v1.2.10', 'v1.2.9', 'v1.2.3'])).toBe('v1.2.10');
+    expect(latestReleaseTag(['v1.10.0', 'v1.9.99'])).toBe('v1.10.0');
+    expect(latestReleaseTag(['v1.9.99', 'v1.10.0'])).toBe('v1.10.0');
+    expect(latestReleaseTag(['v2.0.0', 'v1.99.99'])).toBe('v2.0.0');
+  });
+
+  it('knows no release when there is none: no tag, only pre-releases, or tags of another shape', () => {
+    expect(latestReleaseTag([])).toBeUndefined();
+    expect(latestReleaseTag(['v1.0.0-rc.5', 'v1.0.0-rc.6'])).toBeUndefined();
+    expect(latestReleaseTag(['1.2.3', 'v1.2', 'vNext', 'v1.2.3+build', 'release-1', 'v01.2.3'])).toBeUndefined();
   });
 });
 
@@ -321,21 +367,34 @@ describe('the script', () => {
     expect(run(['breaking']).status).toBe(0);
   });
 
+  it('fails outside a git repository, without a word about fixtures', () => {
+    const directory = tempDir('marmeon-api-label-');
+    const result = spawnSync('node', [script], { cwd: directory, env: { PATH: process.env.PATH, LABELS: '["breaking"]' }, encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).toContain('::error title=API label::');
+  });
+
   describe('fixtures of formats', () => {
     const fixture = 'packages/queue/src/__fixtures__/formats/job/v1.json';
     const other = 'packages/queue/src/__fixtures__/job.json';
 
     /** A merge commit whose base holds the two files above and whose pull request applies `change`. */
-    function withFixtures(change: (directory: string, git: (...args: string[]) => string) => void) {
+    function withFixtures(change: (directory: string, git: (...args: string[]) => string) => void, tags: { name: string; before?: boolean }[] = [], names: string[] = [fixture, other]) {
       const directory = tempDir('marmeon-api-label-');
       const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: directory, encoding: 'utf8' }).trim();
       git('init', '-q', '-b', 'main');
-      for (const file of [fixture, other]) {
+      // A release tag on the commit before the fixtures exist, or on the base that holds them.
+      writeFileSync(join(directory, 'README.md'), 'init');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'init');
+      for (const { name } of tags.filter((tag) => tag.before === true)) git('tag', name);
+      for (const file of names) {
         mkdirSync(dirname(join(directory, file)), { recursive: true });
         writeFileSync(join(directory, file), '{"v":1,"padding":"a record long enough for git to see a rename"}\n');
       }
       git('add', '-A');
       git('commit', '-q', '-m', 'base');
+      for (const { name } of tags.filter((tag) => tag.before !== true)) git('tag', name);
       git('checkout', '-q', '-b', 'pr');
       change(directory, git);
       git('add', '-A');
@@ -357,6 +416,57 @@ describe('the script', () => {
         writeFileSync(join(directory, other), '{"v":9}\n');
       });
       expect(run(['internal']).status).toBe(0);
+    });
+
+    const edit = (directory: string) => writeFileSync(join(directory, fixture), '{"v":1,"padding":"changed"}\n');
+
+    it('needs "breaking" for a fixture that the latest release ships, and lets one that no release has through', () => {
+      const shipped = withFixtures(edit, [{ name: 'v1.0.0' }]);
+      expect(shipped(['fix']).status).toBe(1);
+      expect(shipped(['breaking']).status).toBe(0);
+      // The release is older than the fixture: nobody has data in this format, so it is free to change, delete or rename.
+      expect(withFixtures(edit, [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+      expect(withFixtures((_directory, git) => git('rm', '-q', fixture), [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+      expect(withFixtures((_directory, git) => git('mv', fixture, fixture.replace('v1', 'v1-old')), [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+    });
+
+    describe('with names that git quotes or that look like patterns', () => {
+      const unicode = 'packages/queue/src/__fixtures__/formats/job/v1-ünï.json';
+      const names = [unicode, other];
+      const editUnicode = (directory: string) => writeFileSync(join(directory, unicode), '{"v":1,"padding":"changed"}\n');
+
+      it('needs "breaking" for a changed, deleted or renamed fixture of the release, and none for one that no release has', () => {
+        for (const change of [editUnicode, (_directory: string, git: (...args: string[]) => string) => git('rm', '-q', unicode), (_directory: string, git: (...args: string[]) => string) => git('mv', unicode, unicode.replace('v1', 'v1-old'))]) {
+          const shipped = withFixtures(change, [{ name: 'v1.0.0' }], names);
+          expect(shipped(['fix']).status).toBe(1);
+          expect(shipped(['fix']).out).toContain('v1-ünï.json');
+          expect(shipped(['breaking']).status).toBe(0);
+          expect(withFixtures(change, [{ name: 'v1.0.0', before: true }], names)(['fix']).status).toBe(0);
+        }
+      });
+    });
+
+    it('holds a fixture to the strict rule when the newest tag cannot be read: a tag on an object that is not there', () => {
+      // The newest tag names no object: git lists it, and cannot say what it holds.
+      const broken = (directory: string) => {
+        writeFileSync(join(directory, '.git/refs/tags/v9.9.9'), '1111111111111111111111111111111111111111\n');
+        edit(directory);
+      };
+      expect(withFixtures(broken, [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(1);
+    });
+
+    it('judges by the newest release, not an older one, and by no pre-release', () => {
+      // The fixture is in v1.1.0 but not in v1.0.0: the newest release counts.
+      const newest = withFixtures(edit, [{ name: 'v1.0.0', before: true }, { name: 'v1.1.0' }]);
+      expect(newest(['fix']).status).toBe(1);
+      // A pre-release that ships it is not a release: the only release does not have it.
+      expect(withFixtures(edit, [{ name: 'v1.0.0', before: true }, { name: 'v1.1.0-rc.1' }])(['fix']).status).toBe(0);
+    });
+
+    it('holds a fixture to the strict rule when no release can be found: no tag, or only pre-releases', () => {
+      expect(withFixtures(edit)(['fix']).status).toBe(1);
+      expect(withFixtures(edit, [{ name: 'v1.0.0-rc.1', before: true }])(['fix']).status).toBe(1);
+      expect(withFixtures(edit, [{ name: 'nightly' }])(['fix']).status).toBe(1);
     });
 
     it('fails a changed, deleted or renamed fixture without "breaking", and "api-compatible" does not help', () => {

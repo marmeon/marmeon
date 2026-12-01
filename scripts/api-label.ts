@@ -6,15 +6,21 @@
  * but a removed `Referenced, not exported` item counts as a change: an app cannot import it by name.
  *
  * The same check holds the fixtures of stored and wire formats (the `formats` directories under a package's `src/__fixtures__`): a pull request that
- * changes, renames or deletes one needs `breaking` — `api-compatible` does not lift it; a new fixture is free.
+ * changes, renames or deletes one that the newest release tag ships needs `breaking` — `api-compatible` does not lift it; a new fixture is free, and so is one
+ * that no release ever shipped (nobody has data in that format yet). The newest release is the highest `vMAJOR.MINOR.PATCH` tag, found with git; a pre-release
+ * (`-rc.N`) is no release, since a fixture it alone shipped reached no supported deployment. When no release can be found (no tags, a shallow checkout, a git
+ * error) every fixture counts as shipped: the strict rule.
  *
  * And it holds the migrations a package ships (its stubs, the kit's among them): once a file is on `main` it never changes, moves
  * or goes, a new file sorts after every file in its directory and does not repeat the name of one in its directory, and a package
  * ships its migrations from the directories it already does (a package without any starts with `stubs/migrations`), never from a
  * new one. No label lifts that.
  *
- * The check reminds, it does not protect: a pull request runs its own copy of this file, the review is the protection. It
+ * The check reminds, it does not protect: a pull request runs its own copy of this file, the review is the protection. The script
  * therefore loads only `node:*` and `./api-snapshot.ts`, and the workflow installs nothing.
+ *
+ * What it says about a fixture depends on the release tags at the time of the run: a pull request that was green can merge after a release shipped the fixture,
+ * unless the check runs again on the merge commit.
  *
  * Environment: `LABELS`, the pull request's label names as a JSON array. `HEAD` is the merge commit GitHub builds for the pull
  * request and its first parent is the base of that merge commit, the one GitHub built last. `base.sha` may date from another moment
@@ -60,13 +66,43 @@ const FORMAT_FIXTURES = 'packages/*/src/__fixtures__/formats/**';
 
 /**
  * The labels a pull request owes for the fixtures of formats it touched: `changes` lists them as `git diff --name-status` does
- * (a rename carries its old path). Only an added fixture is free — an old node or old data still reads the others.
+ * (a rename carries its old path). An added fixture is free, and so is one that no release ships: `released` says whether the file is in the newest release
+ * (an old node or old data may still read it); without it every fixture counts as released.
  */
-export function formatProblems(changes: readonly { status: string; path: string }[], labels: readonly string[]): string[] {
+export function formatProblems(changes: readonly { status: string; path: string }[], labels: readonly string[], released: (path: string) => boolean = () => true): string[] {
   if (labels.includes('breaking')) return [];
   return changes
-    .filter((change) => !change.status.startsWith('A'))
-    .map((change) => `changes the fixture ${change.path} of a stored or wire format — this needs the label "breaking" (add a fixture for the new version instead, and keep the old one)`);
+    .filter((change) => !change.status.startsWith('A') && released(change.path))
+    .map((change) => `changes the fixture ${change.path} of a stored or wire format that a release ships — this needs the label "breaking" (add a fixture for the new version instead, and keep the old one)`);
+}
+
+/**
+ * The entries of `git diff --name-status -z -M`: a status, a NUL and the path, and for a rename or a copy (`R…`, `C…`) the old path and then the new one, each ended by a NUL. A rename carries its old path,
+ * the one a release may hold; the new one is a new file. NUL-separated, git quotes no name and no name can break the list.
+ */
+export function fixtureChanges(output: string): { status: string; path: string }[] {
+  const tokens = output.split('\0');
+  const changes: { status: string; path: string }[] = [];
+  for (let at = 0; at < tokens.length && tokens[at] !== ''; ) {
+    const status = tokens[at]!;
+    const moved = status.startsWith('R') || status.startsWith('C');
+    changes.push({ status, path: tokens[at + 1] ?? '' });
+    at += moved ? 3 : 2;
+  }
+  return changes;
+}
+
+/** The newest release among `tags`: the highest `vMAJOR.MINOR.PATCH`, compared by number. A pre-release, a build suffix or any other shape is no release. */
+export function latestReleaseTag(tags: readonly string[]): string | undefined {
+  let newest: { tag: string; parts: number[] } | undefined;
+  for (const tag of tags) {
+    const match = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(tag);
+    if (match === null) continue;
+    const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
+    const first = newest === undefined ? 0 : parts.findIndex((part, at) => part !== newest!.parts[at]);
+    if (newest === undefined || (first !== -1 && parts[first]! > newest.parts[first]!)) newest = { tag, parts };
+  }
+  return newest?.tag;
 }
 
 /** The files under `stubs/` that count as shipped migrations. */
@@ -137,6 +173,29 @@ function git(...args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
+/**
+ * Whether a file is in the newest release tag, as a function of its path. Fail closed: when git cannot name a release tag or cannot say whether the tag has the file
+ * (no tags, a shallow checkout, any error), the answer is "yes".
+ */
+function shippedInRelease(): (path: string) => boolean {
+  let tag: string | undefined;
+  try {
+    tag = latestReleaseTag(git('tag', '--list').split('\n'));
+  } catch {
+    tag = undefined;
+  }
+  if (tag === undefined) return () => true;
+  return (path) => {
+    try {
+      // Literal, from the root, NUL-terminated: a name with glob characters or one that git would quote means what it says. Only an empty answer says the release lacks the file;
+      // the path itself, and anything else git might say, counts as shipped.
+      return git('--literal-pathspecs', 'ls-tree', '-z', '--name-only', '--full-tree', tag, '--', path) !== '';
+    } catch {
+      return true;
+    }
+  };
+}
+
 /** The first parent of `HEAD` — what the pull request merges into — or an error saying why `HEAD` has none. */
 function firstParent(): string {
   const [commit, ...parents] = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ');
@@ -171,14 +230,8 @@ export function apiLabelProblems(labels: readonly string[]): { files: number; pr
     const where = /^# (.+)$/m.exec(after)?.[1] ?? /^# (.+)$/m.exec(before)?.[1] ?? file;
     problems.push(...labelProblems(compareSnapshots(stable(parseSnapshot(before)), stable(parseSnapshot(after))), labels, where));
   }
-  const fixtures = git('diff', '--name-status', '-M', base, 'HEAD', '--', FORMAT_FIXTURES)
-    .split('\n')
-    .filter((line) => line !== '')
-    .map((line) => {
-      const [status = '', path = ''] = line.split('\t');
-      return { status, path };
-    });
-  problems.push(...formatProblems(fixtures, labels));
+  const fixtures = fixtureChanges(git('diff', '--name-status', '-z', '-M', base, 'HEAD', '--', FORMAT_FIXTURES));
+  problems.push(...formatProblems(fixtures, labels, shippedInRelease()));
   const migrations = rawChanges(git('diff', '--raw', '-z', '--no-renames', base, 'HEAD', '--', `:(glob)${SHIPPED_MIGRATIONS}`));
   const blobs = (revision: string, directory: string) =>
     git('ls-tree', '-z', revision, `${directory}/`)
