@@ -166,10 +166,13 @@ a dispatch is recorded with the commit, and a rollback records nothing. That hol
 | --- | --- |
 | `assertDispatched(Job, match, { unique, queue, connection, delay })` | The job was dispatched, matching a part of the payload or a function when given, with that unique key, on that queue and connection and with that delay when given. |
 | `assertDispatchedTimes(Job, n, match, { queue, connection, delay })` | It was dispatched exactly `n` times. |
-| `assertNotDispatched(Job, match, { queue, connection, delay })`, `assertNothingDispatched()` | It was not dispatched, or nothing was. |
+| `assertNotDispatched(Job, match, { queue, connection, delay })`, `assertNothingDispatched()` | It was not dispatched, or nothing was, and no batch or flow queued it either (see below). |
 | `assertChained([JobA, [JobB, payload]])` | A chain of exactly these jobs was dispatched, in this order. |
 | `assertListenerQueued(Listener, match)` | A [queued listener](events.md#queued-listeners) was queued. |
 | `assertListenerNotQueued(Listener, match)` | It was not. |
+| `assertBatched(match)` | A [batch](queues.md#batches) was dispatched; `match` is a function over the batch (see below) and narrows it when given. |
+| `assertBatchCount(n)`, `assertNothingBatched()` | Exactly `n` batches were dispatched, or none. |
+| `assertFlowDispatched(Parent, match)` | A [flow](queues.md#flows) whose parent is `Parent` was dispatched, a [nested one](queues.md#nested-flows) included; `match` is a function over the flow and narrows it when given. |
 
 The options narrow the dispatches that count, next to the payload: `app.queue.assertDispatched(SendWelcomeMailJob, undefined, { queue: 'mail', delay: { minutes: 5 } })`.
 `delay` is seconds or a duration, compared as seconds. An invalid one throws what a dispatch with it throws, a `QueueError` when it is out of range and a `TypeError` for NaN or a value that is no number, so a typo is never a quiet mismatch. A connection that is not configured throws a `QueueSetupError`, and a key the options do not know (`dealy`) throws a `TypeError`: neither passes quietly.
@@ -180,6 +183,47 @@ the jobs still waiting, `failed()` the jobs `work()` recorded as failed, and `si
 lock in the app's cache as on a real queue, so a second dispatch with the same key is not recorded until `work()` ran the first. With `uniqueUntil: 'expiry'` (`unique.until` is `'expiry'`), `work()` does not free the key: a rollback around the dispatch or the end of `uniqueFor` (`app.travel()`) does.
 After `work()`, `app.queue.result(Job, id)` reads what a job with a [`static result`](queues.md#job-results) returned, the way the real queue does, from the fake's memory for any configured connection, `sync` included. A connection that is not configured throws the same `QueueError`. `wait` and `signal` work as there.
 `app.queue.batch()`, `app.queue.findBatch()` and `app.queue.cancelBatch()` work on the fake's memory for any configured connection but `sync`, which refuses a batch for now and cancels none (`cancelBatch()` resolves `false`). `work()` runs the batch and counts it with the rules of [batches](queues.md#batches); a job that runs in `work()` can call `job.batch.add()`. `app.queue.flow()` queues a [flow](queues.md#flows) the same way: `work()` runs the children and then the parent, which reads `job.children()` and `job.childResults()`, and a cancelled flow fails its parent without running it. `app.queue.flowNode()` and the `flows` option work in the fake with the same limits, and `work()` runs the [nested flows](queues.md#nested-flows) with the rules of the real queue.
+The jobs of a batch and the parent and children of a flow are not in `dispatched()`, and `assertDispatched()` does not see them. Read them through `batches()` and `flows()`, oldest first. A batch is `{ id, name, jobs, allowFailures, then, catch, finally, connection, queue }`; `jobs` and the `then`, `catch` and `finally` jobs (`undefined` when not given) are dispatched jobs like those of `dispatched()`, with `payload`, `id`, `queue`, `delaySeconds` and `priority`. A flow is `{ id, name, parent, children, flows, onChildFailure, connection, queue }`: `children` holds the children given as jobs, and `flows` the flows nested in it, each with the same fields. `flows()` lists only the outer flows, while `assertFlowDispatched()` also finds a nested one. A batch or flow dispatched inside `connections.transaction()` is listed with the commit, and one that rolls back never is.
+
+A positive assertion means a single dispatch, so `dispatched()`, `assertDispatched()` and `assertDispatchedTimes(Job, n)` with `n` from 1 do not count a job that a batch or flow queued. A negative one means that none of it was queued in any way: `assertNothingDispatched()`, `assertNotDispatched()` and `assertDispatchedTimes(Job, 0)` also search the jobs of every batch and flow, `then`, `catch` and `finally`, parents, children and nested flows, and a failure says how the job was queued, for example `queued as a member of batch 0b9a…` or `queued as the parent of flow 7c1e…`. The payload part, the match function and the `queue`, `connection` and `delay` options apply to those jobs as to dispatched ones. Assert a batch or flow itself with `assertBatched()` and `assertFlowDispatched()`.
+
+```ts title="modules/imports/import.test.ts"
+import { createTestApp } from '@marmeon/testing';
+import { expect, it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+import { ImportChunkJob } from './jobs/ImportChunkJob.ts';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+
+it('imports a file in a batch of chunks and publishes a report at the end', async () => {
+  const app = await createTestApp(application);
+  await app.post('/imports', { form: { file: 'users.csv' } });
+
+  app.queue.assertBatchCount(1);
+  app.queue.assertBatched((batch) => batch.name === 'users.csv' && batch.then?.job === PublishReportJob);
+  const [batch] = app.queue.batches();
+  expect(batch!.jobs).toContainEqual(expect.objectContaining({ job: ImportChunkJob, payload: { chunk: 2 } }));
+});
+```
+
+A flow is asserted by its parent, and its children are read from the record:
+
+```ts title="modules/reports/report.test.ts"
+import { createTestApp } from '@marmeon/testing';
+import { expect, it } from 'vitest';
+import application from '../../bootstrap/app.ts';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+
+it('publishes the report once its three charts are drawn', async () => {
+  const app = await createTestApp(application);
+  await app.post('/reports', { form: { month: '2031-01' } });
+
+  app.queue.assertFlowDispatched(PublishReportJob, (flow) => flow.children.length === 3);
+  expect(app.queue.flows()[0]!.parent.payload).toEqual({ month: '2031-01' });
+});
+```
+
+When `assertBatched()`, `assertBatchCount()`, `assertNothingBatched()` or `assertFlowDispatched()` fails, it names what was batched (each batch with its name and jobs), or the parents of the flows that were dispatched, instead. `work()` runs the batches and flows the fake recorded, so a test can assert the dispatch first and then the outcome.
+
 The [queues](queues.md) page covers jobs. The fake refuses a `priority` other than 0 exactly as your configured connection does: a connection whose driver does not order by priority throws the same `QueueError`, and nothing is recorded. A connection your app does not configure, named by an option or by a job class's `static connection`, throws the `QueueError` the real queue throws.
 
 ### Testing a job on its own
@@ -202,7 +246,44 @@ it('discards itself when the account is gone', async () => {
 });
 ```
 
-`fakeJobContext({ id, name, attempt, tries, queue, connection })` takes every one of these fields as an option; `batch` is always `undefined` and `children()` and `childResults()` always resolve `[]`; `attempt` and `tries` are whole numbers from 1, and a key it does not know throws a `TypeError`. Without them `id` is a new UUID, `name` is `test.job`, `attempt` and `tries` are 1, `queue` is `default` and `connection` is `fake`.
+`fakeJobContext({ id, name, attempt, tries, queue, connection, batch, children, results })` takes every one of these fields as an option; `attempt` and `tries` are whole numbers from 1, and a key it does not know throws a `TypeError`. Without them `id` is a new UUID, `name` is `test.job`, `attempt` and `tries` are 1, `queue` is `default` and `connection` is `fake`, `job.batch` is `undefined`, and `children()` and `childResults()` resolve `[]`.
+
+A job in a batch or a flow gets its batch, children and results through the options:
+
+```ts title="modules/imports/import-chunk-job.test.ts"
+import { fakeJobContext } from '@marmeon/queue/testing';
+import { expect, it } from 'vitest';
+import { ImportChunkJob } from './jobs/ImportChunkJob.ts';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+import { ResizeImageJob } from '../media/jobs/ResizeImageJob.ts';
+
+it('adds the next chunk to its batch', async () => {
+  const context = fakeJobContext({ batch: { id: crypto.randomUUID(), totalJobs: 3, pendingJobs: 2 } });
+
+  await new ImportChunkJob().handle({ chunk: 1 }, context);
+
+  context.assertAdded(ImportChunkJob, 1);
+  expect(await context.batch?.get()).toMatchObject({ totalJobs: 3, pendingJobs: 2 });
+});
+
+it('fails the report when a resized image failed, and lists the others', async () => {
+  const context = fakeJobContext({
+    children: [{ id: 'a', job: 'media.resize-image', status: 'processed' }, { id: 'b', job: 'media.resize-image', status: 'failed' }],
+    results: [[ResizeImageJob, { url: '/a.png' }]],
+  });
+
+  await new PublishReportJob().handle({ reportId: 1 }, context);
+
+  context.assertFailed('1 of 2 images failed');
+  expect(await context.childResults(ResizeImageJob)).toEqual([{ url: '/a.png' }]);
+});
+```
+
+`batch` takes the batch's `id` and any other field of a [`Batch`](queues.md#batches) you want to set, except `processedJobs`, `progress`, `finished` and `cancelled`: those follow from the others (`processedJobs` and `progress` from `totalJobs` and `pendingJobs`, `finished` from `finishedAt`, `cancelled` from `cancelledAt`), so giving one throws a `TypeError`, and so does a key that is no field of a batch, a missing `id` or a value of the wrong type. The counters you leave out are 0, except `failedJobs`, which counts `failedJobIds`; `kind` is `batch` and `allowFailures` is `false`. A snapshot that contradicts itself throws a `TypeError` as well: more pending jobs than `totalJobs`, more failed jobs than `pendingJobs` (a failed job counts as pending until a retry succeeds), or a `finishedAt` while `pendingJobs` is not `failedJobs`, since a real batch finishes only when the jobs left are the failed ones. `job.batch.get()` resolves a copy of that snapshot each time, which `add()` does not change.
+
+`job.batch.add([[Job, payload]])` refuses, before it records anything and in this order: a call inside `connections.transaction()`; a list that is empty or holds something but `[Job, payload]` pairs; a job class that names another connection than the context's `connection`; a value that is no job class; a payload its schema rejects (a `JobPayloadError`); and a batch that is cancelled, finished or a flow. It resolves an id for each job it takes, and records them in `added` (`{ job, payload, id }`) for `assertAdded(Job, count)`. Some refusals of the real `add()` show only under `app.queue.work()`: a job class that no module registers, a call from a `then`, `catch` or `finally` job or from `failed()`, and a batch that is gone.
+
+`children` is a list of `{ id, job, status }`, with text for `id` and `job` and a `status` of `processed`, `failed` or `pending`, and no other key; anything else throws a `TypeError`. `children()` resolves a fresh copy of it each time. `results` is a list of `[Job, value]` pairs: `childResults(Job)` resolves the values of that class in order, each read as a worker reads a stored result, through JSON and checked against the `static result` of its class. A value the schema rejects, that has no JSON (a BigInt, `undefined`) or that takes more than 64 KiB, as JSON or in the envelope a worker stores, throws a `JobResultError` (for an encrypted class the fake does not measure the ciphertext); for an encrypted class the message names no value. A class without a `static result` is refused with a `QueueError`.
 
 | Member | Passes when, or does |
 | --- | --- |
@@ -211,7 +292,9 @@ it('discards itself when the account is gone', async () => {
 | `assertFailed(reason)` | The job failed itself, with a reason equal to the string, matching the pattern, or an error of that class when given. A reason that is an `Error` is compared by its message. |
 | `assertNotFailed()` | It did not. |
 | `assertDiscarded()` | The job discarded itself. |
+| `assertAdded(Job, count)` | The job added `Job` to its batch with `job.batch.add()`, exactly `count` times when given. |
 | `released`, `failed`, `discarded` | What the job asked for (`{ delaySeconds }`, `{ reason }`, `{ reason }`), or `undefined`. |
+| `added` | The jobs `job.batch.add()` was asked to add, as `{ job, payload, id }`. |
 | `timeOut()` | Aborts `signal` with a `JobTimeoutError`, as a worker does at the job's timeout. |
 
 As with a worker, the first request wins: after `release()`, a `fail()` or `discard()` changes nothing. `release(delay)` refuses the delays a worker refuses: a `QueueError` when the delay is out of range, a `TypeError` for NaN or a value that is no number. `once(key, fn)` runs `fn` once per key in one context, and checks its key and `{ for }` as the real one does. A second call with the same key while the first `fn` still runs rejects with a `JobOnceBusyError`, as it does between two attempts. The markers live in the context, so no cache is needed. A failed assertion says what the job did instead.
