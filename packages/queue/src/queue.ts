@@ -8,7 +8,7 @@ import { COMPOSITION_TABLES_MISSING, PRIORITY_COLUMN_MISSING } from './drivers/d
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
-import { batchGateOf, checkBatch, checkFlowTree, childOutcomes, childResultValues, continuationsOf, FlowFailedError, flowGateOf, flowOf, jobsOfTree, makeFlowNode, prepareAdded, prepareBatch, prepareFlow, toBatch } from './batches.ts';
+import { batchGateOf, checkBatch, checkFlowTree, childOutcomes, childResultValues, continuationsOf, FlowFailedError, flowGateOf, flowOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareAdded, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, toBatch, type FlowTree } from './batches.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher, type Prepared as RunnerPrepared, type RunAttempt } from './runner.ts';
@@ -267,7 +267,8 @@ export function withSharedConnection<O extends DispatchOptions>(kind: 'bulk' | '
 
 /**
  * The connection and queue a `queue.dispatch` message reports. A `bulk()` whose entries land on different queues reports `''`; a chain's
- * links share the queue of the first. `defaults` gives the connection's own queue (`undefined` when it has none); `shared` is the
+ * links share the queue of the first. A `batch()` and a `flow()` report the queue of the jobs they queue at once (the first `queuedAtOnce` of `jobs`), `''` when those differ; what is released later
+ * (`then`, `catch`, `finally`, parents) is not counted. `defaults` gives the connection's own queue (`undefined` when it has none); `shared` is the
  * connection a job class that names none counts as when the jobs are compared (default: `defaults.connection`). @internal
  */
 export function routeOf(
@@ -275,6 +276,7 @@ export function routeOf(
   jobs: readonly PendingJob[],
   options: DispatchOptions | UniqueDispatchOptions,
   defaults: { readonly connection: string; readonly shared?: string; readonly queue: (connection: string) => string | undefined },
+  queuedAtOnce?: number,
 ): { connection: string; queue: string } {
   // A single dispatch comes with its statics applied already.
   if (kind === 'dispatch') {
@@ -291,7 +293,8 @@ export function routeOf(
   const fallback = defaults.queue(connection) ?? '';
   if (shared.queue !== undefined) return { connection, queue: shared.queue };
   if (kind === 'chain') return { connection, queue: staticsOf(jobs[0]?.[0]).queue ?? fallback };
-  const queues = new Set(jobs.map(([job]) => staticsOf(job).queue ?? fallback));
+  // A batch and a flow queue their first `queuedAtOnce` jobs now; the rest is released later and does not count.
+  const queues = new Set(jobs.slice(0, queuedAtOnce).map(([job]) => staticsOf(job).queue ?? fallback));
   return { connection, queue: queues.size > 1 ? '' : (queues.values().next().value ?? fallback) };
 }
 
@@ -380,6 +383,15 @@ export class QueueManager implements Queue {
   async batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
     const pending = checkBatch(jobs, options);
     const following = continuationsOf(options).map(({ pending: entry }) => entry);
+    if (!this.#deps.app || !dispatches.hasSubscribers) return this.#batch(pending, following, options);
+    const message = this.#message('batch', [...pending, ...following], options as DispatchOptions, pending.length);
+    return trace(dispatches, message, () => this.#batch(pending, following, options, message.traceparent), (ended, batch) => {
+      ended.jobIds = [...batch.jobIds];
+      ended.batchId = batch.id;
+    });
+  }
+
+  async #batch(pending: readonly PendingJob[], following: readonly PendingJob[], options: BatchDispatchOptions<any, any, any>, traceparent?: string): Promise<DispatchedBatch> {
     // One store holds the batch and what follows it: members and continuations share a connection, the option or what their classes name.
     const shared = withSharedConnection('batch', [...pending, ...following], options as DispatchOptions, this.#deps.default);
     const name = shared.connection ?? this.#deps.default;
@@ -387,7 +399,7 @@ export class QueueManager implements Queue {
     if (connection.driver === 'sync') {
       const delay = delaySeconds(options.delay);
       // The sync connection runs the batch at once and ignores a delay: the members are written as due.
-      const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, { ...options, delay: undefined }, { queue: connection.queue });
+      const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, { ...options, delay: undefined }, { queue: connection.queue }, traceparent);
       const initial: StoredBatch = { v: 1, id: batch.id, kind: 'batch', ...(batch.name === undefined ? {} : { name: batch.name }), totalJobs: batch.total, pendingJobs: batch.total, failedJobs: 0, failedJobIds: [], allowFailures: batch.allowFailures, createdAt: this.#deps.clock.now() };
       const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: (pending[index]![0] as JobClass).job, jobId: ids[index]!, delaySeconds: delay }))));
       const ended = await this.#composeNow(name, delay, pending.map(([job]) => (job as JobClass).job), options, [batch], pushes, queued);
@@ -397,7 +409,7 @@ export class QueueManager implements Queue {
     await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
     const store = await driver.composition?.();
     if (store === undefined) throw new QueueError(noBatchStore(connection.driver, name));
-    const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, options, { queue: connection.queue });
+    const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, options, { queue: connection.queue }, traceparent);
     const delay = delaySeconds(options.delay);
     const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: (pending[index]![0] as JobClass).job, jobId: ids[index]!, delaySeconds: delay }))));
     const createdAt = this.#deps.clock.now();
@@ -407,13 +419,22 @@ export class QueueManager implements Queue {
 
   async flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options: FlowOptions = {}): Promise<DispatchedFlow> {
     const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
+    if (!this.#deps.app || !dispatches.hasSubscribers) return this.#flow(tree, options);
+    const message = this.#message('flow', jobsOfFlow(tree), options as DispatchOptions, queuedJobsOfFlow(tree).length);
+    return trace(dispatches, message, () => this.#flow(tree, options, message.traceparent), (ended, flow) => {
+      ended.jobIds = queuedIdsOf(flow);
+      ended.batchId = flow.id;
+    });
+  }
+
+  async #flow(tree: FlowTree, options: FlowOptions, traceparent?: string): Promise<DispatchedFlow> {
     // One store holds the flow: every parent and child of every level shares a connection, the option or what their classes name.
     const shared = withSharedConnection('flow', jobsOfTree(tree), options as DispatchOptions, this.#deps.default);
     const name = shared.connection ?? this.#deps.default;
     const connection = this.#connection(name);
     if (connection.driver === 'sync') {
       const delay = delaySeconds(options.delay);
-      const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, { ...tree, options: { ...tree.options, delay: undefined } }, { queue: connection.queue });
+      const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, { ...tree, options: { ...tree.options, delay: undefined } }, { queue: connection.queue }, traceparent);
       const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }))));
       await this.#composeNow(name, delay, ids.map(({ job }) => job), options, batches, pushes, queued);
       return dispatched;
@@ -422,7 +443,7 @@ export class QueueManager implements Queue {
     await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
     const store = await driver.composition?.();
     if (store === undefined) throw new QueueError(noBatchStore(connection.driver, name, 'flows'));
-    const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, tree, { queue: connection.queue });
+    const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, tree, { queue: connection.queue }, traceparent);
     const delay = delaySeconds(options.delay);
     const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }))));
     await this.#create(driver, () => store.create(batches, pushes), queued);
@@ -472,8 +493,8 @@ export class QueueManager implements Queue {
   }
 
   /** A `queue.dispatch` message — only built while something listens. */
-  #message(kind: QueueDispatchMessage['kind'], pending: readonly (readonly [JobClass, unknown])[], options: DispatchOptions | UniqueDispatchOptions): QueueDispatchMessage {
-    const { connection, queue } = routeOf(kind, pending as readonly PendingJob[], options, { connection: this.#deps.default, queue: (name) => this.#deps.connection(name)?.queue });
+  #message(kind: QueueDispatchMessage['kind'], pending: readonly (readonly [JobClass, unknown])[], options: DispatchOptions | UniqueDispatchOptions, queuedAtOnce?: number): QueueDispatchMessage {
+    const { connection, queue } = routeOf(kind, pending as readonly PendingJob[], options, { connection: this.#deps.default, queue: (name) => this.#deps.connection(name)?.queue }, queuedAtOnce);
     let delay = 0;
     try {
       delay = delaySeconds(options.delay);

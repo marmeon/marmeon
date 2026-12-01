@@ -48,6 +48,14 @@ class SecretJob {
   async handle() {}
 }
 
+/** An encrypted job whose field no redaction rule knows by name: only its `encrypted` flag keeps it out of the entries. */
+class NoteJob {
+  static readonly job = 'test.note';
+  static readonly schema = v.object({ note: v.string() });
+  static readonly encrypted = true;
+  async handle() {}
+}
+
 class PersonViewed {
   static readonly event = 'people.viewed';
   readonly #event = true;
@@ -189,7 +197,7 @@ async function boot(env: Record<string, string> = {}, options: { test?: boolean;
     root,
     discover: false,
     providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, DatabaseServiceProvider, QueueServiceProvider, MailServiceProvider, ...(options.providers ?? [DevtoolsServiceProvider])],
-    modules: [defineModule({ name: 'people', routes: options.routes ?? routes, jobs: [ReportJob, SecretJob], migrations: new URL('./__fixtures__/migrations/', import.meta.url) })],
+    modules: [defineModule({ name: 'people', routes: options.routes ?? routes, jobs: [ReportJob, SecretJob, NoteJob], migrations: new URL('./__fixtures__/migrations/', import.meta.url) })],
   }, {
     env: { NODE_ENV: 'test', APP_KEY: generateKey(), DB_DRIVER: 'sqlite', DB_DATABASE: join(root, 'db.sqlite'), QUEUE_DRIVER: 'sync', MAIL_DRIVER: 'array', ...env },
     override: (container) => {
@@ -345,6 +353,26 @@ describe('what the recorder keeps', () => {
       expect(tester!.assertRecorded('event', (event) => event.name === 'people.viewed').content).toMatchObject({ class: 'PersonViewed', payload: { person: 7, token: '[redacted]' } });
       expect(JSON.stringify(tester!.entries())).not.toMatch(/sess-10n|query-token|event-token-value|key-123/);
       expect(JSON.stringify(tester!.entries())).not.toContain(API_TOKEN.slice('marmeon_'.length, -8));
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('shows batch() and flow() as their own kind on each queued job, an encrypted payload masked', async () => {
+    const { app, tester } = await boot({ NODE_ENV: 'test' }, { test: true });
+    try {
+      const queue = app.container.make(Queue);
+      await queue.batch([[ReportJob, { personId: 1 }], [NoteJob, { note: 'batch-member-note' }]], { finally: [NoteJob, { note: 'batch-finally-note' }] });
+      await queue.flow(NoteJob, { note: 'flow-parent-note' }, [[ReportJob, { personId: 2 }], [NoteJob, { note: 'flow-child-note' }]]);
+      await tester!.settled();
+      const queued = tester!.entries('job').filter((job) => job.content.status === 'queued');
+      expect(queued.map((job) => `${job.content.kind} ${job.content.name}`)).toEqual(['batch test.report', 'batch test.note', 'flow test.report', 'flow test.note']);
+      expect(queued.map((job) => job.content.payload)).toEqual([{ personId: 1 }, '[encrypted]', { personId: 2 }, '[encrypted]']);
+      // The finally job and the parent have no dispatch entry of their own; their attempts do appear, masked.
+      const notes = tester!.entries('job').filter((job) => job.content.name === 'test.note');
+      expect(notes.map((job) => job.content.status).sort()).toEqual(['done', 'done', 'done', 'done', 'queued', 'queued']);
+      expect(notes.every((job) => job.content.payload === '[encrypted]')).toBe(true);
+      expect(JSON.stringify(tester!.entries())).not.toMatch(/batch-member-note|batch-finally-note|flow-child-note|flow-parent-note/);
     } finally {
       await app.shutdown();
     }

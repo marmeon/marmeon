@@ -912,13 +912,14 @@ export interface PageSummary {
 }
 // QueueDispatchMessage
 export interface QueueDispatchMessage extends MessageBase, Ended {
-    readonly kind: 'dispatch' | 'bulk' | 'chain';
+    readonly kind: 'dispatch' | 'bulk' | 'chain' | 'batch' | 'flow';
     readonly jobs: readonly string[];
     readonly connection: string;
     readonly queue: string;
     readonly delaySeconds: number;
     readonly unique?: string;
     jobIds: string[];
+    batchId?: string;
     readonly payloads?: readonly unknown[];
     readonly encrypted?: readonly boolean[];
     traceparent?: string;

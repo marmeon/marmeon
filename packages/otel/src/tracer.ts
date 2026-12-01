@@ -218,7 +218,8 @@ export function instrument(app: Application, api: OtelApi, options: InstrumentOp
         if (api.isSpanContextValid(span.spanContext())) dispatch.traceparent = traceparentOf(span);
       },
       end: ender<QueueDispatchMessage>((span, dispatch) => {
-        if (dispatch.jobIds.length === 1) span.setAttribute('messaging.message.id', dispatch.jobIds[0]!);
+        if (dispatch.jobs.length === 1 && dispatch.jobIds.length === 1) span.setAttribute('messaging.message.id', dispatch.jobIds[0]!);
+        if (dispatch.batchId !== undefined) span.setAttribute('marmeon.queue.batch', dispatch.batchId);
       }),
     }),
   );

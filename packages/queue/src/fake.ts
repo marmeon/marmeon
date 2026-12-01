@@ -9,7 +9,7 @@ import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJob, JobRecord } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
-import { checkBatch, checkFlowTree, continuationsOf, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, toBatch, type FlowTree } from './batches.ts';
+import { checkBatch, checkFlowTree, continuationsOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, toBatch, type FlowTree } from './batches.ts';
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
@@ -178,10 +178,10 @@ export class QueueFake implements Queue {
    * Like the real queue, a dispatch is traced on `queue.dispatch` while something listens — so a tracer's
    * `traceparent` reaches the recorded job, and `work()` runs it in the trace of the request that dispatched it.
    */
-  #traced<T>(kind: QueueDispatchMessage['kind'], pending: readonly (readonly [JobClass, unknown])[], options: DispatchOptions | UniqueDispatchOptions, run: (traceparent?: string) => Promise<T>, ids: (result: T) => (string | undefined)[]): Promise<T> {
+  #traced<T>(kind: QueueDispatchMessage['kind'], pending: readonly (readonly [JobClass, unknown])[], options: DispatchOptions | UniqueDispatchOptions, run: (traceparent?: string) => Promise<T>, ids: (result: T) => (string | undefined)[], batchId?: (result: T) => string, queuedAtOnce?: number): Promise<T> {
     const container = this.#owner.#container;
     if (!dispatches.hasSubscribers || !container.has(Application)) return run();
-    const route = routeOf(kind, pending as readonly PendingJob[], options, { connection: FAKE_CONNECTION, shared: this.#defaultConnection(), queue: (name) => this.#defaultQueue(name === FAKE_CONNECTION ? undefined : name) });
+    const route = routeOf(kind, pending as readonly PendingJob[], options, { connection: FAKE_CONNECTION, shared: this.#defaultConnection(), queue: (name) => this.#defaultQueue(name === FAKE_CONNECTION ? undefined : name) }, queuedAtOnce);
     const message: QueueDispatchMessage = {
       ...messageBase(container.make(Application)),
       kind,
@@ -201,6 +201,7 @@ export class QueueFake implements Queue {
     }
     return trace(dispatches, message, () => run(message.traceparent), (ended, result) => {
       ended.jobIds = ids(result).filter((id): id is string => id !== undefined);
+      if (batchId !== undefined) ended.batchId = batchId(result);
     });
   }
 
@@ -242,6 +243,10 @@ export class QueueFake implements Queue {
   async batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
     const pending = checkBatch(jobs, options);
     const following = continuationsOf(options).map(({ pending: entry }) => entry);
+    return this.#traced('batch', [...pending, ...following], options as DispatchOptions, (traceparent) => this.#batch(pending, following, options, traceparent), (batch) => [...batch.jobIds], (batch) => batch.id, pending.length);
+  }
+
+  async #batch(pending: readonly PendingJob[], following: readonly PendingJob[], options: BatchDispatchOptions<any, any, any>, traceparent?: string): Promise<DispatchedBatch> {
     const shared = withSharedConnection('batch', [...pending, ...following], options as DispatchOptions, this.#defaultConnection());
     // Before the general check, whose message speaks of a single job.
     this.#acceptsSyncComposition(shared.connection ?? this.#defaultConnection());
@@ -250,7 +255,7 @@ export class QueueFake implements Queue {
     await this.#acceptsPriority(shared);
     const owner = this.#owner;
     const store = (await owner.#memory().composition())!;
-    const { batch, pushes, ids } = await prepareBatch(this.#deps(), pending, options, { queue: this.#defaultQueue(name) });
+    const { batch, pushes, ids } = await prepareBatch(this.#deps(), pending, options, { queue: this.#defaultQueue(name) }, traceparent);
     const ambient = !this.#inTransaction && inTransaction();
     const dispatched: DispatchedBatch = { ...toBatch({ v: 1, id: batch.id, kind: 'batch', ...(batch.name === undefined ? {} : { name: batch.name }), totalJobs: batch.total, pendingJobs: batch.total, failedJobs: 0, failedJobIds: [], allowFailures: batch.allowFailures, createdAt: this.#container.make(Clock).now() }), jobIds: ids };
     const delay = delaySeconds(options.delay);
@@ -291,6 +296,10 @@ export class QueueFake implements Queue {
    */
   async flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options: FlowOptions = {}): Promise<DispatchedFlow> {
     const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
+    return this.#traced('flow', jobsOfFlow(tree), options as DispatchOptions, (traceparent) => this.#flow(tree, options, traceparent), (flow) => queuedIdsOf(flow), (flow) => flow.id, queuedJobsOfFlow(tree).length);
+  }
+
+  async #flow(tree: FlowTree, options: FlowOptions, traceparent?: string): Promise<DispatchedFlow> {
     const shared = withSharedConnection('flow', jobsOfTree(tree), options as DispatchOptions, this.#defaultConnection());
     // Before the general check, whose message speaks of a single job.
     this.#acceptsSyncComposition(shared.connection ?? this.#defaultConnection());
@@ -299,7 +308,7 @@ export class QueueFake implements Queue {
     await this.#acceptsPriority(shared);
     const owner = this.#owner;
     const store = (await owner.#memory().composition())!;
-    const { batches, pushes, dispatched } = await prepareFlow(this.#deps(), tree, { queue: this.#defaultQueue(name) });
+    const { batches, pushes, dispatched } = await prepareFlow(this.#deps(), tree, { queue: this.#defaultQueue(name) }, traceparent);
     const ambient = !this.#inTransaction && inTransaction();
     const delay = delaySeconds(options.delay);
     const priority = priorityOf(options.priority);
