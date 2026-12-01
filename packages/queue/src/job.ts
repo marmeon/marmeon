@@ -379,7 +379,7 @@ export interface Batch {
   readonly cancelled: boolean;
 }
 
-/** What `batch()` resolves with: the batch as it was when queued, and the ids of its jobs in the order given. */
+/** What `batch()` resolves with: the batch as it was when queued — on `sync` outside a transaction, as it ended — and the ids of its jobs in the order given. */
 export interface DispatchedBatch extends Batch {
   readonly jobIds: readonly string[];
 }

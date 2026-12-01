@@ -515,7 +515,7 @@ function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'add
     add: async (jobs) => {
       // A continuation runs once the jobs of its batch ran: adding then would reopen a batch whose `then` or `finally` is out already.
       if (record.batch === undefined) throw new QueueError('Only a job that counts to a batch adds jobs to it: a then, catch or finally follows its batch and cannot.');
-      if (attempt.addToBatch === undefined) throw new QueueError('Jobs are added to a batch while its job runs, on a connection that keeps batches: not from failed() and not on the sync connection.');
+      if (attempt.addToBatch === undefined) throw new QueueError('Jobs are added to a batch while its job runs, not from failed().');
       return attempt.addToBatch(record.batch.id, jobs as readonly PendingJob[], { priority: record.priority });
     },
   };
@@ -530,13 +530,13 @@ export function refuseWithoutResult(job: unknown): void {
 
 /** What `job.children()` is for the parent of a flow: its connection's store reads them. */
 async function childrenOf(record: JobRecord, attempt: Pick<RunAttempt, 'readChildren'>): Promise<readonly ChildOutcome[]> {
-  if (attempt.readChildren === undefined) throw new QueueError('The children of a flow are read on a connection that keeps flows: not on the sync connection.');
+  if (attempt.readChildren === undefined) throw new QueueError('The children of a flow are read on a connection that keeps flows.');
   return attempt.readChildren(record.parentOf!);
 }
 
 /** What `job.childResults(Job)` is for the parent of a flow. */
 async function childResultsOf(record: JobRecord, attempt: Pick<RunAttempt, 'readChildResults'>, job: JobClass): Promise<unknown[]> {
-  if (attempt.readChildResults === undefined) throw new QueueError('The results of the children of a flow are read on a connection that keeps flows: not on the sync connection.');
+  if (attempt.readChildResults === undefined) throw new QueueError('The results of the children of a flow are read on a connection that keeps flows.');
   return attempt.readChildResults(record.parentOf!, job);
 }
 

@@ -4,13 +4,12 @@ import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { COMPOSITION_TABLES_MISSING, DatabaseQueueDriver } from './drivers/database.ts';
-import { FlowFailedError, prepareAdded, toBatch } from './batches.ts';
+import { batchGateOf, childOutcomes, childResultValues, FlowFailedError, flowGateOf, flowOf as storedFlowOf, prepareAdded, toBatch } from './batches.ts';
 import type { BatchSettlement, FailedJobStore, JobRecord, QueueComposition, QueueDriver, ReservedJob, Settlement, StoredMember } from './driver.ts';
 import type { Batch, ChildOutcome, JobClass, PendingJob } from './job.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
-import { JobResultError, readResult } from './results.ts';
 import { MAX_DELAY_SECONDS, QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
 import { CLOCK_SKEW_MS, envelopeOf, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Attempted, type Requested } from './runner.ts';
 import { bounded, longTimeout, pause, sleep } from './timers.ts';
@@ -1474,8 +1473,9 @@ export class Worker {
       if (!(error instanceof QueueError)) throw error;
       return hold(error.message);
     }
-    if (stored === undefined) return this.#endUnrun(reserved, record, undefined, `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`, claim, batch.id);
-    if (stored.cancelledAt === undefined) return { settles: true };
+    const gate = batchGateOf(stored);
+    if (gate === 'gone') return this.#endUnrun(reserved, record, undefined, `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`, claim, batch.id);
+    if (gate === 'run') return { settles: true };
     return this.#endUnrun(reserved, record, this.#batchSettlement(record, 'skipped')!, `Skipped ${record.job}: its batch ${batch.id} was cancelled`, claim, batch.id);
   }
 
@@ -1505,21 +1505,16 @@ export class Worker {
       if (!(error instanceof QueueError)) throw error;
       return hold(error.message);
     }
-    if (stored === undefined || stored.kind !== 'flow') {
+    const gate = flowGateOf(flow, record.job, stored);
+    if (gate.action === 'gone') {
       // The parent of a nested flow is a child of the flow around it: it counts there as failed, so that the outer parent does not wait for ever.
       const counted = this.#batchSettlement(record, 'failed');
       return this.#endUnrun(reserved, record, counted, `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running${counted === undefined ? '' : ` and counted as failed in its outer flow ${record.batch!.id}`}.`, claim, flow);
     }
-    if (stored.cancelledAt === undefined) {
-      // Only a flow whose children all ended queues its parent: one that has not finished is no proof, so the parent waits.
-      if (stored.finishedAt !== undefined) return undefined;
-      return hold(`${record.job} is the parent of the flow ${flow}, which still has children that have not ended. It waits until they have.`);
-    }
+    if (gate.action === 'hold') return hold(`${record.job} is the parent of the flow ${flow}, which still has children that have not ended. It waits until they have.`);
+    if (gate.action === 'run') return undefined;
     if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
-    const ids = stored.failedJobIds;
-    const named = ids.slice(0, 10).join(', ') + (ids.length > 10 ? ` and ${ids.length - 10} more` : '');
-    const why = ids.length > 0 ? `${ids.length} child job${ids.length === 1 ? '' : 's'} failed (${named})` : 'it was cancelled';
-    await this.#fail(reserved, record, new FlowFailedError(`The flow ${flow} did not complete: ${why}, so ${record.job} did not run.`, ids), ' at once (its flow did not complete)', undefined, undefined, undefined, final);
+    await this.#fail(reserved, record, new FlowFailedError(gate.message, gate.ids), ' at once (its flow did not complete)', undefined, undefined, undefined, final);
     return { outcome: 'failed' };
   }
 
@@ -1572,37 +1567,18 @@ export class Worker {
   async #flowOf(id: string): Promise<{ readonly store: QueueComposition; readonly members: readonly StoredMember[]; readonly failed: ReadonlySet<string> }> {
     const store = await this.#deps.driver.composition?.();
     if (store === undefined) throw new QueueError(`The ${this.#deps.connection} queue connection keeps no flows: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} The children of ${id} cannot be read.`);
-    const found = await store.find(id);
-    if (found?.kind !== 'flow' || found.members === undefined) throw new QueueError(`The flow ${id} is gone (deleted or pruned): its children cannot be read.`);
-    return { store, members: found.members, failed: new Set(found.failedJobIds) };
+    return { store, ...(await storedFlowOf(store, id)) };
   }
 
   /** The children of the flow `id` for `job.children()`. */
   async #readChildren(id: string): Promise<readonly ChildOutcome[]> {
-    const { members, failed } = await this.#flowOf(id);
-    return members.map(({ id: child, job, state }) => ({ id: child, job, status: failed.has(child) || state === 'failed' ? ('failed' as const) : state === 'done' ? ('processed' as const) : ('pending' as const) }));
+    return childOutcomes(await this.#flowOf(id));
   }
 
   /** The results of the children of the flow `id` that ran `job`, in the order of the children, each read and checked as `queue.result()` reads it. */
   async #readChildResults(id: string, job: JobClass): Promise<unknown[]> {
     const { store, members } = await this.#flowOf(id);
-    const wanted = new Set(members.filter((member) => member.job === job.job).map((member) => member.id));
-    const all = await store.results(id);
-    // A store answers [] for a flow that is gone: only a flow that is still there tells that the list is complete.
-    if ((await store.find(id))?.kind !== 'flow') throw new QueueError(`The flow ${id} is gone (deleted or pruned): its children cannot be read.`);
-    const stored = new Map(all.filter((result) => wanted.has(result.id)).map((result) => [result.id, result] as const));
-    const deps = { cipher: this.#deps.runner.cipher, warn: (message: string) => guardedLog(() => this.#deps.logger.warn(message)) };
-    const values: unknown[] = [];
-    // The order of the children, whatever order the store answers in.
-    for (const { id: child } of members) {
-      const result = stored.get(child);
-      if (result === undefined) continue;
-      const read = await readResult(job, child, result, deps);
-      // A result that is stored but cannot be read must not look like a child that kept none.
-      if (read === undefined) throw new JobResultError(`The stored result of ${job.job} for the child ${child} cannot be read: it is of a later release, broken, or cannot be decrypted. Nothing was changed.`);
-      values.push(read.value);
-    }
-    return values;
+    return childResultValues(store, id, members, job, { cipher: this.#deps.runner.cipher, warn: (message: string) => guardedLog(() => this.#deps.logger.warn(message)) });
   }
 
   /**
@@ -2053,8 +2029,8 @@ export class Worker {
   }
 }
 
-/** An error that carries schema issues (a payload that no longer matches, a notification's data) is reported by its fields only: the issues quote the values. */
-function withoutValues(job: string, error: unknown): unknown {
+/** An error that carries schema issues (a payload that no longer matches, a notification's data) is reported by its fields only: the issues quote the values. @internal */
+export function withoutValues(job: string, error: unknown): unknown {
   const issues = typeof error === 'object' && error !== null ? (error as { issues?: unknown }).issues : undefined;
   return Array.isArray(issues) && issues.length > 0 ? schemaMismatch(job, issues) : error;
 }

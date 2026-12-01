@@ -1,5 +1,5 @@
 import { Cache, CacheServiceProvider, Limit } from '@marmeon/cache';
-import { Clock, createApplication, Logger, type Application } from '@marmeon/core';
+import { Clock, createApplication, listen, Logger, type Application } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
 import * as v from 'valibot';
@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { migrate, silent } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
-import { Queue, QueueServiceProvider, rateLimited, skipIf, withoutOverlapping, type JobMiddleware } from './index.ts';
+import { JobFailed, Queue, QueueServiceProvider, rateLimited, skipIf, withoutOverlapping, type JobMiddleware } from './index.ts';
 
 const ran: string[] = [];
 
@@ -82,11 +82,54 @@ class SyncJob {
   }
 }
 
+/** Fails, and dispatches its own key from `failed()`, to see whether the key is still held by then. */
+class SyncFailingJob {
+  static readonly job = 'held.sync-failing';
+  static readonly schema = v.object({ again: v.boolean() });
+  static readonly tries = 1;
+  readonly #queue: Queue;
+
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  handle(): void {
+    throw new Error('always fails');
+  }
+
+  async failed(payload: { again: boolean }): Promise<void> {
+    if (!payload.again) return;
+    const id = await this.#queue.dispatch(SyncFailingJob, { again: false }, { unique: 'f', uniqueUntil: 'done' }).catch(() => 'key free');
+    ran.push(id === undefined ? 'key held' : 'key free');
+  }
+}
+
+/** Tries the key of a failed `SyncFailingJob` when `JobFailed` fires, to see whether it is still held. */
+class KeyProbe {
+  static probing = false;
+  readonly #queue: Queue;
+
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async handle(event: JobFailed): Promise<void> {
+    if (event.job !== 'held.sync-failing' || KeyProbe.probing) return;
+    KeyProbe.probing = true;
+    try {
+      const id = await this.#queue.dispatch(SyncFailingJob, { again: false }, { unique: 'f', uniqueUntil: 'done' }).catch(() => 'key free');
+      ran.push(id === undefined ? 'jobfailed: key held' : 'jobfailed: key free');
+    } finally {
+      KeyProbe.probing = false;
+    }
+  }
+}
+
 async function app(env: Record<string, string> = {}): Promise<Application & { clock: TestClock }> {
   const clock = new TestClock();
   clock.freeze();
   const application = await createApplication(
-    { root: tempDir('marmeon-queue-unique-held-'), discover: false, providers: [DatabaseServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [HeldByLimitJob, HeldByOverlapJob, SkippedJob, RefusedJob, SyncJob] }] },
+    { root: tempDir('marmeon-queue-unique-held-'), discover: false, providers: [DatabaseServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [HeldByLimitJob, HeldByOverlapJob, SkippedJob, RefusedJob, SyncJob, SyncFailingJob], listeners: [listen(JobFailed, KeyProbe)] }] },
     {
       env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', CACHE_DRIVER: 'memory', ...env },
       override: (container) => {
@@ -158,6 +201,18 @@ describe('the sync connection', () => {
     await using _ = application;
     await application.container.make(Queue).dispatch(SyncJob, { again: true }, unique);
     expect(ran).toEqual(['key free']);
+  });
+});
+
+describe('the sync connection and a job unique until it is done', () => {
+  it('keeps the key until failed() and JobFailed are through, then frees it', async () => {
+    const application = await app({ QUEUE_DRIVER: 'sync' });
+    await using _ = application;
+    const queue = application.container.make(Queue);
+    await expect(queue.dispatch(SyncFailingJob, { again: true }, { unique: 'f', uniqueUntil: 'done' })).rejects.toThrow('always fails');
+    expect(ran).toEqual(['key held', 'jobfailed: key held']);
+    // Freed once the failure ended: the key can be dispatched again.
+    await expect(queue.dispatch(SyncFailingJob, { again: false }, { unique: 'f', uniqueUntil: 'done' })).rejects.toThrow('always fails');
   });
 });
 

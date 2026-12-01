@@ -110,7 +110,7 @@ unique job's lock is freed when the transaction rolls back.
 
 A transaction you begin yourself with Kysely (`db.transaction().execute(…)` or `db.startTransaction()`), or one of a second connection, reports neither its commit nor its rollback. A job
 written through it with the `database` driver is a row of that transaction, but `JobQueued` is not fired (nothing says when it
-commits), and a `sync` job or a unique job is refused with a `QueueError` — dispatch those inside `connections.transaction()`. Pass the `trx` itself: a handle derived from it (`trx.withSchema()`,
+commits), and a `sync` job, a `sync` batch or flow, or a unique job is refused with a `QueueError` — dispatch those inside `connections.transaction()`. Pass the `trx` itself: a handle derived from it (`trx.withSchema()`,
 `trx.withPlugin()`) is not bound, so it counts as a transaction you began yourself. The
 [transactions](transactions.md#what-joins-a-transaction) page explains the transaction context.
 
@@ -571,7 +571,7 @@ package stops the app at its start, with what to do.
 | --- | --- | --- |
 | `database` | The `jobs` table. | The default. No extra service, and a dispatch is part of the app's transaction. |
 | `redis` | Lists and sorted sets in Redis. | Many jobs, in an app that runs Redis anyway. |
-| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, a valid `priority`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
+| `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, a valid `priority`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. It runs a [batch](#the-sync-connection) or a [flow](#the-sync-connection-1) to its end at the dispatch too. | Scripts, and tests that want the work done at once. |
 
 The `database` and `redis` drivers keep [job results](#job-results) next to their jobs, and so does the in-memory driver behind the test queue. The `database` driver needs its tables for them (see the tables below): until they exist and the processes have restarted, `queue.result()` throws a `QueueError` that names the migration, and a worker acknowledges a job with a `static result` without storing it.
 
@@ -582,6 +582,8 @@ notification. A `job.release()`, a `withoutOverlapping()` that finds its key tak
 it with a `JobOnceBusyError`. A `unique` lock is taken at the dispatch and freed when the job has run, or when it starts with
 `uniqueUntil: 'processing'`, and at the latest after `uniqueFor`. So it is no debounce. Queue a job that has to wait or retry on
 `database` or `redis`. A lock with `uniqueUntil: 'expiry'` holds for `uniqueFor` on `sync` too (see [unique jobs](#unique-jobs)).
+
+A `batch()` or `flow()` on `sync` runs completely before the call resolves, or at the commit inside a transaction. Each of its jobs follows the rules of a `sync` job above, with one attempt, but the failure of a job of a batch or a child of a flow does not reach the caller. See [batches](#the-sync-connection) and [flows](#the-sync-connection-1).
 
 Exactly one worker claims a job, also with many workers on Postgres or Redis. The `redis` driver needs `@marmeon/redis`, which
 brings the Redis client. The [Redis](redis.md#which-connection-a-driver-uses) page covers its connection.
@@ -1029,7 +1031,7 @@ export class DigestService {
 }
 ```
 
-`batch()` needs at least one job. It resolves with the batch as it was queued, which is a [`Batch`](#reading-a-batch) with `jobIds` added, the ids of its jobs in the order you gave them. The jobs run on the connection you name with `connection`, else the one their classes name, else the default. The jobs and the three continuations must all name the same connection, or `batch()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the batch with a `QueueError` as well. The `database` and `redis` drivers keep batches next to their jobs, and so does the in-memory driver behind the test queue. The `database` driver needs its tables for them (see the tables [above](#drivers)): until they exist and the processes have restarted, `batch()` and `findBatch()` throw a `QueueError` that names the migration.
+`batch()` needs at least one job. It resolves with the batch as it was queued, which is a [`Batch`](#reading-a-batch) with `jobIds` added (on [`sync`](#the-sync-connection), outside a transaction, as it ended), the ids of its jobs in the order you gave them. The jobs run on the connection you name with `connection`, else the one their classes name, else the default. The jobs and the three continuations must all name the same connection, or `batch()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the batch with a `QueueError` as well, except [`sync`](#the-sync-connection), which runs it itself. The `database` and `redis` drivers keep batches next to their jobs, and so does the in-memory driver behind the test queue. The `database` driver needs its tables for them (see the tables [above](#drivers)): until they exist and the processes have restarted, `batch()` and `findBatch()` throw a `QueueError` that names the migration.
 
 ### Options
 
@@ -1126,7 +1128,11 @@ Inside `connections.transaction()`, a batch exists only if the transaction commi
 
 ### The `sync` connection
 
-`batch()` runs on a worker's connection. The `sync` connection refuses it with a `QueueError` for now.
+`batch()` runs completely on the `sync` connection, one job after the other, each with one attempt and the rules of a [`sync` job](#drivers). Outside a transaction it runs at the dispatch, and the call resolves with the batch as it ended: `finished` is `true`, and `cancelled` tells whether a failure cancelled it. Inside `connections.transaction()` nothing runs before the commit and a rollback runs nothing: the call resolves at once with the batch as it was queued (`finished` is `false`), and the batch runs at the commit, where the `transaction()` call throws what a continuation throws. A transaction you began yourself refuses `batch()` with a `QueueError`, as it refuses a `sync` job.
+
+The batch exists in the dispatch only. `findBatch()` and `cancelBatch()` find none on `sync`, and `job.batch.get()` inside a job reads it while it runs. A job can still add to its batch with `job.batch.add()`, and the added jobs run before `then` does. A `delay` is ignored, with one warning for each job name.
+
+The failure of a job of the batch does not reach the caller: it is logged, `catch` and `finally` handle it, and without `allowFailures` the jobs that have not started are skipped. The failure of a continuation does: the first error of `then`, `catch` or `finally` is thrown once everything has run.
 
 ### Deploying a batch
 
@@ -1160,7 +1166,7 @@ export class FlowReportService {
 }
 ```
 
-`flow(parent, payload, children, options)` checks every payload before it writes anything. It resolves with `{ id, jobId, childIds, flows }`: the id of the flow, the id of the parent job, the ids of the children in the order you gave them and the [flows nested in it](#nested-flows). A flow has 1 to 1000 children. The children and the parent run on the connection you name with `connection`, else the one their classes name, else the default, and they must all name the same one, or `flow()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the flow with a `QueueError` as well. The `database`, `redis` and in-memory drivers have one. The `database` driver needs its tables for flows (see the tables [above](#drivers)): until they exist and the processes have restarted, `flow()` throws a `QueueError` that names the migration.
+`flow(parent, payload, children, options)` checks every payload before it writes anything. It resolves with `{ id, jobId, childIds, flows }`: the id of the flow, the id of the parent job, the ids of the children in the order you gave them and the [flows nested in it](#nested-flows). A flow has 1 to 1000 children. The children and the parent run on the connection you name with `connection`, else the one their classes name, else the default, and they must all name the same one, or `flow()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the flow with a `QueueError` as well, except [`sync`](#the-sync-connection-1), which runs it itself. The `database`, `redis` and in-memory drivers have one. The `database` driver needs its tables for flows (see the tables [above](#drivers)): until they exist and the processes have restarted, `flow()` throws a `QueueError` that names the migration.
 
 The id of the flow is what [`findBatch()`](#reading-a-batch) and [`cancelBatch()`](#cancelling-a-batch) take, and it is [no permission](#the-batch-id-is-no-permission) either.
 
@@ -1339,7 +1345,9 @@ Inside `connections.transaction()`, a flow exists only if the transaction commit
 
 ### The `sync` connection
 
-`flow()` runs on a worker's connection. The `sync` connection refuses it with a `QueueError` for now. In a test, [`app.queue`](fakes.md#queue) takes a flow and `work()` runs it with the rules above.
+`flow()` runs completely on the `sync` connection: the children first, then the parent, which reads `job.children()` and `job.childResults()` from the flow in memory, and nested flows run from the inside out. Outside a transaction it runs at the dispatch. Inside `connections.transaction()` nothing runs before the commit and a rollback runs nothing: the call resolves at once, the flow runs at the commit, and the `transaction()` call throws what the dispatch would have thrown. A transaction you began yourself refuses `flow()` with a `QueueError`. A `delay` is ignored, with one warning for each job name. The flow exists in the dispatch only, so `findBatch()` finds none.
+
+A child that fails does not reach the caller by itself; it is logged. Without `onChildFailure: 'continue'` the parent then fails without running, its `failed()` runs, and `flow()` throws a `FlowFailedError` whose `cause` is the error of the child. In a nested flow the parent of the inner flow is a child of the outer one: its failure does not reach the caller either, and `flow()` throws the `FlowFailedError` of the outer parent, whose `cause` is the one of the inner parent, whose `cause` is the error of the child. With `onChildFailure: 'continue'` on the outer flow the outer parent runs and `flow()` throws nothing. If the outer parent runs and throws, `flow()` throws that error. In a test, [`app.queue`](fakes.md#queue) takes a flow and `work()` runs it with the rules above.
 
 ### Deploying a flow
 

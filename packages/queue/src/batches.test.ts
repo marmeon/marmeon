@@ -4,7 +4,7 @@ import { Clock, createApplication, listen, Logger, type ServiceProviderClass } f
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { databaseKinds, freshTarget, queueKinds, queueUnderTest, silent, targetEnv, type QueueKind, type QueueUnderTest, type SharedTarget } from './__fixtures__/targets.ts';
 import { toBatch } from './batches.ts';
 import { QueueConnections } from './connections.ts';
@@ -13,6 +13,7 @@ import { JobQueued } from './events.ts';
 import { QueueFake } from './fake.ts';
 import { fakeJobContext } from './fake-context.ts';
 import { JobPayloadError, Queue, QueueError, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
+import { MemoryQueueDriver } from './drivers/memory.ts';
 import { cipherContext } from './runner.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -164,6 +165,24 @@ class FailingThenJob {
   }
 }
 
+class FailingCatchJob {
+  static readonly job = 'test.failing-catch';
+  static readonly schema = v.object({});
+  handle(): void {
+    calls.push('failing-catch');
+    throw new Error('catch failed');
+  }
+}
+
+class FailingFinallyJob {
+  static readonly job = 'test.failing-finally';
+  static readonly schema = v.object({});
+  handle(): void {
+    calls.push('failing-finally');
+    throw new Error('finally failed');
+  }
+}
+
 class NotRegisteredJob {
   static readonly job = 'x'.repeat(256);
   static readonly schema = v.object({});
@@ -207,7 +226,7 @@ class ActionThenJob {
   }
 }
 
-const JOBS = [DefaultNamedJob, FailedAddsJob, ActionMemberJob, ActionThenJob, FailingThenJob, ManyTriesJob, MemberJob, ThenJob, CatchJob, FinallyJob, SecretThenJob, ResultMemberJob, DiscardingMemberJob, RetryingMemberJob, OtherQueueMemberJob, ElsewhereJob];
+const JOBS = [FailingCatchJob, FailingFinallyJob, DefaultNamedJob, FailedAddsJob, ActionMemberJob, ActionThenJob, FailingThenJob, ManyTriesJob, MemberJob, ThenJob, CatchJob, FinallyJob, SecretThenJob, ResultMemberJob, DiscardingMemberJob, RetryingMemberJob, OtherQueueMemberJob, ElsewhereJob];
 
 interface Line {
   readonly level: 'warn' | 'error' | 'info';
@@ -641,15 +660,214 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       await expect(ctx.queue.batch(members(1))).rejects.toThrow(/The custom queue connection "batch-x" does not keep batches/);
       expect(await ctx.queue.size('default')).toBe(0);
     });
-
-    it('the sync connection, for now, and reads no batch from it', async () => {
-      await using ctx = await setup({ env: { QUEUE_DRIVER: 'sync' } });
-      await expect(ctx.queue.batch(members(1))).rejects.toThrow('batch() runs on a worker\'s connection; the sync connection follows.');
-      expect(await ctx.queue.findBatch(crypto.randomUUID())).toBeUndefined();
-      expect(calls).toEqual([]);
-    });
   });
 
+  describe.runIf(kind === 'memory')('on the sync connection', () => {
+    const syncSetup = (options: { database?: boolean } = {}) => setup({ ...options, env: { QUEUE_DRIVER: 'sync' } });
+    const delayWarnings = (lines: readonly Line[]) => lines.filter((line) => line.level === 'warn' && line.message.includes('ignores its delay'));
+
+    it('runs every member and the continuations before it resolves, with a batch that is finished', async () => {
+      await using ctx = await syncSetup();
+      const dispatched = await ctx.queue.batch(members(3), { name: 'sync', then: [ThenJob, { tag: 'a' }], finally: [FinallyJob, { tag: 'a' }] });
+      expect(calls).toEqual(['member:0', 'member:1', 'member:2', 'then:a', 'finally:a']);
+      expect(dispatched).toMatchObject({ name: 'sync', totalJobs: 3, pendingJobs: 0, failedJobs: 0, finished: true, cancelled: false, progress: 100 });
+      expect(dispatched.jobIds).toHaveLength(3);
+      // The batch lived in the dispatch only: the sync connection keeps nothing to read.
+      expect(await ctx.queue.findBatch(dispatched.id)).toBeUndefined();
+      expect(await ctx.queue.cancelBatch(dispatched.id)).toBe(false);
+      // The members and the continuations saw their batch while it ran.
+      expect(seen.get('member:0')).toMatchObject({ id: dispatched.id, found: expect.objectContaining({ id: dispatched.id }) });
+      expect(seen.get('then:a')?.id).toBe(dispatched.id);
+    });
+
+    it('runs catch and finally for a member that fails, does not throw, and resolves with a cancelled batch', async () => {
+      await using ctx = await syncSetup();
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { then: [ThenJob, { tag: 'a' }], catch: [CatchJob, { tag: 'a' }], finally: [FinallyJob, { tag: 'a' }] });
+      // The member after the failed one never started: the batch was cancelled.
+      expect(calls).toEqual(['member:0', 'member:1', 'catch:a', 'finally:a']);
+      expect(dispatched).toMatchObject({ cancelled: true, finished: true, failedJobs: 1, failedJobIds: [dispatched.jobIds[1]], pendingJobs: 1 });
+    });
+
+    it('runs every member of a batch with allowFailures, and never then while one has failed', async () => {
+      await using ctx = await syncSetup();
+      failing.add(0);
+      const dispatched = await ctx.queue.batch(members(2), { allowFailures: true, then: [ThenJob, { tag: 'a' }], catch: [CatchJob, { tag: 'a' }], finally: [FinallyJob, { tag: 'a' }] });
+      expect(calls).toEqual(['member:0', 'member:1', 'catch:a', 'finally:a']);
+      expect(dispatched).toMatchObject({ cancelled: false, finished: true, failedJobs: 1, pendingJobs: 1 });
+    });
+
+    it('throws the failure of a continuation once everything has run', async () => {
+      await using ctx = await syncSetup();
+      await expect(ctx.queue.batch(members(1), { then: [FailingThenJob, {}], finally: [FinallyJob, { tag: 'a' }] })).rejects.toThrow('then failed');
+      expect(calls).toEqual(['member:0', 'failing-then', 'finally:a']);
+    });
+
+    it('lets a member add jobs to its batch, which count and run before the then', async () => {
+      await using ctx = await syncSetup();
+      actions.set('add', async (job) => {
+        await job.batch!.add([[MemberJob, { n: 10 }], [MemberJob, { n: 11 }]]);
+      });
+      const dispatched = await ctx.queue.batch([[ActionMemberJob, { name: 'add' }]], { then: [ThenJob, { tag: 'a' }] });
+      expect(calls).toEqual(['action:add', 'member:10', 'member:11', 'then:a']);
+      expect(dispatched).toMatchObject({ totalJobs: 3, pendingJobs: 0, finished: true });
+    });
+
+    it('runs nothing before the commit of a transaction, and nothing at all after a rollback', async () => {
+      await using ctx = await syncSetup({ database: true });
+      const connections = ctx.application.container.make(Connections);
+      class Rollback extends Error {}
+      await expect(
+        connections.transaction(async () => {
+          await ctx.queue.batch(members(2), { then: [ThenJob, { tag: 'a' }] });
+          expect(calls).toEqual([]);
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      expect(calls).toEqual([]);
+      await connections.transaction(async () => {
+        await ctx.queue.batch(members(2), { then: [ThenJob, { tag: 'a' }] });
+        expect(calls).toEqual([]);
+      });
+      expect(calls).toEqual(['member:0', 'member:1', 'then:a']);
+    });
+
+    it('ignores a delay with one warning, however many members have the job', async () => {
+      await using ctx = await syncSetup();
+      await ctx.queue.batch(members(3), { delay: 30, then: [ThenJob, { tag: 'a' }] });
+      expect(calls).toEqual(['member:0', 'member:1', 'member:2', 'then:a']);
+      expect(delayWarnings(ctx.lines)).toHaveLength(1);
+      expect(delayWarnings(ctx.lines)[0]!.message).toContain('test.member');
+      await ctx.queue.batch(members(1), { delay: 30 });
+      expect(delayWarnings(ctx.lines)).toHaveLength(1);
+    });
+
+    it('says nothing about a batch without a delay, and refuses a delay that is none before it runs anything', async () => {
+      await using ctx = await syncSetup();
+      await ctx.queue.batch(members(1));
+      expect(delayWarnings(ctx.lines)).toEqual([]);
+      await expect(ctx.queue.batch(members(1), { delay: -1 as never })).rejects.toThrow(/A delay must be seconds from 0/);
+      expect(calls).toEqual(['member:0']);
+    });
+
+    it('throws a failing catch, and a failing finally, and the first of two when both fail', async () => {
+      await using ctx = await syncSetup();
+      failing.add(0);
+      await expect(ctx.queue.batch(members(1), { catch: [FailingCatchJob, {}] })).rejects.toThrow('catch failed');
+      await expect(ctx.queue.batch(members(1), { finally: [FailingFinallyJob, {}] })).rejects.toThrow('finally failed');
+      calls.length = 0;
+      await expect(ctx.queue.batch(members(1), { catch: [FailingCatchJob, {}], finally: [FailingFinallyJob, {}] })).rejects.toThrow('catch failed');
+      // The second still ran.
+      expect(calls).toEqual(['member:0', 'failing-catch', 'failing-finally']);
+    });
+
+    it('resolves with the batch as queued inside a transaction, and lets transaction() throw what a continuation throws at the commit', async () => {
+      await using ctx = await syncSetup({ database: true });
+      const connections = ctx.application.container.make(Connections);
+      let inside: Awaited<ReturnType<typeof ctx.queue.batch>> | undefined;
+      await expect(
+        connections.transaction(async () => {
+          inside = await ctx.queue.batch(members(1), { then: [FailingThenJob, {}] });
+        }),
+      ).rejects.toThrow('then failed');
+      expect(inside).toMatchObject({ finished: false, totalJobs: 1, pendingJobs: 1 });
+      expect(calls).toEqual(['member:0', 'failing-then']);
+    });
+
+    it('refuses a transaction the app began itself, and runs nothing', async () => {
+      await using ctx = await syncSetup({ database: true });
+      const connections = ctx.application.container.make(Connections);
+      await expect(connections.get().transaction().execute((trx) => ctx.queue.using(trx).batch(members(1)))).rejects.toThrow(/cannot run a batch or flow for a transaction you began yourself/);
+      expect(calls).toEqual([]);
+    });
+
+    it('refuses job.batch.add() from failed() as a worker does, and runs the batch on', async () => {
+      await using ctx = await syncSetup();
+      actions.set('failed', async (job) => {
+        await job.batch!.add([[MemberJob, { n: 10 }]]).catch((error: unknown) => void thrown.push(error));
+      });
+      const dispatched = await ctx.queue.batch([[FailedAddsJob, {}], [FailedAddsJob, {}]], { allowFailures: true });
+      expect(thrown).toHaveLength(2);
+      expect((thrown[0] as Error).message).toBe('Jobs are added to a batch while its job runs, not from failed().');
+      expect(calls).toEqual([]);
+      expect(dispatched).toMatchObject({ totalJobs: 2, failedJobs: 2, finished: true });
+    });
+
+    it('emits JobQueued for the jobs a member adds', async () => {
+      await using ctx = await syncSetup();
+      let added: string[] = [];
+      actions.set('add', async (job) => {
+        added = await job.batch!.add([[MemberJob, { n: 10 }], [MemberJob, { n: 11 }]]);
+      });
+      const dispatched = await ctx.queue.batch([[ActionMemberJob, { name: 'add' }]]);
+      expect(added).toHaveLength(2);
+      expect(queuedEvents.map((event) => event.jobId)).toEqual([...dispatched.jobIds, ...added]);
+    });
+
+    it('logs the failure of a member without its payload', async () => {
+      await using ctx = await syncSetup();
+      actions.set('boom', () => {
+        throw new Error('boom');
+      });
+      await ctx.queue.batch([[ActionMemberJob, { name: 'boom' }]]);
+      const errors = ctx.lines.filter((line) => line.level === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.message).toBe('Failed test.action-member: boom');
+    });
+
+    it('keeps running when a member sets the clock back', async () => {
+      await using ctx = await syncSetup();
+      actions.set('back', () => {
+        ctx.under.clock.travel({ seconds: -1 });
+      });
+      const dispatched = await ctx.queue.batch([[ActionMemberJob, { name: 'back' }], [MemberJob, { n: 1 }]], { then: [ThenJob, { tag: 'a' }] });
+      expect(calls).toEqual(['action:back', 'member:1', 'then:a']);
+      expect(dispatched).toMatchObject({ finished: true, pendingJobs: 0 });
+    });
+
+    it('logs a member that fails on a schema by its fields, never the value', async () => {
+      await using ctx = await syncSetup();
+      const secret = ['hunter', '2-secret'].join('');
+      actions.set('schema', () => {
+        v.parse(v.number(), secret);
+      });
+      await ctx.queue.batch([[ActionMemberJob, { name: 'schema' }]]);
+      const errors = ctx.lines.filter((line) => line.level === 'error');
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.message).toBe('Failed test.action-member: The data of test.action-member does not match its schema (fields: (root)).');
+      expect(errors[0]!.message).not.toContain(secret);
+    });
+
+    it('throws instead of resolving when the run ends with jobs left', async () => {
+      await using ctx = await syncSetup();
+      const spy = vi.spyOn(MemoryQueueDriver.prototype, 'reserveAny').mockResolvedValueOnce(undefined);
+      onTestFinished(() => spy.mockRestore());
+      await expect(ctx.queue.batch(members(2))).rejects.toThrow(/ended before everything ran: 2 jobs left, and the batch .* did not finish/);
+      expect(calls).toEqual([]);
+    });
+
+    it('throws instead of resolving when the batch did not finish, with the first job error as the cause', async () => {
+      await using ctx = await syncSetup();
+      // A store that drops the settlement of every acknowledgement leaves the batch unfinished with no job left.
+      const ack = MemoryQueueDriver.prototype.ack;
+      const spy = vi.spyOn(MemoryQueueDriver.prototype, 'ack').mockImplementation(function (this: MemoryQueueDriver, job, next) {
+        return ack.call(this, job, next);
+      });
+      onTestFinished(() => spy.mockRestore());
+      // The first member fails and cancels the batch; the second is skipped, and that count is dropped.
+      failing.add(0);
+      const rejected = await ctx.queue.batch(members(2), { catch: [FailingCatchJob, {}] }).catch((error: unknown) => error);
+      expect(rejected).toBeInstanceOf(QueueError);
+      expect((rejected as Error).message).toMatch(/0 jobs left, and the batch .* did not finish/);
+      expect(((rejected as Error).cause as Error).message).toBe('catch failed');
+    });
+
+    it('emits JobQueued for the members', async () => {
+      await using ctx = await syncSetup();
+      const dispatched = await ctx.queue.batch(members(2));
+      expect(queuedEvents.map((event) => event.jobId)).toEqual(dispatched.jobIds);
+    });
+  });
   it('puts the members on the queue option, else their own, and a continuation on its own queue, else the option, else the default', async () => {
     await using ctx = await setup();
     const { created } = watch(await storeOf(ctx.under.driver));
@@ -1108,7 +1326,7 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       expect(await fake.findBatch(dispatched.id)).toMatchObject({ totalJobs: 2, pendingJobs: 0, finished: true });
     });
 
-    it('refuses the sync connection for now, like the real queue', async () => {
+    it('refuses the sync connection, which the real queue runs itself, until the fake takes it', async () => {
       await using ctx = await setup({ env: { QUEUE_DRIVER: 'sync' } });
       const fake = new QueueFake(ctx.application.container);
       await expect(fake.batch(members(1))).rejects.toThrow('batch() runs on a worker\'s connection; the sync connection follows.');
