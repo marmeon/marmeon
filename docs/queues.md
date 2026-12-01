@@ -1042,6 +1042,7 @@ export class DigestService {
 | `delay` | As for `bulk()`, for the jobs of the batch. A continuation is queued when its condition holds, without a delay. |
 | `queue` | The queue of the jobs of the batch; it wins over their `static queue`, as in `bulk()`. A continuation runs on its own class's `static queue` first, then on this option. |
 | `unique` | Not accepted: a batch queues no unique jobs. |
+| `flows`, `onChildFailure` | Not accepted: they belong to [`flow()`](#nested-flows), and a batch takes `allowFailures` where a flow takes `onChildFailure`. |
 
 A job name of more than 255 characters, in a job or in a continuation, is refused when you dispatch the batch.
 
@@ -1159,7 +1160,7 @@ export class FlowReportService {
 }
 ```
 
-`flow(parent, payload, children, options)` checks every payload before it writes anything. It resolves with `{ id, jobId, childIds }`: the id of the flow, the id of the parent job and the ids of the children in the order you gave them. A flow has 1 to 1000 children. The children and the parent run on the connection you name with `connection`, else the one their classes name, else the default, and they must all name the same one, or `flow()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the flow with a `QueueError` as well. The `database`, `redis` and in-memory drivers have one. The `database` driver needs its tables for flows (see the tables [above](#drivers)): until they exist and the processes have restarted, `flow()` throws a `QueueError` that names the migration.
+`flow(parent, payload, children, options)` checks every payload before it writes anything. It resolves with `{ id, jobId, childIds, flows }`: the id of the flow, the id of the parent job, the ids of the children in the order you gave them and the [flows nested in it](#nested-flows). A flow has 1 to 1000 children. The children and the parent run on the connection you name with `connection`, else the one their classes name, else the default, and they must all name the same one, or `flow()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the flow with a `QueueError` as well. The `database`, `redis` and in-memory drivers have one. The `database` driver needs its tables for flows (see the tables [above](#drivers)): until they exist and the processes have restarted, `flow()` throws a `QueueError` that names the migration.
 
 The id of the flow is what [`findBatch()`](#reading-a-batch) and [`cancelBatch()`](#cancelling-a-batch) take, and it is [no permission](#the-batch-id-is-no-permission) either.
 
@@ -1169,9 +1170,10 @@ The id of the flow is what [`findBatch()`](#reading-a-batch) and [`cancelBatch()
 | --- | --- |
 | `onChildFailure` | `'fail'` by default: the first child that fails cancels the flow. With `'continue'` every child runs and the parent runs after the last one. |
 | `name` | A label of at most 255 characters, for you to read in `Batch.name`. |
-| `connection`, `priority` | As for [`bulk()`](#dispatching-jobs). They apply to the children and to the parent. |
-| `delay` | As for `bulk()`, for the children. The parent is queued when its condition holds, without a delay. |
-| `queue` | The queue of the children; it wins over their `static queue`, as in `bulk()`. The parent runs on its own class's `static queue` first, then on this option. |
+| `connection`, `priority` | As for [`bulk()`](#dispatching-jobs). They apply to the children and to the parent, and to every level of the [nested flows](#nested-flows). |
+| `delay` | As for `bulk()`, for the children of every level. The parents are queued when their condition holds, without a delay. |
+| `queue` | The queue of the children of every level; it wins over their `static queue`, as in `bulk()`. A parent, of any level, runs on its own class's `static queue` first, then on this option. |
+| `flows` | Flows nested in this one, made with `queue.flowNode()`. See [Nested flows](#nested-flows). |
 | `unique` | Not accepted: a flow queues no unique jobs. |
 
 A job name of more than 255 characters, in a child or in the parent, is refused when you dispatch the flow.
@@ -1187,7 +1189,7 @@ The parent never waits for a child that cannot finish. It runs, or it fails, as 
 | A child fails for good, with `'continue'` | The other children run. The parent runs after the last child and sees the failed one in `job.children()`. |
 | You call [`cancelBatch()`](#cancelling-a-batch) on the flow | The parent fails without running, and the children that have not started are skipped as workers claim them. |
 
-A parent that fails without running ends with a `FlowFailedError`. Its `failedJobIds` are the ids of the children that failed before the flow ended, which are none after a `cancelBatch()` that came first, and its message names them or says that the flow was cancelled. The parent lands in the failed jobs like any job that failed for good. Its `failed()` runs with the error, and `JobFailed` fires. Retrying such a parent with `queue:retry` fails it again as long as its flow is cancelled, and drops it once the flow is gone.
+A parent that fails without running ends with a `FlowFailedError`. Its `failedJobIds` are the ids of the children that failed before the flow ended, which are none after a `cancelBatch()` that came first, and its message names them or says that the flow was cancelled. The parent lands in the failed jobs like any job that failed for good. Its `failed()` runs with the error, and `JobFailed` fires. Retrying such a parent with `queue:retry` fails it again as long as its flow is cancelled, and drops it once the flow is gone. The parent of a [nested flow](#nested-flows) is different: its outer flow is cancelled too under `'fail'`, and that check comes first.
 
 A child keeps its own [retries](#retries-and-failures). It fails for good only after its last try, so a flaky child does not cancel the flow. A job that is running when the flow is cancelled runs to its end.
 
@@ -1256,11 +1258,80 @@ Delivery stays [at least once](#at-least-once). The store queues the parent in t
 A parent never runs without proof that its flow allows it. The worker reads the flow before it starts the parent:
 
 - A flow that is gone (deleted or pruned) drops the parent without running it. The worker acknowledges it, reports it as discarded and logs one warning for the flow.
-- A flow that is cancelled fails the parent without running it, as above.
+- A flow that is cancelled fails the parent without running it, as above. A parent whose own outer flow is cancelled is skipped before that, as a [nested flow](#when-an-inner-parent-does-not-finish) does.
 - A flow that is not cancelled and has children that have not ended holds the parent: it is put back until they have. A parent that is queued early, by hand or by a store that was changed, never runs ahead of its children.
 - A connection that keeps no store (a missing table, or a driver without one) puts the parent back and names the connection (and, for `database`, the migration to run). A flow the store cannot read, such as one of a newer format, puts it back as well.
 
 Every hold ends after six hours: the parent fails with the reason.
+
+### Nested flows
+
+A child can be a flow itself. Make it with `queue.flowNode(parent, payload, children, options)` and give it in the `flows` option of `flow()`. The parent of the nested flow counts as a child of the flow around it: it runs once its own children have run, and the outer parent runs once it has ended too. The outer parent reads the result of the inner parent like the result of any child.
+
+```ts title="modules/reports/NestedReportService.ts"
+import { Queue } from '@marmeon/queue';
+import { LoadDataJob } from './jobs/LoadDataJob.ts';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+import { RenderChartJob } from './jobs/RenderChartJob.ts';
+import { RenderSectionJob } from './jobs/RenderSectionJob.ts';
+
+export class NestedReportService {
+  readonly #queue: Queue;
+
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async build(reportId: number): Promise<{ report: string; charts: string }> {
+    const charts = this.#queue.flowNode(RenderSectionJob, { reportId, section: 'charts' }, [
+      [RenderChartJob, { reportId, chart: 'sales' }],
+      [RenderChartJob, { reportId, chart: 'costs' }],
+    ]);
+    const flow = await this.#queue.flow(PublishReportJob, { reportId }, [[LoadDataJob, { reportId }]], { flows: [charts] });
+    // Keep the ids of the nested flows with the outer one: they are what you cancel a part of the tree by.
+    return { report: flow.id, charts: flow.flows[0]!.id };
+  }
+}
+```
+
+`flowNode()` writes nothing and checks nothing: it returns an opaque node. It copies the lists you give (the children and the `flows`), the pairs in them and your options, so changing them afterwards changes nothing; payloads are not copied but read when `flow()` runs. `flow()` checks every payload of every level, and the limits of the whole tree, before it writes anything, and creates all levels together. A node takes `name`, `onChildFailure` and `flows` for itself, but no `connection`, `queue`, `delay` or `priority`: they come from the options of the outermost `flow()` and apply to every level, so every job of the tree must name the same connection. Children go on the `queue` option of the outermost flow, else their class's `static queue`; a parent of any level goes on its class's `static queue`, else that option. Only `flowNode()` makes a node. Anything else in `flows` (an object that merely looks like a node, or a copy or a proxy of one) is refused with a `QueueError` and nothing is written.
+
+The limits count the whole tree:
+
+| Limit | Value |
+| --- | --- |
+| Levels | 10: the outer flow is the first. A tree with 11 is refused. |
+| Jobs | 10 000 in all, every parent and every child of every level. |
+| Children of a node | 1000. The parent of each nested flow counts as a child of the node it is nested in. |
+
+`flow()` resolves with the nested flows in `flows`, in the order you gave them: each entry is shaped like the result of `flow()` itself, with its own `id`, `jobId`, `childIds` and `flows`. The `childIds` of the outer flow list the children you gave as jobs. The parent of a nested flow is a child as well, and its id is the `jobId` of its entry in `flows`. `job.children()` of the outer parent lists it with the other children.
+
+#### When an inner parent does not finish
+
+An inner parent counts in the outer flow like any child, and the outer flow never waits for one that cannot finish:
+
+| What happens to the inner parent | What the outer flow sees |
+| --- | --- |
+| It runs and returns | `processed`, and its result is there for `job.childResults()`. |
+| It calls `job.discard()` | `processed`, without a result. |
+| A child of its flow fails, with `'fail'` on the inner flow | It fails without running, with a `FlowFailedError`, and the outer flow sees `failed`. With `'fail'` on the outer flow (the default) the outer parent fails without running too, with a `FlowFailedError` that lists the inner parent in `failedJobIds`, and `failed()` runs for both. With `'continue'` on the outer flow the outer parent runs and reads it as `failed`. |
+| It fails for good after its last try | `failed`, as for any child. |
+| It is retried with `queue:retry` after it failed, while the outer flow is cancelled | It is skipped without running, as any child of a cancelled flow, and the skip takes its failure back: the outer flow no longer lists it in `failedJobIds`, and `failed()` does not run again. |
+| Its flow is gone (deleted or pruned) | It is dropped without running, logged as a warning, and the outer flow sees `failed`. |
+| The outer flow is cancelled before it runs | It is skipped like any child, and counts as ended. |
+
+Each flow has its own `onChildFailure`: with `'continue'` on the inner flow, a failed inner child does not fail the inner parent, and the outer flow does not notice.
+
+#### Cancelling a flow in a tree
+
+A cancel does not reach inward. `cancelBatch()` on a flow, or a failed child under `'fail'`, cancels that flow only. What follows from it:
+
+- The parents of the flows nested directly in it are skipped when a worker claims them, as any child of a cancelled flow, and the parent of the cancelled flow itself fails without running.
+- The children of the nested flows run on, because their flows are not cancelled.
+- Flows nested deeper belong to flows that are not cancelled. They finish, and their parents run. With three levels, cancelling the top flow skips the middle parent, but the parent of the third level runs.
+- Cancelling a nested flow by its `id` fails its parent with a `FlowFailedError`. The flow around it sees that parent as `failed`: with `'fail'` its own parent fails too, with `'continue'` its parent runs and reads it as `failed`.
+
+To stop a whole subtree, call `cancelBatch()` on the `id` of every flow in it, from the outermost flow inward: the example above keeps them from `flow.flows`, whose entries have their own `flows`. The calls are separate steps, so a parent that becomes ready before the call for the flow around it may still run; once a flow is cancelled, the parents nested directly in it are skipped.
 
 ### Flows and transactions
 

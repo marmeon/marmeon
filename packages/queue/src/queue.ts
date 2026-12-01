@@ -6,8 +6,8 @@ import type { JobRecord, QueueComposition, QueueDriver, UniqueRecord } from './d
 import { isCompositionId } from './composition.ts';
 import { COMPOSITION_TABLES_MISSING, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
-import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowOptions, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
-import { checkBatch, checkFlow, continuationsOf, prepareBatch, prepareFlow, toBatch } from './batches.ts';
+import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
+import { checkBatch, checkFlowTree, continuationsOf, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, toBatch } from './batches.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
@@ -121,6 +121,17 @@ export interface Queue {
    * ```
    */
   flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowOptions): Promise<DispatchedFlow>;
+  /**
+   * Makes a flow that is a child of another: give it in the `flows` option of `flow()` or of another node. Its parent counts as a child of the flow around it, and runs once its own children have run. It writes nothing and checks nothing
+   * yet — `flow()` checks every payload and the limits of the whole tree (10 levels, 10 000 jobs, 1000 children a node) before it writes. A node takes no `queue`, `connection`, `delay` or `priority`: the outer flow decides them, though a parent's own `static queue` still comes first.
+   * See `docs/queues.md#nested-flows`.
+   *
+   * ```ts
+   * const charts = queue.flowNode(RenderSectionJob, { section: 'charts' }, [[RenderChartJob, { chart: 'sales' }], [RenderChartJob, { chart: 'costs' }]]);
+   * await queue.flow(BuildReportJob, { reportId }, [[LoadDataJob, { reportId }]], { flows: [charts] });
+   * ```
+   */
+  flowNode<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowNodeOptions): FlowNode;
   /**
    * The batch `id`, or `undefined` when there is none (also an id that is no lowercase UUID, which asks no store, and a `sync` connection, which keeps no batches). It reads
    * from `options.connection`, else the default. A `QueueError` for a connection that is not configured or whose driver keeps no batches. The id is no permission: see
@@ -386,9 +397,9 @@ export class QueueManager implements Queue {
   }
 
   async flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options: FlowOptions = {}): Promise<DispatchedFlow> {
-    const pending = checkFlow(children, options);
-    // One store holds the flow: the children and the parent share a connection, the option or what their classes name.
-    const shared = withSharedConnection('flow', [[parent, payload] as unknown as PendingJob, ...pending], options as DispatchOptions, this.#deps.default);
+    const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
+    // One store holds the flow: every parent and child of every level shares a connection, the option or what their classes name.
+    const shared = withSharedConnection('flow', jobsOfTree(tree), options as DispatchOptions, this.#deps.default);
     const name = shared.connection ?? this.#deps.default;
     const connection = this.#connection(name);
     if (connection.driver === 'sync') throw new QueueError('flow() runs on a worker\'s connection; the sync connection follows.');
@@ -396,11 +407,15 @@ export class QueueManager implements Queue {
     await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
     const store = await driver.composition?.();
     if (store === undefined) throw new QueueError(noBatchStore(connection.driver, name, 'flows'));
-    const { batch, pushes, ids, parentId } = await prepareFlow(this.#deps, [parent, payload] as unknown as PendingJob, pending, options, { queue: connection.queue });
+    const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, tree, { queue: connection.queue });
     const delay = delaySeconds(options.delay);
-    const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: (pending[index]![0] as JobClass).job, jobId: ids[index]!, delaySeconds: delay }))));
-    await this.#create(driver, () => store.create([batch], pushes), queued);
-    return { id: batch.id, jobId: parentId, childIds: ids };
+    const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }))));
+    await this.#create(driver, () => store.create(batches, pushes), queued);
+    return dispatched;
+  }
+
+  flowNode<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowNodeOptions): FlowNode {
+    return makeFlowNode(parent, payload, children, options);
   }
 
   /**

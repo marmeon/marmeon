@@ -307,7 +307,7 @@ export interface BatchDispatchOptions<T extends JobClass = never, C extends JobC
 }
 
 /**
- * Options of `flow()`: where and when the children run (never a unique key), a name, and what a failed child does. Without `onChildFailure: 'continue'` the first failed child
+ * Options of `flow()`: where and when the children run (never a unique key), a name, what a failed child does and the flows nested in it. Without `onChildFailure: 'continue'` the first failed child
  * cancels the flow and the parent fails without running. See `docs/queues.md#flows`.
  */
 export interface FlowOptions extends Omit<BatchOptions, 'unique'> {
@@ -317,15 +317,41 @@ export interface FlowOptions extends Omit<BatchOptions, 'unique'> {
   readonly name?: string;
   /** `fail` (default): the first failed child cancels the flow, the children that have not started are skipped and the parent fails without running. `continue`: the parent runs once every child ran and reads the failed ones with `job.children()`. */
   readonly onChildFailure?: 'fail' | 'continue';
+  /**
+   * Flows that are children of this one, made with `queue.flowNode()`: the parent of each counts as a child of this flow, and runs once its own children have run. All levels together have at most 10 levels and
+   * 10 000 jobs, and a node at most 1000 children, nested flows included. See `docs/queues.md#nested-flows`.
+   */
+  readonly flows?: readonly FlowNode[];
 }
 
-/** What `flow()` resolves with: the id of the flow, the id of its parent job and the ids of its children in the order given. */
+declare const flowNodeBrand: unique symbol;
+
+/**
+ * A flow that is a child of another flow, made with `queue.flowNode()` and given in the `flows` option of `flow()` or of another node. It is opaque: only `flowNode()` makes one, and `flow()` refuses
+ * anything else — a copy, a proxy or an object with the same fields included. See `docs/queues.md#nested-flows`.
+ */
+export interface FlowNode {
+  readonly [flowNodeBrand]: true;
+}
+
+/** Options of a nested flow: `name`, `onChildFailure` and `flows`. It takes no `queue`, `connection`, `delay` or `priority`; the flow it is nested in decides those. See `docs/queues.md#nested-flows`. */
+export type FlowNodeOptions = Omit<FlowOptions, 'queue' | 'connection' | 'delay' | 'priority'> & {
+  readonly queue?: undefined;
+  readonly connection?: undefined;
+  readonly delay?: undefined;
+  readonly priority?: undefined;
+};
+
+/** What `flow()` resolves with: the id of the flow, the id of its parent job, the ids of its children in the order given and the flows nested in it. */
 export interface DispatchedFlow {
   /** The flow's id — what `queue.findBatch()` and `queue.cancelBatch()` take. */
   readonly id: string;
   /** The parent job's id. */
   readonly jobId: string;
+  /** The ids of the children given as jobs, in the order given; the parent of a nested flow is a child as well, and its id is the `jobId` of the entry in `flows`. */
   readonly childIds: readonly string[];
+  /** The flows nested in this one, in the order of the `flows` option — each as `flow()` resolves, with its own `flows`; `[]` for a flow with none. See `docs/queues.md#nested-flows`. */
+  readonly flows: readonly DispatchedFlow[];
 }
 
 /** A batch as the queue reports it: counters, times (epoch ms) and ids — never a payload. */

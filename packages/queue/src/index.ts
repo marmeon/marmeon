@@ -67,6 +67,8 @@ export type {
   DispatchedFlow,
   DispatchOptions,
   DispatchResult,
+  FlowNode,
+  FlowNodeOptions,
   FlowOptions,
   JobBatch,
   JobClass,
