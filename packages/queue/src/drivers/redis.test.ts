@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createApplication, Logger } from '@marmeon/core';
 import { DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
@@ -9,7 +9,8 @@ import { describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
 import { Queue, QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
 import { queueUnderTest, redisConnections, REDIS_URL, silent, targetEnv } from '../__fixtures__/targets.ts';
-import { storedPriority } from '../runner.ts';
+import { parseRecord, storedPriority } from '../runner.ts';
+import type { NewBatch, QueueComposition, ReservedJob } from '../driver.ts';
 import { RedisQueueDriver } from './redis.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 
@@ -1582,5 +1583,677 @@ describe('the priority set of a redis queue', () => {
       await expect(driver.reserve(['a:reserved'])).rejects.toThrow(/ends in ":reserved"/);
       expect(await command<string[]>('KEYS', key('*'))).toEqual([]);
     });
+  });
+});
+
+describe('the batches and results of a redis queue', () => {
+  // Needs Redis (`pnpm test:redis`). Every test has the keys of its own prefix, dropped at the end.
+  const FORMAT = JSON.parse(readFileSync(new URL('../__fixtures__/formats/redis-batch/v1.json', import.meta.url), 'utf8')) as {
+    batch: string;
+    members: string[];
+    failedJob: string;
+    afterCreate: { hash: Record<string, string>; members: Record<string, string>; order: string[] };
+    midway: { hash: Record<string, string>; failed: Record<string, string>; members: Record<string, string>; order: string[] };
+    result: { id: string; value: string; expiresAt: number; stored: string };
+  };
+
+  type Command = <T>(...command: (string | number)[]) => Promise<T>;
+  interface Context {
+    readonly queue: Awaited<ReturnType<typeof queueUnderTest>>;
+    readonly driver: RedisQueueDriver;
+    readonly composition: QueueComposition;
+    readonly command: Command;
+    readonly key: (name: string) => string;
+    readonly prefix: string;
+  }
+
+  async function withBatches(test: (context: Context) => Promise<void>): Promise<void> {
+    const queue = await queueUnderTest('redis');
+    if (queue.target.kind !== 'redis') throw new Error('expected a redis target');
+    const raw = redisConnections(REDIS_URL!, queue.target.prefix);
+    try {
+      queue.clock.freeze(1_790_000_000_000);
+      const composition = (await queue.driver.composition!())!;
+      await test({
+        queue,
+        driver: queue.driver as RedisQueueDriver,
+        composition,
+        command: <T>(...command: (string | number)[]) => raw.get().command<T>(command.map(String)),
+        key: (name) => raw.get().key(name),
+        prefix: queue.target.prefix,
+      });
+    } finally {
+      await raw.close();
+      await queue.close();
+    }
+  }
+
+  const record = (label: string, data: unknown = { label }) => JSON.stringify({ v: 1, uuid: crypto.randomUUID(), job: 'test.welcome', data, tries: 1, backoff: [], dispatchedAt: 1_790_000_000_000, label });
+  const continuation = (label: string, data?: unknown) => ({ queue: 'follow', payload: record(label, data) });
+  const queueOf = (member: string) => `member:${member}`;
+  const settle = (batch: string, member: string, outcome: 'succeeded' | 'skipped' | 'failed') => ({ batch: { id: batch, member, outcome, job: member } });
+
+  /** A batch of `total` jobs, each on a queue of its own; `then`, `catch` and `finally` (or the parent of a flow) wait on the queue `follow`. */
+  async function createBatch(context: Context, options: { kind?: 'batch' | 'flow'; total: number; allowFailures?: boolean; name?: string; data?: unknown }): Promise<{ id: string; members: string[] }> {
+    const id = crypto.randomUUID();
+    const members = Array.from({ length: options.total }, () => crypto.randomUUID());
+    const shared = { id, total: options.total, allowFailures: options.allowFailures ?? false, ...(options.name === undefined ? {} : { name: options.name }) };
+    const batch: NewBatch =
+      options.kind === 'flow'
+        ? { ...shared, kind: 'flow', members: members.map((member) => ({ id: member, job: 'test.child' })), parent: continuation('parent', options.data) }
+        : // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+          { ...shared, kind: 'batch', then: continuation('then', options.data), catch: continuation('catch', options.data), finally: continuation('finally', options.data) };
+    await context.composition.create([batch], members.map((member) => ({ queue: queueOf(member), payload: JSON.stringify({ member }), delaySeconds: 0 })));
+    return { id, members };
+  }
+
+  async function claim(context: Context, member: string): Promise<ReservedJob> {
+    const job = await context.driver.reserve([queueOf(member)]);
+    if (!job) throw new Error(`No job of member ${member}.`);
+    return job;
+  }
+
+  /** The records waiting on `follow`, taken off the queue. */
+  async function followed(context: Context): Promise<string[]> {
+    const payloads: string[] = [];
+    for (let job = await context.driver.reserve(['follow']); job; job = await context.driver.reserve(['follow'])) {
+      payloads.push(job.payload);
+      await context.driver.ack(job);
+    }
+    return payloads;
+  }
+  const labels = (payloads: readonly string[]) => payloads.map((payload) => (JSON.parse(payload) as { label: string }).label);
+
+  /** Every key of the prefix with its type and content: what a refused script must leave as it was. */
+  async function snapshot({ command, prefix }: Context): Promise<unknown[]> {
+    const keys = (await command<string[]>('KEYS', `${prefix}*`)).toSorted();
+    return Promise.all(
+      keys.map(async (name) => {
+        const type = await command<string>('TYPE', name);
+        if (type === 'string') return [name, type, await command('GET', name)];
+        if (type === 'list') return [name, type, await command('LRANGE', name, 0, -1)];
+        if (type === 'set') return [name, type, (await command<string[]>('SMEMBERS', name)).toSorted()];
+        if (type === 'zset') return [name, type, await command('ZRANGE', name, 0, -1, 'WITHSCORES')];
+        const fields = (await command<string[]>('HKEYS', name)).toSorted();
+        return [name, type, await Promise.all(fields.map(async (field) => [field, await command('HGET', name, field)]))];
+      }),
+    );
+  }
+
+  async function hash(context: Context, name: string): Promise<Record<string, string>> {
+    const fields = await context.command<string[]>('HKEYS', context.key(name));
+    return Object.fromEntries(await Promise.all(fields.map(async (field) => [field, await context.command<string>('HGET', context.key(name), field)] as const)));
+  }
+
+  it.skipIf(!REDIS_URL)('queues then and finally exactly once when twenty jobs end at the same time', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { total: 20 });
+      const jobs = await Promise.all(members.map((member) => claim(context, member)));
+      const outcomes = await Promise.all(jobs.map((job, n) => context.driver.ack(job, undefined, settle(id, members[n]!, 'succeeded'))));
+      expect(outcomes.every(Boolean)).toBe(true);
+      expect(await context.driver.size('follow')).toBe(2);
+      expect(labels(await followed(context))).toEqual(['then', 'finally']);
+      expect(await context.composition.find(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0, finishedAt: context.queue.clock.now() });
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('queues catch and finally exactly once when twenty jobs fail at the same time', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { total: 20, allowFailures: true });
+      const jobs = await Promise.all(members.map((member) => claim(context, member)));
+      await Promise.all(jobs.map((job, n) => context.driver.fail(job, settle(id, members[n]!, 'failed'))));
+      expect(labels(await followed(context)).toSorted()).toEqual(['catch', 'finally']);
+      expect(await context.composition.find(id)).toMatchObject({ pendingJobs: 20, failedJobs: 20 });
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('queues the parent of a flow exactly once when its children end at the same time', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { kind: 'flow', total: 20 });
+      const jobs = await Promise.all(members.map((member) => claim(context, member)));
+      await Promise.all(jobs.map((job, n) => context.driver.ack(job, undefined, settle(id, members[n]!, 'succeeded'))));
+      expect(labels(await followed(context))).toEqual(['parent']);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('writes availableAt in front of a continuation and leaves an availableAt inside its data alone', async () => {
+    await withBatches(async (context) => {
+      const data = { availableAt: 5, note: '"availableAt":9', nested: { availableAt: [1] } };
+      const { id, members } = await createBatch(context, { total: 1, data });
+      await context.driver.ack(await claim(context, members[0]!), undefined, settle(id, members[0]!, 'succeeded'));
+      const [payload] = await followed(context);
+      const now = context.queue.clock.now();
+      expect(payload!.startsWith(`{"availableAt":${now},"v":1,`)).toBe(true);
+      const parsed = parseRecord(payload!);
+      expect(parsed.kind).toBe('record');
+      expect(parsed.kind === 'record' && parsed.record).toMatchObject({ availableAt: now, data });
+      // The rest of the text is what the batch was given, byte for byte.
+      expect(payload!.slice(`{"availableAt":${now},`.length)).toBe(record('then', data).replace(/"uuid":"[^"]+"/, `"uuid":"${(JSON.parse(payload!) as { uuid: string }).uuid}"`).slice(1));
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a continuation whose payload the script could not give an availableAt, and writes nothing', async () => {
+    await withBatches(async (context) => {
+      const refused = ['[{"v":1}]', ' {"v":1}', '{}', '{ }', '', 'not json', '{"v":1,"availableAt":5}', '{"availableAt":5}', '{"v":1,"\\u0061vailableAt":5}', '{"v":1,"data":{}, "availableAt":null}', '"{"', '{"v":1'];
+      for (const payload of refused) {
+        const batch: NewBatch = { id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload } };
+        await expect(context.composition.create([batch], []), JSON.stringify(payload)).rejects.toThrow(/payload of a continuation/);
+      }
+      expect(await context.command<string[]>('KEYS', `${context.prefix}*`)).toEqual([]);
+      const ok: NewBatch = { id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: '{"v":1,"data":{"availableAt":5}}' } };
+      await context.composition.create([ok], []);
+      expect(JSON.parse((await followed(context))[0]!)).toEqual({ availableAt: context.queue.clock.now(), v: 1, data: { availableAt: 5 } });
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('keeps a result for as long as it lives, and writes no key for one that expired already', async () => {
+    await withBatches(async (context) => {
+      const loose = async (id: string, expiresAt: number) => {
+        await context.driver.push('loose', '{}', 0);
+        await context.driver.ack((await context.driver.reserve(['loose']))!, undefined, { result: { id, job: 'test.child', value: '{"v":1,"data":1}', expiresAt } });
+      };
+      const now = context.queue.clock.now();
+      const living = crypto.randomUUID();
+      const lapsed = crypto.randomUUID();
+      await loose(living, now + 60_000);
+      await loose(lapsed, now);
+      const life = await context.command<number>('PTTL', context.key(`queues-result:${living}`));
+      expect(life).toBeGreaterThan(0);
+      expect(life).toBeLessThanOrEqual(60_000 + 1000);
+      expect(await context.composition.result(living)).toMatchObject({ id: living, expiresAt: now + 60_000 });
+      // A time of 0 or less is no valid PX: the result is listed so that a prune counts it, and no key exists.
+      expect(await context.command<number>('EXISTS', context.key(`queues-result:${lapsed}`))).toBe(0);
+      expect(Number(await context.command<string>('ZSCORE', context.key('queues-results'), lapsed))).toBe(now);
+      expect(await context.composition.result(lapsed)).toBeUndefined();
+      expect(await context.composition.prune({ now })).toEqual({ batches: 0, results: 1 });
+      expect(await context.command<number>('EXISTS', context.key(`queues-result:${living}`))).toBe(1);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('keeps the result of a flow member in the flow, and every other result in the index of results', async () => {
+    await withBatches(async (context) => {
+      const flow = await createBatch(context, { kind: 'flow', total: 1 });
+      const plain = await createBatch(context, { total: 1 });
+      const expiresAt = context.queue.clock.now() + 1000;
+      const result = (id: string) => ({ id, job: 'test.child', value: '{"v":1,"data":1}', expiresAt });
+      await context.driver.ack(await claim(context, flow.members[0]!), undefined, { ...settle(flow.id, flow.members[0]!, 'succeeded'), result: result(flow.members[0]!) });
+      await context.driver.ack(await claim(context, plain.members[0]!), undefined, { ...settle(plain.id, plain.members[0]!, 'succeeded'), result: result(plain.members[0]!) });
+      expect(await context.command<number>('HEXISTS', context.key(`queues-batch:${flow.id}:results`), flow.members[0]!)).toBe(1);
+      expect(await context.command<string | null>('ZSCORE', context.key('queues-results'), flow.members[0]!)).toBeNull();
+      expect(await context.command<number>('EXISTS', context.key(`queues-batch:${plain.id}:results`))).toBe(0);
+      expect(Number(await context.command<string>('ZSCORE', context.key('queues-results'), plain.members[0]!))).toBe(expiresAt);
+      // The flow's result outlives its expiry until the flow is pruned; then it goes with it.
+      context.queue.clock.travel({ seconds: 3600 });
+      const now = context.queue.clock.now();
+      expect(await context.composition.prune({ now })).toEqual({ batches: 0, results: 1 });
+      expect(await context.composition.results(flow.id)).toHaveLength(1);
+      expect(await context.composition.prune({ now, unfinishedBefore: now + 1, finishedBefore: now + 1 })).toEqual({ batches: 2, results: 1 });
+      expect(await context.command<string[]>('KEYS', `${context.prefix}queues-batch*`)).toEqual([]);
+      expect(await context.command<string[]>('KEYS', `${context.prefix}queues-result:*`)).toEqual([]);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('writes the form of the stored batch of the fixture', async () => {
+    await withBatches(async (context) => {
+      const { batch, members, afterCreate } = FORMAT;
+      const parent = afterCreate.hash['parent.payload']!;
+      await context.composition.create([{ id: batch, kind: 'flow', name: afterCreate.hash.name!, total: 3, allowFailures: true, members: members.map((id) => ({ id, job: 'test.child' })), parent: { queue: 'default', payload: parent, priority: -5 } }], []);
+      expect(await hash(context, `queues-batch:${batch}`)).toEqual(afterCreate.hash);
+      expect(await hash(context, `queues-batch-members:${batch}`)).toEqual(afterCreate.members);
+      expect(await context.command<string[]>('LRANGE', context.key(`queues-batch:${batch}:order`), 0, -1)).toEqual(afterCreate.order);
+      expect(Number(await context.command<string>('ZSCORE', context.key('queues-batches'), batch))).toBe(Number(afterCreate.hash.created));
+      // A first failure and a success change the counters, the member states and the failed hash, and nothing else.
+      await context.driver.fail(await (async () => {
+        await context.driver.push(queueOf(members[1]!), '{}', 0);
+        return (await context.driver.reserve([queueOf(members[1]!)]))!;
+      })(), settle(batch, members[1]!, 'failed'));
+      await context.driver.push(queueOf(members[2]!), '{}', 0);
+      await context.driver.ack((await context.driver.reserve([queueOf(members[2]!)]))!, undefined, settle(batch, members[2]!, 'succeeded'));
+      expect(await hash(context, `queues-batch:${batch}`)).toEqual({ ...FORMAT.midway.hash, failed: '1', pending: '2' });
+      expect(await hash(context, `queues-batch-members:${batch}`)).toEqual({ ...FORMAT.midway.members, [members[1]!]: `failed:${members[1]}` });
+      expect(await hash(context, `queues-batch:${batch}:failed`)).toEqual({ [members[1]!]: members[1]! });
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('reads the stored batch of the fixture, counts on from it and refuses another format version', async () => {
+    await withBatches(async (context) => {
+      const { batch, members, midway, failedJob } = FORMAT;
+      const { command, key } = context;
+      await command('HSET', key(`queues-batch:${batch}`), ...Object.entries(midway.hash).flat());
+      await command('HSET', key(`queues-batch:${batch}:failed`), ...Object.entries(midway.failed).flat());
+      await command('HSET', key(`queues-batch-members:${batch}`), ...Object.entries(midway.members).flat());
+      await command('RPUSH', key(`queues-batch:${batch}:order`), ...midway.order);
+      await command('ZADD', key('queues-batches'), midway.hash.created!, batch);
+      expect(await context.composition.find(batch)).toEqual({
+        v: 1,
+        id: batch,
+        kind: 'flow',
+        name: 'import:customers 日本',
+        totalJobs: 3,
+        pendingJobs: 2,
+        failedJobs: 1,
+        failedJobIds: [failedJob],
+        allowFailures: true,
+        members: members.map((id) => ({ id, job: 'test.child' })),
+        createdAt: 1_790_000_000_000,
+      });
+      // The pending member succeeds: every job that is left has failed, so the flow, which goes on after a failure, queues its parent with the priority it was stored with.
+      await context.driver.push(queueOf(members[0]!), '{}', 0);
+      await context.driver.ack((await context.driver.reserve([queueOf(members[0]!)]))!, undefined, settle(batch, members[0]!, 'succeeded'));
+      expect(await context.driver.size('default')).toBe(1);
+      expect(await command<number>('ZCARD', key('queues-priority:default'))).toBe(1);
+      const [queuedEntry] = await command<[string, number | string][]>('ZRANGE', key('queues-priority:default'), 0, -1, 'WITHSCORES');
+      const [queued, score] = queuedEntry!;
+      const at = context.queue.clock.now();
+      expect(Number(score)).toBe(-5 * 2 ** 42 + at);
+      expect(queued!).toMatch(new RegExp(`^[0-9a-f-]{36}:0:\\{"availableAt":${at},"v":1,`));
+      expect(await command<number>('HEXISTS', key(`queues-batch:${batch}`), 'parent.queue')).toBe(0);
+      // The failed one was retried and succeeds: its failure is taken back, and the parent is not queued again.
+      await context.driver.push(queueOf(members[1]!), '{}', 0);
+      await context.driver.ack((await context.driver.reserve([queueOf(members[1]!)]))!, undefined, settle(batch, members[1]!, 'succeeded'));
+      expect(await context.driver.size('default')).toBe(1);
+      expect(await context.composition.find(batch)).toMatchObject({ pendingJobs: 0, failedJobs: 0, failedJobIds: [] });
+
+      await command('HSET', key(`queues-batch:${batch}`), 'v', '2');
+      await expect(context.composition.find(batch)).rejects.toThrow(/format version is 2/);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('reads and writes the result under the key of the fixture', async () => {
+    await withBatches(async (context) => {
+      const { batch, members, result } = FORMAT;
+      await context.composition.create([{ id: batch, kind: 'flow', total: 3, allowFailures: true, members: members.map((id) => ({ id, job: 'test.child' })), parent: { queue: 'default', payload: FORMAT.afterCreate.hash['parent.payload']! } }], []);
+      await context.driver.push(queueOf(result.id), '{}', 0);
+      await context.driver.ack((await context.driver.reserve([queueOf(result.id)]))!, undefined, { ...settle(batch, result.id, 'succeeded'), result: { id: result.id, job: 'test.child', value: result.value, expiresAt: result.expiresAt } });
+      expect(await context.command<string>('GET', context.key(`queues-result:${result.id}`))).toBe(result.stored);
+      expect(await context.command<string>('HGET', context.key(`queues-batch:${batch}:results`), result.id)).toBe(`${result.expiresAt} ${result.stored}`);
+      expect(await context.composition.result(result.id)).toEqual({ id: result.id, job: 'test.child', value: result.value, expiresAt: result.expiresAt, batch });
+      // Another version of the stored result is never read.
+      await context.command('SET', context.key(`queues-result:${result.id}`), result.stored.replace('{"v":1,', '{"v":2,'));
+      expect(await context.composition.result(result.id)).toBeUndefined();
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('keeps the name of a batch as it was given', async () => {
+    await withBatches(async (context) => {
+      for (const name of ['import:customers 日本 ☃', 'a "quoted"\\name\nwith a line', 'x:delayed', ' leading and trailing ', 'queues:x']) {
+        const { id } = await createBatch(context, { total: 1, name });
+        expect((await context.composition.find(id))?.name).toBe(name);
+        expect(await context.command<string>('HGET', context.key(`queues-batch:${id}`), 'name')).toBe(name);
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('shares no key with a queue: a queue called x, batch or batches and a batch live side by side', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { total: 2 });
+      const names = ['x', 'batch', 'batches', 'result', `batch:${id}`, `-batch:${id}`, `result:${members[0]}`, `batch-members:${id}`];
+      for (const name of names) await context.driver.push(name, '{}', 0);
+      const everyQueue = [...names, ...members.map(queueOf)].toSorted();
+      expect(await context.driver.queues()).toEqual(everyQueue);
+      for (const name of names) expect(await context.driver.size(name)).toBe(1);
+      expect(await context.composition.find(id)).toMatchObject({ totalJobs: 2, pendingJobs: 2 });
+      const keysOf = async () => (await context.command<string[]>('KEYS', `${context.prefix}*`)).map((name) => name.slice(context.prefix.length));
+      // The batch wrote under names that are no queue's: the lists of the queues are the lists of the queues alone.
+      expect((await keysOf()).filter((name) => name.startsWith('queues-batch')).toSorted()).toEqual([`queues-batch:${id}`, 'queues-batches']);
+      for (const member of members) await context.driver.ack(await claim(context, member), undefined, settle(id, member, 'succeeded'));
+      expect((await keysOf()).filter((name) => name.startsWith('queues-batch')).toSorted()).toEqual([`queues-batch-members:${id}`, `queues-batch:${id}`, 'queues-batches']);
+      const lists = (await keysOf()).filter((name) => name.startsWith('queues:') && !name.endsWith(':reserved') && !name.endsWith(':delayed'));
+      expect(lists.toSorted()).toEqual([...names, 'follow'].map((name) => `queues:${name}`).toSorted());
+      expect(labels(await followed(context))).toEqual(['then', 'finally']);
+      for (const name of names) expect(await context.driver.size(name)).toBe(1);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a stored batch of another format version and a member state it does not know, and writes nothing', async () => {
+    await withBatches(async (context) => {
+      const plants: [string, 'batch' | 'flow', (id: string, member: string) => Promise<unknown>][] = [
+        ['another version', 'flow', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'v', '2')],
+        ['no version', 'batch', (id) => context.command('HDEL', context.key(`queues-batch:${id}`), 'v')],
+        ['a version written as text', 'batch', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'v', '"1"')],
+        ['more failed jobs than pending', 'batch', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'pending', '1', 'failed', '2')],
+        ['a count that is no number', 'flow', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'pending', '1e3')],
+        ['a state of a flow member that no release writes', 'flow', (id, member) => context.command('HSET', context.key(`queues-batch-members:${id}`), member, 'running')],
+        ['a state of a batch member that no release writes', 'batch', (id, member) => context.command('HSET', context.key(`queues-batch-members:${id}`), member, 'running')],
+        ['a failed member without a job id', 'batch', (id, member) => context.command('HSET', context.key(`queues-batch-members:${id}`), member, 'failed:')],
+        ['a failed member with a job that is no id', 'flow', (id, member) => context.command('HSET', context.key(`queues-batch-members:${id}`), member, 'failed:../x')],
+      ];
+      for (const [what, kind, plant] of plants) {
+        const { id, members } = await createBatch(context, { kind, total: 2, allowFailures: true });
+        await plant(id, members[0]!);
+        const job = await claim(context, members[0]!);
+        const before = await snapshot(context);
+        const result = { id: members[0]!, job: 'test.child', value: '{}', expiresAt: context.queue.clock.now() + 1000 };
+        await expect(context.driver.ack(job, [{ queue: 'chained', payload: '{}', delaySeconds: 0 }], { ...settle(id, members[0]!, 'succeeded'), result }), what).rejects.toThrow(QueueError);
+        await expect(context.driver.fail(job, { ...settle(id, members[0]!, 'failed'), result }), what).rejects.toThrow(QueueError);
+        expect(await snapshot(context), what).toEqual(before);
+        expect(await context.driver.size('chained'), what).toBe(0);
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a cancel, an add and a read of a batch of another format version, and writes nothing', async () => {
+    await withBatches(async (context) => {
+      const flow = await createBatch(context, { kind: 'flow', total: 1 });
+      await context.command('HSET', context.key(`queues-batch:${flow.id}`), 'v', '2');
+      const before = await snapshot(context);
+      await expect(context.composition.cancel(flow.id)).rejects.toThrow(QueueError);
+      await expect(context.composition.add(flow.id, [{ queue: 'late', payload: '{}', delaySeconds: 0 }])).rejects.toThrow(QueueError);
+      await expect(context.composition.results(flow.id)).rejects.toThrow(QueueError);
+      await expect(context.composition.find(flow.id)).rejects.toThrow(QueueError);
+      expect(await snapshot(context)).toEqual(before);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a settlement when a key of the batch holds a value of another type, and leaves the claim', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { total: 1 });
+      const job = await claim(context, members[0]!);
+      await context.command('DEL', context.key(`queues-batch-members:${id}`));
+      await context.command('SET', context.key(`queues-batch-members:${id}`), 'text');
+      const before = await snapshot(context);
+      await expect(context.driver.ack(job, undefined, settle(id, members[0]!, 'succeeded'))).rejects.toThrow(/another type/);
+      await expect(context.driver.fail(job, settle(id, members[0]!, 'failed'))).rejects.toThrow(/another type/);
+      expect(await snapshot(context)).toEqual(before);
+      expect(await context.command<number>('ZCARD', context.key(`queues:${queueOf(members[0]!)}:reserved`))).toBe(1);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('prunes in pages: batches that stay do not hide the ones behind them', async () => {
+    await withBatches(async (context) => {
+      const { clock } = context.queue;
+      const kept = Array.from({ length: 150 }, () => ({ id: crypto.randomUUID(), kind: 'batch' as const, total: 1, allowFailures: false }));
+      await context.composition.create(kept, []);
+      clock.travel({ seconds: 1 });
+      const due = Array.from({ length: 120 }, () => ({ id: crypto.randomUUID(), kind: 'batch' as const, total: 0, allowFailures: false }));
+      await context.composition.create(due, []);
+      await followed(context);
+      clock.travel({ seconds: 10 });
+      const now = clock.now();
+      expect(await context.composition.prune({ now, finishedBefore: now })).toEqual({ batches: 120, results: 0 });
+      expect(await context.command<number>('ZCARD', context.key('queues-batches'))).toBe(150);
+      expect(await context.command<string[]>('KEYS', context.key(`queues-batch:${due[0]!.id}*`))).toEqual([]);
+      expect(await context.composition.prune({ now, unfinishedBefore: now })).toEqual({ batches: 150, results: 0 });
+      expect(await context.command<string[]>('KEYS', context.key('queues-batch*'))).toEqual([]);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('leaves the batch index entry of a batch that is gone out of the index, and a batch of another format version in it', async () => {
+    await withBatches(async (context) => {
+      const gone = crypto.randomUUID();
+      await context.command('ZADD', context.key('queues-batches'), context.queue.clock.now(), gone);
+      await context.command('ZADD', context.key('queues-batches'), context.queue.clock.now(), 'not an id');
+      const foreign = await createBatch(context, { total: 1 });
+      await context.command('HSET', context.key(`queues-batch:${foreign.id}`), 'v', '3');
+      const now = context.queue.clock.now() + 1000;
+      expect(await context.composition.prune({ now, unfinishedBefore: now, finishedBefore: now, cancelledBefore: now })).toEqual({ batches: 0, results: 0 });
+      expect((await context.command<string[]>('ZRANGE', context.key('queues-batches'), 0, -1)).toSorted()).toEqual([foreign.id, 'not an id'].toSorted());
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('counts every job once when twenty acknowledgements come from two drivers on separate connections', async () => {
+    await withBatches(async (context) => {
+      const other = redisConnections(REDIS_URL!, context.prefix);
+      try {
+        const second = new RedisQueueDriver(other.get(), { retryAfterSeconds: 90, clock: context.queue.clock });
+        const { id, members } = await createBatch(context, { total: 20 });
+        const jobs = await Promise.all(members.map((member) => claim(context, member)));
+        await Promise.all(jobs.map((job, n) => (n % 2 === 0 ? context.driver : second).ack(job, undefined, settle(id, members[n]!, 'succeeded'))));
+        expect(labels(await followed(context))).toEqual(['then', 'finally']);
+        expect(await context.composition.find(id)).toMatchObject({ pendingJobs: 0 });
+      } finally {
+        await other.close();
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('settles with a chain, a result and the continuations in one call, and writes none of it for a stale claim', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { total: 2 });
+      const chained = [{ queue: 'chained', payload: '{}', priority: 5, delaySeconds: 0 }];
+      const result = (member: string) => ({ id: member, job: 'test.child', value: '{"v":1,"data":1}', expiresAt: context.queue.clock.now() + 60_000 });
+      await context.driver.ack(await claim(context, members[0]!), undefined, settle(id, members[0]!, 'succeeded'));
+      const stale = await claim(context, members[1]!);
+      context.queue.clock.travel({ seconds: 91 });
+      const holder = (await context.driver.reserve([queueOf(members[1]!)]))!;
+      const before = await snapshot(context);
+      expect(await context.driver.ack(stale, chained, { ...settle(id, members[1]!, 'succeeded'), result: result(members[1]!) })).toBe(false);
+      expect(await context.driver.size('chained')).toBe(0);
+      expect(await snapshot(context)).toEqual(before);
+      expect(await context.driver.ack(holder, chained, { ...settle(id, members[1]!, 'succeeded'), result: result(members[1]!) })).toBe(true);
+      expect(await context.command<number>('ZCARD', context.key('queues-priority:chained'))).toBe(1);
+      expect(await context.command<number>('EXISTS', context.key(`queues-result:${members[1]}`))).toBe(1);
+      expect(await context.composition.find(id)).toMatchObject({ pendingJobs: 0, finishedAt: context.queue.clock.now() });
+      expect(labels(await followed(context))).toEqual(['then', 'finally']);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('wakes the queue of a job that a continuation, a create and an add queued', async () => {
+    await withBatches(async (context) => {
+      const woke = async (queue: string) => Number(await context.command<string>('ZSCORE', context.key(`queues-wake:${queue}`), 'w'));
+      const now = context.queue.clock.now();
+      const { id, members } = await createBatch(context, { total: 1 });
+      expect(await woke(queueOf(members[0]!))).toBe(now);
+      expect(await context.composition.add(id, [{ queue: 'added', payload: '{}', delaySeconds: 0 }])).toBe(true);
+      expect(await woke('added')).toBe(now);
+      await context.driver.ack(await claim(context, members[0]!), undefined, settle(id, members[0]!, 'succeeded'));
+      await context.driver.ack((await context.driver.reserve(['added']))!, undefined, settle(id, crypto.randomUUID(), 'succeeded'));
+      expect(await woke('follow')).toBe(now);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a continuation it cannot queue, and writes nothing', async () => {
+    await withBatches(async (context) => {
+      const cases: [string, (id: string) => Promise<unknown>, RegExp][] = [
+        ['a priority that is no number', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'then.priority', 'x'), /whole number/],
+        ['a priority with a fraction', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'then.priority', '1.5'), /whole number/],
+        ['a queue named like the keys of another', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'then.queue', 'a:delayed'), /ends in ":delayed"/],
+        ['a payload that is an empty object', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'then.payload', '{}'), /cannot be read/],
+        ['a payload that is no object', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'then.payload', '[1]'), /cannot be read/],
+      ];
+      for (const [what, plant, message] of cases) {
+        const { id, members } = await createBatch(context, { total: 1 });
+        await plant(id);
+        const job = await claim(context, members[0]!);
+        const before = await snapshot(context);
+        const refusal = context.driver.ack(job, undefined, settle(id, members[0]!, 'succeeded'));
+        await expect(refusal, what).rejects.toThrow(QueueError);
+        await expect(refusal, what).rejects.toThrow(message);
+        expect(await snapshot(context), what).toEqual(before);
+        expect(await context.command<number>('ZCARD', context.key(`queues:${queueOf(members[0]!)}:reserved`)), what).toBe(1);
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a continuation that changed between the reading and the script, and leaves the claim', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { total: 1 });
+      const raw = redisConnections(REDIS_URL!, context.prefix);
+      try {
+        const real = raw.get();
+        const hash = real.key(`queues-batch:${id}`);
+        // Right after the driver read the continuations, another process changes the priority of `then`.
+        const racing = new Proxy(real, {
+          get: (target, property) =>
+            property === 'command'
+              ? async (args: string[]) => {
+                  const reply = await target.command(args);
+                  if (args[0] === 'HMGET' && args[1] === hash) await target.command(['HSET', hash, 'then.priority', '7']);
+                  return reply;
+                }
+              : (target as unknown as Record<string | symbol, unknown>)[property] instanceof Function
+                ? ((target as unknown as Record<string | symbol, (...args: unknown[]) => unknown>)[property] as (...args: unknown[]) => unknown).bind(target)
+                : (target as unknown as Record<string | symbol, unknown>)[property],
+        });
+        const driver = new RedisQueueDriver(racing, { retryAfterSeconds: 90, clock: context.queue.clock });
+        const job = await claim(context, members[0]!);
+        const before = await snapshot(context);
+        await expect(driver.ack(job, undefined, settle(id, members[0]!, 'succeeded'))).rejects.toThrow(/cannot be read/);
+        // The change of the other process is the one difference.
+        await context.command('HDEL', hash, 'then.priority');
+        expect(await snapshot(context)).toEqual(before);
+        expect(await context.command<number>('ZCARD', context.key(`queues:${queueOf(members[0]!)}:reserved`))).toBe(1);
+      } finally {
+        await raw.close();
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses a settlement when any key it writes holds a value of another type, and leaves the claim', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { total: 1 });
+      const member = members[0]!;
+      const job = await claim(context, member);
+      const keys = [
+        `queues-batch-members:${id}`,
+        `queues-batch:${id}:failed`,
+        `queues-batch:${id}:results`,
+        `queues-result:${member}`,
+        'queues-results',
+        'queues:follow',
+        'queues:follow:delayed',
+        'queues-priority:follow',
+        'queues-wake:follow',
+        'queues:chained',
+        'queues:chained:delayed',
+        'queues-priority:chained',
+        'queues-wake:chained',
+      ];
+      const next = [{ queue: 'chained', payload: '{}', delaySeconds: 0 }];
+      const result = { id: member, job: 'test.child', value: '{}', expiresAt: context.queue.clock.now() + 1000 };
+      for (const name of keys) {
+        await context.command('DEL', context.key(name));
+        // The result key is a string, so it is refused as a hash.
+        if (name.startsWith('queues-result:')) await context.command('HSET', context.key(name), 'a', 'b');
+        else await context.command('SET', context.key(name), 'text');
+        const before = await snapshot(context);
+        await expect(context.driver.ack(job, next, { ...settle(id, member, 'succeeded'), result }), name).rejects.toThrow(/another type/);
+        expect(await snapshot(context), name).toEqual(before);
+        expect(await context.command<number>('ZCARD', context.key(`queues:${queueOf(member)}:reserved`)), name).toBe(1);
+        await context.command('DEL', context.key(name));
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('refuses to create and to prune when a key of the batch holds a value of another type, and writes nothing', async () => {
+    await withBatches(async (context) => {
+      const id = crypto.randomUUID();
+      const batch: NewBatch = { id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: crypto.randomUUID(), job: 'test.child' }], parent: continuation('parent') };
+      for (const name of ['queues-batches', `queues-batch:${id}`, `queues-batch-members:${id}`, `queues-batch:${id}:order`]) {
+        await context.command('SET', context.key(name), 'text');
+        const before = await snapshot(context);
+        await expect(context.composition.create([batch], [{ queue: 'created', payload: '{}', delaySeconds: 0 }]), name).rejects.toThrow(/another type/);
+        expect(await snapshot(context), name).toEqual(before);
+        await context.command('DEL', context.key(name));
+      }
+      const due = await createBatch(context, { total: 0 });
+      await followed(context);
+      for (const name of [`queues-batch:${due.id}:failed`, `queues-batch:${due.id}:results`, `queues-batch-members:${due.id}`, `queues-batch:${due.id}:order`]) {
+        await context.command('SET', context.key(name), 'text');
+        const before = await snapshot(context);
+        const now = context.queue.clock.now() + 1000;
+        await expect(context.composition.prune({ now, finishedBefore: now }), name).rejects.toThrow(/another type|WRONGTYPE/);
+        expect(await snapshot(context), name).toEqual(before);
+        await context.command('DEL', context.key(name));
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('reads every stored batch of the fixture directory', async () => {
+    await withBatches(async (context) => {
+      const directory = new URL('../__fixtures__/formats/redis-batch/', import.meta.url);
+      const files = readdirSync(directory).filter((file) => file.endsWith('.json'));
+      expect(files).toEqual(expect.arrayContaining(['v1.json', 'v1-batch.json', 'v1-cancelled.json']));
+      for (const file of files) {
+        const doc = JSON.parse(readFileSync(new URL(file, directory), 'utf8')) as { batch: string; stored?: Record<string, Record<string, string>>; midway?: Record<string, unknown>; expected?: unknown };
+        const stored = (doc.stored ?? doc.midway) as { hash: Record<string, string>; failed?: Record<string, string>; members?: Record<string, string>; order?: string[] };
+        const { command, key } = context;
+        await command('HSET', key(`queues-batch:${doc.batch}`), ...Object.entries(stored.hash).flat());
+        if (stored.failed !== undefined && Object.keys(stored.failed).length > 0) await command('HSET', key(`queues-batch:${doc.batch}:failed`), ...Object.entries(stored.failed).flat());
+        if (stored.members !== undefined && Object.keys(stored.members).length > 0) await command('HSET', key(`queues-batch-members:${doc.batch}`), ...Object.entries(stored.members).flat());
+        if (stored.order !== undefined) await command('RPUSH', key(`queues-batch:${doc.batch}:order`), ...stored.order);
+        const found = await context.composition.find(doc.batch);
+        expect(found?.id, file).toBe(doc.batch);
+        if (doc.expected !== undefined) expect(found, file).toEqual(doc.expected);
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('prunes every due batch when an entry of the index has no batch any more', async () => {
+    await withBatches(async (context) => {
+      const { clock } = context.queue;
+      const gone = crypto.randomUUID();
+      await context.command('ZADD', context.key('queues-batches'), clock.now() - 1000, gone);
+      const due = Array.from({ length: 150 }, () => ({ id: crypto.randomUUID(), kind: 'batch' as const, total: 0, allowFailures: false }));
+      await context.composition.create(due, []);
+      await followed(context);
+      const now = clock.now() + 1000;
+      expect(await context.composition.prune({ now, finishedBefore: now })).toEqual({ batches: 150, results: 0 });
+      expect(await context.command<number>('ZCARD', context.key('queues-batches'))).toBe(0);
+      expect(await context.command<string[]>('KEYS', context.key('queues-batch*'))).toEqual([]);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('prunes the due batch at the page boundary behind a gone entry and batches that stay', async () => {
+    await withBatches(async (context) => {
+      const { clock } = context.queue;
+      await context.command('ZADD', context.key('queues-batches'), clock.now() - 1000, crypto.randomUUID());
+      // A gone entry, 99 batches that stay, then due ones: the first due batch opens the second page.
+      await context.composition.create(Array.from({ length: 99 }, () => ({ id: crypto.randomUUID(), kind: 'batch' as const, total: 1, allowFailures: false })), []);
+      clock.travel({ seconds: 1 });
+      await context.composition.create(Array.from({ length: 30 }, () => ({ id: crypto.randomUUID(), kind: 'batch' as const, total: 0, allowFailures: false })), []);
+      await followed(context);
+      const now = clock.now() + 1000;
+      expect(await context.composition.prune({ now, finishedBefore: now })).toEqual({ batches: 30, results: 0 });
+      expect(await context.command<number>('ZCARD', context.key('queues-batches'))).toBe(99);
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('writes the continuations of a batch in the field layout of the fixture', async () => {
+    await withBatches(async (context) => {
+      const doc = JSON.parse(readFileSync(new URL('../__fixtures__/formats/redis-batch/v1-batch.json', import.meta.url), 'utf8')) as { stored: { hash: Record<string, string> } };
+      const stored = doc.stored.hash;
+      const id = crypto.randomUUID();
+      await context.composition.create(
+        [
+          {
+            id,
+            kind: 'batch',
+            total: 1,
+            allowFailures: false,
+            // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+            then: { queue: stored['then.queue']!, payload: stored['then.payload']! },
+            catch: { queue: stored['catch.queue']!, payload: stored['catch.payload']!, priority: Number(stored['catch.priority']) },
+            finally: { queue: stored['finally.queue']!, payload: stored['finally.payload']! },
+          },
+        ],
+        [],
+      );
+      const written = Object.fromEntries(
+        Object.entries(await hash(context, `queues-batch:${id}`)).filter(([field]) => field.includes('.')),
+      );
+      const fixture = Object.fromEntries(Object.entries(stored).filter(([field]) => field.includes('.')));
+      expect(written).toEqual(fixture);
+    });
+  });
+
+  it('never builds a key from an id that is no UUID, and refuses an invalid settlement before it asks Redis', async () => {
+    const { connection, calls } = untouched();
+    const driver = new RedisQueueDriver(connection, { retryAfterSeconds: 90 });
+    const composition = (await driver.composition())!;
+    for (const id of ['', '../x', "x' or '1'='1", 'queues-batch:*', '3F6C9A52-81D4-4B7E-A0C3-5E2D7B9F1A64', `${crypto.randomUUID()}:failed`, 'a'.repeat(1000)]) {
+      expect(await composition.find(id)).toBeUndefined();
+      expect(await composition.cancel(id)).toBe(false);
+      expect(await composition.add(id, [{ queue: 'late', payload: '{}', delaySeconds: 0 }])).toBe(false);
+      expect(await composition.result(id)).toBeUndefined();
+      expect(await composition.results(id)).toEqual([]);
+      const job = { id: 'x', queue: 'q', payload: 'p', attempts: 1, reservedAt: 0 };
+      const batch = { id, member: crypto.randomUUID(), outcome: 'succeeded' as const, job: crypto.randomUUID() };
+      await expect(driver.ack(job, undefined, { batch })).rejects.toThrow(QueueError);
+      await expect(driver.fail(job, { batch })).rejects.toThrow(QueueError);
+      await expect(driver.ack(job, undefined, { result: { id, job: 'test.child', value: '{}', expiresAt: 1 } })).rejects.toThrow(QueueError);
+    }
+    await expect(composition.prune({ now: Number.NaN })).rejects.toThrow(QueueError);
+    expect(calls).toEqual([]);
   });
 });

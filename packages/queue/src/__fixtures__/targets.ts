@@ -12,9 +12,10 @@ import { Connections, sql, type Connection, type ConnectionOptions, type Migrati
 import { requireDriver, runMigration, tableHasColumn } from '@marmeon/database/internal';
 import { RedisConnections } from '@marmeon/redis';
 import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
+import type { MemberState } from '../composition.ts';
 import type { FailedJobStore, QueueDriver } from '../driver.ts';
 import { DatabaseFailedJobStore, DatabaseQueueDriver } from '../drivers/database.ts';
-import { MemoryFailedJobStore, memoryBatches, MemoryQueueDriver } from '../drivers/memory.ts';
+import { MemoryFailedJobStore, memoryBatches, memoryMembers, MemoryQueueDriver } from '../drivers/memory.ts';
 import { RedisQueueDriver } from '../drivers/redis.ts';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), Redis when `MARMEON_TEST_REDIS_URL` is (`pnpm test:redis`). */
@@ -129,6 +130,8 @@ export interface QueueUnderTest {
   markBatchFormat(id: string, v: unknown): Promise<void>;
   /** The stored batch `id` as the driver keeps it, opaque to the caller: compared before and after, to show that nothing was written. */
   rawBatch(id: string): Promise<string | undefined>;
+  /** Writes the state of `member` of the batch `id` as a release this one does not know it would: `state` is a name the driver has no meaning for. */
+  markMemberState(id: string, member: string, state: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -154,6 +157,12 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
       async rawBatch(id) {
         return batches.get(id);
       },
+      async markMemberState(id, member, state) {
+        const stored = memoryMembers(driver);
+        let store = stored.get(id);
+        if (store === undefined) stored.set(id, (store = { flow: false, members: new Map() }));
+        store.members.set(member, { job: store.members.get(member)?.job, state: { state } as unknown as MemberState });
+      },
       close: drop,
     };
   }
@@ -170,12 +179,24 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
     clock,
     target,
     connections,
-    // The database and redis drivers bring their own planting of a foreign version with their composition.
-    async markBatchFormat() {
-      throw new Error(`markBatchFormat is not written for the ${target.kind} queue yet.`);
+    // The database drivers bring their own planting of a foreign version and member state with their composition.
+    async markBatchFormat(id, v) {
+      if (target.kind !== 'redis') throw new Error(`markBatchFormat is not written for the ${target.kind} queue yet.`);
+      const hash = redis!.get().key(`queues-batch:${id}`);
+      // A number is a version as written; a text is written quoted, so that the text "1" is not the version 1.
+      if (v === undefined) await redis!.get().command(['HDEL', hash, 'v']);
+      else await redis!.get().command(['HSET', hash, 'v', typeof v === 'string' ? JSON.stringify(v) : String(v)]);
     },
-    async rawBatch() {
-      throw new Error(`rawBatch is not written for the ${target.kind} queue yet.`);
+    async rawBatch(id) {
+      if (target.kind !== 'redis') throw new Error(`rawBatch is not written for the ${target.kind} queue yet.`);
+      const flat = await redis!.get().command<string[]>(['HGETALL', redis!.get().key(`queues-batch:${id}`)]);
+      if (flat.length === 0) return undefined;
+      // The structure of the batch alone: the member states, failed jobs and results live in keys of their own.
+      return JSON.stringify(Object.fromEntries(Array.from({ length: flat.length / 2 }, (_, n) => [flat[2 * n]!, flat[2 * n + 1]!] as const).toSorted(([a], [b]) => (a < b ? -1 : 1))));
+    },
+    async markMemberState(id, member, state) {
+      if (target.kind !== 'redis') throw new Error(`markMemberState is not written for the ${target.kind} queue yet.`);
+      await redis!.get().command(['HSET', redis!.get().key(`queues-batch-members:${id}`), member, state]);
     },
     close: async () => {
       await redis?.close();

@@ -24,6 +24,18 @@ export function memoryBatches(driver: MemoryQueueDriver): Map<string, string> {
   return batches;
 }
 
+type MemberStore = Map<string, { readonly flow: boolean; readonly members: Map<string, { readonly job: string | undefined; state: MemberState }> }>;
+
+/** The members of a driver's batches: for the tests of the composition contract, which plant a member state a release does not know. Not exported from the package. @internal */
+const MEMBER_STORES = new WeakMap<MemoryQueueDriver, MemberStore>();
+
+/** The member states of a driver's batches, by batch id. @internal */
+export function memoryMembers(driver: MemoryQueueDriver): MemberStore {
+  const members = MEMBER_STORES.get(driver);
+  if (members === undefined) throw new Error('Not a MemoryQueueDriver.');
+  return members;
+}
+
 /**
  * Jobs in this process's memory — what the `QueueFake` runs `app.queue.work()` on, and a driver for unit tests. Every
  * operation is synchronous, so it is atomic within the process; it is never shared between processes. It keeps batches and results too
@@ -39,12 +51,13 @@ export class MemoryQueueDriver implements QueueDriver {
    * The members of each batch, outside the batch JSON: settling a job touches its own member and the counters only. A flow has an entry
    * (with its job name) for each member from `create` on, in the order it gave them; a batch gets one when a member ends.
    */
-  readonly #members = new Map<string, { readonly flow: boolean; readonly members: Map<string, { readonly job: string | undefined; state: MemberState }> }>();
+  readonly #members: MemberStore = new Map();
   readonly #results = new Map<string, StoredResult>();
   #next = 1;
 
   constructor(options: { clock?: Clock; retryAfterSeconds?: number } = {}) {
     BATCH_STORES.set(this, this.#batches);
+    MEMBER_STORES.set(this, this.#members);
     this.#clock = options.clock ?? new SystemClock();
     this.#retryAfterSeconds = options.retryAfterSeconds ?? 90;
   }

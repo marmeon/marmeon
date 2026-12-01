@@ -595,6 +595,16 @@ only a `list` holds the jobs of `x:delayed`; a `zset` is the delayed set of the 
 
 The driver also writes the sorted set `queues-wake:a`, the marker that its `wait` blocks on (see [drivers](drivers.md#queue-drivers-and-failed-job-stores)). Its name does not begin with `queues:`, so it takes no queue name away. Jobs with a priority other than 0 wait in the sorted set `queues-priority:a`, which begins with `queues-priority:`, not `queues:`, so it takes no queue name away either.
 
+When a batch, a flow or a job result is stored, the `redis` driver writes more keys under your prefix: `queues-batch:<id>`, `queues-batch:<id>:failed`, `queues-batch:<id>:results`, `queues-batch:<id>:order`, `queues-batch-members:<id>`, `queues-batches`, `queues-result:<id>` and `queues-results`. None begins with `queues:`, so none takes a queue name away: a queue called `x`, `batch` or `batches` never meets a batch. `<id>` is a UUID, and a key is never built from anything else.
+
+- `queues-batch:<id>` is a hash of plain fields: the counters, the times, and each continuation (`then`, `catch`, `finally` or `parent`) as two or three fields of its own: `<name>.queue`, `<name>.payload`, and `<name>.priority` unless it is 0. A continuation leaves the hash in the script that queues it.
+- `queues-batch-members:<id>` holds the state of each member: `pending`, `done` or `failed:<job id>`. `queues-batch:<id>:failed` lists the failed members with their jobs. Settling a job reads and writes its own member and the counters, so the work does not grow with the size of the batch.
+- A flow keeps the order of its members in the list `queues-batch:<id>:order` and the results of its members in the hash `queues-batch:<id>:results`, which stay until the flow is pruned.
+- `queues-batches` is a sorted set of the batches by the time they were created. A prune walks it a hundred batches at a time and removes each batch that is due, with its other keys, in one script. The result keys of a flow's members that have not expired stay until Redis removes them.
+- `queues-result:<id>` is a string with the result of a job. Redis removes it a second after the result expires. `queues-results` is a sorted set of the results that are not a flow member's, scored by their expiry, and a prune removes the entries of the results that expired.
+
+A worker acknowledges a job and settles it in one script, so a job counts once however often it runs, and only while its claim is held. When the job counts for a batch, a script that finds the batch in another format version, or a member with a state this release does not know, writes nothing and fails with a `QueueError`: the job stays claimed. A settlement that carries only a result acknowledges the job and writes the result. Let the queue's Redis user use these keys and commands before you deploy (see [Redis](redis.md#the-keys-the-framework-writes)).
+
 The `database` driver needs its tables, `jobs` and `failed_jobs`, and the column `priority` of `jobs` to order by [priority](#priorities). A third migration creates `job_batches`, `job_batch_members` and `job_results`, the tables of job batches, flows and stored job results. The queue works and stays ready without them. A new app has all of them. Otherwise write the migrations and run them:
 
 ```sh

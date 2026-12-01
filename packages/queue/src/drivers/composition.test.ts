@@ -8,7 +8,7 @@ import { QueueError } from '../registry.ts';
 // A driver that gets the capability turns its flag on in COMPOSES; the table is not copied.
 
 /** Whether a driver offers `composition()`: the flag a driver's step turns on once its store passes the table. */
-const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: false, pgsql: false, redis: false };
+const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: false, pgsql: false, redis: true };
 
 type Outcome = BatchSettlement['outcome'];
 
@@ -23,6 +23,8 @@ interface Harness {
   /** Lets every claim expire and claims `member` again: the token (`attempts`) of the new claim. */
   reclaim(member: string): Promise<ReservedJob | undefined>;
   markFormat(id: string, v: unknown): Promise<void>;
+  /** Writes the state of a member as a release that knows another one would. */
+  markMember(id: string, member: string, state: string): Promise<void>;
   raw(id: string): Promise<string | undefined>;
   /** The records of the continuations queued since the last call, in order; each is taken off the queue. */
   drain(): Promise<string[]>;
@@ -56,6 +58,7 @@ async function harness(kind: QueueKind, options: { retryAfterSeconds?: number } 
     clock,
     retryAfterSeconds: options.retryAfterSeconds ?? RETRY_AFTER_SECONDS,
     markFormat: (id, v) => queue.markBatchFormat(id, v),
+    markMember: (id, member, state) => queue.markMemberState(id, member, state),
     raw: (id) => queue.rawBatch(id),
     async reclaim(member) {
       clock.travel({ seconds: (options.retryAfterSeconds ?? RETRY_AFTER_SECONDS) + 1 });
@@ -745,6 +748,29 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.composition.prune({ now: h.clock.now() + 1e9, unfinishedBefore: h.clock.now() + 1e9, finishedBefore: h.clock.now() + 1e9, cancelledBefore: h.clock.now() + 1e9 })).toEqual({ batches: 0, results: 0 });
       expect(await h.raw(id)).toBe(before);
       // The job stayed claimed: it is claimed again only after its claim expires, with the next token.
+      expect(await h.driver.reserve([`member:${members[0]}`])).toBeUndefined();
+      expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+    },
+  })),
+  ...(['batch', 'flow'] as const).map((kind): Scenario => ({
+    name: `refuses an ack and a fail of a member of a ${kind} whose state it does not know, and the job stays claimed`,
+    async run(h) {
+      const { id, members } = await h.create({ kind, total: 2, allowFailures: true });
+      const job = await h.claim(members[0]!);
+      await h.markMember(id, members[0]!, 'running');
+      const before = await h.raw(id);
+      const found = await h.composition.find(id);
+      const result = resultOf(members[0]!, h.clock.now() + 60_000, id);
+      for (const outcome of ['succeeded', 'skipped', 'failed'] as const) {
+        await expect(h.end(id, members[0]!, outcome, job, result), outcome).rejects.toThrow(QueueError);
+      }
+      // Nothing visible was written: not the batch structure (`raw`), its counts, a continuation, a result. A driver's own tests compare the member store too.
+      expect(await h.raw(id)).toBe(before);
+      expect(await h.composition.find(id)).toEqual(found);
+      expect(await h.composition.result(members[0]!)).toBeUndefined();
+      expect(await h.composition.results(id)).toEqual([]);
+      expect(await h.follows()).toEqual([]);
+      // The claim is still held: the job is claimed again only after it expires, with the next token.
       expect(await h.driver.reserve([`member:${members[0]}`])).toBeUndefined();
       expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
     },
