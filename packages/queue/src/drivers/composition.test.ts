@@ -1462,6 +1462,47 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     }
   });
 
+  it.each([
+    ['unfinished', (before: number) => ({ unfinishedBefore: before })],
+    ['cancelled', (before: number) => ({ cancelledBefore: before })],
+    // The flow finishes at `before - 1000`: not before this `finishedBefore`, so the finished half of the test keeps it too.
+    ['unfinished (finished ones asked for too)', (before: number) => ({ unfinishedBefore: before, finishedBefore: before - 1000 })],
+  ] as const)('keeps a %s batch that finished after the ids were read, and the results its parent reads', async (label, cutoff) => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const flow = await h.create({ kind: 'flow', total: 1, allowFailures: label === 'unfinished' });
+      const job = await h.claim(flow.members[0]!);
+      if (label === 'cancelled') expect(await h.composition.cancel(flow.id)).toBe(true);
+      const expiresAt = h.clock.now() + 10;
+      const connections = queue.connections!;
+      let hooked = 0;
+      const driver = new DatabaseQueueDriver(
+        {
+          db: connections.get(),
+          driver: kind,
+          hasTables: async () => true,
+          // The ids are read before the transaction begins: a worker ends the last member in between, and the flow finishes.
+          transaction: async (work) => {
+            hooked++;
+            expect(await h.end(flow.id, flow.members[0]!, 'succeeded', job, resultOf(flow.members[0]!, expiresAt))).toBe(true);
+            return connections.transaction(() => work());
+          },
+          inTransaction: () => connections.inTransaction(),
+        },
+        { retryAfterSeconds: 90, clock: queue.clock },
+      );
+      const now = h.clock.now() + 1000;
+      expect(await (await driver.composition())!.prune({ now, ...cutoff(now) })).toEqual({ batches: 0, results: 0 });
+      expect(hooked).toBe(1);
+      // The flow finished after its cutoff and stays, with its member; its parent can still read the child's expired result.
+      expect(await h.composition.find(flow.id)).toMatchObject({ pendingJobs: 0 });
+      expect(await countOf(queue, 'job_batch_members')).toBe(1);
+      expect(await countOf(queue, 'job_results')).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
   it.runIf(kind === 'pgsql')('locks a batch before its members when it prunes, so a settlement that holds the batch cannot deadlock with it', async () => {
     const { h, queue, close } = await harness(kind);
     const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
@@ -1481,6 +1522,31 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
         });
       expect(await pruning).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.find(id)).toBeUndefined();
+    } finally {
+      await holder.destroy();
+      await close();
+    }
+  });
+
+  it.runIf(kind === 'pgsql')('judges a batch again after waiting for its lock, and keeps one a settlement finished meanwhile', async () => {
+    const { h, queue, close } = await harness(kind);
+    const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
+    try {
+      const { id } = await h.create({ kind: 'flow', total: 1 });
+      const now = h.clock.now() + 1000;
+      let pruning: Promise<{ batches: number; results: number }> | undefined;
+      await holder
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          // A settlement holds the batch row while prune waits for it, and finishes the batch before it lets go.
+          await sql`select id from job_batches where id = ${id} for update`.execute(trx);
+          pruning = h.composition.prune({ now, unfinishedBefore: now });
+          await waitForLockWaiters(queue, 1);
+          await sql`update job_batches set finished_at = cast(${h.clock.now()} as bigint) where id = ${id}`.execute(trx);
+        });
+      expect(await pruning).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.find(id)).toBeDefined();
     } finally {
       await holder.destroy();
       await close();

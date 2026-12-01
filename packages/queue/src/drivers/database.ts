@@ -451,7 +451,7 @@ export function resultStatement(sql: Sql, { id, now }: { id: string; now: number
 }
 
 /**
- * The ids of the batches a pruning kind names (the caller reads each one's structure under a lock, to leave one of another version alone): `finished` ones
+ * The ids of the batches a pruning kind names (the caller judges each one again under a lock, see {@link pruneDue}): `finished` ones
  * that finished before `before`, `cancelled` ones that did not finish and were cancelled before it, `unfinished` ones that did not finish and
  * began before it. Each reads through the index on `(finished_at, created_at)`. Exported for the EXPLAIN test.
  */
@@ -462,6 +462,16 @@ export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' |
     unfinished: sql`finished_at is null and created_at < cast(${before} as bigint)`,
   }[kind];
   return sql<{ id: string }>`select id from job_batches where ${where}`;
+}
+
+/**
+ * Whether a batch is due for pruning under all of `options`, the same test the other drivers make: a finished batch by `finishedBefore`, an
+ * unfinished one by `cancelledBefore` or `unfinishedBefore`. Read under the batch's lock, so a batch a worker finished after its id was read is judged as it is now.
+ */
+export function pruneDue(sql: Sql, options: PruneBatchesOptions) {
+  const before = (cutoff: number | undefined, condition: (at: number) => ReturnType<Sql>) => (cutoff === undefined ? sql`1 = 0` : condition(cutoff));
+  return sql`(case when finished_at is not null then ${before(options.finishedBefore, (at) => sql`finished_at < cast(${at} as bigint)`)}
+    else (${before(options.cancelledBefore, (at) => sql`cancelled_at is not null and cancelled_at < cast(${at} as bigint)`)}) or (${before(options.unfinishedBefore, (at) => sql`created_at < cast(${at} as bigint)`)}) end)`;
 }
 
 /**
@@ -1012,9 +1022,9 @@ export class DatabaseQueueDriver implements QueueDriver {
           const chunk = ids.slice(at, at + PRUNE_CHUNK);
           batches += await this.#within(connection, async (db) => {
             // The batch rows are locked first, in the order everything else locks them (batch, then member), and judged under the lock: a batch another release
-            // rewrote since the ids were read belongs to that release, and one a worker is settling is waited for.
+            // rewrote since the ids were read belongs to that release, one a worker is settling is waited for, and one that finished since is due only by `finishedBefore`.
             if (connection.driver === 'sqlite') await sql`update job_batches set id = id where id in (${sql.join(chunk)})`.execute(db);
-            const locked = await sql<{ id: string; options: string }>`select id, options from job_batches where id in (${sql.join(chunk)}) order by id ${connection.driver === 'pgsql' ? sql`for update` : sql``}`.execute(db);
+            const locked = await sql<{ id: string; options: string }>`select id, options from job_batches where id in (${sql.join(chunk)}) and ${pruneDue(sql, options)} order by id ${connection.driver === 'pgsql' ? sql`for update` : sql``}`.execute(db);
             const kept = locked.rows.filter((row) => readStoredState(row.options)?.id === row.id).map((row) => row.id);
             if (kept.length === 0) return 0;
             const removed = await sql`delete from job_batches where id in (${sql.join(kept)})`.execute(db);
