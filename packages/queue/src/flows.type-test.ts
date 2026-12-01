@@ -1,7 +1,7 @@
 // What `queue.flow()`, `job.children()` and `job.childResults()` take and give back — checked by `tsc` (typecheck), never run.
 import * as v from 'valibot';
 import { fakeJobContext } from './fake-context.ts';
-import { Queue, type ChildOutcome, type DispatchedFlow, type FlowOptions, type JobContext } from './index.ts';
+import { Queue, type ChildOutcome, type DispatchedFlow, type FlowNode, type FlowOptions, type JobContext } from './index.ts';
 
 declare const queue: Queue;
 declare const job: JobContext;
@@ -48,7 +48,8 @@ export async function shape(): Promise<void> {
   const id: string = flow.id;
   const parent: string = flow.jobId;
   const children: readonly string[] = flow.childIds;
-  void [id, parent, children];
+  const nested: readonly DispatchedFlow[] = flow.flows;
+  void [id, parent, children, nested];
 }
 
 // The parent takes its own payload.
@@ -127,3 +128,42 @@ export async function inATest(): Promise<void> {
 fakeJobContext().childResults();
 // @ts-expect-error -- PlainJob keeps no result: add static result to its class
 fakeJobContext().childResults(PlainJob);
+
+// A nested flow is a node made by `flowNode()`, typed like `flow()`: the parent and each child take the payload of their own class.
+export const node: FlowNode = queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }], [PlainJob, { n: 1 }]], { name: 'inner', onChildFailure: 'continue' });
+export const nested: Promise<DispatchedFlow> = queue.flow(ReportJob, { reportId: 2 }, [[ChartJob, { chart: 'b' }]], { flows: [node, queue.flowNode(ReportJob, { reportId: 3 }, [[PlainJob, { n: 2 }]], { flows: [node] })] });
+// @ts-expect-error -- the parent of the inner node takes a number for `reportId`
+queue.flowNode(ReportJob, { reportId: '1' }, [[ChartJob, { chart: 'a' }]]);
+// @ts-expect-error -- the child of the inner node takes the payload of ChartJob
+queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 1 }]]);
+// @ts-expect-error -- ChartJob takes another payload than ReportJob
+queue.flowNode(ReportJob, { chart: 'a' }, [[ChartJob, { chart: 'a' }]]);
+// @ts-expect-error -- a child of a node is a pair, not a class
+queue.flowNode(ReportJob, { reportId: 1 }, [ChartJob]);
+// A payload that is wrong inside a node nested in a node is wrong where that node is made.
+export const deep = queue.flow(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], {
+  // @ts-expect-error -- the inner node's own payload is wrong
+  flows: [queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], { flows: [queue.flowNode(ReportJob, { reportId: 'x' }, [[ChartJob, { chart: 'a' }]])] })],
+});
+// @ts-expect-error -- a node takes no queue: the outer flow decides where it runs
+queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], { queue: 'x' });
+// @ts-expect-error -- a node takes no delay
+queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], { delay: 5 });
+// @ts-expect-error -- a node takes no connection
+queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], { connection: 'x' });
+// @ts-expect-error -- a node takes no priority
+queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], { priority: 1 });
+// Only flowNode() makes a node: an object that has the same fields is none, whether fresh or not.
+const lookalike = { parent: [ReportJob, { reportId: 1 }], children: [], options: {} };
+// @ts-expect-error -- a node carries the brand of flowNode()
+export const forged: FlowNode = lookalike;
+// @ts-expect-error -- an empty object is no node
+export const empty: FlowNode = {};
+// A FlowOptions variable may hold a queue, which a node refuses at run time: the type refuses it before.
+declare const wide: FlowOptions;
+// @ts-expect-error -- FlowOptions may carry queue, connection, delay and priority, which a node takes none of
+queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], wide);
+// @ts-expect-error -- `flows` takes nodes, not pairs of a class and a payload
+queue.flow(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }]], { flows: [[ReportJob, { reportId: 1 }]] });
+// @ts-expect-error -- the flow of a node is no tuple of tuples: a child of a node is no nested array
+queue.flowNode(ReportJob, { reportId: 1 }, [[ChartJob, { chart: 'a' }], [[PlainJob, { n: 1 }]]]);

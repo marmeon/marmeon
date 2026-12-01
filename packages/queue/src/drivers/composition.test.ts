@@ -544,6 +544,83 @@ const SCENARIOS: readonly Scenario[] = [
     },
   },
   {
+    name: 'creates a flow nested in another in one step, queues the inner parent after its children and counts the inner parent as a member of the outer flow',
+    run: async (h) => {
+      const [outer, inner, child, innerParent, innerChild] = Array.from({ length: 5 }, () => crypto.randomUUID()) as [string, string, string, string, string];
+      const batches: NewBatch[] = [
+        { id: outer, kind: 'flow', total: 2, allowFailures: false, members: [{ id: child, job: 'test.child' }, { id: innerParent, job: 'test.parent' }], parent: push('outer parent') },
+        { id: inner, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') },
+      ];
+      await h.composition.create(batches, [child, innerChild].map((member) => ({ queue: `member:${member}`, payload: JSON.stringify({ member }), delaySeconds: 0 })));
+      expect(await h.composition.find(outer)).toMatchObject({ kind: 'flow', totalJobs: 2, pendingJobs: 2 });
+      expect(await h.composition.find(inner)).toMatchObject({ kind: 'flow', totalJobs: 1, pendingJobs: 1 });
+      await h.run(outer, child, 'succeeded');
+      await h.run(inner, innerChild, 'succeeded');
+      // The inner parent is queued by the inner flow; the outer one waits for it.
+      const parent = await h.driver.reserve(['follow']);
+      expect(JSON.parse(parent!.payload)).toMatchObject({ label: 'inner parent' });
+      expect(await h.composition.find(outer)).toMatchObject({ pendingJobs: 1 });
+      expect((await h.composition.find(outer))?.finishedAt).toBeUndefined();
+      expect(await h.driver.ack(parent!, undefined, { batch: h.settlement(outer, innerParent, 'succeeded') })).toBe(true);
+      expect(await h.follows()).toEqual(['outer parent']);
+      expect(await h.composition.find(outer)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
+    },
+  },
+  {
+    name: 'queues the parent of the outer flow when the parent of a nested flow fails, and cancels the outer flow',
+    run: async (h) => {
+      const [outer, inner, innerParent, innerChild] = Array.from({ length: 4 }, () => crypto.randomUUID()) as [string, string, string, string];
+      const batches: NewBatch[] = [
+        { id: outer, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerParent, job: 'test.parent' }], parent: push('outer parent') },
+        { id: inner, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') },
+      ];
+      await h.composition.create(batches, [{ queue: `member:${innerChild}`, payload: JSON.stringify({ member: innerChild }), delaySeconds: 0 }]);
+      await h.run(inner, innerChild, 'succeeded');
+      const parent = await h.driver.reserve(['follow']);
+      expect(await h.driver.fail(parent!, { batch: h.settlement(outer, innerParent, 'failed') })).toBe(true);
+      expect(await h.follows()).toEqual(['outer parent']);
+      expect(await h.composition.find(outer)).toMatchObject({ failedJobs: 1, failedJobIds: [innerParent] });
+      expect((await h.composition.find(outer))?.cancelledAt).toBeDefined();
+    },
+  },
+  {
+    name: 'creates nothing when the inner flow of a nested pair is refused, though its parent is a member with no job of its own',
+    run: async (h) => {
+      const [outer, inner, innerParent, innerChild] = Array.from({ length: 4 }, () => crypto.randomUUID()) as [string, string, string, string];
+      const job = { queue: `member:${innerChild}`, payload: JSON.stringify({ member: innerChild }), delaySeconds: 0 };
+      const good: NewBatch = { id: outer, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerParent, job: 'test.parent' }], parent: push('outer parent') };
+      // The inner flow says it has two children but lists one.
+      const bad: NewBatch = { id: inner, kind: 'flow', total: 2, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') };
+      await expect(h.composition.create([good, bad], [job])).rejects.toThrow(QueueError);
+      expect(await h.composition.find(outer)).toBeUndefined();
+      expect(await h.composition.find(inner)).toBeUndefined();
+      expect(await h.driver.size(job.queue)).toBe(0);
+      expect(await h.follows()).toEqual([]);
+    },
+  },
+  {
+    name: 'queues the outer parent of a flow that continues only after every member ended, the failed inner parent counted',
+    run: async (h) => {
+      const [outer, inner, child, innerParent, innerChild] = Array.from({ length: 5 }, () => crypto.randomUUID()) as [string, string, string, string, string];
+      const batches: NewBatch[] = [
+        { id: outer, kind: 'flow', total: 2, allowFailures: true, members: [{ id: child, job: 'test.child' }, { id: innerParent, job: 'test.parent' }], parent: push('outer parent') },
+        { id: inner, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') },
+      ];
+      await h.composition.create(batches, [child, innerChild].map((member) => ({ queue: `member:${member}`, payload: JSON.stringify({ member }), delaySeconds: 0 })));
+      await h.run(inner, innerChild, 'succeeded');
+      const parent = await h.driver.reserve(['follow']);
+      expect(await h.driver.fail(parent!, { batch: h.settlement(outer, innerParent, 'failed') })).toBe(true);
+      // The outer child has not ended: the outer parent waits, and the flow is not cancelled.
+      expect(await h.follows()).toEqual([]);
+      expect(await h.composition.find(outer)).toMatchObject({ failedJobs: 1, failedJobIds: [innerParent] });
+      expect((await h.composition.find(outer))?.cancelledAt).toBeUndefined();
+      await h.run(outer, child, 'succeeded');
+      expect(await h.follows()).toEqual(['outer parent']);
+      expect(await h.composition.find(outer)).toMatchObject({ pendingJobs: 1, failedJobs: 1 });
+      expect((await h.composition.find(outer))?.finishedAt).toBeDefined();
+    },
+  },
+  {
     name: 'queues the parent of a flow of no child at once',
     async run(h) {
       await h.create({ kind: 'flow', total: 0 });

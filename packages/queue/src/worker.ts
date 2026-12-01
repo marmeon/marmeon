@@ -1482,7 +1482,8 @@ export class Worker {
   /**
    * The check the parent of a flow passes before it runs, after the check of its own batch if it is a member of one. A connection with no store (a missing table, a driver without one) or a flow the store cannot read holds the parent like a record of a newer version,
    * as for a member of a batch. A flow that is gone (deleted or pruned) ends the parent without running it (one warning per flow): a parent never runs without proof that its flow let it. A flow that has children that have not ended and is not cancelled holds the parent too. A cancelled flow, whether by a failed child or by `cancelBatch`,
-   * fails the parent for good without running it: it is recorded as failed, `failed()` runs and `JobFailed` fires. A finished flow runs it. `undefined` means: run.
+   * fails the parent for good without running it: it is recorded as failed, `failed()` runs and `JobFailed` fires. A finished flow runs it. `undefined` means: run. The parent of a nested flow ends for the flow around it as any member does:
+   * failed when it fails here or its flow is gone, so the outer parent never waits for it.
    */
   async #flowGate(
     reserved: ReservedJob,
@@ -1505,7 +1506,9 @@ export class Worker {
       return hold(error.message);
     }
     if (stored === undefined || stored.kind !== 'flow') {
-      return this.#endUnrun(reserved, record, undefined, `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running.`, claim, flow);
+      // The parent of a nested flow is a child of the flow around it: it counts there as failed, so that the outer parent does not wait for ever.
+      const counted = this.#batchSettlement(record, 'failed');
+      return this.#endUnrun(reserved, record, counted, `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running${counted === undefined ? '' : ` and counted as failed in its outer flow ${record.batch!.id}`}.`, claim, flow);
     }
     if (stored.cancelledAt === undefined) {
       // Only a flow whose children all ended queues its parent: one that has not finished is no proof, so the parent waits.
@@ -1527,8 +1530,8 @@ export class Worker {
     const acknowledged = await this.#settled(record, settlement, (given) => this.#deps.driver.ack(reserved, [], given));
     if (acknowledged) await this.#releaseUnique(record, 'done');
     else guardedLog(() => logger.warn(`${record.job} was dropped after its claim expired (retryAfterSeconds) — another worker may have run it as well`, { queue: reserved.queue }));
-    // Without a settlement the batch is gone: one warning for it. A skipped job is the batch's own doing.
-    if (settlement === undefined) {
+    // Without a settlement, or with a failure, the batch or flow is gone: one warning for it. A skipped job is the batch's own doing.
+    if (settlement?.outcome !== 'skipped') {
       if (!this.#warnedAbout(warnKey)) guardedLog(() => logger.warn(message, { queue: reserved.queue }));
     } else guardedLog(() => logger.info(message, { queue: reserved.queue }));
     await this.#emit(new JobProcessed({ ...this.#about(reserved, record), attempt: reserved.attempts, ms: 0, discarded: true }));

@@ -42,6 +42,10 @@ const thrown: unknown[] = [];
 const probed: { children: readonly ChildOutcome[]; charts: unknown[] }[] = [];
 /** What reading the charts threw in a parent. */
 const readFailures: unknown[] = [];
+/** What a parent of a nested flow saw when it ran, in order. */
+const summaries: { children: readonly ChildOutcome[]; sections: unknown[]; charts: unknown[] }[] = [];
+/** What `failed()` of the parents of a nested flow was told, in order. */
+const nestedFailures: { job: 'section' | 'summary'; error: Error }[] = [];
 
 class ChartJob {
   static readonly job = 'test.chart';
@@ -110,6 +114,51 @@ class ReportJob {
   }
 }
 
+/** The parent of an inner flow: a child of the outer flow that keeps a result. */
+class SectionJob {
+  static readonly job = 'test.section';
+  static readonly schema = v.object({ tag: v.string() });
+  static readonly result = v.object({ total: v.number() });
+  async handle(payload: JobPayload<typeof SectionJob>, job: JobContext): Promise<{ total: number }> {
+    calls.push(`section:${payload.tag}`);
+    await actions.get('section')?.(job);
+    const sizes = await job.childResults(ChartJob);
+    return { total: sizes.reduce((sum, chart) => sum + chart.size, 0) };
+  }
+  async failed(_payload: unknown, error: Error): Promise<void> {
+    nestedFailures.push({ job: 'section', error });
+  }
+}
+
+/** The parent of an outer flow whose children include the parent of an inner flow. */
+class SummaryJob {
+  static readonly job = 'test.summary';
+  static readonly schema = v.object({ tag: v.string() });
+  async handle(payload: JobPayload<typeof SummaryJob>, job: JobContext): Promise<void> {
+    calls.push(`summary:${payload.tag}`);
+    summaries.push({ children: await job.children(), sections: await job.childResults(SectionJob), charts: await job.childResults(ChartJob) });
+  }
+  async failed(_payload: unknown, error: Error): Promise<void> {
+    nestedFailures.push({ job: 'summary', error });
+  }
+}
+
+/** A child that names its own queue. */
+class OwnQueueChartJob {
+  static readonly job = 'test.own-queue-chart';
+  static readonly schema = v.object({ n: v.number() });
+  static readonly queue = 'own-child';
+  handle(): void {}
+}
+
+/** A parent of a nested flow that names its own queue. */
+class OwnQueueSectionJob {
+  static readonly job = 'test.own-queue-section';
+  static readonly schema = v.object({});
+  static readonly queue = 'own-section';
+  handle(): void {}
+}
+
 /** A parent whose payload is kept encrypted. */
 class SecretReportJob {
   static readonly job = 'test.secret-report';
@@ -163,7 +212,7 @@ class QueuedRecorder {
   }
 }
 
-const JOBS = [ChartJob, LabelJob, PlainJob, ReportJob, SecretReportJob, OwnQueueReportJob, ProbeJob, ElsewhereJob];
+const JOBS = [ChartJob, LabelJob, PlainJob, ReportJob, SectionJob, SummaryJob, OwnQueueChartJob, OwnQueueSectionJob, SecretReportJob, OwnQueueReportJob, ProbeJob, ElsewhereJob];
 
 interface Line {
   readonly level: 'warn' | 'error' | 'info';
@@ -251,6 +300,14 @@ function watch(store: QueueComposition): { created: { batches: readonly NewBatch
   return { created };
 }
 
+/** A list of `length` with holes except at the given indexes: what `[a, , b]` makes. */
+function sparse(length: number, filled: readonly (readonly [number, unknown])[] = []): unknown[] {
+  const list: unknown[] = [];
+  list.length = length;
+  for (const [index, value] of filled) list[index] = value;
+  return list;
+}
+
 const charts = (count: number) => Array.from({ length: count }, (_, n) => [ChartJob, { n }] as const);
 
 describe.each(kinds)('flows on the %s queue', (kind) => {
@@ -265,6 +322,8 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     thrown.length = 0;
     probed.length = 0;
     readFailures.length = 0;
+    summaries.length = 0;
+    nestedFailures.length = 0;
     const queue = await queueUnderTest(kind);
     queue.clock.freeze(new Date('2031-01-01T00:00:00Z'));
     const app = await boot(queue, { ...(options.driver ? { driver: options.driver(queue) } : {}), ...(options.others ? { others: options.others(queue) } : {}), ...(options.database ? { database: true } : {}), ...(options.env ? { env: options.env } : {}) });
@@ -939,6 +998,535 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       expect(queuedEvents.map((event) => event.job)).toEqual(['test.chart', 'test.chart']);
       await ctx.work();
       expect(calls).toEqual(['chart:0', 'chart:1', 'report:a']);
+    });
+  });
+
+  describe('nested flows', () => {
+    /** Flow nodes `levels` deep, each with one chart. */
+    function chain(ctx: Awaited<ReturnType<typeof setup>>, levels: number) {
+      let node = ctx.queue.flowNode(SectionJob, { tag: `level${levels}` }, charts(1));
+      for (let level = levels - 1; level >= 1; level--) node = ctx.queue.flowNode(SectionJob, { tag: `level${level}` }, charts(1), { flows: [node] });
+      return node;
+    }
+
+    it('counts the parent of an inner flow as a child of the outer flow and gives the outer parent its result', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, [[ChartJob, { n: 1 }], [ChartJob, { n: 2 }]] as const, { name: 'inner' });
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node], name: 'outer' });
+      expect(flow.childIds).toHaveLength(1);
+      expect(flow.flows).toHaveLength(1);
+      const inner = flow.flows[0]!;
+      expect(inner.childIds).toHaveLength(2);
+      expect(inner.flows).toEqual([]);
+      expect([flow.id, flow.jobId, inner.id, inner.jobId, ...flow.childIds, ...inner.childIds]).toHaveLength(new Set([flow.id, flow.jobId, inner.id, inner.jobId, ...flow.childIds, ...inner.childIds]).size);
+      // One create() for all levels: the outer flow lists its child and the inner parent, the inner flow its own children.
+      expect(created).toHaveLength(1);
+      const [outerBatch, innerBatch] = created[0]!.batches;
+      expect(created[0]!.batches).toHaveLength(2);
+      expect(outerBatch).toMatchObject({ id: flow.id, kind: 'flow', name: 'outer', total: 2, members: [{ id: flow.childIds[0], job: 'test.chart' }, { id: inner.jobId, job: 'test.section' }] });
+      expect(innerBatch).toMatchObject({ id: inner.id, kind: 'flow', name: 'inner', total: 2 });
+      const innerParent = JSON.parse(innerBatch!.parent!.payload) as Record<string, unknown>;
+      expect(innerParent).toMatchObject({ v: 2, uuid: inner.jobId, job: 'test.section', parentOf: inner.id, batch: { id: flow.id, member: inner.jobId } });
+      expect(innerParent).not.toHaveProperty('availableAt');
+      expect(created[0]!.jobs).toHaveLength(3);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ kind: 'flow', totalJobs: 2, pendingJobs: 2 });
+      expect(await ctx.queue.findBatch(inner.id)).toMatchObject({ kind: 'flow', totalJobs: 2, pendingJobs: 2 });
+      expect(await ctx.queue.size('default')).toBe(3);
+      expect(queuedEvents.map((event) => event.jobId).toSorted()).toEqual([...flow.childIds, ...inner.childIds].toSorted());
+
+      expect(await ctx.work()).toMatchObject({ failed: 0 });
+      expect(calls).toEqual(['chart:5', 'chart:1', 'chart:2', 'section:s', 'summary:top']);
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]!.sections).toEqual([{ total: 30 }]);
+      expect(summaries[0]!.charts).toEqual([{ size: 50 }]);
+      expect(summaries[0]!.children).toEqual([
+        { id: flow.childIds[0], job: 'test.chart', status: 'processed' },
+        { id: inner.jobId, job: 'test.section', status: 'processed' },
+      ]);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ pendingJobs: 0, failedJobs: 0, finished: true, cancelled: false });
+      expect(await ctx.queue.findBatch(inner.id)).toMatchObject({ pendingJobs: 0, failedJobs: 0, finished: true, cancelled: false });
+      expect(await ctx.under.failed.all()).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('lets an outer flow have only nested flows, and nests three levels', async () => {
+      await using ctx = await setup();
+      const leaf = ctx.queue.flowNode(SectionJob, { tag: 'leaf' }, charts(1));
+      const middle = ctx.queue.flowNode(SectionJob, { tag: 'middle' }, [], { flows: [leaf] });
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [], { flows: [middle] });
+      expect(flow.childIds).toEqual([]);
+      expect(flow.flows[0]!.flows).toHaveLength(1);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ totalJobs: 1 });
+      await ctx.work();
+      expect(calls).toEqual(['chart:0', 'section:leaf', 'section:middle', 'summary:top']);
+      expect(summaries[0]!.sections).toEqual([{ total: 0 }]);
+    });
+
+    it('fails the inner parent, then the outer parent, when an inner child fails, and runs failed() of both', async () => {
+      await using ctx = await setup();
+      failing.add(0);
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(2));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] });
+      const inner = flow.flows[0]!;
+      expect(await ctx.work()).toMatchObject({ failed: 3 });
+      expect(calls).toEqual(['chart:5', 'chart:0']);
+      expect(summaries).toEqual([]);
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+      const [section, summary] = nestedFailures.map((entry) => entry.error);
+      expect(section).toBeInstanceOf(FlowFailedError);
+      expect((section as FlowFailedError).failedJobIds).toEqual([inner.childIds[0]]);
+      expect(summary).toBeInstanceOf(FlowFailedError);
+      expect((summary as FlowFailedError).failedJobIds).toEqual([inner.jobId]);
+      expect((await ctx.under.failed.all()).map((entry) => entry.uuid).toSorted()).toEqual([inner.childIds[0]!, inner.jobId, flow.jobId].toSorted());
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [inner.jobId] });
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('fails the outer parent when the inner parent fails after its retries, and shows it as failed under onChildFailure continue', async () => {
+      await using ctx = await setup();
+      actions.set('section', () => {
+        throw new Error('section broke');
+      });
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      const failFlow = await ctx.queue.flow(SummaryJob, { tag: 'fail' }, charts(1), { flows: [node] });
+      await ctx.work();
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+      expect(nestedFailures[1]!.error).toBeInstanceOf(FlowFailedError);
+      expect((nestedFailures[1]!.error as FlowFailedError).failedJobIds).toEqual([failFlow.flows[0]!.jobId]);
+      expect(summaries).toEqual([]);
+
+      nestedFailures.length = 0;
+      const again = ctx.queue.flowNode(SectionJob, { tag: 'again' }, charts(1));
+      const keepFlow = await ctx.queue.flow(SummaryJob, { tag: 'keep' }, charts(1), { flows: [again], onChildFailure: 'continue' });
+      await ctx.work();
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section']);
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]!.sections).toEqual([]);
+      expect(summaries[0]!.children).toEqual([
+        { id: keepFlow.childIds[0], job: 'test.chart', status: 'processed' },
+        { id: keepFlow.flows[0]!.jobId, job: 'test.section', status: 'failed' },
+      ]);
+    });
+
+    it('counts an inner parent that discards itself as succeeded: the outer parent runs and finds no result of it', async () => {
+      await using ctx = await setup();
+      actions.set('section', (job) => job.discard('nothing to do'));
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] });
+      expect(await ctx.work()).toMatchObject({ failed: 0 });
+      expect(calls).toEqual(['chart:0', 'chart:0', 'section:s', 'summary:top']);
+      expect(summaries[0]!.sections).toEqual([]);
+      expect(summaries[0]!.children.map((child) => child.status)).toEqual(['processed', 'processed']);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ pendingJobs: 0, failedJobs: 0, finished: true });
+      expect(await ctx.under.failed.all()).toEqual([]);
+    });
+
+    it('counts an inner parent whose flow is gone as failed in the outer flow, so the outer parent fails and does not wait', async () => {
+      await using ctx = await setup();
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] });
+      const inner = flow.flows[0]!;
+      expect(await ctx.work({ maxJobs: 2 })).toMatchObject({ failed: 0 });
+      // The inner parent waits on the queue; the finished inner flow is pruned before it is claimed. The outer flow has not finished.
+      expect(await ctx.queue.size('default')).toBe(1);
+      const store = await storeOf(ctx.under.driver);
+      expect(await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
+      expect(await ctx.queue.findBatch(inner.id)).toBeUndefined();
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      expect(await ctx.work()).toMatchObject({ failed: 1 });
+      expect(calls).toEqual(['chart:0', 'chart:0']);
+      expect(summaries).toEqual([]);
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['summary']);
+      expect((nestedFailures[0]!.error as FlowFailedError).failedJobIds).toEqual([inner.jobId]);
+      expect((await ctx.under.failed.all()).map((entry) => entry.uuid)).toEqual([flow.jobId]);
+      const warned = ctx.lines.filter((line) => line.level === 'warn' && line.message.includes(`The flow ${inner.id}`));
+      expect(warned).toHaveLength(1);
+      expect(warned[0]!.message).toContain(`counted as failed in its outer flow ${flow.id}`);
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('lets the outer parent run when the flow of an inner parent is gone under continue, and shows the inner parent as failed', async () => {
+      await using ctx = await setup();
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node], onChildFailure: 'continue' });
+      const inner = flow.flows[0]!;
+      await ctx.work({ maxJobs: 2 });
+      const store = await storeOf(ctx.under.driver);
+      expect(await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
+      expect(await ctx.work()).toMatchObject({ failed: 0 });
+      expect(calls).toEqual(['chart:0', 'chart:0', 'summary:top']);
+      expect(summaries[0]!.children).toEqual([
+        { id: flow.childIds[0], job: 'test.chart', status: 'processed' },
+        { id: inner.jobId, job: 'test.section', status: 'failed' },
+      ]);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: false, failedJobIds: [inner.jobId], finished: true });
+      expect(await ctx.under.failed.all()).toEqual([]);
+    });
+
+    it('skips a retried inner parent while the outer flow is cancelled, and the skip takes its failure back without calling failed() again', async () => {
+      await using ctx = await setup();
+      failing.add(0);
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] });
+      const inner = flow.flows[0]!;
+      await ctx.work();
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [inner.jobId] });
+      const failed = await ctx.under.failed.find(inner.jobId);
+      await ctx.under.driver.push('default', failed!.payload, 0);
+      expect(await ctx.work()).toMatchObject({ failed: 0 });
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+      expect(calls).not.toContain('section:s');
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, failedJobIds: [] });
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('does not reach the inner children when the outer flow is cancelled: they run on, and the inner parent is skipped', async () => {
+      await using ctx = await setup();
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(2));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] });
+      const inner = flow.flows[0]!;
+      expect(await ctx.queue.cancelBatch(flow.id)).toBe(true);
+      expect(await ctx.work()).toMatchObject({ failed: 1 });
+      // The outer child is skipped, the inner children run, the inner parent is skipped as a member of the cancelled outer flow.
+      expect(calls).toEqual(['chart:0', 'chart:1']);
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['summary']);
+      expect(await ctx.queue.findBatch(inner.id)).toMatchObject({ cancelled: false, finished: true, pendingJobs: 0 });
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true, pendingJobs: 0 });
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('refuses a tree of 11 levels, writing nothing, and accepts 10', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [chain(ctx, 10)] })).rejects.toThrow(QueueError);
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [chain(ctx, 10)] })).rejects.toThrow('A flow nests at most 10 levels deep.');
+      expect(created).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+      expect(queuedEvents).toEqual([]);
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [chain(ctx, 9)] });
+      expect(created[0]!.batches).toHaveLength(10);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ totalJobs: 2 });
+      expect(await ctx.queue.size('default')).toBe(10);
+    });
+
+    it('refuses a tree of more than 10 000 jobs, writing nothing', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      // 1 parent, 10 children and 10 nodes of 1000 children and a parent each: 10 021 jobs. Each node alone stays within 1000.
+      const nodes = Array.from({ length: 10 }, (_, index) => ctx.queue.flowNode(SectionJob, { tag: `n${index}` }, charts(1000)));
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(10), { flows: nodes })).rejects.toThrow(QueueError);
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(10), { flows: nodes })).rejects.toThrow('A flow has at most 10000 jobs, nested flows included.');
+      expect(created).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+      expect(queuedEvents).toEqual([]);
+    });
+
+    it('counts the parents of nested flows as children of a node, at most 1000', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const nodes = Array.from({ length: 2 }, (_, index) => ctx.queue.flowNode(SectionJob, { tag: `n${index}` }, charts(1)));
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(999), { flows: nodes })).rejects.toThrow('A flow has at most 1000 children, but this one has 1001 (the parents of its nested flows count as children).');
+      const wide = ctx.queue.flowNode(SectionJob, { tag: 'wide' }, charts(1001));
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [wide] })).rejects.toThrow('A flow has at most 1000 children, but this one has 1001.');
+      expect(created).toEqual([]);
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(998), { flows: nodes })).resolves.toMatchObject({ flows: [expect.anything(), expect.anything()] });
+    });
+
+    it('refuses a node that flowNode() did not make, however it looks, and writes nothing', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const real = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      const data = { parent: [SectionJob, { tag: 's' }], children: charts(1), options: {} };
+      const forged = [
+        { ...data },
+        { ...real },
+        { ...(real as object), ...data },
+        { [Symbol('flowNode')]: data },
+        { [Symbol.for('flowNode')]: data },
+        Object.create(real as object),
+        Object.create(Object.getPrototypeOf(real), Object.getOwnPropertyDescriptors(real)),
+        Object.fromEntries(Object.getOwnPropertySymbols(real).map((symbol) => [symbol, (real as never)[symbol]])),
+        new Proxy(real as object, {}),
+        JSON.parse(JSON.stringify(real)),
+        null,
+        'node',
+      ];
+      for (const node of forged) {
+        await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node as never] })).rejects.toThrow('The flows option takes the nodes that queue.flowNode() makes');
+        await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [ctx.queue.flowNode(SectionJob, { tag: 'x' }, charts(1), { flows: [node as never] })] })).rejects.toThrow('The flows option takes the nodes that queue.flowNode() makes');
+      }
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: real as never })).rejects.toThrow('The flows option of a flow is a list of nodes');
+      // A list with a hole is no list of nodes: a QueueError, not a TypeError later.
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: sparse(1) as never })).rejects.toThrow(QueueError);
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: sparse(3, [[0, real], [2, real]]) as never })).rejects.toThrow('The flows option takes the nodes that queue.flowNode() makes');
+      expect(created).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('checks the payloads of every level at flow(), not at flowNode(), and writes nothing for a bad one', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const badParent = ctx.queue.flowNode(SectionJob, { tag: 5 } as never, charts(1));
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [badParent] })).rejects.toThrow(/does not match its schema/);
+      const badChild = ctx.queue.flowNode(SectionJob, { tag: 's' }, [[ChartJob, { n: 'one' } as never]]);
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [badChild] })).rejects.toThrow(QueueError);
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [badChild] })).rejects.toThrow(/does not match its schema/);
+      const deep = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1), { flows: [badChild] });
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [deep] })).rejects.toThrow(/does not match its schema/);
+      expect(created).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('refuses a node that names where or when it runs, an empty node and a node on another connection, writing nothing', async () => {
+      await using ctx = await setup({ others: (queue) => ({ 'other-x': queue.driver }) });
+      const { created } = watch(await storeOf(ctx.under.driver));
+      for (const option of ['queue', 'connection', 'delay', 'priority']) {
+        const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1), { [option]: option === 'delay' || option === 'priority' ? 1 : 'x' } as never);
+        await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] }), option).rejects.toThrow(`A nested flow takes no ${option}`);
+      }
+      for (const option of ['queue', 'connection', 'delay', 'priority']) {
+        const leaf = ctx.queue.flowNode(SectionJob, { tag: 'leaf' }, charts(1), { [option]: option === 'delay' || option === 'priority' ? 1 : 'x' } as never);
+        const middle = ctx.queue.flowNode(SectionJob, { tag: 'middle' }, charts(1), { flows: [leaf] });
+        await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [middle] }), `level 3 ${option}`).rejects.toThrow(`A nested flow takes no ${option}`);
+      }
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [ctx.queue.flowNode(SectionJob, { tag: 's' }, [])] })).rejects.toThrow('flow() needs at least one child job.');
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1), { name: 'x'.repeat(256) })] })).rejects.toThrow(/at most 255 characters/);
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [ctx.queue.flowNode(SectionJob, { tag: 's' }, [[ElsewhereJob, {}]])] })).rejects.toThrow(/on one connection, but they name different ones/);
+      expect(created).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('puts every level on the queue and the priority of the outer flow', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node], queue: 'bulk', delay: 30, priority: 3 });
+      const [, innerBatch] = created[0]!.batches;
+      expect(innerBatch!.parent).toMatchObject({ queue: 'bulk', priority: 3 });
+      expect(created[0]!.jobs.map((push) => push.queue)).toEqual(['bulk', 'bulk']);
+      expect(created[0]!.jobs.map((push) => push.delaySeconds)).toEqual([30, 30]);
+      expect(JSON.parse(innerBatch!.parent!.payload)).toMatchObject({ uuid: flow.flows[0]!.jobId, priority: 3 });
+    });
+
+    it('uses the onChildFailure of each node: an inner continue keeps the outer flow going, an inner fail does not stop an outer continue', async () => {
+      await using ctx = await setup();
+      failing.add(0);
+      // Inner continue, outer fail: the failed inner child does not cancel the inner flow, so the inner parent runs and the outer flow is not cancelled.
+      const lenient = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(2), { onChildFailure: 'continue' });
+      const outer = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 7 }]] as const, { flows: [lenient] });
+      await ctx.work();
+      expect(calls).toEqual(['chart:7', 'chart:0', 'chart:1', 'section:s', 'summary:top']);
+      expect(nestedFailures).toEqual([]);
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ cancelled: false, failedJobs: 0 });
+      expect(await ctx.queue.findBatch(outer.flows[0]!.id)).toMatchObject({ cancelled: false, failedJobs: 1 });
+
+      // Inner fail, outer continue: the inner parent fails, and the outer parent still runs and sees it as failed.
+      calls.length = 0;
+      summaries.length = 0;
+      const strict = ctx.queue.flowNode(SectionJob, { tag: 't' }, charts(2));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'again' }, [[ChartJob, { n: 7 }]] as const, { flows: [strict], onChildFailure: 'continue' });
+      await ctx.work();
+      expect(calls).toEqual(['chart:7', 'chart:0', 'summary:again']);
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section']);
+      expect(summaries[0]!.children.map((child) => child.status)).toEqual(['processed', 'failed']);
+      expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: false, failedJobs: 1, finished: true });
+    });
+
+    it('fails the inner parent with a FlowFailedError when its flow is cancelled by id, and the outer flow sees it failed unless it continues', async () => {
+      await using ctx = await setup();
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1), { });
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] });
+      expect(await ctx.queue.cancelBatch(flow.flows[0]!.id)).toBe(true);
+      await ctx.work();
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+      expect(nestedFailures[0]!.error).toBeInstanceOf(FlowFailedError);
+      expect(nestedFailures[1]!.error).toBeInstanceOf(FlowFailedError);
+      expect((nestedFailures[1]!.error as FlowFailedError).failedJobIds).toEqual([flow.flows[0]!.jobId]);
+      expect(summaries).toEqual([]);
+
+      nestedFailures.length = 0;
+      const keep = ctx.queue.flowNode(SectionJob, { tag: 'k' }, charts(1));
+      const kept = await ctx.queue.flow(SummaryJob, { tag: 'keep' }, charts(1), { flows: [keep], onChildFailure: 'continue' });
+      expect(await ctx.queue.cancelBatch(kept.flows[0]!.id)).toBe(true);
+      await ctx.work();
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section']);
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]!.children.map((child) => child.status)).toEqual(['processed', 'failed']);
+    });
+
+    describe('three levels', () => {
+      /** top > middle > leaf, each with one chart. */
+      async function three(ctx: Awaited<ReturnType<typeof setup>>, options: { onChildFailure?: 'fail' | 'continue' } = {}) {
+        const leaf = ctx.queue.flowNode(SectionJob, { tag: 'leaf' }, [[ChartJob, { n: 3 }]] as const);
+        const middle = ctx.queue.flowNode(SectionJob, { tag: 'middle' }, [[ChartJob, { n: 2 }]] as const, { flows: [leaf] });
+        return ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 1 }]] as const, { flows: [middle], ...options });
+      }
+
+      it('skips only the parents one level down when the outer flow is cancelled: the leaf flow is not cancelled, so its parent runs', async () => {
+        await using ctx = await setup();
+        const flow = await three(ctx);
+        expect(await ctx.queue.cancelBatch(flow.id)).toBe(true);
+        await ctx.work();
+        // The middle flow is not cancelled, so its child runs and so does the leaf flow, whose parent is two levels down. The middle parent, one level down, is skipped.
+        expect(calls).toEqual(['chart:2', 'chart:3', 'section:leaf']);
+        expect(calls).not.toContain('section:middle');
+        expect(calls).not.toContain('summary:top');
+        expect(nestedFailures.map((entry) => entry.job)).toEqual(['summary']);
+        expect(await ctx.queue.findBatch(flow.flows[0]!.flows[0]!.id)).toMatchObject({ cancelled: false, finished: true });
+        expect(await ctx.queue.size('default')).toBe(0);
+      });
+
+      it('does the same when a child of the outer flow fails under fail', async () => {
+        await using ctx = await setup();
+        failing.add(1);
+        const flow = await three(ctx);
+        await ctx.work();
+        expect(calls).toEqual(['chart:1', 'chart:2', 'chart:3', 'section:leaf']);
+        expect(nestedFailures.map((entry) => entry.job)).toEqual(['summary']);
+        expect(await ctx.queue.findBatch(flow.id)).toMatchObject({ cancelled: true });
+        expect(await ctx.queue.findBatch(flow.flows[0]!.id)).toMatchObject({ cancelled: false, finished: true });
+      });
+
+      it('fails the middle parent and the top parent when the middle flow is cancelled by id, and skips the leaf parent, which is one level down from it', async () => {
+        await using ctx = await setup();
+        const flow = await three(ctx);
+        expect(await ctx.queue.cancelBatch(flow.flows[0]!.id)).toBe(true);
+        await ctx.work();
+        expect(calls).toEqual(['chart:1', 'chart:3']);
+        expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+      });
+    });
+
+    it('puts the parents and children of nested flows on their own static queue below the outer level, the outer queue option winning for children only', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const leaf = ctx.queue.flowNode(OwnQueueSectionJob, {}, [[OwnQueueChartJob, { n: 1 }]] as const);
+      const middle = ctx.queue.flowNode(SectionJob, { tag: 'm' }, [[OwnQueueChartJob, { n: 2 }]] as const, { flows: [leaf] });
+      await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [middle], queue: 'bulk' });
+      const [, middleBatch, leafBatch] = created[0]!.batches;
+      expect(created[0]!.jobs.map((push) => push.queue)).toEqual(['bulk', 'bulk', 'bulk']);
+      expect(middleBatch!.parent!.queue).toBe('bulk');
+      expect(leafBatch!.parent!.queue).toBe('own-section');
+
+      created.length = 0;
+      await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [middle] });
+      expect(created[0]!.jobs.map((push) => push.queue)).toEqual(['default', 'own-child', 'own-child']);
+      expect(created[0]!.batches[1]!.parent!.queue).toBe('default');
+      expect(created[0]!.batches[2]!.parent!.queue).toBe('own-section');
+    });
+
+    it('writes the tree as flowNode() saw it, whatever the lists and options become afterwards', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const leaf = ctx.queue.flowNode(SectionJob, { tag: 'leaf' }, charts(1));
+      const children: (readonly [typeof ChartJob, { n: number }])[] = [[ChartJob, { n: 1 }]];
+      const flows = [leaf];
+      const options = { name: 'before', flows };
+      const node = ctx.queue.flowNode(SectionJob, { tag: 'm' }, children, options);
+      children.push([ChartJob, { n: 2 }]);
+      flows.push(leaf);
+      options.name = 'after';
+      // The pairs are copied too: replacing a slot of the caller's pair changes nothing.
+      const pair = children[0] as unknown as [unknown, unknown];
+      pair[0] = PlainJob;
+      pair[1] = { n: 99 };
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] });
+      expect(flow.flows[0]!.childIds).toHaveLength(1);
+      expect(flow.flows[0]!.flows).toHaveLength(1);
+      expect(created[0]!.batches).toHaveLength(3);
+      expect(created[0]!.batches[1]).toMatchObject({ name: 'before', total: 2 });
+      expect(created[0]!.batches[1]!.members![0]).toMatchObject({ job: 'test.chart' });
+      expect(JSON.parse(created[0]!.jobs[1]!.payload)).toMatchObject({ job: 'test.chart', data: { n: 1 } });
+
+      // Options that come through a getter or the prototype are read as the caller saw them.
+      created.length = 0;
+      class Lazy {
+        get name() {
+          return 'lazy';
+        }
+        get onChildFailure() {
+          return 'continue' as const;
+        }
+        get flows() {
+          return [leaf];
+        }
+      }
+      const viaClass = ctx.queue.flowNode(SectionJob, { tag: 'c' }, charts(1), new Lazy());
+      const viaPrototype = ctx.queue.flowNode(SectionJob, { tag: 'p' }, charts(1), Object.create({ name: 'proto', onChildFailure: 'continue', flows: [leaf] }));
+      const wide = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [viaClass, viaPrototype] });
+      expect(wide.flows.map((entry) => entry.flows.length)).toEqual([1, 1]);
+      expect(created[0]!.batches.filter((batch) => batch.name !== undefined).map((batch) => [batch.name, batch.allowFailures])).toEqual([['lazy', true], ['proto', true]]);
+      // A refused key that arrives the same way is still refused.
+      const refused = ctx.queue.flowNode(SectionJob, { tag: 'r' }, charts(1), Object.create({ queue: 'x' }));
+      await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [refused] })).rejects.toThrow('A nested flow takes no queue');
+    });
+
+    it('refuses flows and onChildFailure in the options of a batch', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(1));
+      await expect(ctx.queue.batch(charts(1), { flows: [node] } as never)).rejects.toThrow(QueueError);
+      await expect(ctx.queue.batch(charts(1), { flows: [node] } as never)).rejects.toThrow('A batch has no nested flows: give them in the flows option of flow().');
+      await expect(ctx.queue.batch(charts(1), { onChildFailure: 'continue' } as never)).rejects.toThrow('allowFailures where a flow takes onChildFailure');
+      expect(created).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('refuses a job name over 255 characters in a nested parent or child, writing nothing', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      const badParent = ctx.queue.flowNode(NotRegisteredJob, {}, charts(1));
+      const badChild = ctx.queue.flowNode(SectionJob, { tag: 's' }, [[NotRegisteredJob, {}]]);
+      for (const node of [badParent, badChild, ctx.queue.flowNode(SectionJob, { tag: 'm' }, charts(1), { flows: [badChild] })]) {
+        await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] })).rejects.toThrow(QueueError);
+        await expect(ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] })).rejects.toThrow(/at most 255 characters/);
+      }
+      expect(created).toEqual([]);
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('accepts a tree of exactly 10 000 jobs on the real queue', async () => {
+      await using ctx = await setup();
+      const { created } = watch(await storeOf(ctx.under.driver));
+      // 1 parent + 9 children + 10 nodes of 998 children and a parent each.
+      const nodes = Array.from({ length: 10 }, (_, index) => ctx.queue.flowNode(SectionJob, { tag: `n${index}` }, charts(998)));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(9), { flows: nodes });
+      expect(flow.flows).toHaveLength(10);
+      expect(created).toHaveLength(1);
+      expect(created[0]!.batches).toHaveLength(11);
+      expect(created[0]!.jobs).toHaveLength(9 + 10 * 998);
+      expect(await ctx.queue.size('default')).toBe(9 + 10 * 998);
+    });
+
+    it('runs a nested flow in the fake with the real rules', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      const node = fake.flowNode(SectionJob, { tag: 's' }, charts(2));
+      const flow = await fake.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] });
+      expect(fake.dispatchedFlows()).toEqual([flow]);
+      expect(flow.flows).toHaveLength(1);
+      expect(await fake.findBatch(flow.flows[0]!.id)).toMatchObject({ totalJobs: 2 });
+      await fake.work();
+      expect(calls).toEqual(['chart:0', 'chart:0', 'chart:1', 'section:s', 'summary:top']);
+      expect(summaries[0]!.sections).toEqual([{ total: 10 }]);
+    });
+
+    it('refuses in the fake what the real queue refuses, and accepts a tree of exactly 10 000 jobs', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      await expect(fake.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [{ parent: [SectionJob, {}], children: charts(1), options: {} } as never] })).rejects.toThrow('The flows option takes the nodes');
+      await expect(fake.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [chain(ctx, 10) as never] })).rejects.toThrow('A flow nests at most 10 levels deep.');
+      expect(fake.dispatchedFlows()).toEqual([]);
+      expect(fake.pending()).toEqual([]);
+      // 1 parent + 9 children + 10 nodes of 998 children and a parent each.
+      const nodes = Array.from({ length: 10 }, (_, index) => fake.flowNode(SectionJob, { tag: `n${index}` }, charts(998)));
+      await expect(fake.flow(SummaryJob, { tag: 'top' }, charts(10), { flows: nodes })).rejects.toThrow('at most 10000 jobs');
+      expect(fake.pending()).toEqual([]);
+      const flow = await fake.flow(SummaryJob, { tag: 'top' }, charts(9), { flows: nodes });
+      expect(flow.flows).toHaveLength(10);
+      expect(fake.pending()).toHaveLength(9 + 10 * 998);
     });
   });
 

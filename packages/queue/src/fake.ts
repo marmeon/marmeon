@@ -9,8 +9,8 @@ import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJob, JobRecord } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
-import { checkBatch, checkFlow, continuationsOf, prepareBatch, prepareFlow, toBatch } from './batches.ts';
-import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowOptions, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
+import { checkBatch, checkFlowTree, continuationsOf, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, toBatch } from './batches.ts';
+import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
 import { assertPriority, CANCEL_IN_TRANSACTION, checkCancelOptions, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
@@ -227,19 +227,17 @@ export class QueueFake implements Queue {
    * refuses the `sync` connection for now, and inside a transaction it exists once the transaction commits.
    */
   async flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options: FlowOptions = {}): Promise<DispatchedFlow> {
-    const pending = checkFlow(children, options);
-    const whole = [parent, payload] as unknown as PendingJob;
-    const shared = withSharedConnection('flow', [whole, ...pending], options as DispatchOptions, this.#defaultConnection());
+    const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
+    const shared = withSharedConnection('flow', jobsOfTree(tree), options as DispatchOptions, this.#defaultConnection());
     this.#acceptsConnection(shared);
     const name = shared.connection ?? this.#defaultConnection();
     if (this.#configured(name)?.driver === 'sync') throw new QueueError('flow() runs on a worker\'s connection; the sync connection follows.');
     await this.#acceptsPriority(shared);
     const owner = this.#owner;
     const store = (await owner.#memory().composition())!;
-    const { batch, pushes, ids, parentId } = await prepareFlow(this.#deps(), whole, pending, options, { queue: this.#defaultQueue(name) });
-    const dispatched: DispatchedFlow = { id: batch.id, jobId: parentId, childIds: ids };
+    const { batches, pushes, dispatched } = await prepareFlow(this.#deps(), tree, { queue: this.#defaultQueue(name) });
     const record = async () => {
-      await store.create([batch], pushes);
+      await store.create(batches, pushes);
       owner.#flows.push(dispatched);
       owner.#batchConnections.set(dispatched.id, name);
     };
@@ -247,6 +245,11 @@ export class QueueFake implements Queue {
     if ((!this.#inTransaction && inTransaction()) || (this.#transaction !== undefined && followsTransaction(this.#transaction))) await afterCommit(record);
     else await record();
     return dispatched;
+  }
+
+  /** Makes the node of a nested flow, like the real queue. See `docs/queues.md#nested-flows`. */
+  flowNode<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowNodeOptions): FlowNode {
+    return makeFlowNode(parent, payload, children, options);
   }
 
   /** The batch `id` that `work()` has been counting, or `undefined` (also for an id that is no lowercase UUID). It reads the fake's memory for any configured connection but `sync`, which keeps none. See `docs/fakes.md#queue`. */
