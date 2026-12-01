@@ -1,5 +1,5 @@
 import { SystemClock, type Clock } from '@marmeon/core';
-import { applyBatchEvent, batchDueForPrune, type BatchEvent, type BatchState, isCompositionId, type MemberState, MemberStateError, type MemberWrite, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, toStoredState, withAvailableAt } from '../composition.ts';
+import { applyBatchEvent, batchDueForPrune, type BatchEvent, type BatchState, isCompositionId, type MemberState, MemberStateError, type MemberWrite, newBatchProblem, readBatchState, refusalOf, settlementEvent, settlementProblem, startBatch, toStoredBatch, toStoredState, withAvailableAt } from '../composition.ts';
 import type { FailedJob, FailedJobStore, NewBatch, PruneBatchesOptions, PushOptions, QueueComposition, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob, Settlement, StoredBatch, StoredBatchState, StoredPush, StoredResult } from '../driver.ts';
 import { availableAtOf, withReleaseFields } from '../driver.ts';
 import { QueueError } from '../registry.ts';
@@ -222,9 +222,9 @@ export class MemoryQueueDriver implements QueueDriver {
     if (!entry) return false;
     const batch = settlement?.batch;
     const result = settlement?.result;
-    const settled = batch === undefined ? undefined : this.#apply(batch.id, settlementEvent(batch));
+    const settled = batch === undefined ? undefined : this.#refusing(() => this.#apply(batch.id, settlementEvent(batch)));
     // The end or failure of a flow's parent: read with the batch part, so a flow this release cannot read refuses before anything is written.
-    const parent = settlement?.parentOf === undefined ? undefined : this.#apply(settlement.parentOf, { type: parentEvent });
+    const parent = settlement?.parentOf === undefined ? undefined : this.#refusing(() => this.#apply(settlement.parentOf!, { type: parentEvent }));
     // The result of a job of a flow belongs to the flow, whether or not it says so; that is the only result that outlives its expiry.
     const resultBatch = result?.batch ?? (settled?.state.kind === 'flow' ? batch?.id : undefined);
     this.#entries.splice(this.#entries.indexOf(entry), 1);
@@ -235,6 +235,15 @@ export class MemoryQueueDriver implements QueueDriver {
       this.#results.set(result.id, { id: result.id, job: result.job, value: result.value, expiresAt: result.expiresAt, ...(resultBatch === undefined ? {} : { batch: resultBatch }) });
     }
     return true;
+  }
+
+  /** Runs `read`, and a stored batch or member state this release cannot read comes out as a `BatchRefusedError`: the claim stays held and a newer release may count the job. */
+  #refusing<T>(read: () => T): T {
+    try {
+      return read();
+    } catch (error) {
+      throw refusalOf(error);
+    }
   }
 
   /** The state of batch `id` after `event` — nothing written; `undefined` for a batch that is not here. Throws for a stored batch this release cannot read. */
@@ -300,7 +309,7 @@ export class MemoryQueueDriver implements QueueDriver {
 
     state: async (id: string): Promise<StoredBatchState | undefined> => {
       if (!isCompositionId(id)) return undefined;
-      const state = this.#read(id);
+      const state = this.#refusing(() => this.#read(id));
       return state === undefined ? undefined : toStoredState(state);
     },
 
@@ -314,7 +323,7 @@ export class MemoryQueueDriver implements QueueDriver {
 
     reopenParent: async (id: string): Promise<boolean> => {
       if (!isCompositionId(id)) return false;
-      const applied = this.#apply(id, { type: 'parentReopened' });
+      const applied = this.#refusing(() => this.#apply(id, { type: 'parentReopened' }));
       if (applied === undefined || applied.state.kind !== 'flow') return false;
       if (applied.changed) this.#write(applied.state, applied.push);
       return true;

@@ -45,6 +45,10 @@ export interface BatchMember {
 export interface BatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique?: 'bulk() and chain() queue no unique jobs — dispatch them one by one';
 }
+// BatchRefusedError
+export declare class BatchRefusedError extends Error {
+    name: string;
+}
 // BatchSettlement
 export interface BatchSettlement {
     readonly id: string;

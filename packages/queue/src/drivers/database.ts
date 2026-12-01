@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connection } from '@marmeon/database';
-import { applyBatchEvent, batchDueForPrune, type BatchEvent, type BatchState, isCompositionId, type MemberState, MemberStateError, type MemberWrite, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, toStoredState, withAvailableAt } from '../composition.ts';
+import { applyBatchEvent, batchDueForPrune, type BatchEvent, type BatchState, isCompositionId, type MemberState, MemberStateError, type MemberWrite, newBatchProblem, readBatchState, refusalOf, settlementEvent, settlementProblem, startBatch, toStoredBatch, toStoredState, withAvailableAt } from '../composition.ts';
 import type {
   FailedJob,
   FailedJobStore,
@@ -20,7 +20,7 @@ import type {
   StoredPush,
   StoredResult,
 } from '../driver.ts';
-import { availableAtOf, withReleaseFields } from '../driver.ts';
+import { availableAtOf, BatchRefusedError, withReleaseFields } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { priorityOf } from '../runner.ts';
 
@@ -782,13 +782,13 @@ export class DatabaseQueueDriver implements QueueDriver {
    * Ends the claim of `job` and settles it in the same transaction: the claim-guarded delete first (a lost claim writes nothing, and on
    * SQLite the delete takes the write lock before anything is read), then the batch row, its member row and the result, and the successors
    * and continuations that became due. Everything that can refuse (an invalid settlement, a stored batch or member state this release
-   * cannot read) throws a `QueueError`, which rolls the delete back; inside a transaction of the app the work runs in a savepoint.
+   * cannot read, or a missing table of batches) throws a `BatchRefusedError` (an invalid settlement a `QueueError`), which rolls the delete back; inside a transaction of the app the work runs in a savepoint.
    */
   async #settle(job: ReservedJob, next: readonly QueuedPush[], settlement: Settlement, parentEvent: 'parentSettled' | 'parentFailed'): Promise<boolean> {
     const problem = settlementProblem(settlement);
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
     const connection = await this.#use();
-    if (!(await this.#hasTables(connection.db))) throw new Error(`The tables ${COMPOSITION_TABLES_MISSING} The job stays claimed.`);
+    if (!(await this.#hasTables(connection.db))) throw new BatchRefusedError(`The tables ${COMPOSITION_TABLES_MISSING} The job stays claimed.`);
     const now = this.#clock.now();
     const checked = next.map(({ delaySeconds, priority }) => {
       availableAtOf(now, delaySeconds);
@@ -803,7 +803,7 @@ export class DatabaseQueueDriver implements QueueDriver {
       const events = [...(batch === undefined ? [] : [{ id: batch.id, event: settlementEvent(batch), own: true }]), ...(parentOf === undefined ? [] : [{ id: parentOf, event: { type: parentEvent } as BatchEvent, own: false }])].sort((a, b) => (a.id < b.id ? -1 : 1));
       let applied: Applied | undefined;
       for (const { id, event, own } of events) {
-        const result = await this.#apply(connection, db, id, event, now, { takeLock: false });
+        const result = await this.#apply(connection, db, id, event, now, { takeLock: false }).catch((error: unknown) => Promise.reject(refusalOf(error)));
         if (result !== undefined) await this.#write(connection, db, result, now);
         if (own) applied = result;
       }
@@ -975,7 +975,12 @@ export class DatabaseQueueDriver implements QueueDriver {
       const { db, sql } = await use(this.#connection, this.#cache);
       const { rows } = await stateStatement(sql, id).execute(db);
       const head = rows[0];
-      return head === undefined || head.options === null ? undefined : toStoredState(batchStateOf(id, head.options));
+      if (head === undefined || head.options === null) return undefined;
+      try {
+        return toStoredState(batchStateOf(id, head.options));
+      } catch (error) {
+        throw refusalOf(error);
+      }
     },
 
     cancel: async (id: string): Promise<boolean> => {
@@ -995,7 +1000,7 @@ export class DatabaseQueueDriver implements QueueDriver {
       const connection = await this.#use();
       const now = this.#clock.now();
       return this.#within(connection, async (db) => {
-        const applied = await this.#apply(connection, db, id, { type: 'parentReopened' }, now, { takeLock: true });
+        const applied = await this.#apply(connection, db, id, { type: 'parentReopened' }, now, { takeLock: true }).catch((error: unknown) => Promise.reject(refusalOf(error)));
         if (applied === undefined || applied.state.kind !== 'flow') return false;
         await this.#write(connection, db, applied, now);
         return true;

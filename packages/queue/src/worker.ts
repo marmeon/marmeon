@@ -5,7 +5,7 @@ import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { COMPOSITION_TABLES_MISSING, DatabaseQueueDriver } from './drivers/database.ts';
 import { batchGateOf, childOutcomes, childResultValues, FlowFailedError, flowGateOf, flowOf as storedFlowOf, prepareAdded, readState, toBatch } from './batches.ts';
-import type { BatchSettlement, FailedJobStore, JobRecord, QueueComposition, QueueDriver, ReservedJob, Settlement, StoredMember } from './driver.ts';
+import { BatchRefusedError, type BatchSettlement, type FailedJobStore, type JobRecord, type QueueComposition, type QueueDriver, type ReservedJob, type Settlement, type StoredBatchState, type StoredMember } from './driver.ts';
 import type { Batch, ChildOutcome, JobClass, PendingJob } from './job.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
@@ -172,6 +172,17 @@ interface Claim {
   expired: boolean;
   /** What bounds the time before the attempt starts: `rearm` moves its end, `clear` ends it. */
   bound: { rearm(ms: number): void; clear(): void } | undefined;
+}
+
+/** `payload`, the text of a record, without its chain. */
+function withoutChain(payload: string): string {
+  const { chain: _chain, ...rest } = JSON.parse(payload) as Record<string, unknown>;
+  return JSON.stringify(rest);
+}
+
+/** How long a held job waits before it is claimed again: a quarter of the time it has been claimable, from 15 seconds to 5 minutes. */
+function holdDelaySeconds(ageSeconds: number): number {
+  return Math.min(300, Math.max(15, Math.floor(ageSeconds / 4)));
 }
 
 type Outcome = 'processed' | 'released' | 'failed' | 'interrupted' | 'returned' | 'lost';
@@ -1304,6 +1315,11 @@ export class Worker {
     const { record } = prepared;
     // A job that comes back more often than it may — its worker died during each attempt — fails instead of looping.
     if (reserved.attempts > record.tries) {
+      // A member that no store of this connection can count waits like a member that is about to run (see `#batchState`): failing it here would end it uncounted for a worker that could have counted it.
+      if (record.batch !== undefined) {
+        const read = await this.#batchState(reserved, prepared, attempt, claim);
+        if ('outcome' in read) return read.outcome;
+      }
       if (!(await this.#holds(claim))) return this.#lost(reserved, record.job, claim);
       await this.#fail(reserved, record, new Error(`${record.job} has been attempted ${reserved.attempts - 1} times without finishing (its worker stopped during each); it may run ${record.tries}.`), '', undefined, undefined, undefined, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
       return 'failed';
@@ -1424,7 +1440,35 @@ export class Worker {
     const kept = requested === undefined && settled.result !== undefined && (await this.#storeKeepsResults(record.job, settled.result.id)) ? settled.result : undefined;
     const pushes = next ? [{ queue: reserved.queue, payload: next, delaySeconds: 0, ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}) }] : [];
     // The parent of a flow that ran (or discarded itself) tells the flow so with its acknowledgement: the flow is needed no longer. Its gate found the store.
-    const acknowledged = await this.#settled(record, batch, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept, record.parentOf);
+    let acknowledged: boolean;
+    try {
+      acknowledged = await this.#settled(record, batch, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept, record.parentOf);
+    } catch (refused) {
+      // The job ran, and its work is done: running it again on this release would repeat it without the store ever counting it. So it is acknowledged without its count (with its chain and its result),
+      // and an entry of the failed jobs says why, written before the acknowledgement: `queue:retry` runs the job once more and counts it, once every worker reads the batch. Nothing is written when
+      // the entry cannot be, and the claim stays held then. Anything but a `BatchRefusedError` is the caller's.
+      if (!(refused instanceof BatchRefusedError) || batch === undefined) throw refused;
+      const reason = this.#message(refused);
+      // The entry holds the record as it was queued, batch included, so that `queue:retry` finds the batch. Its chain is left out when the acknowledgement below hands it on: a retry would hand it on again.
+      const entry = {
+        uuid: record.uuid,
+        connection: this.#deps.connection,
+        queue: reserved.queue,
+        job: record.job,
+        payload: pushes.length > 0 ? withoutChain(reserved.payload) : reserved.payload,
+        exception: describeError(new Error(`${record.job} ran successfully, but its store refused to count it for its batch (${reason}): queue:retry once every worker runs the newer release, which runs the job again and counts it.`), this.#redactor),
+        failedAt: this.#deps.clock.now(),
+      };
+      await this.#deps.failed.record(entry);
+      acknowledged = await this.#settled(record, undefined, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept);
+      // The claim is lost: the worker that holds the job settles it itself, counting it or writing its own entry, so this entry would only mislead — but only this worker's own entry goes. The entry of another worker for
+      // the same job has another time and, as a rule, another text. The window is the time between `find` and `forget`: an entry that a worker writes in it goes too, which costs that job its entry. A store that cannot be read leaves the entry.
+      if (!acknowledged) {
+        const found = await this.#deps.failed.find(record.uuid).catch(() => undefined);
+        if (found !== undefined && found.exception === entry.exception && found.failedAt === entry.failedAt) await this.#deps.failed.forget(record.uuid);
+      }
+      if (!this.#warnedAbout(`settlement:${batch.id}`)) guardedLog(() => logger.warn(`The store refused to count ${record.job} for the batch ${batch.id} (${reason}) — the job ran and is acknowledged without its count, and an entry of the failed jobs says why: queue:retry it once every worker runs the newer release. It runs again then, so make it safe to run twice.`, context));
+    }
     if (!acknowledged) {
       // Another worker holds the job now: it acknowledges, frees the unique lock and hands the chain on.
       logger.warn(`${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well`, context);
@@ -1443,6 +1487,30 @@ export class Worker {
   }
 
   /**
+   * The state of the batch of `prepared`'s record, or the outcome of holding the job when that cannot be read: the connection keeps no batches (a deploy may be in between), or the store
+   * cannot read the batch (a format of a newer release, a broken batch). A held job is given back with its attempt refunded, for a worker that can count it; the hold ends after six hours (see `#hold`).
+   * Both the gate and a job that comes back past its tries ask it, so such a job waits for the same worker instead of failing uncounted.
+   */
+  async #batchState(
+    reserved: ReservedJob,
+    prepared: Extract<Prepared, { kind: 'ready' }>,
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string },
+    claim: Claim,
+  ): Promise<{ readonly outcome: Outcome } | { readonly stored: StoredBatchState | undefined }> {
+    const { record } = prepared;
+    const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({ outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim) });
+    const store = await this.#deps.driver.composition?.();
+    if (store === undefined) return hold(`${record.job} belongs to a batch, but the ${this.#deps.connection} queue connection keeps no batches: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} It waits for a worker whose connection does.`);
+    try {
+      return { stored: await readState(store, record.batch!.id) };
+    } catch (error) {
+      // A batch the store cannot read is never touched: held until a worker that can read it runs the job.
+      if (!(error instanceof QueueError) && !(error instanceof BatchRefusedError)) throw error;
+      return hold(error.message);
+    }
+  }
+
+  /**
    * The check every member of a batch passes before it runs. Its membership must read as the record's own (a member names its own id), else it
    * fails at once, unsettled. A connection with no store for batches (missing tables, a driver without one) holds the job like a record of a
    * newer version, naming the connection: a deploy may be in between. So does a batch the store cannot read (a format of a newer release, or a
@@ -1458,26 +1526,17 @@ export class Worker {
   ): Promise<{ readonly outcome: Outcome } | { readonly settles: boolean }> {
     const { record } = prepared;
     const batch = record.batch!;
-    const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({ outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim) });
     if (this.#batchSettlement(record, 'succeeded') === undefined) {
       if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
       await this.#fail(reserved, record, new Error(`${record.job} names a batch member that is not its own id, so no batch could count it.`), ' at once (its batch cannot be settled)');
       return { outcome: 'failed' };
     }
-    const store = await this.#deps.driver.composition?.();
-    if (store === undefined) return hold(`${record.job} belongs to a batch, but the ${this.#deps.connection} queue connection keeps no batches: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} It waits for a worker whose connection does.`);
-    let stored;
-    try {
-      stored = await readState(store, batch.id);
-    } catch (error) {
-      // A batch the store cannot read is never touched: held until a worker that can read it runs the job.
-      if (!(error instanceof QueueError)) throw error;
-      return hold(error.message);
-    }
-    const gate = batchGateOf(stored);
-    if (gate === 'gone') return this.#endUnrun(reserved, record, undefined, `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`, claim, batch.id);
+    const read = await this.#batchState(reserved, prepared, attempt, claim);
+    if ('outcome' in read) return read;
+    const gate = batchGateOf(read.stored);
+    if (gate === 'gone') return this.#endUnrun(reserved, record, undefined, `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`, claim, batch.id, attempt);
     if (gate === 'run') return { settles: true };
-    return this.#endUnrun(reserved, record, this.#batchSettlement(record, 'skipped')!, `Skipped ${record.job}: its batch ${batch.id} was cancelled`, claim, batch.id);
+    return this.#endUnrun(reserved, record, this.#batchSettlement(record, 'skipped')!, `Skipped ${record.job}: its batch ${batch.id} was cancelled`, claim, batch.id, attempt);
   }
 
   /**
@@ -1510,7 +1569,7 @@ export class Worker {
     if (gate.action === 'gone') {
       // The parent of a nested flow is a child of the flow around it: it counts there as failed, so that the outer parent does not wait for ever.
       const counted = this.#batchSettlement(record, 'failed');
-      return this.#endUnrun(reserved, record, counted, `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running${counted === undefined ? '' : ` and counted as failed in its outer flow ${record.batch!.id}`}.`, claim, flow);
+      return this.#endUnrun(reserved, record, counted, `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running${counted === undefined ? '' : ` and counted as failed in its outer flow ${record.batch!.id}`}.`, claim, flow, attempt);
     }
     if (gate.action === 'hold') return hold(`${record.job} is the parent of the flow ${flow}, which still has children that have not ended. It waits until they have.`);
     if (gate.action === 'run') return undefined;
@@ -1520,11 +1579,18 @@ export class Worker {
   }
 
   /** Ends a job of a batch or flow without running it: acknowledged, with `settlement` when it is to count, reported as discarded. `warnKey` names the batch or flow that a missing one warns about, once. */
-  async #endUnrun(reserved: ReservedJob, record: JobRecord, settlement: BatchSettlement | undefined, message: string, claim: Claim, warnKey: string): Promise<{ readonly outcome: Outcome }> {
+  async #endUnrun(reserved: ReservedJob, record: JobRecord, settlement: BatchSettlement | undefined, message: string, claim: Claim, warnKey: string, attempt: { readonly attempt: number; readonly queue: string; readonly connection: string }): Promise<{ readonly outcome: Outcome }> {
     if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
     // A parent that is a member of an outer flow ends here too (skipped or dropped): its own flow is told so, and its children's results are no longer waited for.
-    const acknowledged = await this.#settled(record, settlement, (given) => this.#deps.driver.ack(reserved, [], given), undefined, record.parentOf);
+    let acknowledged: boolean;
+    try {
+      acknowledged = await this.#settled(record, settlement, (given) => this.#deps.driver.ack(reserved, [], given), undefined, record.parentOf);
+    } catch (error) {
+      // The job never ran, so waiting costs nothing: held with its attempt given back for a worker that can count it, and failed uncounted once the hold ends (see `#hold`).
+      if (!(error instanceof BatchRefusedError)) throw error;
+      return { outcome: await this.#hold(reserved, { kind: 'foreign', reason: error.message, envelope: envelopeOf(record), record }, attempt, claim) };
+    }
     if (acknowledged) await this.#releaseUnique(record, 'done');
     else guardedLog(() => logger.warn(`${record.job} was dropped after its claim expired (retryAfterSeconds) — another worker may have run it as well`, { queue: reserved.queue }));
     // Without a settlement, or with a failure, the batch or flow is gone: one warning for it. A skipped job is the batch's own doing.
@@ -1536,25 +1602,30 @@ export class Worker {
   }
 
   /**
-   * Writes an acknowledgement or a failure with its settlement. A store that refuses the settlement (a batch it cannot read) writes nothing and keeps
+   * Writes an acknowledgement or a failure with its settlement. A store that says the settlement can never be written (a `QueueError`) writes nothing and keeps
    * the claim, so the same call goes again without the batch part, with one warning per batch: otherwise the job would be claimed, refused and claimed
-   * again for ever. Anything but a `QueueError` is the caller's. `result` keeps a result that rides along.
+   * again for ever. Anything else is the caller's, a `BatchRefusedError` among it (a store that cannot count the job now but a newer release could): the claim stays held, and the caller
+   * decides what the job does (`#fail` and the acknowledgement of a job that ran each answer it their own way). The note `parentOf` on a flow is left out for either refusal: the flow is then
+   * pruned like one whose parent has not ended. `result` keeps a result that rides along.
    */
   async #settled(record: JobRecord | undefined, batch: BatchSettlement | undefined, write: (settlement: Settlement | undefined) => Promise<boolean>, result?: Settlement['result'], parentOf?: string): Promise<boolean> {
     const given: Settlement | undefined = batch === undefined && result === undefined && parentOf === undefined ? undefined : { ...(batch === undefined ? {} : { batch }), ...(result === undefined ? {} : { result }), ...(parentOf === undefined ? {} : { parentOf }) };
     const part = (kept: { batch?: BatchSettlement; flow?: string }): Settlement | undefined => (kept.batch === undefined && result === undefined && kept.flow === undefined ? undefined : { ...(kept.batch === undefined ? {} : { batch: kept.batch }), ...(result === undefined ? {} : { result }), ...(kept.flow === undefined ? {} : { parentOf: kept.flow }) });
-    const warn = (id: string, error: QueueError, flow: boolean) => {
+    const warn = (id: string, error: Error, flow: boolean) => {
       const what = flow ? `to note the end of ${record?.job ?? 'a parent job'} on the flow ${id}` : `to count ${record?.job ?? 'a job'} for the batch ${id}`;
       const then = flow ? 'the job ends, and the flow is kept as if its parent had not ended' : 'the job ends without being counted';
       if (!this.#warnedAbout(`settlement:${id}`)) guardedLog(() => this.#deps.logger.child({ job: record?.job, jobId: record?.uuid }).warn(`The store refused ${what} (${this.#message(error)}) — ${then}.`));
     };
+    // A refused note on a flow only changes when the flow is pruned (as one whose parent has not ended), so it is dropped for either refusal. A batch part is dropped only when it can never be written (a `QueueError`):
+    // a `BatchRefusedError` of the batch part goes to the caller, whose write without it leaves the note out as well.
+    const refusal = (error: unknown): error is QueueError | BatchRefusedError => error instanceof QueueError || error instanceof BatchRefusedError;
     try {
       return await write(given);
     } catch (first) {
-      if (!(first instanceof QueueError)) throw first;
+      if (!refusal(first)) throw first;
       // The worker cannot tell which part a refusal came from: a part is blamed only once the write without it has gone through.
       if (parentOf === undefined) {
-        if (batch === undefined) throw first;
+        if (batch === undefined || first instanceof BatchRefusedError) throw first;
         const written = await write(part({}));
         warn(batch.id, first, false);
         return written;
@@ -1574,13 +1645,13 @@ export class Worker {
         if (!(error instanceof QueueError)) throw error;
         second = error;
       }
-      let third: QueueError;
+      let third: QueueError | BatchRefusedError;
       try {
         const written = await write(part({ flow: parentOf }));
         warn(batch.id, second, false);
         return written;
       } catch (error) {
-        if (!(error instanceof QueueError)) throw error;
+        if (!refusal(error)) throw error;
         third = error;
       }
       const written = await write(part({}));
@@ -1928,7 +1999,7 @@ export class Worker {
     if (age > FOREIGN_LIMIT_SECONDS) {
       return failNow(new Error(withCode('Q2', `${withoutCode(reason)} No worker could run it within ${FOREIGN_LIMIT_SECONDS / 3600} hours.`)), ' (no worker could run it in time)');
     }
-    const delay = Math.min(300, Math.max(15, Math.floor(age / 4)));
+    const delay = holdDelaySeconds(age);
     // Holding gives the attempt back: like a claim that waited, it needs no live claim, only no renewal that could still land after it.
     if (!(await this.#refundable(claim))) return this.#lost(reserved, name, claim);
     const release = async () => {
@@ -2018,7 +2089,21 @@ export class Worker {
     // The failure of a flow's parent is noted on the flow with it, so the flow stays until `--failed-hours` after the failure.
     const stores = batch !== undefined || record?.parentOf !== undefined ? (await this.#deps.driver.composition?.()) !== undefined : false;
     const counted = stores ? batch : undefined;
-    const removed = await this.#settled(record, counted, (given) => (given ? this.#deps.driver.fail(reserved, given) : this.#deps.driver.fail(reserved)), undefined, stores ? record?.parentOf : undefined);
+    const write = (given: Settlement | undefined) => (given ? this.#deps.driver.fail(reserved, given) : this.#deps.driver.fail(reserved));
+    let removed: boolean;
+    let uncounted = false;
+    try {
+      removed = await this.#settled(record, counted, write, undefined, stores ? record?.parentOf : undefined);
+    } catch (refused) {
+      // Only a store that cannot count the failure now, but a newer release could, ends here; anything else is the caller's and the claim stays held. The entry above carries the real error already.
+      // The job leaves the queue under the same claim, uncounted, and `queue:retry` brings it back once every worker reads the batch: holding it instead would loop on a store that may refuse for good.
+      if (!(refused instanceof BatchRefusedError) || counted === undefined) throw refused;
+      if (!this.#warnedAbout(`settlement:${counted.id}`)) guardedLog(() => this.#deps.logger.child({ job: name, jobId: uuid }).warn(`The store refused to count the failure of ${name} for the batch ${counted.id} (${this.#message(refused)}) — the job fails without being counted: queue:retry it once every worker runs the newer release.`));
+      uncounted = true;
+      removed = await write(undefined);
+    }
+    // Another worker holds the job now: it records, reports and calls failed() for its own end of the job.
+    if (uncounted && !removed) return;
     const dropped = record?.chain?.length ? ` — the ${record.chain.length} job(s) chained after it will not run` : '';
     const bindings = { job: name, ...(record || identity?.uuid ? { jobId: uuid } : {}), attempt: reserved.attempts };
     const fields = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };

@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
-import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, settlementProblem, startBatch, toStoredBatch, toStoredState } from '../composition.ts';
+import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, refusalOf, settlementProblem, startBatch, toStoredBatch, toStoredState } from '../composition.ts';
 import { QueueError } from '../registry.ts';
 import { PRIORITY_LIMIT, priorityOf } from '../runner.ts';
 import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
@@ -669,7 +669,7 @@ for _, name in ipairs({ 'then', 'catch', 'finally', 'parent' }) do
   verdicts[#verdicts + 1] = fitsPayload(payload) and 1 or (payload and -1 or 0)
 end
 return {
-  redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished'),
+  redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished', 'parentSettled', 'parentFailed'),
   redis.call('hmget', KEYS[1], 'then.queue', 'then.priority', 'catch.queue', 'catch.priority', 'finally.queue', 'finally.priority', 'parent.queue', 'parent.priority'),
   verdicts,
 }`,
@@ -1267,7 +1267,8 @@ export class RedisQueueDriver implements QueueDriver {
     const now = this.#now();
     const id = batch?.id ?? result?.batch;
     const block = id === undefined ? undefined : this.#batchKeys(redis, id);
-    const candidates = batch === undefined || block === undefined ? [] : await this.#continuations(redis, block.hash);
+    // A continuation that cannot be read is a batch this release cannot count, as the script below would find: the same refusal.
+    const candidates = batch === undefined || block === undefined ? [] : await this.#continuations(redis, block.hash).catch((error: unknown) => Promise.reject(refusalOf(error)));
     const continuations = this.#targets(redis, candidates);
     const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues'), redis.key('queues-results')];
     const args: (string | number)[] = [member(job), now, batch?.outcome ?? '', batch?.member ?? '', batch?.job ?? '', id ?? '', block === undefined ? 0 : 1, result === undefined ? 0 : 1, parentOf === undefined ? 0 : failing ? 2 : 1, candidates.length, next.length];
@@ -1288,8 +1289,8 @@ export class RedisQueueDriver implements QueueDriver {
       args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAtOf(now, push.delaySeconds), priorities[index]!);
     }
     const code = Number(await redis.run(settle, keys, args));
-    if (code === -3) throw refusal(-1, parentOf);
-    if (code < 0) throw refusal(code, id);
+    if (code === -3) throw refusalOf(refusal(-1, parentOf));
+    if (code < 0) throw refusalOf(refusal(code, id));
     return code === 1;
   }
 
@@ -1411,9 +1412,13 @@ export class RedisQueueDriver implements QueueDriver {
       const [redis, { stateBatch }] = await Promise.all([this.#connection(), loadScripts()]);
       const found = await redis.run<[(string | null)[], (string | null)[], number[]] | null>(stateBatch, [this.#batchKeys(redis, id).hash]);
       if (!Array.isArray(found)) return undefined;
-      const state = this.#read(id, found[0]);
-      this.#readContinuations(id, found[1], found[2]);
-      return toStoredState(state);
+      try {
+        const state = this.#read(id, found[0]);
+        this.#readContinuations(id, found[1], found[2]);
+        return toStoredState(state);
+      } catch (error) {
+        throw refusalOf(error);
+      }
     },
 
     cancel: async (id: string): Promise<boolean> => {
@@ -1431,7 +1436,7 @@ export class RedisQueueDriver implements QueueDriver {
       if (!isCompositionId(id)) return false;
       const [redis, { reopenParent }] = await Promise.all([this.#connection(), loadScripts()]);
       const code = Number(await redis.run(reopenParent, [this.#batchKeys(redis, id).hash], []));
-      if (code < 0) throw refusal(code, id);
+      if (code < 0) throw refusalOf(refusal(code, id));
       return code === 1;
     },
 

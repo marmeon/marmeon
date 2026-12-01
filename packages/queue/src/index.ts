@@ -57,6 +57,7 @@ export type {
   StoredResult,
   UniqueRecord,
 } from './driver.ts';
+export { BatchRefusedError } from './driver.ts';
 export { JobEvent, JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased } from './events.ts';
 export type {
   Batch,

@@ -7,7 +7,7 @@ import { CliServiceProvider } from 'marmeon';
 import { TestClock } from '@marmeon/core/testing';
 import { describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import { Queue, QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
+import { BatchRefusedError, Queue, QueueError, QueueServiceProvider, QueueSetupError } from '../index.ts';
 import { queueUnderTest, redisConnections, REDIS_URL, silent, targetEnv } from '../__fixtures__/targets.ts';
 import { parseRecord, storedPriority } from '../runner.ts';
 import type { NewBatch, QueueComposition, ReservedJob } from '../driver.ts';
@@ -1993,8 +1993,8 @@ describe('the batches and results of a redis queue', () => {
         const job = await claim(context, members[0]!);
         const before = await snapshot(context);
         const result = { id: members[0]!, job: 'test.child', value: '{}', expiresAt: context.queue.clock.now() + 1000 };
-        await expect(context.driver.ack(job, [{ queue: 'chained', payload: '{}', delaySeconds: 0 }], { ...settle(id, members[0]!, 'succeeded'), result }), what).rejects.toThrow(QueueError);
-        await expect(context.driver.fail(job, { ...settle(id, members[0]!, 'failed'), result }), what).rejects.toThrow(QueueError);
+        await expect(context.driver.ack(job, [{ queue: 'chained', payload: '{}', delaySeconds: 0 }], { ...settle(id, members[0]!, 'succeeded'), result }), what).rejects.toThrow(BatchRefusedError);
+        await expect(context.driver.fail(job, { ...settle(id, members[0]!, 'failed'), result }), what).rejects.toThrow(BatchRefusedError);
         expect(await snapshot(context), what).toEqual(before);
         expect(await context.driver.size('chained'), what).toBe(0);
       }
@@ -2113,6 +2113,7 @@ describe('the batches and results of a redis queue', () => {
 
   it.skipIf(!REDIS_URL)('refuses a continuation it cannot queue, and writes nothing', async () => {
     await withBatches(async (context) => {
+      // A continuation this release cannot read or queue is a batch it cannot count: a newer release may own it, so every case is a `BatchRefusedError`.
       const cases: [string, (id: string) => Promise<unknown>, RegExp][] = [
         ['a priority that is no number', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'then.priority', 'x'), /whole number/],
         ['a priority with a fraction', (id) => context.command('HSET', context.key(`queues-batch:${id}`), 'then.priority', '1.5'), /whole number/],
@@ -2126,7 +2127,8 @@ describe('the batches and results of a redis queue', () => {
         const job = await claim(context, members[0]!);
         const before = await snapshot(context);
         const refusal = context.driver.ack(job, undefined, settle(id, members[0]!, 'succeeded'));
-        await expect(refusal, what).rejects.toThrow(QueueError);
+        await expect(refusal, what).rejects.toThrow(BatchRefusedError);
+        await expect(refusal, what).rejects.not.toThrow(QueueError);
         await expect(refusal, what).rejects.toThrow(message);
         expect(await snapshot(context), what).toEqual(before);
         expect(await context.command<number>('ZCARD', context.key(`queues:${queueOf(members[0]!)}:reserved`)), what).toBe(1);

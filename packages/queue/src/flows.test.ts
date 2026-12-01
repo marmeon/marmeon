@@ -6,6 +6,7 @@ import * as v from 'valibot';
 import { describe, expect, it, vi } from 'vitest';
 import { queueKinds, queueUnderTest, silent, type QueueKind, type QueueUnderTest } from './__fixtures__/targets.ts';
 import { FlowFailedError } from './batches.ts';
+import { BatchRefusedError } from './driver.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
 import { QueuePruneBatchesCommand } from './commands/prune-batches.ts';
 import { QueueConnections } from './connections.ts';
@@ -539,11 +540,15 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     const refuses = (settlement: { parentOf?: string; batch?: { id: string } } | undefined, unreadable: { id?: string; batch?: string }) =>
       (settlement?.parentOf !== undefined && settlement.parentOf === unreadable.id) || (settlement?.batch !== undefined && settlement.batch.id === unreadable.batch);
     /** The driver of `queue` with a store that refuses the end of a flow's parent (a flow it cannot read), and counts everything else. */
-    const refusingParents = (queue: QueueUnderTest, unreadable: { id?: string; batch?: string }): QueueDriver => ({
+    type Refusal = typeof QueueError | typeof BatchRefusedError;
+    /** The error for a refused settlement: `flow` when its note names the unreadable flow, `batch` otherwise. */
+    const refusal = (settlement: { parentOf?: string } | undefined, unreadable: { id?: string }, flow: Refusal, batch: Refusal) =>
+      Promise.reject(new (settlement?.parentOf !== undefined && settlement.parentOf === unreadable.id ? flow : batch)('The stored flow cannot be read. Nothing was changed.'));
+    const refusingParents = (queue: QueueUnderTest, unreadable: { id?: string; batch?: string }, flow: Refusal = QueueError, batch: Refusal = flow): QueueDriver => ({
       ...withoutStore(queue),
       composition: () => queue.driver.composition!(),
-      ack: (job, next, settlement) => (!refuses(settlement, unreadable) ? queue.driver.ack(job, next, settlement) : Promise.reject(new QueueError('The stored flow cannot be read. Nothing was changed.'))),
-      fail: (job, settlement) => (!refuses(settlement, unreadable) ? queue.driver.fail(job, settlement) : Promise.reject(new QueueError('The stored flow cannot be read. Nothing was changed.'))),
+      ack: (job, next, settlement) => (!refuses(settlement, unreadable) ? queue.driver.ack(job, next, settlement) : refusal(settlement, unreadable, flow, batch)),
+      fail: (job, settlement) => (!refuses(settlement, unreadable) ? queue.driver.fail(job, settlement) : refusal(settlement, unreadable, flow, batch)),
     });
 
     it('acknowledges a parent that is a member of an outer flow once, counts it for the outer flow, and warns once, naming the inner flow', async () => {
@@ -591,6 +596,118 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       expect(warnings).toHaveLength(1);
       expect(warnings[0]!.message).toContain(`the flow ${inner.id}`);
       expect(warnings[0]!.message).toContain('kept as if its parent had not ended');
+    });
+
+    it('drops a note that the store refuses with a BatchRefusedError (a flow a newer release may own) and still counts the parent for its outer flow', async () => {
+      const unreadable: { id?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable, BatchRefusedError) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      unreadable.id = inner.id;
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      calls.length = 0;
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 2 });
+      expect(calls).toEqual(['report:mid', 'report:outer']);
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ pendingJobs: 0, finished: true });
+      expect(await ctx.under.failed.all()).toEqual([]);
+      const warnings = ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain(`the flow ${inner.id}`);
+      expect(warnings[0]!.message).toContain('kept as if its parent had not ended');
+    });
+
+    it('drops a refused note the same way when the parent fails for good, and records and counts the failure with its real error', async () => {
+      const unreadable: { id?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable, BatchRefusedError) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      unreadable.id = inner.id;
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]], { onChildFailure: 'continue' });
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), tries: 1, parentOf: inner.id }), 0);
+      actions.set('report', () => {
+        throw new Error('report failed');
+      });
+      expect(await ctx.work({ maxJobs: 1 })).toMatchObject({ failed: 1 });
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ failedJobs: 1 });
+      expect((await ctx.under.failed.find(JSON.parse(mid.payload).uuid))?.exception).toContain('report failed');
+      const warnings = ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain(`the flow ${inner.id}`);
+    });
+
+    it('counts nothing for the outer batch when the store refuses its batch part with a BatchRefusedError: the job that ran is recorded for queue:retry and acknowledged without either part', async () => {
+      const unreadable: { id?: string; batch?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable, BatchRefusedError) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      unreadable.batch = outer.id;
+      calls.length = 0;
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 1 });
+      expect(calls).toEqual(['report:mid']);
+      expect(await ctx.queue.size('default')).toBe(0);
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ pendingJobs: 1 });
+      const entry = await ctx.under.failed.find(JSON.parse(mid.payload).uuid);
+      expect(entry?.exception).toContain('ran successfully, but its store refused to count it');
+      // The readable inner flow got no note either: it is pruned like a flow whose parent has not ended, so a day later it is still there.
+      ctx.under.clock.travel(25 * 3600);
+      await new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: [], options: { connection: 'batch-x' }, output: { success: () => {}, error: () => {}, warn: () => {}, line: () => {} }, spawn: async () => 0 } as never);
+      expect(await ctx.queue.findBatch(inner.id)).toBeDefined();
+    });
+
+    it('fails a parent whose outer batch part the store refuses with a BatchRefusedError: the real error is recorded, nothing is counted and the readable inner flow gets no note', async () => {
+      const unreadable: { id?: string; batch?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable, BatchRefusedError) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]], { onChildFailure: 'continue' });
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), tries: 1, parentOf: inner.id }), 0);
+      unreadable.batch = outer.id;
+      actions.set('report', () => {
+        throw new Error('report failed');
+      });
+      expect(await ctx.work({ maxJobs: 1 })).toMatchObject({ failed: 1 });
+      expect(await ctx.queue.size('default')).toBe(0);
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
+      expect((await ctx.under.failed.find(JSON.parse(mid.payload).uuid))?.exception).toContain('report failed');
+      // With a note of the failure the inner flow would go after --failed-hours (168); without one it is kept like a flow whose parent has not ended.
+      ctx.under.clock.travel(169 * 3600);
+      await new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: [], options: { connection: 'batch-x' }, output: { success: () => {}, error: () => {}, warn: () => {}, line: () => {} }, spawn: async () => 0 } as never);
+      expect(await ctx.queue.findBatch(inner.id)).toBeDefined();
+    });
+
+    it('drops a note refused with a BatchRefusedError when the outer batch part is one the store can never write, and warns once for each', async () => {
+      const unreadable: { id?: string; batch?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable, BatchRefusedError, QueueError) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      Object.assign(unreadable, { id: inner.id, batch: outer.id });
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 1 });
+      expect(await ctx.queue.size('default')).toBe(0);
+      expect(await ctx.under.failed.all()).toEqual([]);
+      const warnings = ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'));
+      expect(warnings.filter((line) => line.message.includes(`the batch ${outer.id}`))).toHaveLength(1);
+      expect(warnings.filter((line) => line.message.includes(`the flow ${inner.id}`))).toHaveLength(1);
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ pendingJobs: 1 });
     });
 
     it('rethrows an error that is no QueueError from the write without the flow, and blames no part', async () => {
@@ -722,6 +839,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       const cases = [
         [async () => false, 'could not be marked as waiting again.'],
         [async () => Promise.reject(new QueueError('unreadable')), 'could not be marked as waiting again: unreadable.'],
+        [async () => Promise.reject(new BatchRefusedError('a newer release owns it')), 'could not be marked as waiting again: a newer release owns it.'],
       ] as const;
       for (const [reopen, reason] of cases) {
         const spy = vi.spyOn(store, 'reopenParent').mockImplementationOnce(reopen);

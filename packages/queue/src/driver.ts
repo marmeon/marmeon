@@ -151,7 +151,8 @@ export interface QueueDriver {
    * queue whose driver has `composition`) is written in the same step and only while the claim is held: when this returns `false`, no part of it is
    * written. A settlement that is invalid (an id that is no UUID, an unknown outcome) is refused with a `QueueError` before anything changes and the
    * claim stays held; a valid one for a batch the store does not hold changes nothing about the acknowledgement.
-   * Throw a `QueueError` only for a settlement that can never be written; the worker then writes the job again without its batch part. A refusal that may pass later must be another error: the claim stays held.
+   * Throw a `QueueError` only for a settlement that can never be written; the worker then writes the job again without its batch part. A refusal that may pass later must be another error: the claim stays held. A stored batch of a
+   * format this release does not read, or a member state it does not know, is a {@link BatchRefusedError}: the worker then acknowledges a job that ran without its count and records an entry of the failed jobs that `queue:retry` can run again.
    * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
    */
   ack(job: ReservedJob, next?: readonly QueuedPush[], settlement?: Settlement): Promise<boolean>;
@@ -163,7 +164,7 @@ export interface QueueDriver {
   release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
   /**
    * Leaves the queue for good — the worker has recorded it in the failed jobs first. A `settlement` is written in the same atomic step
-   * and only while the claim is held, and refused when invalid, like that of `ack`: `false` means none of it is written. A `QueueError` follows the rule of `ack`.
+   * and only while the claim is held, and refused when invalid, like that of `ack`: `false` means none of it is written. A `QueueError` follows the rule of `ack`, and so does a {@link BatchRefusedError}: the worker then calls `fail` again without a settlement, under the same claim, so the job leaves the queue uncounted.
    */
   fail(job: ReservedJob, settlement?: Settlement): Promise<boolean>;
   /**
@@ -278,6 +279,15 @@ export interface ResultWrite {
   readonly batch?: string;
 }
 
+/**
+ * What a store throws when it cannot read or write a batch now, but a worker of another release could: the stored batch has a format version this release does not read (or is broken), or one of
+ * its members has a state this release does not know, or (the `database` driver) the tables of batches are missing. A store throws it from `ack` and `fail` with a settlement (nothing is written), and from `state`. It is no
+ * {@link QueueError}: a `QueueError` from `ack` or `fail` means a settlement that can never be written, which the worker then writes again without its batch part. See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
+ */
+export class BatchRefusedError extends Error {
+  override name = 'BatchRefusedError';
+}
+
 /** What `ack` and `fail` write besides ending the claim: how the job ended for its batch (a settlement of the batch) and its result. */
 export interface Settlement {
   readonly batch?: BatchSettlement;
@@ -285,6 +295,7 @@ export interface Settlement {
   /**
    * The id of the flow whose parent job this ends. With `ack` (it succeeded or discarded itself) the store records `parentSettledAt` on the flow, once; with `fail`
    * (it failed for good) it records `parentFailedAt`, anew with each failure; in the same step. A retry ends nothing. Independent of `batch`: the parent of a nested flow is a member of its outer flow as well.
+   * A flow the store cannot read is refused like a batch (a `BatchRefusedError`); the worker then writes the job again without this note, and the flow is pruned like one whose parent has not ended (by `cancelledBefore` or `unfinishedBefore` only).
    */
   readonly parentOf?: string;
 }
@@ -343,7 +354,7 @@ export interface PruneBatchesOptions {
 /**
  * The store of batches, flows and results that a driver offers with `composition`. An id that is not a lowercase UUID gives `undefined`,
  * `false` or `[]`, and a store never uses it in a key or a statement. `create` throws a `QueueError` for a batch it cannot keep. A batch
- * stored in another format version is never read or written: every method that reads batches throws a `QueueError`, and `prune` skips
+ * stored in another format version is never read or written: `ack` and `fail` with a settlement, `state` and `reopenParent` throw a {@link BatchRefusedError}, every other method that reads batches throws a `QueueError`, and `prune` skips
  * it. Besides the batch structure (counters, timestamps, continuations) the store keeps the state of each member (a flow's members from `create` on, a batch's members once they ended), so that
  * settling a job reads and writes its own member and the counters only; a member is counted at most once, which a store guarantees with a
  * key that is unique per batch and member. See `docs/drivers.md#counting-rules-of-a-batch`.
@@ -355,14 +366,14 @@ export interface QueueComposition {
   /**
    * Like `find`, without the failed ids and the members: the store reads the batch's own record and the counters, never a row or an entry per job that ended. A worker gates
    * every member of a batch with it and `job.batch.cancelled()` answers from it, so its cost must not grow with the batch. It is optional: a store without it is read with `find`.
-   * The same rules as `find` hold (an id that is no lowercase UUID or an unknown batch gives `undefined`, a batch of another format version or a broken one throws a `QueueError`).
+   * The same rules as `find` hold (an id that is no lowercase UUID or an unknown batch gives `undefined`), except that a batch of another format version or a broken one throws a {@link BatchRefusedError}.
    */
   state?(id: string): Promise<StoredBatchState | undefined>;
   /** `false` when the batch is unknown, has finished (every job ran) or is cancelled already. A flow queues its parent at once. */
   cancel(id: string): Promise<boolean>;
   /**
    * Clears the failure of a flow's parent (`parentFailedAt`), because the parent is queued again: until it ends, the flow is kept like one whose parent
-   * waits. `true` for a stored flow (also one that had no mark), `false` for an unknown or invalid id and for a plain batch. Throws a `QueueError` for a batch it cannot read.
+   * waits. `true` for a stored flow (also one that had no mark), `false` for an unknown or invalid id and for a plain batch. Throws a `BatchRefusedError` for a batch it cannot read (another format version, a broken record), which a newer release may own.
    */
   reopenParent(flow: string): Promise<boolean>;
   /** Queues `jobs` into the batch and counts them in one step. `false`, and nothing queued, for a flow, a cancelled batch, a finished one (all jobs ran), an unknown or invalid id, and no jobs. */
