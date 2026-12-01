@@ -509,6 +509,33 @@ const SCENARIOS: readonly Scenario[] = [
     },
   },
   {
+    name: 'prunes a flow whose parent ended or failed while its children have not ended, by finishedBefore or failedBefore from that time',
+    async run(h) {
+      const hours = 3_600_000;
+      // An inner flow that is cancelled, so that its parent is queued, while its children never end; the outer flow is cancelled too, and skips the inner parent.
+      const inner = await h.create({ kind: 'flow', total: 1 });
+      const outer = await h.create({ kind: 'flow', total: 1 });
+      expect(await h.composition.cancel(inner.id)).toBe(true);
+      expect(await h.composition.cancel(outer.id)).toBe(true);
+      const skipped = (await h.driver.reserve(['follow']))!;
+      expect(await h.driver.ack(skipped, undefined, { batch: h.settlement(outer.id, outer.members[0]!, 'skipped'), parentOf: inner.id })).toBe(true);
+      expect((await h.composition.find(inner.id))?.finishedAt).toBeUndefined();
+      // Another cancelled flow whose parent fails for good while its children have not ended.
+      const failing = await h.create({ kind: 'flow', total: 1 });
+      expect(await h.composition.cancel(failing.id)).toBe(true);
+      expect(await h.driver.fail((await h.driver.reserve(['follow']))!, { parentOf: failing.id })).toBe(true);
+      expect((await h.composition.find(failing.id))?.finishedAt).toBeUndefined();
+      h.clock.travel({ seconds: 25 * 3600 });
+      const now = h.clock.now();
+      expect(await h.composition.prune({ now, finishedBefore: now - 24 * hours })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(inner.id)).toBeUndefined();
+      expect(await h.composition.find(failing.id)).toBeDefined();
+      expect(await h.composition.prune({ now, failedBefore: now - 24 * hours })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(failing.id)).toBeUndefined();
+      expect(await h.composition.find(outer.id)).toBeDefined();
+    },
+  },
+  {
     name: 'prunes a flow by finishedBefore from the end of its parent, not from the end of its children, and not by failedBefore',
     async run(h) {
       const flow = await h.create({ kind: 'flow', total: 2 });

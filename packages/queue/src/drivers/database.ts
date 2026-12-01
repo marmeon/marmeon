@@ -455,6 +455,7 @@ export function resultStatement(sql: Sql, { id, now }: { id: string; now: number
  * The ids of the batches a pruning kind names (the caller judges each one again under a lock, see `batchDueForPrune`): `finished` ones
  * that finished before `before`, `cancelled` ones that did not finish and were cancelled before it, `unfinished` ones that did not finish and
  * began before it, `flows` the finished flows created before it. Each reads through the index on `(finished_at, created_at)`. Exported for the EXPLAIN test.
+ * The kinds together must stay a superset of what `batchDueForPrune` judges due for the cutoffs the prune passes: a batch they do not read is never pruned.
  */
 export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' | 'unfinished' | 'flows', before: number) {
   const where = {
@@ -1026,11 +1027,11 @@ export class DatabaseQueueDriver implements QueueDriver {
       const { sql } = connection;
       let batches = 0;
       // The statements read a superset, and `batchDueForPrune` judges each batch under the lock: finished batches before the later of `finishedBefore` and `failedBefore`,
-      // cancelled ones before `cancelledBefore`, unfinished ones before the later of `unfinishedBefore` and `failedBefore` (a cancelled flow's parent may fail before its children end),
-      // and finished flows before the latest cutoff, because a flow is judged by its parent, which ends after the flow.
+      // cancelled ones before `cancelledBefore`, unfinished ones before the latest of `unfinishedBefore`, `failedBefore` and `finishedBefore` (the parent of a cancelled flow may end or fail
+      // before its children end, and the flow then goes by `finishedBefore` or `failedBefore`), and finished flows before the latest cutoff, because a flow is judged by its parent, which ends after the flow.
       const latest = (...times: (number | undefined)[]) => (times.every((time) => time === undefined) ? undefined : Math.max(...times.map((time) => time ?? Number.NEGATIVE_INFINITY)));
       const all = latest(options.finishedBefore, options.failedBefore, options.cancelledBefore, options.unfinishedBefore);
-      for (const [kind, before] of [['finished', latest(options.finishedBefore, options.failedBefore)], ['cancelled', options.cancelledBefore], ['unfinished', latest(options.unfinishedBefore, options.failedBefore)], ['flows', all]] as const) {
+      for (const [kind, before] of [['finished', latest(options.finishedBefore, options.failedBefore)], ['cancelled', options.cancelledBefore], ['unfinished', latest(options.unfinishedBefore, options.failedBefore, options.finishedBefore)], ['flows', all]] as const) {
         if (before === undefined) continue;
         const { rows } = await pruneBatchesStatement(sql, kind, before).execute(connection.db);
         const ids = rows.map((row) => row.id).filter(isCompositionId);
