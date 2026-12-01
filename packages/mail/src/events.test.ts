@@ -275,7 +275,7 @@ describe('MailSent', () => {
     const { toQueued } = await import('./queued.ts');
     const { compose } = await import('./mailer.ts');
     const payload = { mailable: 'ResetMail', message: toQueued(await compose(new ResetMail(), 'hello@app.test')) };
-    const job = { id: 'job-1', name: 'marmeon.mail', attempt: 1, tries: 5, queue: 'default', connection: 'database', signal: new AbortController().signal, batch: undefined, discard: () => undefined, release: () => undefined, fail: () => undefined, once: async () => true } as JobContext;
+    const job = { id: 'job-1', name: 'marmeon.mail', attempt: 1, tries: 5, queue: 'default', connection: 'database', signal: new AbortController().signal, batch: undefined, children: async () => [], childResults: async () => [], discard: () => undefined, release: () => undefined, fail: () => undefined, once: async () => true } as JobContext;
     await application.container.make(SendQueuedMail).handle(payload, job);
     expect(Hang.calls).toBe(1);
     expect(transport.sent).toHaveLength(1);

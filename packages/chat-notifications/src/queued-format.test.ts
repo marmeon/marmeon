@@ -46,6 +46,8 @@ const run = (): JobContext & { failed: unknown[]; released: unknown[] } => {
     connection: 'sync',
     signal: new AbortController().signal,
     batch: undefined,
+    children: async () => [],
+    childResults: async () => [],
     discard: () => undefined,
     release: (delay) => void released.push(delay),
     fail: (reason) => void failed.push(reason),

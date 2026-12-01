@@ -227,6 +227,11 @@ export interface BatchMember {
   readonly job: string;
 }
 
+/** A member of a flow as the store reports it: where it stands, `done` for a job that succeeded or was skipped (it has ended, not necessarily run), `failed`, or `pending` while it waits, is delayed or runs. */
+export interface StoredMember extends BatchMember {
+  readonly state: 'pending' | 'done' | 'failed';
+}
+
 /** A batch or flow to create — see {@link QueueComposition.create}. `then`, `catch` and `finally` belong to a batch, `parent` to a flow. */
 export interface NewBatch {
   /** A UUID. */
@@ -293,8 +298,8 @@ export interface StoredBatch {
   /** In no promised order. */
   readonly failedJobIds: readonly string[];
   readonly allowFailures: boolean;
-  /** The members of a flow, in the order `create` was given them; a batch has none. */
-  readonly members?: readonly BatchMember[];
+  /** The members of a flow with their state, in the order `create` was given them; a batch has none. */
+  readonly members?: readonly StoredMember[];
   /** Epoch ms. */
   readonly createdAt: number;
   readonly cancelledAt?: number;
@@ -336,7 +341,7 @@ export interface QueueComposition {
   add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
   /** The result of the job `id` — only while `expiresAt` is in the future. */
   result(id: string): Promise<StoredResult | undefined>;
-  /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not, in the order of the flow's members. */
+  /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not, in the order of the flow's members. An entry a store cannot read as a result comes back all the same, with an empty `job`, so that reading it gives `undefined` and is not mistaken for a job that kept none. */
   results(batch: string): Promise<StoredResult[]>;
   /** Removes what the options name and results that expired, except those of the members of a flow that is still stored. Throws a `QueueError` for a value that is not finite. Returns how many of each. */
   prune(options: PruneBatchesOptions): Promise<{ batches: number; results: number }>;

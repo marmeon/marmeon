@@ -24,6 +24,16 @@ export function memoryBatches(driver: MemoryQueueDriver): Map<string, string> {
   return batches;
 }
 
+/** The stored results of a driver, by id: for the tests of the composition contract, which plant a result that cannot be read. @internal */
+const RESULT_STORES = new WeakMap<MemoryQueueDriver, Map<string, StoredResult>>();
+
+/** The map of a driver's stored results. Not exported from the package. @internal */
+export function memoryResults(driver: MemoryQueueDriver): Map<string, StoredResult> {
+  const results = RESULT_STORES.get(driver);
+  if (results === undefined) throw new Error('Not a MemoryQueueDriver.');
+  return results;
+}
+
 type MemberStore = Map<string, { readonly flow: boolean; readonly members: Map<string, { readonly job: string | undefined; state: MemberState }> }>;
 
 /** The members of a driver's batches: for the tests of the composition contract, which plant a member state a release does not know. Not exported from the package. @internal */
@@ -58,6 +68,7 @@ export class MemoryQueueDriver implements QueueDriver {
   constructor(options: { clock?: Clock; retryAfterSeconds?: number } = {}) {
     BATCH_STORES.set(this, this.#batches);
     MEMBER_STORES.set(this, this.#members);
+    RESULT_STORES.set(this, this.#results);
     this.#clock = options.clock ?? new SystemClock();
     this.#retryAfterSeconds = options.retryAfterSeconds ?? 90;
   }
@@ -281,7 +292,7 @@ export class MemoryQueueDriver implements QueueDriver {
       const store = this.#members.get(id);
       const entries = [...(store?.members ?? [])];
       const failedJobIds = entries.flatMap(([, { state: member }]) => (member.state === 'failed' ? [member.job] : []));
-      return toStoredBatch(state, failedJobIds, state.kind === 'flow' ? entries.map(([memberId, { job }]) => ({ id: memberId, job: job! })) : undefined);
+      return toStoredBatch(state, failedJobIds, state.kind === 'flow' ? entries.map(([memberId, { job, state: member }]) => ({ id: memberId, job: job!, state: member.state === 'done' || (member.state === 'failed' && typeof member.job === 'string') ? member.state : ('pending' as const) })) : undefined);
     },
 
     cancel: async (id: string): Promise<boolean> => {

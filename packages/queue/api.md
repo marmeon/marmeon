@@ -63,6 +63,12 @@ export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? JobClas
 };
 // CheckResult
 export type CheckResult<J extends JobClass> = [ResultFailure<J>] extends [never] ? unknown : ResultFailure<J>;
+// ChildOutcome
+export interface ChildOutcome {
+    readonly id: string;
+    readonly job: string;
+    readonly status: 'processed' | 'failed' | 'pending';
+}
 // DispatchOptions
 export interface DispatchOptions {
     readonly delay?: Duration;
@@ -78,6 +84,12 @@ export type DispatchResult<O> = O extends {
 // DispatchedBatch
 export interface DispatchedBatch extends Batch {
     readonly jobIds: readonly string[];
+}
+// DispatchedFlow
+export interface DispatchedFlow {
+    readonly id: string;
+    readonly jobId: string;
+    readonly childIds: readonly string[];
 }
 // ExponentialBackoffOptions
 export interface ExponentialBackoffOptions {
@@ -109,6 +121,18 @@ export interface FailedJobStoreContext {
 }
 // FailedJobStoreFactory
 export type FailedJobStoreFactory = (context: FailedJobStoreContext) => FailedJobStore;
+// FlowFailedError
+export declare class FlowFailedError extends QueueError {
+    name: string;
+    readonly failedJobIds: readonly string[];
+    constructor(message: string, failedJobIds: readonly string[]);
+}
+// FlowOptions
+export interface FlowOptions extends Omit<BatchOptions, 'unique'> {
+    readonly unique?: 'flow() queues no unique jobs — dispatch them one by one';
+    readonly name?: string;
+    readonly onChildFailure?: 'fail' | 'continue';
+}
 // JobBatch
 export interface JobBatch {
     readonly id: string;
@@ -137,6 +161,8 @@ export interface JobContext {
         readonly for?: Duration;
     }): Promise<boolean>;
     readonly batch: JobBatch | undefined;
+    children(): Promise<readonly ChildOutcome[]>;
+    childResults<J extends JobClass>(job: J & CheckResult<J>): Promise<JobResult<J>[]>;
 }
 // JobEvent
 export declare abstract class JobEvent {
@@ -327,6 +353,7 @@ export interface Queue {
     }): Promise<number>;
     result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
     batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+    flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowOptions): Promise<DispatchedFlow>;
     findBatch(id: string, options?: {
         readonly connection?: string;
     }): Promise<Batch | undefined>;
@@ -521,10 +548,14 @@ export interface StoredBatch {
     readonly failedJobs: number;
     readonly failedJobIds: readonly string[];
     readonly allowFailures: boolean;
-    readonly members?: readonly BatchMember[];
+    readonly members?: readonly StoredMember[];
     readonly createdAt: number;
     readonly cancelledAt?: number;
     readonly finishedAt?: number;
+}
+// StoredMember
+export interface StoredMember extends BatchMember {
+    readonly state: 'pending' | 'done' | 'failed';
 }
 // StoredPush
 export interface StoredPush {
@@ -747,6 +778,8 @@ export declare class FakeJobContext implements JobContext {
     discard(reason?: string): void;
     release(delay?: Duration): void;
     fail(reason: string | Error): void;
+    children(): Promise<readonly ChildOutcome[]>;
+    childResults<J extends JobClass>(job: J & CheckResult<J>): Promise<JobResult<J>[]>;
     once(key: string, fn: () => unknown, options?: {
         readonly for?: Duration;
     }): Promise<boolean>;
@@ -777,6 +810,7 @@ export declare class QueueFake implements Queue {
     }): Promise<number>;
     result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
     batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+    flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowOptions): Promise<DispatchedFlow>;
     findBatch(id: string, options?: {
         readonly connection?: string;
     }): Promise<Batch | undefined>;
@@ -853,6 +887,12 @@ export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? JobClas
 export type CheckResult<J extends JobClass> = [ResultFailure<J>] extends [never] ? unknown : ResultFailure<J>;
 // CheckReturn
 type CheckReturn<J extends JobClass> = [ReturnFailure<J>] extends [never] ? unknown : ReturnFailure<J>;
+// ChildOutcome
+export interface ChildOutcome {
+    readonly id: string;
+    readonly job: string;
+    readonly status: 'processed' | 'failed' | 'pending';
+}
 // Continuation
 type Continuation<J extends JobClass> = readonly [job: J & CheckJob<J>, payload: JobInput<J>];
 // DispatchOptions
@@ -871,6 +911,12 @@ export type DispatchResult<O> = O extends {
 export interface DispatchedBatch extends Batch {
     readonly jobIds: readonly string[];
 }
+// DispatchedFlow
+export interface DispatchedFlow {
+    readonly id: string;
+    readonly jobId: string;
+    readonly childIds: readonly string[];
+}
 // ErrorClass
 type ErrorClass = abstract new (...args: any[]) => Error;
 // FailedJob
@@ -882,6 +928,12 @@ export interface FailedJob {
     readonly payload: string;
     readonly exception: string;
     readonly failedAt: number;
+}
+// FlowOptions
+export interface FlowOptions extends Omit<BatchOptions, 'unique'> {
+    readonly unique?: 'flow() queues no unique jobs — dispatch them one by one';
+    readonly name?: string;
+    readonly onChildFailure?: 'fail' | 'continue';
 }
 // JobBatch
 export interface JobBatch {
@@ -907,6 +959,8 @@ export interface JobContext {
         readonly for?: Duration;
     }): Promise<boolean>;
     readonly batch: JobBatch | undefined;
+    children(): Promise<readonly ChildOutcome[]>;
+    childResults<J extends JobClass>(job: J & CheckResult<J>): Promise<JobResult<J>[]>;
 }
 // JobInput
 export type JobInput<J extends JobStatics> = SchemaInput<J['schema']>;
@@ -977,6 +1031,7 @@ export interface Queue {
     }): Promise<number>;
     result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
     batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+    flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowOptions): Promise<DispatchedFlow>;
     findBatch(id: string, options?: {
         readonly connection?: string;
     }): Promise<Batch | undefined>;

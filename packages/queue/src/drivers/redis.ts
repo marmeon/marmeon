@@ -7,7 +7,7 @@ import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
 import {
   availableAtOf,
   withReleaseFields,
-  type BatchMember,
+  type StoredMember,
   type NewBatch,
   type PruneBatchesOptions,
   type PushOptions,
@@ -610,7 +610,7 @@ for _, n in ipairs(jobs) do
 end
 return nBatches`,
     ),
-    // KEYS: batch hash, its failed hash, its order list. Reads the batch as one step: false when there is none, else the fields
+    // KEYS: batch hash, its failed hash, its order list, its members hash. Reads the batch as one step: false when there is none, else the fields
     // v, kind, name, total, pending, failed, allow, created, cancelled and finished, the failed hash (member, job, ...), the members of a flow in order, the queue and
     // priority of each continuation (then, catch, finally, parent) and a verdict on each continuation's payload: 1 fits, 0 none, -1 broken (the test `plan` applies).
     findBatch: defineRedisScript(
@@ -628,6 +628,8 @@ return {
   redis.call('lrange', KEYS[3], 0, -1),
   redis.call('hmget', KEYS[1], 'then.queue', 'then.priority', 'catch.queue', 'catch.priority', 'finally.queue', 'finally.priority', 'parent.queue', 'parent.priority'),
   verdicts,
+  -- Only a flow's members hash is read: a batch's holds the members that ended, which can be many and which nothing reads.
+  redis.call('hget', KEYS[1], 'kind') == 'flow' and redis.call('hgetall', KEYS[4]) or {},
 }`,
     ),
     // KEYS: queue index, batch hash, then 4 keys per continuation the reading before the script found. ARGV: now (ms), the number of
@@ -1308,16 +1310,21 @@ export class RedisQueueDriver implements QueueDriver {
       if (!isCompositionId(id)) return undefined;
       const [redis, { findBatch }] = await Promise.all([this.#connection(), loadScripts()]);
       const keys = this.#batchKeys(redis, id);
-      const found = await redis.run<[(string | null)[], string[], string[], (string | null)[], number[]] | null>(findBatch, [keys.hash, keys.failed, keys.order]);
+      const found = await redis.run<[(string | null)[], string[], string[], (string | null)[], number[], string[]] | null>(findBatch, [keys.hash, keys.failed, keys.order, keys.members]);
       if (!Array.isArray(found)) return undefined;
       const state = this.#read(id, found[0]);
       this.#readContinuations(id, found[3], found[4]);
       const failed = new Map<string, string>();
       for (let index = 0; index + 1 < found[1].length; index += 2) failed.set(found[1][index]!, found[1][index + 1]!);
       if (state.kind === 'batch') return toStoredBatch(state, [...failed.values()].toSorted(), undefined);
-      const members = found[2].map((entry): BatchMember => {
+      const ended = new Map<string, string>();
+      for (let index = 0; index + 1 < found[5].length; index += 2) ended.set(found[5][index]!, found[5][index + 1]!);
+      const members = found[2].map((entry): StoredMember => {
         if (entry.length < 38 || entry[36] !== ':' || !isCompositionId(entry.slice(0, 36))) throw new QueueError(`The stored batch ${id} cannot be read: a member of the flow is not an id and a job name. Nothing was changed.`);
-        return { id: entry.slice(0, 36), job: entry.slice(37) };
+        const memberId = entry.slice(0, 36);
+        const stored = ended.get(memberId);
+        // A state this release does not know counts as not ended: a caller that compensates for work then treats the job as possibly running.
+        return { id: memberId, job: entry.slice(37), state: stored === 'done' ? 'done' : stored?.startsWith('failed:') === true && isCompositionId(stored.slice(7)) ? 'failed' : 'pending' };
       });
       return toStoredBatch(
         state,
@@ -1378,8 +1385,12 @@ export class RedisQueueDriver implements QueueDriver {
         const order = new Map(members.map((entry, index) => [entry.slice(0, 36), index] as const));
         const results: StoredResult[] = [];
         for (let index = 0; index + 1 < flat.length; index += 2) {
-          const stored = parseStoredResult(flat[index + 1]!.slice(flat[index + 1]!.indexOf(' ') + 1));
-          if (stored !== undefined && stored.id === flat[index] && stored.batch === batch && order.has(stored.id)) results.push(stored);
+          const field = flat[index]!;
+          if (!order.has(field)) continue;
+          const text = flat[index + 1]!.slice(flat[index + 1]!.indexOf(' ') + 1);
+          const stored = parseStoredResult(text);
+          // A member's entry that cannot be read is no job that kept no result: it comes back with no job name, which no class reads, so a parent that wants it is told.
+          results.push(stored !== undefined && stored.id === field && stored.batch === batch ? stored : { id: field, job: '', value: text, expiresAt: 0, batch });
         }
         return results.toSorted((a, b) => order.get(a.id)! - order.get(b.id)!);
       }

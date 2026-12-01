@@ -1,4 +1,4 @@
-import type { BatchMember, NewBatch, Settlement, StoredBatch, StoredPush } from './driver.ts';
+import type { NewBatch, Settlement, StoredBatch, StoredMember, StoredPush } from './driver.ts';
 import { PRIORITY_LIMIT } from './registry.ts';
 
 /** The format version of a stored batch: the `v` of its structure. A reader of another version never reads it and a writer never writes it. */
@@ -308,9 +308,9 @@ export function readBatchState(json: unknown): BatchRead {
 
 /**
  * The batch as an app may see it: counters and ids, no continuation and so no payload. `failedJobIds` are the jobs of the members in the
- * failed state and `members` those of a flow (in the order `create` gave them), which the driver reads from its member store.
+ * failed state and `members` those of a flow (in the order `create` gave them, each with its state), which the driver reads from its member store.
  */
-export function toStoredBatch(state: BatchState, failedJobIds: readonly string[], members: readonly BatchMember[] | undefined): StoredBatch {
+export function toStoredBatch(state: BatchState, failedJobIds: readonly string[], members: readonly StoredMember[] | undefined): StoredBatch {
   return {
     v: state.v,
     id: state.id,
@@ -321,7 +321,7 @@ export function toStoredBatch(state: BatchState, failedJobIds: readonly string[]
     failedJobs: state.failedJobs,
     failedJobIds: [...failedJobIds],
     allowFailures: state.allowFailures,
-    ...(members === undefined ? {} : { members: members.map(({ id, job }) => ({ id, job })) }),
+    ...(members === undefined ? {} : { members: members.map(({ id, job, state: member }) => ({ id, job, state: member })) }),
     createdAt: state.createdAt,
     ...(state.cancelledAt === undefined ? {} : { cancelledAt: state.cancelledAt }),
     ...(state.finishedAt === undefined ? {} : { finishedAt: state.finishedAt }),

@@ -48,6 +48,8 @@ function context(): JobContext & { calls: Calls } {
     connection: 'sync',
     signal: controller.signal,
     batch: undefined,
+    children: async () => [],
+    childResults: async () => [],
     discard: () => undefined,
     release: (delay) => void calls.released.push(delay),
     fail: (reason) => void calls.failed.push(reason),

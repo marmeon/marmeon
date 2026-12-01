@@ -26,6 +26,34 @@ function untouched(): { connection: RedisConnection; calls: unknown[] } {
   return { connection, calls };
 }
 
+describe('the results of a flow that a parent reads', () => {
+  const [flow, first, second, third] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const entry = (id: string, text: string) => [id, `1 ${text}`];
+  const good = (id: string) => JSON.stringify({ v: 1, id, job: 'test.child', value: '{"v":1,"data":1}', expiresAt: 5, batch: flow });
+
+  // The script answers what Redis keeps; the driver is what turns it into results.
+  async function read(entries: string[]): Promise<Awaited<ReturnType<QueueComposition['results']>>> {
+    const connection = { key: (name: string) => name, run: async () => [[first, second, third], entries] } as unknown as RedisConnection;
+    return (await new RedisQueueDriver(connection, { retryAfterSeconds: 90 }).composition())!.results(flow);
+  }
+
+  it.each([
+    ['broken JSON', '{"v":1,"id":'],
+    ['an unknown version', JSON.stringify({ v: 99, id: second, job: 'test.child', value: '{}', expiresAt: 5, batch: flow })],
+    ['another batch', JSON.stringify({ v: 1, id: second, job: 'test.child', value: '{}', expiresAt: 5, batch: crypto.randomUUID() })],
+  ])('keeps the entry of a member whose stored result is %s, with no job, and in the order of the members', async (_what, broken) => {
+    const found = await read([...entry(third, good(third)), ...entry(second, broken), ...entry(first, good(first))]);
+    expect(found.map((result) => result.id)).toEqual([first, second, third]);
+    expect(found[0]).toMatchObject({ job: 'test.child' });
+    expect(found[1]).toMatchObject({ id: second, job: '', batch: flow });
+  });
+
+  it('leaves out an entry that is no member of the flow', async () => {
+    const stranger = crypto.randomUUID();
+    expect((await read([...entry(stranger, '{"v":1'), ...entry(first, good(first))])).map((result) => result.id)).toEqual([first]);
+  });
+});
+
 describe('the names of redis queues', () => {
   it.each([':delayed', ':reserved'])('refuses a name ending in %s, whose keys belong to another queue', async (ending) => {
     const { connection, calls } = untouched();
@@ -1875,7 +1903,7 @@ describe('the batches and results of a redis queue', () => {
         failedJobs: 1,
         failedJobIds: [failedJob],
         allowFailures: true,
-        members: members.map((id) => ({ id, job: 'test.child' })),
+        members: members.map((id) => ({ id, job: 'test.child', state: midway.members[id] === 'done' ? 'done' : midway.members[id]?.startsWith('failed:') ? 'failed' : 'pending' })),
         createdAt: 1_790_000_000_000,
       });
       // The pending member succeeds: every job that is left has failed, so the flow, which goes on after a failure, queues its parent with the priority it was stored with.

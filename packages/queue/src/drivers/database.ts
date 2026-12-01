@@ -15,6 +15,7 @@ import type {
   ReservedJob,
   Settlement,
   StoredBatch,
+  StoredMember,
   StoredPush,
   StoredResult,
 } from '../driver.ts';
@@ -959,9 +960,9 @@ export class DatabaseQueueDriver implements QueueDriver {
       const head = rows[0];
       if (head?.part !== 0 || head.options === null) return undefined;
       const state = batchStateOf(id, head.options);
-      const entries = rows.slice(1).flatMap((row) => (row.member === null || row.job === null ? [] : [{ member: row.member, job: row.job, failed: row.state === 'failed' ? row.failed_job_id : null }]));
+      const entries = rows.slice(1).flatMap((row) => (row.member === null || row.job === null ? [] : [{ member: row.member, job: row.job, state: row.state, failed: row.state === 'failed' ? row.failed_job_id : null }]));
       const failed = entries.flatMap(({ failed: job }) => (job === null ? [] : [job]));
-      return toStoredBatch(state, failed, state.kind === 'flow' ? entries.map(({ member, job }) => ({ id: member, job })) : undefined);
+      return toStoredBatch(state, failed, state.kind === 'flow' ? entries.map(({ member, job, state: stored, failed: failedJob }): StoredMember => ({ id: member, job, state: stored === 'done' ? 'done' : stored === 'failed' && failedJob !== null ? 'failed' : 'pending' })) : undefined);
     },
 
     cancel: async (id: string): Promise<boolean> => {

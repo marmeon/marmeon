@@ -50,6 +50,7 @@ export type {
   ResultWrite,
   Settlement,
   StoredBatch,
+  StoredMember,
   StoredPush,
   StoredResult,
   UniqueRecord,
@@ -61,9 +62,12 @@ export type {
   BatchOptions,
   CheckJob,
   CheckResult,
+  ChildOutcome,
   DispatchedBatch,
+  DispatchedFlow,
   DispatchOptions,
   DispatchResult,
+  FlowOptions,
   JobBatch,
   JobClass,
   JobContext,
@@ -83,6 +87,7 @@ export type { ThrottleExceptionsOptions } from './middleware.ts';
 export { Queue } from './queue.ts';
 export type { PendingJobs, QueueConnectionOptions } from './queue.ts';
 export { JobRegistry, QueueError, QueueSetupError } from './registry.ts';
+export { FlowFailedError } from './batches.ts';
 export { JobPayloadError } from './runner.ts';
 export { JobResultError } from './results.ts';
 export type { JobResultOptions } from './results.ts';

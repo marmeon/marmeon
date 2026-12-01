@@ -1,7 +1,8 @@
 import { AssertionError } from 'node:assert';
 import type { Cache } from '@marmeon/cache';
 import type { Duration } from '@marmeon/core';
-import type { JobContext } from './job.ts';
+import type { ChildOutcome, CheckResult, JobClass, JobContext, JobResult } from './job.ts';
+import { refuseWithoutResult } from './runner.ts';
 import { runOnce } from './locks.ts';
 import { delaySeconds } from './runner.ts';
 import { JobTimeoutError } from './worker.ts';
@@ -99,6 +100,17 @@ export class FakeJobContext implements JobContext {
 
   fail(reason: string | Error): void {
     if (this.#take()) this.#failed = { reason };
+  }
+
+  /** Always `[]`: a job tested on its own is no parent. */
+  children(): Promise<readonly ChildOutcome[]> {
+    return Promise.resolve([]);
+  }
+
+  /** Always `[]` for a class with a `static result`: a job tested on its own is no parent. A class without one is refused, as in a worker. */
+  async childResults<J extends JobClass>(job: J & CheckResult<J>): Promise<JobResult<J>[]> {
+    refuseWithoutResult(job);
+    return [];
   }
 
   once(key: string, fn: () => unknown, options: { readonly for?: Duration } = {}): Promise<boolean> {
