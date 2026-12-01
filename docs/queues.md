@@ -236,7 +236,7 @@ export class SendRemindersController extends Controller {
 | `delay` | A [`Duration`](time.md#spans-of-time), seconds or an object such as `{ minutes: 5 }`, before the job may run, at most 2,147,483,647 seconds (about 68 years); more is a `QueueError`. The `sync` connection runs the job without it and logs a warning; see [Drivers](#drivers). |
 | `queue` | The queue's name. Without it the job class's `static queue`, then the connection's default queue, `default` unless configured. |
 | `connection` | The queue connection. Without it the job class's `static connection`, then `QUEUE_DRIVER`. |
-| `priority` | A whole number from -1000 to 1000, 0 without it. A lower number runs first within its queue; a driver that does not order by priority refuses another number with a `QueueError`, and `sync` ignores a valid one. See [Priorities](#priorities). |
+| `priority` | A whole number from -1000 to 1000, 0 without it. A lower number runs first within its queue; a driver that does not order by priority refuses another number with a `QueueError`, and `sync` ignores a valid one. A job that `job.batch.add()` adds takes the priority of the job that adds it, and no delay. See [Priorities](#priorities). |
 
 `bulk([[Job, payload], [Job, payload]])` queues several jobs and resolves with their ids. Every payload is checked before the
 first is queued, so one bad payload queues none. `size(queue?, { connection? })` counts the jobs that wait or run on a queue.
@@ -1077,6 +1077,34 @@ A batch has `id`, `name`, `kind`, `totalJobs`, `pendingJobs`, `processedJobs`, `
 
 `findBatch` reads from `options.connection`, else the default connection. It resolves with `undefined` for an id that is not a lowercase UUID, without asking the store, and for the `sync` connection, which keeps no batches. For a connection that is not configured, or whose driver keeps no batches, it throws a `QueueError`.
 
+### Cancelling a batch
+
+`queue.cancelBatch(id)` cancels a batch and resolves with `true`. The jobs of the batch that have not started are skipped, a job that is running finishes, `finally` still runs, and `then` never does. It resolves with `false` when there is no such batch, when every job of it has run already, and when it is cancelled already. It resolves with `false` for an id that is not a lowercase UUID, without asking the store, and for the `sync` connection, which keeps no batches. It acts on `options.connection`, else the default connection, and throws a `QueueError` for a connection that is not configured or whose driver keeps no batches.
+
+```ts
+const cancelled = await this.#queue.cancelBatch(batchId);
+```
+
+Whoever has the id can cancel the batch, because the id is [no permission](#the-batch-id-is-no-permission). Store the id with its owner, and check that the user may cancel before you call `cancelBatch()`.
+
+### Adding jobs to a batch
+
+A job of a batch adds more jobs to its batch with `job.batch.add(jobs)`. The new jobs count to the batch, so `then` waits for them. It takes the same pairs as `batch()`, checks every payload before it writes anything, and resolves with the ids of the new jobs:
+
+```ts
+await job.batch?.add([[SendDigestJob, { userId: nextUserId }]]);
+```
+
+The new jobs run on the connection of the job that adds them. Each runs on the `static queue` of its class, else on the queue of the job that adds it. They have the [priority](#priorities) of the job that adds them, which is the priority the batch was dispatched with, and no delay. A class that names another `static connection` throws a `QueueError`, since a batch keeps its jobs on one connection.
+
+`add()` throws a `QueueError` when the batch takes no more jobs: when it is cancelled, when every job of it has run, when it is gone, or when it is a flow. It throws as well when a `then`, `catch` or `finally` calls it, because these follow their batch, and when `failed()` of a job calls it, because the job has failed for good then. Handle the error where a refused job matters.
+
+A job that runs again adds again, because delivery is [at least once](#at-least-once): a retry after a failure, or a claim that expired, queues the new jobs a second time. Guard the call with [`job.once`](#at-least-once):
+
+```ts
+await job.once(`add:${job.id}`, () => job.batch?.add(jobs));
+```
+
 ### The batch id is no permission
 
 A batch id is a random UUID, written in lowercase like every id of the queue, but it grants no access. Store it with its owner, such as the user or the tenant who started the batch, and check that the reader may see it before you call `findBatch()`. Anybody who has the id can read the counters of the batch.
@@ -1092,6 +1120,8 @@ A worker that finds a job of a batch on a connection that keeps no batches (a mi
 ### Batches and transactions
 
 Inside `connections.transaction()`, a batch exists only if the transaction commits: after a rollback nothing is queued and `findBatch()` finds none, and until the commit `findBatch()` finds none either.
+
+`job.batch.add()` queues at once, so it throws a `QueueError` inside `connections.transaction()`: call it after the transaction has returned. `cancelBatch()` throws a `QueueError` there too, on every driver and with `queue.using(trx)`, because it acts at once and a rollback could undo a cancel that it reported as done: `true` has to mean cancelled for good. Cancel after the transaction has returned, or from an `afterCommit()` callback of `@marmeon/core`.
 
 ### The `sync` connection
 

@@ -116,8 +116,23 @@ export interface Queue {
    * `docs/queues.md#batches`.
    */
   findBatch(id: string, options?: { readonly connection?: string }): Promise<Batch | undefined>;
+  /**
+   * Cancels the batch `id`: its jobs that have not started are skipped, a job that runs finishes, `finally` still runs and `then` never does. Resolves `true` when it cancelled, `false` when
+   * there is no such batch, it has finished or it is cancelled already (also an id that is no lowercase UUID and a `sync` connection, which ask no store). It acts on `options.connection`, else the default;
+   * a `QueueError` for a connection that is not configured or whose driver keeps no batches. The id is no permission: store it with its owner and check who may cancel — see
+   * `docs/queues.md#cancelling-a-batch`. A `QueueError` inside a transaction, since a rollback could undo a cancel that returned `true`: call it after the transaction, or from `afterCommit()`.
+   */
+  cancelBatch(id: string, options?: { readonly connection?: string }): Promise<boolean>;
 }
 export const Queue = token<Queue>('Queue');
+
+/** Refuses what a JS caller may pass in place of `{ connection }` — a string, or a misspelled key — which would cancel on the default connection. @internal */
+export function checkCancelOptions(id: unknown, options: unknown): void {
+  const keys = typeof options === 'object' && options !== null && !Array.isArray(options) ? Object.keys(options) : undefined;
+  if (keys === undefined || keys.some((key) => key !== 'connection')) {
+    throw new TypeError(`cancelBatch(${JSON.stringify(id)}, ${JSON.stringify(options)}) takes the connection in an options object — cancelBatch(id, { connection: 'redis' }).`);
+  }
+}
 
 /**
  * A queue connection as configured: which driver, its default queue, and (for every driver but `sync`) how long a claim holds.
@@ -264,6 +279,9 @@ interface Prepared {
   readonly queue?: string;
 }
 
+/** Why `cancelBatch()` refuses inside a transaction: it acts at once (on `database` as a step of the transaction), so a rollback could undo a `true` it has returned. */
+export const CANCEL_IN_TRANSACTION = 'cancelBatch() cannot run inside a transaction: a rollback would undo a cancel that it reported as done. Call it after connections.transaction() has returned, or from afterCommit() of @marmeon/core.';
+
 /** Why a connection keeps no batches: the tables a `database` connection lacks (and what to run), or a driver without a store. */
 function noBatchStore(driver: string, name: string): string {
   return driver === 'database' ? `The queue connection "${name}" cannot keep batches yet: the tables ${COMPOSITION_TABLES_MISSING}` : `The ${driver} queue connection "${name}" does not keep batches (its driver has no store for them).`;
@@ -375,6 +393,17 @@ export class QueueManager implements Queue {
     if (store === undefined) throw new QueueError(`${noBatchStore(connection.driver, name)} There is no batch to read.`);
     const found = await store.find(id);
     return found === undefined ? undefined : toBatch(found);
+  }
+
+  async cancelBatch(id: string, options: { readonly connection?: string } = {}): Promise<boolean> {
+    checkCancelOptions(id, options);
+    const name = options?.connection ?? this.#deps.default;
+    const connection = this.#connection(name);
+    if (connection.driver === 'sync' || !isCompositionId(id)) return false;
+    if (this.#transaction !== undefined || inTransaction()) throw new QueueError(CANCEL_IN_TRANSACTION);
+    const store = await this.#driver(name).composition?.();
+    if (store === undefined) throw new QueueError(`${noBatchStore(connection.driver, name)} There is no batch to cancel.`);
+    return store.cancel(id);
   }
 
   /** A `queue.dispatch` message — only built while something listens. */

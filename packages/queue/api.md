@@ -113,6 +113,7 @@ export type FailedJobStoreFactory = (context: FailedJobStoreContext) => FailedJo
 export interface JobBatch {
     readonly id: string;
     get(): Promise<Batch | undefined>;
+    add<const J extends readonly JobClass[]>(jobs: PendingJobs<J>): Promise<string[]>;
 }
 // JobClaimLostError
 export declare class JobClaimLostError extends Error {
@@ -329,6 +330,9 @@ export interface Queue {
     findBatch(id: string, options?: {
         readonly connection?: string;
     }): Promise<Batch | undefined>;
+    cancelBatch(id: string, options?: {
+        readonly connection?: string;
+    }): Promise<boolean>;
 }
 export declare const Queue: import("@marmeon/core").Token<Queue>;
 // QueueComposition
@@ -776,6 +780,9 @@ export declare class QueueFake implements Queue {
     findBatch(id: string, options?: {
         readonly connection?: string;
     }): Promise<Batch | undefined>;
+    cancelBatch(id: string, options?: {
+        readonly connection?: string;
+    }): Promise<boolean>;
     dispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): DispatchedJob<J>[];
     assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: DispatchFilter & {
         readonly unique?: string;
@@ -880,6 +887,7 @@ export interface FailedJob {
 export interface JobBatch {
     readonly id: string;
     get(): Promise<Batch | undefined>;
+    add<const J extends readonly JobClass[]>(jobs: PendingJobs<J>): Promise<string[]>;
 }
 // JobClass
 export type JobClass = JobStatics & (new (...args: any[]) => JobInstance);
@@ -972,6 +980,9 @@ export interface Queue {
     findBatch(id: string, options?: {
         readonly connection?: string;
     }): Promise<Batch | undefined>;
+    cancelBatch(id: string, options?: {
+        readonly connection?: string;
+    }): Promise<boolean>;
 }
 export declare const Queue: import("@marmeon/core").Token<Queue>;
 // QueuedJob

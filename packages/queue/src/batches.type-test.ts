@@ -95,3 +95,26 @@ queue.batch([[MemberJob, { id: 1 }]], { allowFailures: 'yes' });
 export const mapped = queue.batch([1, 2].map((id) => [MemberJob, { id }] as const));
 // @ts-expect-error -- `id` is a number
 export const mappedWrong = queue.batch([1, 2].map((id) => [MemberJob, { id: String(id) }] as const));
+
+// Cancelling resolves with whether the batch was cancelled; the connection is an option.
+export const cancelled: Promise<boolean> = queue.cancelBatch('id');
+export const cancelledOn: Promise<boolean> = queue.cancelBatch('id', { connection: 'redis' });
+// @ts-expect-error -- the id is text
+queue.cancelBatch(5);
+// @ts-expect-error -- the option is `connection`
+queue.cancelBatch('id', { queue: 'default' });
+
+// A job of a batch adds jobs, each checked against its class, and gets their ids.
+export const added: Promise<string[]> | undefined = job.batch?.add([[MemberJob, { id: 1 }], [SummaryJob, { count: 2 }]]);
+// @ts-expect-error -- `batch` is not always there
+job.batch.add([[MemberJob, { id: 1 }]]);
+// @ts-expect-error -- `id` is a number
+job.batch?.add([[MemberJob, { id: '1' }]]);
+// @ts-expect-error -- the second job takes the payload of SummaryJob
+job.batch?.add([[MemberJob, { id: 1 }], [SummaryJob, { id: 2 }]]);
+// @ts-expect-error -- a job class is needed
+job.batch?.add([[{ job: 'x' }, {}]]);
+// @ts-expect-error -- a payload is JSON: no Date
+job.batch?.add([[DateJob, { at: new Date() }]]);
+// @ts-expect-error -- a job that keeps a value its class does not declare is no continuation of the batch
+job.batch?.add([[ValueJob, {}]]);

@@ -1608,3 +1608,102 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     }
   });
 });
+
+describe.each(queueKinds)('the %s queue driver, reading a batch whose continuation is broken', (kind) => {
+  // A batch that find reads as healthy but that no settlement can write would let a worker run its members and never count them.
+  // The shared rows pin the reader every driver shares (memory and the database); only the redis rows prove the check of the Lua find script.
+  const broken: readonly (readonly [string, 'queue' | 'payload' | 'priority', string | number | undefined])[] = [
+    ['has no payload', 'payload', undefined],
+    ['has a priority out of range', 'priority', 5000],
+  ];
+
+  describe.runIf(COMPOSES[kind])('that composes', () => {
+    it.each(broken)('refuses a batch whose then %s', async (_name, part, value) => {
+      const queue = await queueUnderTest(kind);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+        expect(await composition.find(id)).toMatchObject({ id });
+        await queue.markContinuation(id, 'then', part, value);
+        await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+      } finally {
+        await queue.close();
+      }
+    });
+  });
+
+  // The Lua scripts take only the text of an object with fields as a continuation's payload; the memory and database stores keep any text.
+  describe.runIf(COMPOSES[kind] && kind === 'redis')('with a payload the scripts refuse', () => {
+    const payloads = [['is missing', undefined], ['is no object', 'x'], ['is an empty object', '{}'], ['is an object of spaces', '{ }'], ['is a list', '[1]']] as const;
+    // `then` and `finally` are taken when the only member succeeds, `catch` when it fails.
+    const names = [['then', 'succeeded'], ['catch', 'failed'], ['finally', 'succeeded']] as const;
+    const rows = names.flatMap(([name, outcome]) => payloads.map(([label, value]) => [name, outcome, label, value] as const));
+    it.each(rows)('refuses a batch whose %s settles on %s and has a payload that %s', async (name, outcome, _label, value) => {
+      const queue = await queueUnderTest(kind);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then'), catch: push('catch'), finally: push('finally') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+        await queue.markContinuation(id, name, 'payload', value);
+        await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+        // The settlement that would queue it is refused with a QueueError, and the claim stays held.
+        const member = crypto.randomUUID();
+        await queue.driver.push('member', '{}', 0);
+        const job = (await queue.driver.reserve(['member']))!;
+        const settlement = { batch: { id, member, outcome, job: member } };
+        await expect(outcome === 'failed' ? queue.driver.fail(job, settlement) : queue.driver.ack(job, undefined, settlement)).rejects.toBeInstanceOf(QueueError);
+        // A plain ack succeeds only while the claim is still held.
+        expect(await queue.driver.ack(job)).toBe(true);
+      } finally {
+        await queue.close();
+      }
+    });
+
+    it('refuses a batch whose then has a payload and no queue, which the scripts only skip', async () => {
+      const queue = await queueUnderTest(kind);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+        await queue.markContinuation(id, 'then', 'queue', undefined);
+        await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+      } finally {
+        await queue.close();
+      }
+    });
+
+    it.each(payloads)('refuses a flow whose parent has a payload that %s', async (_label, value) => {
+      const queue = await queueUnderTest(kind);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        const member = crypto.randomUUID();
+        await composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: member, job: 'test.child' }], parent: push('parent') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+        await queue.markContinuation(id, 'parent', 'payload', value);
+        await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+      } finally {
+        await queue.close();
+      }
+    });
+  });
+
+  describe.runIf(COMPOSES[kind] && kind === 'redis')('with a queue name the driver cannot use', () => {
+    it('refuses a batch whose then names a queue that collides with a key of the driver', async () => {
+      const queue = await queueUnderTest(kind);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+        await queue.markContinuation(id, 'then', 'queue', 'follow:delayed');
+        await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+      } finally {
+        await queue.close();
+      }
+    });
+  });
+});

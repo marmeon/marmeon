@@ -13,7 +13,7 @@ import { checkBatch, continuationsOf, prepareBatch, toBatch } from './batches.ts
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
-import { assertPriority, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
+import { assertPriority, CANCEL_IN_TRANSACTION, checkCancelOptions, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
 import { QueueError, JobRegistry, nameOf } from './registry.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { delaySeconds, isEncryptedJob, JobRunner, priorityOf } from './runner.ts';
@@ -88,6 +88,8 @@ export class QueueFake implements Queue {
   readonly #container: Container;
   readonly #dispatched: DispatchedJob[] = [];
   readonly #batches: DispatchedBatch[] = [];
+  /** The connection each batch was dispatched on, by id: a job added to it may name only that one. */
+  readonly #batchConnections = new Map<string, string>();
   #driver: MemoryQueueDriver | undefined;
   readonly #failed = new MemoryFailedJobStore();
   readonly #inTransaction: boolean;
@@ -211,6 +213,7 @@ export class QueueFake implements Queue {
     const record = async () => {
       await store.create([batch], pushes);
       owner.#batches.push(dispatched);
+      owner.#batchConnections.set(dispatched.id, name);
     };
     // Like `#store`: a batch dispatched inside a transaction exists once it commits, never after a rollback.
     if ((!this.#inTransaction && inTransaction()) || (this.#transaction !== undefined && followsTransaction(this.#transaction))) await afterCommit(record);
@@ -226,6 +229,17 @@ export class QueueFake implements Queue {
     if (this.#configured(name)?.driver === 'sync' || !isCompositionId(id)) return undefined;
     const found = await (await this.#owner.#memory().composition())!.find(id);
     return found === undefined ? undefined : toBatch(found);
+  }
+
+  /** Cancels the batch `id` in the fake's memory with the real rules: `false` for an id that is no lowercase UUID, a batch that is unknown, finished or cancelled already, and the `sync` connection. See `docs/fakes.md#queue`. */
+  async cancelBatch(id: string, options: { readonly connection?: string } = {}): Promise<boolean> {
+    checkCancelOptions(id, options);
+    const connections = this.#owner.#container.make(QueueConnections);
+    const name = options.connection ?? connections.default;
+    if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
+    if (this.#configured(name)?.driver === 'sync' || !isCompositionId(id)) return false;
+    if (this.#transaction !== undefined || inTransaction()) throw new QueueError(CANCEL_IN_TRANSACTION);
+    return (await this.#owner.#memory().composition())!.cancel(id);
   }
 
   /** @internal The batches dispatched, oldest first. */
@@ -356,6 +370,7 @@ export class QueueFake implements Queue {
     const worker = new Worker({
       driver,
       connection: FAKE_CONNECTION,
+      batchConnection: (id) => owner.#batchConnections.get(id),
       pausable: false,
       runner: new JobRunner(container, registry, () => connections.cipher(), () => connections.cache()),
       failed: owner.#failed,
