@@ -96,6 +96,46 @@ declare module '@marmeon/database' {
     };
     /**
      * Owned by `system`.
+     * Unique: (batch_id, member).
+     */
+    job_batch_members: {
+      batch_id: string;
+      member: string;
+      position: number;
+      job: string;
+      state: string;
+      failed_job_id: string | null;
+    };
+    /**
+     * Owned by `system`.
+     * Primary key: id.
+     */
+    job_batches: {
+      id: string;
+      kind: string;
+      name: string | null;
+      total_jobs: number;
+      pending_jobs: number;
+      failed_jobs: number;
+      options: string;
+      created_at: number;
+      cancelled_at: number | null;
+      finished_at: number | null;
+    };
+    /**
+     * Owned by `system`.
+     * Primary key: uuid.
+     */
+    job_results: {
+      uuid: string;
+      batch_id: string | null;
+      job: string;
+      result: string;
+      created_at: number;
+      expires_at: number;
+    };
+    /**
+     * Owned by `system`.
      * Primary key: id.
      */
     jobs: {
@@ -588,6 +628,8 @@ declare module '@marmeon/database' {
     failed_jobs: 'uuid';
     handbook_articles: 'id';
     handbook_faqs: 'id';
+    job_batches: 'id';
+    job_results: 'uuid';
     jobs: 'id';
     lab_one_time_links: 'id';
     lab_survey_questions: 'id';
@@ -623,6 +665,9 @@ declare module '@marmeon/database' {
     failed_jobs: 'system';
     handbook_articles: 'handbook';
     handbook_faqs: 'handbook';
+    job_batch_members: 'system';
+    job_batches: 'system';
+    job_results: 'system';
     jobs: 'system';
     lab_one_time_links: 'lab';
     lab_survey_questions: 'lab';

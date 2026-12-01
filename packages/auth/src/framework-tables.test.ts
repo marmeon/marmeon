@@ -100,7 +100,7 @@ const OWN_TO_WEB_APP = ['users'];
 describe('the framework tables of a new app and of the web app', () => {
   it('have the same columns, indexes, keys and secret marks in the projection', async () => {
     const [web, fresh] = [await tablesOf(webApp()), await tablesOf(newApp())];
-    expect(Object.keys(fresh)).toEqual(expect.arrayContaining(['users', 'email_changes', 'sign_ins', 'passkeys', 'personal_access_tokens', 'cache', 'sessions', 'jobs', 'notifications', 'temporary_uploads']));
+    expect(Object.keys(fresh)).toEqual(expect.arrayContaining(['users', 'email_changes', 'sign_ins', 'passkeys', 'personal_access_tokens', 'cache', 'sessions', 'jobs', 'job_batches', 'job_batch_members', 'job_results', 'notifications', 'temporary_uploads']));
     expect(Object.keys(fresh), 'remember_tokens is in neither').not.toContain('remember_tokens');
     expect(Object.keys(web)).not.toContain('remember_tokens');
     for (const [name, table] of Object.entries(fresh)) {

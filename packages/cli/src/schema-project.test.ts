@@ -22,8 +22,8 @@ describe('marmeon schema:project (the schema projection of the migrations)', { t
     expect(stdout).toContain('→ .marmeon/schema.json');
     const file = JSON.parse(readFileSync(join(dir, '.marmeon/schema.json'), 'utf8')) as { format: number; migrations: unknown[]; tables: Record<string, unknown> };
     expect(file.format).toBe(3);
-    expect(file.migrations).toHaveLength(4);
-    expect(Object.keys(file.tables)).toEqual(['jobs', 'failed_jobs', 'notifications', 'live_hints']);
+    expect(file.migrations).toHaveLength(5);
+    expect(Object.keys(file.tables)).toEqual(['jobs', 'failed_jobs', 'notifications', 'live_hints', 'job_batches', 'job_batch_members', 'job_results']);
     expect(marmeon(dir, ['list']).stdout).not.toContain('schema:project');
   });
 

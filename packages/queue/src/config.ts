@@ -64,8 +64,8 @@ export function queueTablesConnection(container: Resolver): string {
 }
 
 /**
- * The connection of the `jobs` table alone — `QUEUE_DATABASE_CONNECTION` — for a migration that changes only that table, whatever
- * `QUEUE_FAILED_CONNECTION` says. See `docs/queues.md#drivers`.
+ * The connection of the `jobs` table alone — `QUEUE_DATABASE_CONNECTION` — for a migration of `jobs` or of tables written in the same
+ * transactions as `jobs`, whatever `QUEUE_FAILED_CONNECTION` says. See `docs/queues.md#drivers`.
  */
 export function queueJobsConnection(container: Resolver): string {
   const database = container.make(QueueConfig).connections.database;
