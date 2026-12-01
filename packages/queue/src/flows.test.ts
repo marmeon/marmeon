@@ -1695,10 +1695,10 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] });
       const inner = flow.flows[0]!;
       expect(await ctx.work({ maxJobs: 2 })).toMatchObject({ failed: 0 });
-      // The inner parent waits on the queue; the finished inner flow is pruned before it is claimed. The outer flow has not finished.
+      // The inner parent waits on the queue; the inner flow vanishes before it is claimed. The outer flow has not finished. The flow is removed directly:
+      // the default prune never takes a flow whose parent waits, and `unfinishedBefore` would take the outer flow with it. The gate must still handle a flow that vanished.
       expect(await ctx.queue.size('default')).toBe(1);
-      const store = await storeOf(ctx.under.driver);
-      expect(await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
+      await ctx.under.removeBatch(inner.id);
       expect(await ctx.queue.findBatch(inner.id)).toBeUndefined();
       expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
       expect(await ctx.work()).toMatchObject({ failed: 1 });
@@ -1719,8 +1719,8 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node], onChildFailure: 'continue' });
       const inner = flow.flows[0]!;
       await ctx.work({ maxJobs: 2 });
-      const store = await storeOf(ctx.under.driver);
-      expect(await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
+      // Removed directly: the default prune never takes a flow whose parent waits, and `unfinishedBefore` would take the outer flow with it.
+      await ctx.under.removeBatch(inner.id);
       expect(await ctx.work()).toMatchObject({ failed: 0 });
       expect(calls).toEqual(['chart:0', 'chart:0', 'summary:top']);
       expect(summaries[0]!.children).toEqual([
