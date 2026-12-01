@@ -233,7 +233,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with the tables o
       };
       const result = await plan(resultStatement(sql, { id: crypto.randomUUID(), now: 1 }));
       expect(result, result).toMatch(kind === 'sqlite' ? /sqlite_autoindex_job_results_1/ : /job_results_pkey/);
-      for (const prune of ['finished', 'cancelled', 'unfinished'] as const) {
+      for (const prune of ['finished', 'cancelled', 'unfinished', 'flows'] as const) {
         const batches = await plan(pruneBatchesStatement(sql, prune, 1));
         expect(batches, `${prune}: ${batches}`).toMatch(/job_batches_finished_at_created_at_index/);
         expect(batches, `${prune}: ${batches}`).not.toMatch(/Seq Scan|SCAN job_batches/);

@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "id": "4a7d2e91-6b30-4c85-9f17-2e8c1b5a0d36",
+  "kind": "flow",
+  "name": "weekly-report",
+  "totalJobs": 2,
+  "pendingJobs": 0,
+  "failedJobs": 0,
+  "allowFailures": false,
+  "createdAt": 1790000000000,
+  "finishedAt": 1790000006000,
+  "parentFailedAt": 1790000010000
+}

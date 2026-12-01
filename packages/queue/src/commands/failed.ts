@@ -2,9 +2,10 @@ import { Application, Clock, CommandArgumentsError, escapeControls, Redactor } f
 import type { CommandInput } from 'marmeon';
 import { QueueConnections } from '../connections.ts';
 import { assertPriority } from '../queue.ts';
-import type { FailedJob } from '../driver.ts';
+import { isCompositionId } from '../composition.ts';
+import type { FailedJob, QueueDriver } from '../driver.ts';
 import { QueueSetupError } from '../registry.ts';
-import { parseRecord, storedPriority } from '../runner.ts';
+import { parseRecord, storedPriority, type ParsedRecord } from '../runner.ts';
 
 /** The migration `make:queue-table` copies — a real file, so the driver tests run exactly what apps get. */
 export const QUEUE_MIGRATION = new URL('../../stubs/migrations/0001_01_01_000000_create_jobs_table.ts', import.meta.url);
@@ -66,6 +67,40 @@ export class QueueFailedCommand {
   }
 }
 
+/** What a failed record needs stored to complete: the batch it counts to (`batch`) and the flow it is the parent of (`flow`). `null`: a field that does not read as an id. */
+interface Needs {
+  readonly batch?: string | null;
+  readonly flow?: string | null;
+}
+
+function needsOf(parsed: ParsedRecord, raw: Record<string, unknown>): Needs {
+  if (parsed.kind === 'record') return { ...(parsed.record.batch === undefined ? {} : { batch: parsed.record.batch.id }), ...(parsed.record.parentOf === undefined ? {} : { flow: parsed.record.parentOf }) };
+  // A record of a newer release was read as an envelope only: its `batch` and `parentOf` are read as plainly as that release writes them. A release that keeps
+  // them elsewhere is retried unguarded, and its own worker decides.
+  const plain = (value: unknown): string | null => (typeof value === 'string' && isCompositionId(value) ? value : null);
+  return {
+    ...(raw.batch === undefined ? {} : { batch: plain(typeof raw.batch === 'object' && raw.batch !== null ? (raw.batch as Record<string, unknown>).id : undefined) }),
+    ...(raw.parentOf === undefined ? {} : { flow: plain(raw.parentOf) }),
+  };
+}
+
+/** Why a job that needs the stored batch or flow `id` cannot be retried on `driver` — as the rest of a sentence — or `undefined` when it is stored. Fails closed: no store, an unreadable one and a flow that is none refuse too. */
+async function storeProblem(driver: QueueDriver, role: 'batch' | 'flow', id: string | null): Promise<((connection: string) => string) | undefined> {
+  const what = role === 'batch' ? 'belongs to the batch' : 'is the parent of the flow';
+  if (id === null) return () => `has a "${role === 'batch' ? 'batch' : 'parentOf'}" that does not read as a ${role} id, so no ${role} could count it.`;
+  let found;
+  try {
+    const store = await driver.composition?.();
+    if (store === undefined) return (connection) => `${what} ${id}, but the ${connection} connection keeps no batches.`;
+    found = await store.find(id);
+  } catch (error) {
+    return () => `${what} ${id}, which could not be read (${error instanceof Error ? error.message : String(error)}).`;
+  }
+  if (found === undefined) return () => `${what} ${id}, which is gone (deleted or pruned): the job cannot complete it any more. Forget it with queue:forget if you do not need it.`;
+  if (role === 'flow' && found.kind !== 'flow') return () => `${what} ${id}, which is no flow: the job cannot run. Forget it with queue:forget if you do not need it.`;
+  return undefined;
+}
+
 /** `marmeon queue:retry <id…|all>`: puts failed jobs back on their queue — same job id, attempts from zero. */
 export class QueueRetryCommand {
   static command = 'queue:retry';
@@ -117,6 +152,17 @@ export class QueueRetryCommand {
       const payload = JSON.stringify({ ...record, ...(priority === undefined ? {} : { priority }), availableAt: this.#clock.now() });
       const driver = this.#connections.driver(connection);
       const kind = this.#connections.options(connection).driver;
+      // A job of a batch whose store has no batch any more would be dropped unrun by the worker, and its failed entry would be gone: refuse here, where the entry is still kept.
+      const needs = needsOf(parsed, JSON.parse(job.payload) as Record<string, unknown>);
+      let refused: ((connection: string) => string) | undefined;
+      for (const role of ['batch', 'flow'] as const) {
+        if (needs[role] !== undefined && refused === undefined) refused = await storeProblem(driver, role, needs[role]);
+      }
+      if (refused !== undefined) {
+        output.error(escapeControls(`The failed job ${job.uuid} ${refused(connection)} It is not retried and stays failed.`));
+        code = 1;
+        continue;
+      }
       if (priority !== undefined && kind !== 'sync') {
         try {
           await assertPriority(priority, kind, connection, driver);
@@ -126,7 +172,30 @@ export class QueueRetryCommand {
           continue;
         }
       }
-      await driver.push(job.queue, payload, 0, priority === undefined ? undefined : { priority });
+      // The parent of a flow is queued again: the flow stops saying that it failed, before the push, so that a flow never looks failed while its parent waits.
+      if (typeof needs.flow === 'string') {
+        let reopened = false;
+        let why = 'the flow could not be marked as waiting again';
+        try {
+          reopened = (await (await driver.composition?.())?.reopenParent(needs.flow)) === true;
+        } catch (error) {
+          why = `${why}: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        if (!reopened) {
+          output.error(escapeControls(`The failed job ${job.uuid} is not retried and stays failed: ${why}.`));
+          code = 1;
+          continue;
+        }
+      }
+      try {
+        await driver.push(job.queue, payload, 0, priority === undefined ? undefined : { priority });
+      } catch (error) {
+        if (typeof needs.flow !== 'string') throw error;
+        // The flow was reopened and the parent is not queued: the flow stays (unmarked) until the parent is retried again or `--unfinished` removes it.
+        output.error(escapeControls(`The failed job ${job.uuid} stays failed: it could not be queued (${error instanceof Error ? error.message : String(error)}). Its flow ${needs.flow} stays until the parent is retried again or queue:prune-batches --unfinished removes it.`));
+        code = 1;
+        continue;
+      }
       await store.forget(job.uuid);
       output.success(escapeControls(`Queued ${job.job} (${job.uuid}) again on ${connection}/${job.queue}`));
     }
@@ -199,7 +268,8 @@ export class QueuePruneFailedCommand {
     if ((typeof options.hours === 'string' && options.hours.trim() === '') || !Number.isFinite(hours) || hours < 0) {
       throw new CommandArgumentsError('--hours must be a number ≥ 0.');
     }
-    const removed = await this.#connections.failed().prune(this.#clock.now() - hours * 3_600_000);
+    // Whole milliseconds, 0 or more: a database column takes no fraction (`--hours=1e-7`) and no time before 1970.
+    const removed = await this.#connections.failed().prune(Math.max(0, Math.floor(this.#clock.now() - hours * 3_600_000)));
     output.success(`Pruned ${removed} failed ${removed === 1 ? 'job' : 'jobs'} older than ${hours} hours.`);
     return 0;
   }

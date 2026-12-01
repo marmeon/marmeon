@@ -189,7 +189,7 @@ end
 local function written(n) return string.format('%.0f', n) end
 local function readBatch(key)
   if redis.call('exists', key) == 0 then return nil end
-  local f = redis.call('hmget', key, 'v', 'kind', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished')
+  local f = redis.call('hmget', key, 'v', 'kind', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished', 'parentSettled', 'parentFailed')
   if f[1] ~= '1' then return false end
   local b = { kind = f[2], total = whole(f[3]), pending = whole(f[4]), failed = whole(f[5]), created = whole(f[7]) }
   if b.kind ~= 'batch' and b.kind ~= 'flow' then return false end
@@ -202,6 +202,14 @@ local function readBatch(key)
   if f[9] then
     b.finished = whole(f[9])
     if not b.finished then return false end
+  end
+  if f[10] then
+    b.parentSettled = whole(f[10])
+    if not b.parentSettled then return false end
+  end
+  if f[11] then
+    b.parentFailed = whole(f[11])
+    if not b.parentFailed then return false end
   end
   return b
 end
@@ -340,6 +348,7 @@ interface Scripts {
   readonly addToBatch: RedisScript;
   readonly batchResults: RedisScript;
   readonly pruneBatch: RedisScript;
+  readonly reopenParent: RedisScript;
   readonly pruneResults: RedisScript;
 }
 let scripts: Promise<Scripts> | undefined;
@@ -451,10 +460,10 @@ return count`),
     // The acknowledgement or failure of a job with a settlement: the claim, the next jobs of a chain, the counting of the job's member, the
     // continuations that became due and the result, in one step — only while this claim is held, and nothing is written when a check
     // refuses. KEYS: reserved, queue index, result index, then (with a batch) the batch hash, its failed hash, its members hash and its
-    // results hash, then (with a result) the result key, then 4 keys (list, delayed, wake marker, priority set) for each continuation a
+    // results hash, then (with a parent flow) its batch hash, then (with a result) the result key, then 4 keys (list, delayed, wake marker, priority set) for each continuation a
     // reading before the script found and for each next job. ARGV: the claimed member, now (ms), the outcome ('' for none, else
     // succeeded, skipped or failed), the job's member id, its job id, the batch id, whether a batch block follows (1/0), whether a result
-    // follows (1/0), the number of continuations, the number of next jobs; then (with a result) its id, its expiry (ms, whole), the
+    // follows (1/0), whether a parent flow follows (0 none, 1 its parent ended, 2 its parent failed), the number of continuations, the number of next jobs; then (with a result) its id, its expiry (ms, whole), the
     // milliseconds it lives (0: none), its JSON without the closing brace, whether that JSON names its batch (1/0); then per
     // continuation: its name, its queue, its priority as stored, a fresh job id; then per next job: queue name, member, available at, priority.
     // Returns 1, 0 when the claim is not held, -1 for a batch this release cannot read, -2 for a member state it does not know.
@@ -471,6 +480,8 @@ local job = arg()
 local batchId = arg()
 local hasBlock = arg() == '1'
 local hasResult = arg() == '1'
+local parentMode = arg()
+local hasParent = parentMode ~= '0'
 local nConts = tonumber(arg())
 local nNext = tonumber(arg())
 local now = tonumber(nowText)
@@ -481,6 +492,8 @@ if hasBlock then
   membersKey = key()
   resultsKey = key()
 end
+local parentKey
+if hasParent then parentKey = key() end
 local result
 if hasResult then
   result = { key = key() }
@@ -503,10 +516,16 @@ for i = 1, nNext do
 end
 refuse(reserved, 'zset', index, 'set', resultIndex, 'zset')
 if hasBlock then refuse(batchKey, 'hash', failedKey, 'hash', membersKey, 'hash', resultsKey, 'hash') end
+if hasParent then refuse(parentKey, 'hash') end
 if hasResult then refuse(result.key, 'string') end
 refuseContinuations(conts)
 for _, n in ipairs(nexts) do refuseWrite(n.keys[1], n.keys[2], n.keys[4], n.keys[3]) end
 if not redis.call('zscore', reserved, claim) then return 0 end
+local parent
+if hasParent then
+  parent = readBatch(parentKey)
+  if parent == false then return -3 end
+end
 local b, applied, payloads
 if hasBlock then
   b = readBatch(batchKey)
@@ -525,6 +544,11 @@ end
 redis.call('zrem', reserved, claim)
 for _, n in ipairs(nexts) do
   push(n.keys[1], n.keys[2], n.keys[4], n.keys[3], index, n.queue, n.member, n.available, nowText, n.priority)
+end
+-- The end of a flow's parent (mode 1) is noted once, a failure of it (mode 2) every time, with the acknowledgement or the failure.
+if parent and parent.kind == 'flow' then
+  if parentMode == '1' and parent.parentSettled == nil then redis.call('hset', parentKey, 'parentSettled', nowText) end
+  if parentMode == '2' then redis.call('hset', parentKey, 'parentFailed', nowText) end
 end
 if applied then
   store(batchKey, applied, payloads, conts, index, nowText)
@@ -623,7 +647,7 @@ for _, name in ipairs({ 'then', 'catch', 'finally', 'parent' }) do
   verdicts[#verdicts + 1] = fitsPayload(payload) and 1 or (payload and -1 or 0)
 end
 return {
-  redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished'),
+  redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished', 'parentSettled', 'parentFailed'),
   redis.call('hgetall', KEYS[2]),
   redis.call('lrange', KEYS[3], 0, -1),
   redis.call('hmget', KEYS[1], 'then.queue', 'then.priority', 'catch.queue', 'catch.priority', 'finally.queue', 'finally.priority', 'parent.queue', 'parent.priority'),
@@ -652,6 +676,18 @@ if not applied then return 0 end
 local payloads = plan(batchKey, applied.take, conts)
 if not payloads then return -1 end
 store(batchKey, applied, payloads, conts, index, nowText)
+return 1`,
+    ),
+    // KEYS: batch hash. Clears the failure of a flow's parent. Returns 1 for a stored flow (marked or not), 0 for no batch or a plain batch, -1 for a batch this release cannot read.
+    reopenParent: defineRedisScript(
+      'queue.reopen-parent',
+      `${PUSH_ONE}${BATCH}local batchKey = key()
+refuse(batchKey, 'hash')
+local b = readBatch(batchKey)
+if b == nil then return 0 end
+if b == false then return -1 end
+if b.kind ~= 'flow' then return 0 end
+redis.call('hdel', batchKey, 'parentFailed')
 return 1`,
     ),
     // KEYS: queue index, batch hash, then 4 keys per continuation, then 4 keys per job. ARGV: now (ms), the number of jobs, the number of
@@ -704,7 +740,7 @@ return { redis.call('lrange', KEYS[3], 0, -1), redis.call('hgetall', KEYS[2]) }`
     ),
     // Removes one batch if it is due, with everything it keeps, in one step. KEYS: batch index, batch hash, failed hash, members hash,
     // results hash, order list, then the result key of each result id of the flow. ARGV: batch id, now (ms), finished-before, cancelled-before,
-    // unfinished-before ('' for none), then the result ids. Returns { 1 removed, 0 stays, 2 gone from the index only; the number of expired results it held } — a batch this
+    // unfinished-before, failed-before ('' for none), then the result ids. Returns { 1 removed, 0 stays, 2 gone from the index only; the number of expired results it held } — a batch this
     // release cannot read stays.
     pruneBatch: defineRedisScript(
       'queue.prune-batch',
@@ -719,6 +755,7 @@ local now = tonumber(arg())
 local finishedBefore = tonumber(arg())
 local cancelledBefore = tonumber(arg())
 local unfinishedBefore = tonumber(arg())
+local failedBefore = tonumber(arg())
 refuse(batches, 'zset', batchKey, 'hash', failedKey, 'hash', membersKey, 'hash', resultsKey, 'hash', orderKey, 'list')
 local b = readBatch(batchKey)
 if b == nil then
@@ -726,10 +763,24 @@ if b == nil then
   return { 2, 0 }
 end
 if b == false then return { 0, 0 } end
-local due
-if b.finished ~= nil then
-  due = finishedBefore ~= nil and b.finished < finishedBefore
-else
+local due = false
+local decided = false
+if b.kind == 'flow' then
+  -- A flow goes with its parent: by finishedBefore from the parent's end, by failedBefore from its last failure; while the parent has not ended, only as an unfinished batch.
+  if b.parentSettled ~= nil then
+    decided = true
+    due = finishedBefore ~= nil and b.parentSettled < finishedBefore
+  elseif b.parentFailed ~= nil then
+    decided = true
+    due = failedBefore ~= nil and b.parentFailed < failedBefore
+  end
+elseif b.finished ~= nil then
+  decided = true
+  local before = failedBefore
+  if b.pending == 0 or b.cancelled ~= nil then before = finishedBefore end
+  due = before ~= nil and b.finished < before
+end
+if not decided then
   due = (b.cancelled ~= nil and cancelledBefore ~= nil and b.cancelled < cancelledBefore) or (unfinishedBefore ~= nil and b.created < unfinishedBefore)
 end
 if not due then return { 0, 0 } end
@@ -918,7 +969,7 @@ export class RedisQueueDriver implements QueueDriver {
     const priorities = next.map((push) => priorityOf(push.priority));
     const problem = settlementProblem(settlement);
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
-    if (settlement?.batch !== undefined || settlement?.result !== undefined) return this.#settle(job, next, priorities, settlement);
+    if (settlement?.batch !== undefined || settlement?.result !== undefined || settlement?.parentOf !== undefined) return this.#settle(job, next, priorities, settlement, false);
     const [redis, { ack }] = await Promise.all([this.#connection(), loadScripts()]);
     const now = this.#clock.now();
     const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues')];
@@ -944,7 +995,7 @@ export class RedisQueueDriver implements QueueDriver {
     assertQueueName(job.queue);
     const problem = settlementProblem(settlement);
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
-    if (settlement?.batch !== undefined || settlement?.result !== undefined) return this.#settle(job, [], [], settlement);
+    if (settlement?.batch !== undefined || settlement?.result !== undefined || settlement?.parentOf !== undefined) return this.#settle(job, [], [], settlement, true);
     const redis = await this.#connection();
     return Number(await redis.command(['ZREM', this.#keys(redis, job.queue).reserved, member(job)])) === 1;
   }
@@ -1192,8 +1243,8 @@ export class RedisQueueDriver implements QueueDriver {
   }
 
   /** `ack` and `fail` with a settlement: the claim, the chain, the counting, the continuations and the result in one script. */
-  async #settle(job: ReservedJob, next: readonly QueuedPush[], priorities: readonly number[], settlement: Settlement): Promise<boolean> {
-    const { batch, result } = settlement;
+  async #settle(job: ReservedJob, next: readonly QueuedPush[], priorities: readonly number[], settlement: Settlement, failing: boolean): Promise<boolean> {
+    const { batch, result, parentOf } = settlement;
     const [redis, { settle }] = await Promise.all([this.#connection(), loadScripts()]);
     const now = this.#now();
     const id = batch?.id ?? result?.batch;
@@ -1201,8 +1252,9 @@ export class RedisQueueDriver implements QueueDriver {
     const candidates = batch === undefined || block === undefined ? [] : await this.#continuations(redis, block.hash);
     const continuations = this.#targets(redis, candidates);
     const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues'), redis.key('queues-results')];
-    const args: (string | number)[] = [member(job), now, batch?.outcome ?? '', batch?.member ?? '', batch?.job ?? '', id ?? '', block === undefined ? 0 : 1, result === undefined ? 0 : 1, candidates.length, next.length];
+    const args: (string | number)[] = [member(job), now, batch?.outcome ?? '', batch?.member ?? '', batch?.job ?? '', id ?? '', block === undefined ? 0 : 1, result === undefined ? 0 : 1, parentOf === undefined ? 0 : failing ? 2 : 1, candidates.length, next.length];
     if (block !== undefined) keys.push(block.hash, block.failed, block.members, block.results);
+    if (parentOf !== undefined) keys.push(this.#batchKeys(redis, parentOf).hash);
     if (result !== undefined) {
       keys.push(this.#resultKey(redis, result.id));
       const life = Math.ceil(result.expiresAt - now);
@@ -1218,6 +1270,7 @@ export class RedisQueueDriver implements QueueDriver {
       args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAtOf(now, push.delaySeconds), priorities[index]!);
     }
     const code = Number(await redis.run(settle, keys, args));
+    if (code === -3) throw refusal(-1, parentOf);
     if (code < 0) throw refusal(code, id);
     return code === 1;
   }
@@ -1243,7 +1296,7 @@ export class RedisQueueDriver implements QueueDriver {
 
   /** A batch as `find` reports it, or a `QueueError` for a stored structure this release cannot read. */
   #read(id: string, scalars: readonly (string | null)[]): BatchState {
-    const [v, kind, name, total, pending, failed, allow, created, cancelled, finished] = scalars;
+    const [v, kind, name, total, pending, failed, allow, created, cancelled, finished, parentSettled, parentFailed] = scalars;
     const count = (text: string | null | undefined) => (text === null || text === undefined ? undefined : /^\d{1,16}$/.test(text) ? Number(text) : text);
     const read = readBatchState({
       v: count(v),
@@ -1257,6 +1310,8 @@ export class RedisQueueDriver implements QueueDriver {
       createdAt: count(created),
       cancelledAt: count(cancelled),
       finishedAt: count(finished),
+      parentSettledAt: count(parentSettled),
+      parentFailedAt: count(parentFailed),
     });
     if (read.state === undefined) throw new QueueError(`The stored batch ${id} cannot be read: ${read.reason}. Nothing was changed.`);
     return read.state;
@@ -1344,6 +1399,14 @@ export class RedisQueueDriver implements QueueDriver {
       return code === 1;
     },
 
+    reopenParent: async (id: string): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      const [redis, { reopenParent }] = await Promise.all([this.#connection(), loadScripts()]);
+      const code = Number(await redis.run(reopenParent, [this.#batchKeys(redis, id).hash], []));
+      if (code < 0) throw refusal(code, id);
+      return code === 1;
+    },
+
     add: async (id: string, jobs: readonly QueuedPush[]): Promise<boolean> => {
       if (!isCompositionId(id)) return false;
       for (const { queue } of jobs) assertQueueName(queue);
@@ -1399,8 +1462,8 @@ export class RedisQueueDriver implements QueueDriver {
     },
 
     prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
-      const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore];
-      if (!Number.isFinite(options.now) || cutoffs.some((cutoff) => cutoff !== undefined && !Number.isFinite(cutoff))) throw new QueueError('Pruning takes finite times (epoch ms).');
+      const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore, options.failedBefore];
+      if (![options.now, ...cutoffs].every((time, at) => (time === undefined && at > 0) || (Number.isSafeInteger(time) && time! >= 0))) throw new QueueError('Pruning takes whole epoch milliseconds of 0 or more.');
       const [redis, { pruneBatch, pruneResults }] = await Promise.all([this.#connection(), loadScripts()]);
       let batches = 0;
       let results = 0;
@@ -1510,6 +1573,8 @@ function batchFields(state: BatchState): string[] {
   if (state.name !== undefined) fields.push('name', state.name);
   if (state.cancelledAt !== undefined) fields.push('cancelled', String(state.cancelledAt));
   if (state.finishedAt !== undefined) fields.push('finished', String(state.finishedAt));
+  if (state.parentSettledAt !== undefined) fields.push('parentSettled', String(state.parentSettledAt));
+  if (state.parentFailedAt !== undefined) fields.push('parentFailed', String(state.parentFailedAt));
   for (const name of CONTINUATIONS) {
     const continuation = state[name];
     if (continuation === undefined) continue;

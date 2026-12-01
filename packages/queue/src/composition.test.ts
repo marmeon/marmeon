@@ -330,6 +330,15 @@ describe('the format of a stored batch', () => {
     expect(state).not.toHaveProperty('done');
   });
 
+  it('reads the fixture of a flow whose parent ended, and a stored batch without parentSettledAt as before', () => {
+    const state = readBatchState(JSON.parse(fixtures('batch').find(({ name }) => name === 'v1-parent-settled.json')!.text)).state!;
+    expect(state).toMatchObject({ kind: 'flow', finishedAt: 1790000006000, parentSettledAt: 1790000008000 });
+    expect(readBatchState(JSON.parse(fixtures('batch').find(({ name }) => name === 'v1.json')!.text)).state).not.toHaveProperty('parentSettledAt');
+    for (const bad of ['x', -1, 1.5, null]) expect(readBatchState({ ...JSON.parse(fixtures('batch')[0]!.text), parentSettledAt: bad }).reason).toBe('parentSettledAt is not a time');
+    expect(readBatchState(JSON.parse(fixtures('batch').find(({ name }) => name === 'v1-parent-failed.json')!.text)).state).toMatchObject({ kind: 'flow', parentFailedAt: 1790000010000 });
+    for (const bad of ['x', -1, 1.5, null]) expect(readBatchState({ ...JSON.parse(fixtures('batch')[0]!.text), parentFailedAt: bad }).reason).toBe('parentFailedAt is not a time');
+  });
+
   it('reads what it writes', () => {
     const { state } = play(newBatchState(batch({ name: 'x', allowFailures: true }), 1), [fail(1)]);
     expect(readBatchState(JSON.parse(JSON.stringify(state))).state).toEqual(state);

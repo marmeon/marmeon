@@ -38,6 +38,8 @@ interface Harness {
   claimAgain(member: string): Promise<ReservedJob>;
   /** Settles a claimed job: `ack` for a success or a skip, `fail` for a failure. */
   end(batch: string, member: string, outcome: Outcome, job: ReservedJob, result?: ResultWrite): Promise<boolean>;
+  /** Lets every claim expire and claims the next job of `queue` again. */
+  reclaimQueue(queue: string): Promise<ReservedJob | undefined>;
   /** Claims `member` and ends it. */
   run(batch: string, member: string, outcome: Outcome): Promise<boolean>;
   /** The labels of the continuations queued since the last call, in order; each is taken off the queue. */
@@ -68,6 +70,10 @@ async function harness(kind: QueueKind, options: { retryAfterSeconds?: number } 
     async reclaim(member) {
       clock.travel({ seconds: (options.retryAfterSeconds ?? RETRY_AFTER_SECONDS) + 1 });
       return driver.reserve([queueOf(member)]);
+    },
+    async reclaimQueue(name) {
+      clock.travel({ seconds: (options.retryAfterSeconds ?? RETRY_AFTER_SECONDS) + 1 });
+      return driver.reserve([name]);
     },
     async create({ kind: batchKind = 'batch', total, allowFailures = false, payload }) {
       const id = crypto.randomUUID();
@@ -384,6 +390,180 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.composition.prune({ now, finishedBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.find(finished.id)).toBeUndefined();
       expect(await h.composition.find(open.id)).toBeDefined();
+    },
+  },
+  {
+    name: 'keeps a batch that finished with a failed job for failedBefore, and prunes one with nothing open or one that was cancelled by finishedBefore',
+    async run(h) {
+      const failing = await h.create({ total: 2, allowFailures: true });
+      await h.run(failing.id, failing.members[0]!, 'failed');
+      await h.run(failing.id, failing.members[1]!, 'succeeded');
+      const clean = await h.create({ total: 2, allowFailures: true });
+      await h.run(clean.id, clean.members[0]!, 'succeeded');
+      await h.run(clean.id, clean.members[1]!, 'skipped');
+      const cancelled = await h.create({ total: 2, allowFailures: true });
+      await h.composition.cancel(cancelled.id);
+      await h.run(cancelled.id, cancelled.members[0]!, 'failed');
+      await h.run(cancelled.id, cancelled.members[1]!, 'succeeded');
+      expect(await h.composition.find(failing.id)).toMatchObject({ pendingJobs: 1, failedJobs: 1, finishedAt: expect.any(Number) });
+      expect(await h.composition.find(cancelled.id)).toMatchObject({ pendingJobs: 1, cancelledAt: expect.any(Number), finishedAt: expect.any(Number) });
+      h.clock.travel({ seconds: 10 });
+      const now = h.clock.now();
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 2, results: 0 });
+      expect(await h.composition.find(failing.id)).toBeDefined();
+      expect(await h.composition.find(clean.id)).toBeUndefined();
+      expect(await h.composition.find(cancelled.id)).toBeUndefined();
+      expect(await h.composition.prune({ now, failedBefore: now - 20_000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now, failedBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(failing.id)).toBeUndefined();
+    },
+  },
+  {
+    name: 'keeps a flow while its parent has not ended: finishedBefore and failedBefore never match it, unfinishedBefore does',
+    async run(h) {
+      const flow = await h.create({ kind: 'flow', total: 2 });
+      for (const member of flow.members) await h.run(flow.id, member, 'succeeded');
+      h.clock.travel({ seconds: 10 });
+      const now = h.clock.now();
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now, cancelledBefore: now + 1000, unfinishedBefore: now - 20_000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.find(flow.id)).toBeDefined();
+      expect(await h.composition.prune({ now, unfinishedBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(flow.id)).toBeUndefined();
+    },
+  },
+  {
+    name: 'keeps a flow that was cancelled before it finished while its parent has not ended, and removes it with cancelledBefore; once the parent failed it goes by failedBefore',
+    async run(h) {
+      const waiting = await h.create({ kind: 'flow', total: 2 });
+      expect(await h.composition.cancel(waiting.id)).toBe(true);
+      const failing = await h.create({ kind: 'flow', total: 2 });
+      expect(await h.composition.cancel(failing.id)).toBe(true);
+      h.clock.travel({ seconds: 10 });
+      const now = h.clock.now();
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now, cancelledBefore: now - 20_000 })).toEqual({ batches: 0, results: 0 });
+      // The parents of both are queued; the second one fails for good (its FlowFailedError).
+      const parents = [(await h.driver.reserve(['follow']))!, (await h.driver.reserve(['follow']))!];
+      expect(await h.driver.fail(parents[0]!, { parentOf: failing.id })).toBe(true);
+      expect(await h.composition.prune({ now, cancelledBefore: now + 1000 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(waiting.id)).toBeUndefined();
+      expect(await h.composition.find(failing.id)).toBeDefined();
+      expect(await h.composition.prune({ now, failedBefore: now })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now, failedBefore: now + 1 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(failing.id)).toBeUndefined();
+    },
+  },
+  {
+    name: 'prunes a flow whose parent failed by failedBefore from its last failure, and one whose retried parent then succeeded by finishedBefore from that end',
+    async run(h) {
+      const failing = await h.create({ kind: 'flow', total: 1 });
+      const retried = await h.create({ kind: 'flow', total: 1 });
+      await h.run(failing.id, failing.members[0]!, 'succeeded');
+      await h.run(retried.id, retried.members[0]!, 'succeeded');
+      const failParent = async (flow: string) => {
+        const job = (await h.driver.reserve(['follow']))!;
+        expect(await h.driver.fail(job, { parentOf: flow })).toBe(true);
+      };
+      await failParent(failing.id);
+      await failParent(retried.id);
+      const first = h.clock.now();
+      h.clock.travel({ seconds: 100 });
+      // A retry: the parent runs again and fails again, which moves the time; for the other flow it succeeds.
+      await h.driver.push('follow', '{}', 0);
+      await failParent(failing.id);
+      await h.driver.push('follow', '{}', 0);
+      expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: retried.id })).toBe(true);
+      const second = h.clock.now();
+      expect(second).toBeGreaterThan(first);
+      expect(await h.composition.prune({ now: second, finishedBefore: second, failedBefore: second })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now: second, failedBefore: second + 1, unfinishedBefore: second + 1, cancelledBefore: second + 1 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(failing.id)).toBeUndefined();
+      expect(await h.composition.find(retried.id)).toBeDefined();
+      expect(await h.composition.prune({ now: second, finishedBefore: second + 1 })).toEqual({ batches: 1, results: 0 });
+    },
+  },
+  {
+    name: 'reopens a flow whose parent failed when the parent is queued again: it is kept like a flow whose parent waits, and goes by the end of the parent after that',
+    async run(h) {
+      const flow = await h.create({ kind: 'flow', total: 1 });
+      const plain = await h.create({ total: 1 });
+      await h.run(flow.id, flow.members[0]!, 'succeeded');
+      expect(await h.driver.fail((await h.driver.reserve(['follow']))!, { parentOf: flow.id })).toBe(true);
+      h.clock.travel({ seconds: 10 });
+      const now = h.clock.now();
+      expect(await h.composition.reopenParent(flow.id)).toBe(true);
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
+      // A flow without a mark is a stored flow too; an unknown id, one that is no UUID and a plain batch are not.
+      expect(await h.composition.reopenParent(flow.id)).toBe(true);
+      expect(await h.composition.reopenParent(crypto.randomUUID())).toBe(false);
+      expect(await h.composition.reopenParent('x')).toBe(false);
+      const stored = await h.raw(plain.id);
+      expect(await h.composition.reopenParent(plain.id)).toBe(false);
+      expect(await h.raw(plain.id)).toBe(stored);
+      // The parent runs and ends: the flow goes by that time.
+      await h.driver.push('follow', '{}', 0);
+      expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: flow.id })).toBe(true);
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(flow.id)).toBeUndefined();
+    },
+  },
+  {
+    name: 'prunes a flow by finishedBefore from the end of its parent, not from the end of its children, and not by failedBefore',
+    async run(h) {
+      const flow = await h.create({ kind: 'flow', total: 2 });
+      for (const member of flow.members) await h.run(flow.id, member, 'succeeded');
+      h.clock.travel({ seconds: 10 });
+      expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: flow.id })).toBe(true);
+      h.clock.travel({ seconds: 10 });
+      const now = h.clock.now();
+      expect(await h.composition.prune({ now, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now, finishedBefore: now - 15_000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now, finishedBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(flow.id)).toBeUndefined();
+    },
+  },
+  {
+    name: 'notes the end of a parent that is a member of an outer flow as well: the inner flow is marked and the outer one counts the member',
+    async run(h) {
+      const inner = await h.create({ kind: 'flow', total: 1 });
+      const outer = await h.create({ kind: 'flow', total: 1 });
+      await h.run(inner.id, inner.members[0]!, 'succeeded');
+      h.clock.travel({ seconds: 10 });
+      const settled = await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { batch: h.settlement(outer.id, outer.members[0]!, 'succeeded'), parentOf: inner.id });
+      expect(settled).toBe(true);
+      expect(await h.composition.find(outer.id)).toMatchObject({ pendingJobs: 0, finishedAt: expect.any(Number) });
+      const now = h.clock.now();
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(inner.id)).toBeUndefined();
+      expect(await h.composition.find(outer.id)).toBeDefined();
+    },
+  },
+  {
+    name: 'notes the end of a parent only while the claim is held, refuses a flow id that is no UUID, and ignores a flow that is gone or is no flow',
+    async run(h) {
+      const flow = await h.create({ kind: 'flow', total: 1 });
+      const plain = await h.create({ total: 1 });
+      await h.run(flow.id, flow.members[0]!, 'succeeded');
+      const stale = (await h.driver.reserve(['follow']))!;
+      await expect(h.driver.ack(stale, undefined, { parentOf: 'x' })).rejects.toThrow(QueueError);
+      const current = (await h.reclaimQueue('follow'))!;
+      expect(await h.driver.ack(stale, undefined, { parentOf: flow.id })).toBe(false);
+      const now = h.clock.now();
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.driver.ack(current, undefined, { parentOf: flow.id })).toBe(true);
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 1, results: 0 });
+      await h.driver.push('follow', '{}', 0);
+      expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: crypto.randomUUID() })).toBe(true);
+      await h.driver.push('follow', '{}', 0);
+      const stored = await h.raw(plain.id);
+      expect(stored).toBeDefined();
+      expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: plain.id })).toBe(true);
+      expect(await h.raw(plain.id)).toBe(stored);
+      await h.driver.push('follow', '{}', 0);
+      expect(await h.driver.fail((await h.driver.reserve(['follow']))!, { parentOf: plain.id })).toBe(true);
+      expect(await h.raw(plain.id)).toBe(stored);
+      expect(await h.composition.find(plain.id)).toBeDefined();
     },
   },
   {
@@ -845,12 +1025,12 @@ const SCENARIOS: readonly Scenario[] = [
     },
   },
   {
-    name: 'refuses a prune with a time that is not finite, and deletes nothing',
+    name: 'refuses a prune with a time that is not a whole number of epoch milliseconds of 0 or more, and deletes nothing',
     async run(h) {
       const { id, members } = await h.create({ total: 1 });
       await h.run(id, members[0]!, 'succeeded');
       const now = h.clock.now() + 1000;
-      for (const options of [{ now: Number.NaN }, { now: Number.POSITIVE_INFINITY }, { now, finishedBefore: Number.POSITIVE_INFINITY }, { now, cancelledBefore: Number.NaN }, { now, unfinishedBefore: Number.NEGATIVE_INFINITY }, { now, finishedBefore: Number.POSITIVE_INFINITY, unfinishedBefore: 0 }]) {
+      for (const options of [{ now: Number.NaN }, { now: Number.POSITIVE_INFINITY }, { now, finishedBefore: Number.POSITIVE_INFINITY }, { now, cancelledBefore: Number.NaN }, { now, failedBefore: Number.POSITIVE_INFINITY }, { now, failedBefore: Number.NaN }, { now, unfinishedBefore: Number.NEGATIVE_INFINITY }, { now, finishedBefore: Number.POSITIVE_INFINITY, unfinishedBefore: 0 }, { now, finishedBefore: 1.5 }, { now, failedBefore: -1 }, { now: -1 }, { now: 1.5 }, { now, cancelledBefore: -1 }, { now, unfinishedBefore: 2 ** 53 }, {} as never]) {
         await expect(h.composition.prune(options), JSON.stringify(options)).rejects.toThrow(QueueError);
       }
       expect(await h.composition.find(id)).toBeDefined();
@@ -1618,7 +1798,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
   it.each([
     ['unfinished', (before: number) => ({ unfinishedBefore: before })],
     ['cancelled', (before: number) => ({ cancelledBefore: before })],
-    // The flow finishes at `before - 1000`: not before this `finishedBefore`, so the finished half of the test keeps it too.
+    // The flow's parent ends at `before - 1000`: not before this `finishedBefore`, so the finished half of the test keeps it too.
     ['unfinished (finished ones asked for too)', (before: number) => ({ unfinishedBefore: before, finishedBefore: before - 1000 })],
   ] as const)('keeps a %s batch that finished after the ids were read, and the results its parent reads', async (label, cutoff) => {
     const { h, queue, close } = await harness(kind);
@@ -1636,8 +1816,12 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
           hasTables: async () => true,
           // The ids are read before the transaction begins: a worker ends the last member in between, and the flow finishes.
           transaction: async (work) => {
-            hooked++;
-            expect(await h.end(flow.id, flow.members[0]!, 'succeeded', job, resultOf(flow.members[0]!, expiresAt))).toBe(true);
+            // Once: a prune that reads ids with more than one statement opens a transaction for each of them.
+            if (hooked++ === 0) {
+              expect(await h.end(flow.id, flow.members[0]!, 'succeeded', job, resultOf(flow.members[0]!, expiresAt))).toBe(true);
+              // A flow goes with its parent: this one ends in the same breath, so only `finishedBefore` can match it, from that time.
+              expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: flow.id })).toBe(true);
+            }
             return connections.transaction(() => work());
           },
           inTransaction: () => connections.inTransaction(),
@@ -1646,7 +1830,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       );
       const now = h.clock.now() + 1000;
       expect(await (await driver.composition())!.prune({ now, ...cutoff(now) })).toEqual({ batches: 0, results: 0 });
-      expect(hooked).toBe(1);
+      expect(hooked).toBeGreaterThanOrEqual(1);
       // The flow finished after its cutoff and stays, with its member; its parent can still read the child's expired result.
       expect(await h.composition.find(flow.id)).toMatchObject({ pendingJobs: 0 });
       expect(await countOf(queue, 'job_batch_members')).toBe(1);
@@ -1685,7 +1869,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     const { h, queue, close } = await harness(kind);
     const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
     try {
-      const { id } = await h.create({ kind: 'flow', total: 1 });
+      const { id } = await h.create({ total: 1 });
       const now = h.clock.now() + 1000;
       let pruning: Promise<{ batches: number; results: number }> | undefined;
       await holder
@@ -1696,7 +1880,10 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
           await sql`select id from job_batches where id = ${id} for update`.execute(trx);
           pruning = h.composition.prune({ now, unfinishedBefore: now });
           await waitForLockWaiters(queue, 1);
-          await sql`update job_batches set finished_at = cast(${h.clock.now()} as bigint) where id = ${id}`.execute(trx);
+          // What a real settlement writes: the structure and the columns together, the batch finished with nothing open.
+          const { rows } = await sql<{ options: string }>`select options from job_batches where id = ${id}`.execute(trx);
+          const state = { ...JSON.parse(rows[0]!.options), pendingJobs: 0, finishedAt: h.clock.now() };
+          await sql`update job_batches set pending_jobs = 0, finished_at = cast(${h.clock.now()} as bigint), options = ${JSON.stringify(state)} where id = ${id}`.execute(trx);
         });
       expect(await pruning).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.find(id)).toBeDefined();

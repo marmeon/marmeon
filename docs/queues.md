@@ -626,7 +626,7 @@ queue's migrations with `publish` sees `marmeon check` name the missing migratio
 `QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the ones of the priority column and the batch tables on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
 elsewhere.
 
-The `database` driver keeps job batches, flows and stored job results in `job_batches`, `job_batch_members` and `job_results`, on the connection of `jobs`. It writes the count of a job and its result in the transaction that ends the job's claim, and only while the worker still holds the claim. A job therefore counts once, and a `then`, `catch`, `finally` or parent is queued once, however many workers run and however often a job is delivered. The count of one job reads and writes its own row and the counters of its batch, so it does not grow with the size of the batch. The tables keep a job name of at most 255 characters: creating a flow with a member whose job name is longer is refused with a `QueueError`, and so is the settlement of a job whose stored result names a longer one, which then stays claimed. An expired result stays in `job_results` until a prune removes it: `queue.result()` skips it, but the row and its value stay on disk until then.
+The `database` driver keeps job batches, flows and stored job results in `job_batches`, `job_batch_members` and `job_results`, on the connection of `jobs`. It writes the count of a job and its result in the transaction that ends the job's claim, and only while the worker still holds the claim. A job therefore counts once, and a `then`, `catch`, `finally` or parent is queued once, however many workers run and however often a job is delivered. The count of one job reads and writes its own row and the counters of its batch, so it does not grow with the size of the batch. The tables keep a job name of at most 255 characters: creating a flow with a member whose job name is longer is refused with a `QueueError`, and so is the settlement of a job whose stored result names a longer one, which then stays claimed. An expired result stays in `job_results` until [`queue:prune-batches`](#pruning-batches-and-results) removes it: `queue.result()` skips it, but the row and its value stay on disk until then.
 
 The driver offers batches and results once every column of the three tables exists, as it does for the priority column: it asks the schema once and remembers the answer, so restart the processes after `marmeon migrate`. While a table or column is missing, the driver offers no store, so the queue passes it no settlement and a job ends as it always did. A call that does pass a settlement is refused with an error that names the migration (not a `QueueError`, since the refusal can pass once the tables exist), and the job stays claimed. A batch stored by a release that writes another format version is neither read nor written, and its jobs stay claimed. Your app needs no code change for this.
 
@@ -783,6 +783,7 @@ worker is not stopped.
 | `queue:forget <id>` | Deletes one failed job. |
 | `queue:flush` | Deletes every failed job. |
 | `queue:prune-failed [--hours=168]` | Deletes failed jobs older than the given hours. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. |
+| `queue:prune-batches [--hours=24] [--failed-hours=168]` | Deletes finished batches older than the given hours (those with a failed job: `--failed-hours`) and the job results that expired; see [pruning batches and results](#pruning-batches-and-results). |
 | `queue:size [queue…] [--connection=…]` | Counts the jobs per queue. |
 
 What `queue:failed` and `queue:retry` print from the failed jobs (an error, a job's name and id, a connection or a queue) has its
@@ -815,6 +816,8 @@ be held and fails at once. Watch `queue:failed` after a deploy.
 `queue:retry` refuses every failed job whose record this release cannot read at all, as one without a version, with a chain that has
 a broken link, or that is no job record: queued again, it would fail the same way. Retry a job that failed because it waited too
 long once a worker that can read it is running. The devtools show no payload for such a record, and no retry command.
+
+`queue:retry` also refuses a failed job of a batch whose batch is gone (deleted or pruned), and a failed parent of a flow whose flow is gone or is no flow, because the worker would drop the job without running it and its `then` could never run. The job stays failed, the message names the job and says its batch is gone (`queue:forget` removes it if you do not need it), and the command exits with 1; the other ids it was given are retried. It refuses as well when the connection keeps no batches or the batch cannot be read, so a missing store never lets a job through. A retry that is already queued or running while `queue:prune-batches` deletes its batch is still dropped, or runs without its `then`: [prune the batches of failed jobs late](#pruning-batches-and-results).
 
 A failed job that has a [priority](#priorities) is queued again only on a connection that orders by it. On any other the job stays failed and the command exits with 1.
 
@@ -1138,6 +1141,37 @@ The failure of a job of the batch does not reach the caller: it is logged, `catc
 
 A record of a batch is written as version 2. A worker of the release before holds such a job for up to six hours and then fails it, so roll out the workers before the code that dispatches batches ([a mixed fleet](deployment.md#what-else-a-mixed-fleet-does)). A job outside a batch is written as before.
 
+### Pruning batches and results
+
+A batch stays in the store after it has finished, and so does the result of a job after it has expired (`queue.result()` no longer returns it, but the `database` and `memory` drivers keep its row and value until a prune; on `redis` the value expires by itself and the prune removes the entry of the expired result from its index). `queue:prune-batches` removes them:
+
+```sh
+marmeon queue:prune-batches --hours=24
+```
+
+It deletes the batches that finished with nothing open more than `--hours` ago (24 by default), the batches that finished while a job of them has failed (`allowFailures`) more than `--failed-hours` ago (168 by default), and every result that has expired, except the results of the members of a flow that is still stored, which stay until the flow goes. It prints how many batches and results it removed. `--connection=<name>` picks the connection, as for `queue:clear` and `queue:size`. A connection that keeps no batches (`sync`, a driver without a store, or `database` before its tables exist) has nothing to prune: the command says so and ends with exit code 0, except `sync`, which it refuses with exit code 1.
+
+Schedule it, as the [task scheduling](scheduling.md#housekeeping-commands) page shows:
+
+```ts
+s.command('queue:prune-batches', ['--hours=24']).daily();
+```
+
+A flow stays until its parent has been dealt with. The store notes when the parent ended (it succeeded or discarded itself) in the step that acknowledges it, and when it failed for good (again with each failure) in the step that fails it. The default run removes a flow `--hours` after the parent ended, or `--failed-hours` after its last failure; `queue:retry` takes the failure off the flow before it queues the parent again, so a parent that waits again keeps its flow. It never removes a flow whose parent has not ended, whether the parent waits behind a backlog or in a paused queue, or a cancelled flow's parent has not been claimed yet: a parent dropped without a run would leave no failed job and no `failed()`. Only `--unfinished` and `--cancelled` (with `--force` where the app is protected) remove such a flow. A parent that vanished without ending keeps its flow and its children's results the same way, until `--unfinished --force` removes them: a push that failed after `queue:retry` reopened the flow, a failed entry that was forgotten or pruned, or a waiting parent that `queue:clear` removed.
+
+A batch with a failed job stays longer because `queue:retry` can put that job back for as long as `queue:prune-failed` keeps it (168 hours by default): `queue:retry` refuses a job whose batch is gone, because the worker would drop it and its `then` could never run. A failure that is retried and fails again starts the failed job's age anew but not the batch's, so give `--failed-hours` at least the hours of `queue:prune-failed` and more where retries are common; this lowers the chance that a batch goes while a retry is in flight. A cancelled batch, and one whose jobs all succeeded or were skipped, go by `--hours`.
+
+Two options delete batches that are not done:
+
+| Option | What it deletes |
+| --- | --- |
+| `--cancelled=<hours>` | Batches cancelled more than that many hours ago that had not finished, and cancelled flows whose parent has not ended. |
+| `--unfinished=<hours>` | Batches that began more than that many hours ago and have not finished, cancelled or not, and flows that began that long ago whose parent has not ended, finished or not. |
+
+Deleting a batch that is not done stops its jobs that still wait: the worker discards them like those of [a batch that is gone](#at-least-once-and-when-a-batch-is-gone). Where the application is protected (anywhere but `NODE_ENV=development` or `test`), `--cancelled` and `--unfinished` therefore need `--force`; without it the command prints the environment, deletes nothing and exits with code 1, as `queue:clear` does. The default run needs no `--force`: it deletes only what is finished or expired, so a scheduler can run it unattended.
+
+Each of `--hours`, `--failed-hours`, `--cancelled` and `--unfinished` takes a number of hours of 0 or more. A blank, non-numeric, negative or infinite value is a wrong call (exit code 2) and nothing is deleted: `--hours=` is not 0 hours. A value so large that it reaches before 1970 (`--hours=1e308`) matches nothing.
+
 ## Flows
 
 A flow queues children and a parent. The parent runs once every child has run, and it reads what the children returned. Use it when one job needs the work of several others, such as a report that waits for its charts.
@@ -1263,7 +1297,7 @@ Delivery stays [at least once](#at-least-once). The store queues the parent in t
 
 A parent never runs without proof that its flow allows it. The worker reads the flow before it starts the parent:
 
-- A flow that is gone (deleted or pruned) drops the parent without running it. The worker acknowledges it, reports it as discarded and logs one warning for the flow.
+- A flow that is gone (deleted or pruned) drops the parent without running it. `queue:prune-batches` never removes a flow whose parent has not ended in its default run, and `queue:retry` refuses a failed parent whose flow is gone or is no flow, and keeps its entry. The worker acknowledges it, reports it as discarded and logs one warning for the flow.
 - A flow that is cancelled fails the parent without running it, as above. A parent whose own outer flow is cancelled is skipped before that, as a [nested flow](#when-an-inner-parent-does-not-finish) does.
 - A flow that is not cancelled and has children that have not ended holds the parent: it is put back until they have. A parent that is queued early, by hand or by a store that was changed, never runs ahead of its children.
 - A connection that keeps no store (a missing table, or a driver without one) puts the parent back and names the connection (and, for `database`, the migration to run). A flow the store cannot read, such as one of a newer format, puts it back as well.

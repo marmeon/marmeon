@@ -282,6 +282,11 @@ export interface ResultWrite {
 export interface Settlement {
   readonly batch?: BatchSettlement;
   readonly result?: ResultWrite;
+  /**
+   * The id of the flow whose parent job this ends. With `ack` (it succeeded or discarded itself) the store records `parentSettledAt` on the flow, once; with `fail`
+   * (it failed for good) it records `parentFailedAt`, anew with each failure; in the same step. A retry ends nothing. Independent of `batch`: the parent of a nested flow is a member of its outer flow as well.
+   */
+  readonly parentOf?: string;
 }
 
 /** A batch as the store reports it: counters and ids, never a payload. */
@@ -315,10 +320,16 @@ export interface StoredResult {
   readonly batch?: string;
 }
 
-/** What {@link QueueComposition.prune} removes (epoch ms, every value finite): batches that finished, were cancelled or began strictly before a given time, and results that expired by `now`. */
+/**
+ * What {@link QueueComposition.prune} removes (whole epoch ms, 0 or more): batches that finished, were cancelled or began strictly before a given time, and results that expired by `now`.
+ * A batch that finished with nothing open (every job succeeded or was skipped, or the batch is cancelled) goes by `finishedBefore`; one that finished while a
+ * job of it has failed for good (`pendingJobs` above 0, not cancelled) goes by `failedBefore` only, and stays without it, because `queue:retry` can still put that job back.
+ * A flow goes with its parent: by `finishedBefore` from the end of the parent (`parentSettledAt`), by `failedBefore` from the last failure of the parent (`parentFailedAt`), and while the parent has not ended only as an unfinished batch (`unfinishedBefore`, `cancelledBefore`).
+ */
 export interface PruneBatchesOptions {
   readonly now: number;
   readonly finishedBefore?: number;
+  readonly failedBefore?: number;
   readonly cancelledBefore?: number;
   readonly unfinishedBefore?: number;
 }
@@ -337,13 +348,18 @@ export interface QueueComposition {
   find(id: string): Promise<StoredBatch | undefined>;
   /** `false` when the batch is unknown, has finished (every job ran) or is cancelled already. A flow queues its parent at once. */
   cancel(id: string): Promise<boolean>;
+  /**
+   * Clears the failure of a flow's parent (`parentFailedAt`), because the parent is queued again: until it ends, the flow is kept like one whose parent
+   * waits. `true` for a stored flow (also one that had no mark), `false` for an unknown or invalid id and for a plain batch. Throws a `QueueError` for a batch it cannot read.
+   */
+  reopenParent(flow: string): Promise<boolean>;
   /** Queues `jobs` into the batch and counts them in one step. `false`, and nothing queued, for a flow, a cancelled batch, a finished one (all jobs ran), an unknown or invalid id, and no jobs. */
   add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
   /** The result of the job `id` — only while `expiresAt` is in the future. */
   result(id: string): Promise<StoredResult | undefined>;
   /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not, in the order of the flow's members. An entry a store cannot read as a result comes back all the same, with an empty `job`, so that reading it gives `undefined` and is not mistaken for a job that kept none. */
   results(batch: string): Promise<StoredResult[]>;
-  /** Removes what the options name and results that expired, except those of the members of a flow that is still stored. Throws a `QueueError` for a value that is not finite. Returns how many of each. */
+  /** Removes what the options name (a finished batch with a failed job only by `failedBefore`, a flow by what happened to its parent) and results that expired, except those of the members of a flow that is still stored. Throws a `QueueError` for a time that is not a whole number of epoch ms of 0 or more. Returns how many of each. */
   prune(options: PruneBatchesOptions): Promise<{ batches: number; results: number }>;
 }
 

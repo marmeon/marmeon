@@ -1713,7 +1713,7 @@ describe('the batches and results of a redis queue', () => {
               return async (script: { name: string }, keys: readonly string[], args?: readonly (string | number)[]) => {
                 const answer = await (target.run as (...given: unknown[]) => Promise<unknown>)(script, keys, args);
                 if (script.name === 'queue.batch-results') {
-                  pruned += (await context.composition.prune({ now: context.queue.clock.now(), finishedBefore: context.queue.clock.now() + 1 })).batches;
+                  pruned += (await context.composition.prune({ now: context.queue.clock.now(), unfinishedBefore: context.queue.clock.now() + 1 })).batches;
                 }
                 return answer;
               };
@@ -2232,7 +2232,7 @@ describe('the batches and results of a redis queue', () => {
     await withBatches(async (context) => {
       const directory = new URL('../__fixtures__/formats/redis-batch/', import.meta.url);
       const files = readdirSync(directory).filter((file) => file.endsWith('.json'));
-      expect(files).toEqual(expect.arrayContaining(['v1.json', 'v1-batch.json', 'v1-cancelled.json']));
+      expect(files).toEqual(expect.arrayContaining(['v1.json', 'v1-batch.json', 'v1-cancelled.json', 'v1-parent-settled.json', 'v1-parent-failed.json']));
       for (const file of files) {
         const doc = JSON.parse(readFileSync(new URL(file, directory), 'utf8')) as { batch: string; stored?: Record<string, Record<string, string>>; midway?: Record<string, unknown>; expected?: unknown };
         const stored = (doc.stored ?? doc.midway) as { hash: Record<string, string>; failed?: Record<string, string>; members?: Record<string, string>; order?: string[] };
@@ -2244,6 +2244,33 @@ describe('the batches and results of a redis queue', () => {
         const found = await context.composition.find(doc.batch);
         expect(found?.id, file).toBe(doc.batch);
         if (doc.expected !== undefined) expect(found, file).toEqual(doc.expected);
+      }
+    });
+  });
+
+  it.skipIf(!REDIS_URL)('reads parentSettled and parentFailed of a stored flow: it goes by the time its parent ended or failed, not by the time it finished', async () => {
+    await withBatches(async (context) => {
+      const directory = new URL('../__fixtures__/formats/redis-batch/', import.meta.url);
+      const cases = [
+        ['v1-parent-settled.json', 'parentSettled', 'finishedBefore', 'failedBefore'],
+        ['v1-parent-failed.json', 'parentFailed', 'failedBefore', 'finishedBefore'],
+      ] as const;
+      for (const [file, field, option, other] of cases) {
+        const doc = JSON.parse(readFileSync(new URL(file, directory), 'utf8')) as { batch: string; stored: { hash: Record<string, string>; members: Record<string, string>; order: string[] } };
+        const { command, key } = context;
+        await command('HSET', key(`queues-batch:${doc.batch}`), ...Object.entries(doc.stored.hash).flat());
+        await command('HSET', key(`queues-batch-members:${doc.batch}`), ...Object.entries(doc.stored.members).flat());
+        await command('RPUSH', key(`queues-batch:${doc.batch}:order`), ...doc.stored.order);
+        await command('ZADD', key('queues-batches'), doc.stored.hash.created!, doc.batch);
+        const at = Number(doc.stored.hash[field]);
+        const finished = Number(doc.stored.hash.finished);
+        expect(finished, file).toBeLessThan(at);
+        // Between the end of the children and the parent's: kept. The other cutoff never matches. From the parent's time on: gone.
+        expect(await context.composition.prune({ now: at, [option]: finished + 1 }), file).toEqual({ batches: 0, results: 0 });
+        expect(await context.composition.prune({ now: at, [other]: at + 1000, unfinishedBefore: undefined }), file).toEqual({ batches: 0, results: 0 });
+        expect(await context.composition.prune({ now: at, [option]: at }), file).toEqual({ batches: 0, results: 0 });
+        expect(await context.composition.prune({ now: at, [option]: at + 1 }), file).toEqual({ batches: 1, results: 0 });
+        expect(await context.composition.find(doc.batch), file).toBeUndefined();
       }
     });
   });

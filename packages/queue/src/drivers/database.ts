@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connection } from '@marmeon/database';
-import { applyBatchEvent, isCompositionId, MemberStateError, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, type MemberState, type MemberWrite } from '../composition.ts';
+import { applyBatchEvent, batchDueForPrune, isCompositionId, MemberStateError, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, type MemberState, type MemberWrite } from '../composition.ts';
 import type {
   FailedJob,
   FailedJobStore,
@@ -452,27 +452,19 @@ export function resultStatement(sql: Sql, { id, now }: { id: string; now: number
 }
 
 /**
- * The ids of the batches a pruning kind names (the caller judges each one again under a lock, see {@link pruneDue}): `finished` ones
+ * The ids of the batches a pruning kind names (the caller judges each one again under a lock, see `batchDueForPrune`): `finished` ones
  * that finished before `before`, `cancelled` ones that did not finish and were cancelled before it, `unfinished` ones that did not finish and
- * began before it. Each reads through the index on `(finished_at, created_at)`. Exported for the EXPLAIN test.
+ * began before it, `flows` the finished flows created before it. Each reads through the index on `(finished_at, created_at)`. Exported for the EXPLAIN test.
  */
-export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' | 'unfinished', before: number) {
+export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' | 'unfinished' | 'flows', before: number) {
   const where = {
     finished: sql`finished_at < cast(${before} as bigint)`,
     cancelled: sql`finished_at is null and cancelled_at is not null and cancelled_at < cast(${before} as bigint)`,
     unfinished: sql`finished_at is null and created_at < cast(${before} as bigint)`,
+    // A flow goes with its parent, which ends after the flow was created: whether or not the flow finished.
+    flows: sql`finished_at >= 0 and kind = 'flow' and created_at < cast(${before} as bigint)`,
   }[kind];
   return sql<{ id: string }>`select id from job_batches where ${where}`;
-}
-
-/**
- * Whether a batch is due for pruning under all of `options`, the same test the other drivers make: a finished batch by `finishedBefore`, an
- * unfinished one by `cancelledBefore` or `unfinishedBefore`. Read under the batch's lock, so a batch a worker finished after its id was read is judged as it is now.
- */
-export function pruneDue(sql: Sql, options: PruneBatchesOptions) {
-  const before = (cutoff: number | undefined, condition: (at: number) => ReturnType<Sql>) => (cutoff === undefined ? sql`1 = 0` : condition(cutoff));
-  return sql`(case when finished_at is not null then ${before(options.finishedBefore, (at) => sql`finished_at < cast(${at} as bigint)`)}
-    else (${before(options.cancelledBefore, (at) => sql`cancelled_at is not null and cancelled_at < cast(${at} as bigint)`)}) or (${before(options.unfinishedBefore, (at) => sql`created_at < cast(${at} as bigint)`)}) end)`;
 }
 
 /**
@@ -702,7 +694,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   ack(job: ReservedJob, next: readonly QueuedPush[] = [], settlement?: Settlement): Promise<boolean> {
-    if (settlement !== undefined) return this.#settle(job, next, settlement);
+    if (settlement !== undefined) return this.#settle(job, next, settlement, 'parentSettled');
     return this.#turn(async () => {
       if (next.length === 0) return this.#delete(job);
       const connection = await this.#use();
@@ -739,7 +731,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   fail(job: ReservedJob, settlement?: Settlement): Promise<boolean> {
-    if (settlement !== undefined) return this.#settle(job, [], settlement);
+    if (settlement !== undefined) return this.#settle(job, [], settlement, 'parentFailed');
     return this.#turn(() => this.#delete(job));
   }
 
@@ -785,7 +777,7 @@ export class DatabaseQueueDriver implements QueueDriver {
    * and continuations that became due. Everything that can refuse (an invalid settlement, a stored batch or member state this release
    * cannot read) throws a `QueueError`, which rolls the delete back; inside a transaction of the app the work runs in a savepoint.
    */
-  async #settle(job: ReservedJob, next: readonly QueuedPush[], settlement: Settlement): Promise<boolean> {
+  async #settle(job: ReservedJob, next: readonly QueuedPush[], settlement: Settlement, parentEvent: 'parentSettled' | 'parentFailed'): Promise<boolean> {
     const problem = settlementProblem(settlement);
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
     const connection = await this.#use();
@@ -795,13 +787,19 @@ export class DatabaseQueueDriver implements QueueDriver {
       availableAtOf(now, delaySeconds);
       return priorityOf(priority);
     });
-    const { batch, result } = settlement;
+    const { batch, result, parentOf } = settlement;
     if (result !== undefined && result.job.length > MAX_JOB_NAME) throw new QueueError(`The job name of a result is at most ${MAX_JOB_NAME} characters. The job stays claimed.`);
     const work = async (db: Connection<any>): Promise<boolean> => {
       if (!(await this.#delete(job, db))) return false;
       for (const [index, push] of next.entries()) await this.#insert(db, connection.sql, { ...push, priority: checked[index]! }, connection.column);
-      const applied = batch === undefined ? undefined : await this.#apply(connection, db, batch.id, settlementEvent(batch), now, { takeLock: false });
-      if (applied !== undefined) await this.#write(connection, db, applied, now);
+      // The batch rows are taken in the order of their ids, as a prune takes them: the parent of a nested flow settles its outer flow and ends its inner one.
+      const events = [...(batch === undefined ? [] : [{ id: batch.id, event: settlementEvent(batch), own: true }]), ...(parentOf === undefined ? [] : [{ id: parentOf, event: { type: parentEvent } as BatchEvent, own: false }])].sort((a, b) => (a.id < b.id ? -1 : 1));
+      let applied: Applied | undefined;
+      for (const { id, event, own } of events) {
+        const result = await this.#apply(connection, db, id, event, now, { takeLock: false });
+        if (result !== undefined) await this.#write(connection, db, result, now);
+        if (own) applied = result;
+      }
       if (result !== undefined) {
         const owner = result.batch ?? (applied?.state.kind === 'flow' ? batch?.id : undefined);
         await connection.sql`insert into job_results (uuid, batch_id, job, result, created_at, expires_at)
@@ -977,6 +975,18 @@ export class DatabaseQueueDriver implements QueueDriver {
       });
     },
 
+    reopenParent: async (id: string): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      const connection = await this.#use();
+      const now = this.#clock.now();
+      return this.#within(connection, async (db) => {
+        const applied = await this.#apply(connection, db, id, { type: 'parentReopened' }, now, { takeLock: true });
+        if (applied === undefined || applied.state.kind !== 'flow') return false;
+        await this.#write(connection, db, applied, now);
+        return true;
+      });
+    },
+
     add: async (id: string, jobs: readonly QueuedPush[]): Promise<boolean> => {
       if (!isCompositionId(id)) return false;
       const connection = await this.#use();
@@ -1010,12 +1020,17 @@ export class DatabaseQueueDriver implements QueueDriver {
     },
 
     prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
-      const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore];
-      if (!Number.isFinite(options.now) || cutoffs.some((cutoff) => cutoff !== undefined && !Number.isFinite(cutoff))) throw new QueueError('Pruning takes finite times (epoch ms).');
+      const cutoffs = [options.finishedBefore, options.failedBefore, options.cancelledBefore, options.unfinishedBefore];
+      if (![options.now, ...cutoffs].every((time, at) => (time === undefined && at > 0) || (Number.isSafeInteger(time) && time! >= 0))) throw new QueueError('Pruning takes whole epoch milliseconds of 0 or more.');
       const connection = await this.#use();
       const { sql } = connection;
       let batches = 0;
-      for (const [kind, before] of [['finished', options.finishedBefore], ['cancelled', options.cancelledBefore], ['unfinished', options.unfinishedBefore]] as const) {
+      // The statements read a superset, and `batchDueForPrune` judges each batch under the lock: finished batches before the later of `finishedBefore` and `failedBefore`,
+      // cancelled ones before `cancelledBefore`, unfinished ones before the later of `unfinishedBefore` and `failedBefore` (a cancelled flow's parent may fail before its children end),
+      // and finished flows before the latest cutoff, because a flow is judged by its parent, which ends after the flow.
+      const latest = (...times: (number | undefined)[]) => (times.every((time) => time === undefined) ? undefined : Math.max(...times.map((time) => time ?? Number.NEGATIVE_INFINITY)));
+      const all = latest(options.finishedBefore, options.failedBefore, options.cancelledBefore, options.unfinishedBefore);
+      for (const [kind, before] of [['finished', latest(options.finishedBefore, options.failedBefore)], ['cancelled', options.cancelledBefore], ['unfinished', latest(options.unfinishedBefore, options.failedBefore)], ['flows', all]] as const) {
         if (before === undefined) continue;
         const { rows } = await pruneBatchesStatement(sql, kind, before).execute(connection.db);
         const ids = rows.map((row) => row.id).filter(isCompositionId);
@@ -1023,10 +1038,13 @@ export class DatabaseQueueDriver implements QueueDriver {
           const chunk = ids.slice(at, at + PRUNE_CHUNK);
           batches += await this.#within(connection, async (db) => {
             // The batch rows are locked first, in the order everything else locks them (batch, then member), and judged under the lock: a batch another release
-            // rewrote since the ids were read belongs to that release, one a worker is settling is waited for, and one that finished since is due only by `finishedBefore`.
+            // rewrote since the ids were read belongs to that release, one a worker is settling is waited for, and one that finished since is due only by what it is now.
             if (connection.driver === 'sqlite') await sql`update job_batches set id = id where id in (${sql.join(chunk)})`.execute(db);
-            const locked = await sql<{ id: string; options: string }>`select id, options from job_batches where id in (${sql.join(chunk)}) and ${pruneDue(sql, options)} order by id ${connection.driver === 'pgsql' ? sql`for update` : sql``}`.execute(db);
-            const kept = locked.rows.filter((row) => readStoredState(row.options)?.id === row.id).map((row) => row.id);
+            const locked = await sql<{ id: string; options: string }>`select id, options from job_batches where id in (${sql.join(chunk)}) order by id ${connection.driver === 'pgsql' ? sql`for update` : sql``}`.execute(db);
+            const kept = locked.rows.filter((row) => {
+              const state = readStoredState(row.options);
+              return state?.id === row.id && batchDueForPrune(state, options);
+            }).map((row) => row.id);
             if (kept.length === 0) return 0;
             const removed = await sql`delete from job_batches where id in (${sql.join(kept)})`.execute(db);
             await sql`delete from job_batch_members where batch_id in (${sql.join(kept)})`.execute(db);
