@@ -1,7 +1,8 @@
 import type { Clock } from '@marmeon/core';
 import { MAX_BATCH_NAME, MAX_FLOW_CHILDREN, MAX_FLOW_DEPTH, MAX_FLOW_JOBS } from './composition.ts';
-import type { JobRecord, NewBatch, QueuedPush, StoredBatch, StoredPush } from './driver.ts';
-import type { Batch, BatchDispatchOptions, DispatchedFlow, FlowNode, FlowNodeOptions, FlowOptions, JobClass, PendingJob } from './job.ts';
+import type { JobRecord, NewBatch, QueueComposition, QueuedPush, StoredBatch, StoredMember, StoredPush } from './driver.ts';
+import type { Batch, BatchDispatchOptions, ChildOutcome, DispatchedFlow, FlowNode, FlowNodeOptions, FlowOptions, JobClass, PendingJob } from './job.ts';
+import { JobResultError, readResult } from './results.ts';
 import { prepareRecord } from './queue.ts';
 import { priorityOf, COMPOSED_RECORD_VERSION, delaySeconds } from './runner.ts';
 import { QueueError, type JobRegistry } from './registry.ts';
@@ -292,6 +293,71 @@ export class FlowFailedError extends QueueError {
     super(message);
     this.failedJobIds = failedJobIds;
   }
+}
+
+/** What a member of a batch does with its batch as the store holds it: `gone` ends it without a run or a count, `skip` ends it without a run as skipped, `run` runs it. */
+export type BatchGate = 'gone' | 'skip' | 'run';
+
+/** The decision on a member of a batch, from the batch the store holds (`undefined`: deleted or pruned). Shared by the worker and the `sync` connection. @internal */
+export function batchGateOf(stored: StoredBatch | undefined): BatchGate {
+  if (stored === undefined) return 'gone';
+  return stored.cancelledAt === undefined ? 'run' : 'skip';
+}
+
+/**
+ * What the parent of a flow does with its flow as the store holds it: `gone` ends it without a run (the flow is deleted, pruned or no flow), `hold` keeps it back (its
+ * children have not ended), `run` runs it, `fail` fails it for good without a run, with the error to record. Shared by the worker and the `sync` connection. @internal
+ */
+export type FlowGate = { readonly action: 'gone' } | { readonly action: 'hold' } | { readonly action: 'run' } | { readonly action: 'fail'; readonly ids: readonly string[]; readonly message: string };
+
+export function flowGateOf(flow: string, job: string, stored: StoredBatch | undefined): FlowGate {
+  if (stored === undefined || stored.kind !== 'flow') return { action: 'gone' };
+  if (stored.cancelledAt === undefined) {
+    // Only a flow whose children all ended queues its parent: one that has not finished is no proof, so the parent waits.
+    return stored.finishedAt === undefined ? { action: 'hold' } : { action: 'run' };
+  }
+  const ids = stored.failedJobIds;
+  const named = ids.slice(0, 10).join(', ') + (ids.length > 10 ? ` and ${ids.length - 10} more` : '');
+  const why = ids.length > 0 ? `${ids.length} child job${ids.length === 1 ? '' : 's'} failed (${named})` : 'it was cancelled';
+  return { action: 'fail', ids, message: `The flow ${flow} did not complete: ${why}, so ${job} did not run.` };
+}
+
+/** The members of the flow `id` and which of them failed: a `QueueError` when the flow is gone — a parent never reads an empty list for a flow it cannot see. @internal */
+export async function flowOf(store: QueueComposition, id: string): Promise<{ readonly members: readonly StoredMember[]; readonly failed: ReadonlySet<string> }> {
+  const found = await store.find(id);
+  if (found?.kind !== 'flow' || found.members === undefined) throw new QueueError(`The flow ${id} is gone (deleted or pruned): its children cannot be read.`);
+  return { members: found.members, failed: new Set(found.failedJobIds) };
+}
+
+/** The children of a flow for `job.children()`. @internal */
+export function childOutcomes({ members, failed }: { readonly members: readonly StoredMember[]; readonly failed: ReadonlySet<string> }): ChildOutcome[] {
+  return members.map(({ id: child, job, state }) => ({ id: child, job, status: failed.has(child) || state === 'failed' ? ('failed' as const) : state === 'done' ? ('processed' as const) : ('pending' as const) }));
+}
+
+/** The results of the children of the flow `id` that ran `job`, in the order of the children, each read and checked as `queue.result()` reads it. @internal */
+export async function childResultValues(
+  store: QueueComposition,
+  id: string,
+  members: readonly StoredMember[],
+  job: JobClass,
+  deps: { readonly cipher: () => Promise<PayloadCipher>; readonly warn: (message: string) => void },
+): Promise<unknown[]> {
+  const wanted = new Set(members.filter((member) => member.job === job.job).map((member) => member.id));
+  const all = await store.results(id);
+  // A store answers [] for a flow that is gone: only a flow that is still there tells that the list is complete.
+  if ((await store.find(id))?.kind !== 'flow') throw new QueueError(`The flow ${id} is gone (deleted or pruned): its children cannot be read.`);
+  const stored = new Map(all.filter((result) => wanted.has(result.id)).map((result) => [result.id, result] as const));
+  const values: unknown[] = [];
+  // The order of the children, whatever order the store answers in.
+  for (const { id: child } of members) {
+    const result = stored.get(child);
+    if (result === undefined) continue;
+    const read = await readResult(job, child, result, deps);
+    // A result that is stored but cannot be read must not look like a child that kept none.
+    if (read === undefined) throw new JobResultError(`The stored result of ${job.job} for the child ${child} cannot be read: it is of a later release, broken, or cannot be decrypted. Nothing was changed.`);
+    values.push(read.value);
+  }
+  return values;
 }
 
 /** A batch as an app sees it: the counters and times the store holds, and what follows from them. */

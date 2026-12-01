@@ -962,11 +962,154 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       await expect(ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1))).rejects.toThrow(/The custom queue connection "batch-x" does not keep flows/);
       expect(await ctx.queue.size('default')).toBe(0);
     });
+  });
 
-    it('the sync connection, for now', async () => {
-      await using ctx = await setup({ env: { QUEUE_DRIVER: 'sync' } });
-      await expect(ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1))).rejects.toThrow('flow() runs on a worker\'s connection; the sync connection follows.');
+  describe.runIf(kind === 'memory')('on the sync connection', () => {
+    const syncSetup = (options: { database?: boolean } = {}) => setup({ ...options, env: { QUEUE_DRIVER: 'sync' } });
+    const delayWarnings = (lines: readonly Line[]) => lines.filter((line) => line.level === 'warn' && line.message.includes('ignores its delay'));
+
+    it('runs the children and then the parent, which gets their results in the order of the children, before it resolves', async () => {
+      await using ctx = await syncSetup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(3));
+      expect(calls).toEqual(['chart:0', 'chart:1', 'chart:2', 'report:a']);
+      expect(reports).toHaveLength(1);
+      expect(reports[0]!.charts).toEqual([{ size: 0 }, { size: 10 }, { size: 20 }]);
+      expect(reports[0]!.children.map((child) => child.status)).toEqual(['processed', 'processed', 'processed']);
+      expect(reports[0]!.children.map((child) => child.id)).toEqual(flow.childIds);
+      // Nothing stays: the sync connection keeps no flow to read.
+      expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
+    });
+
+    it('throws a FlowFailedError that carries the error of the child, once the parent has failed without running', async () => {
+      await using ctx = await syncSetup();
+      failing.add(1);
+      const rejected = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(3)).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(rejected).toBeInstanceOf(FlowFailedError);
+      expect((rejected as FlowFailedError).cause).toBeInstanceOf(Error);
+      expect(((rejected as FlowFailedError).cause as Error).message).toContain('chart 1 failed');
+      // The child after the failed one never started, and the parent never ran, but its failed() did.
+      expect(calls).toEqual(['chart:0', 'chart:1']);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]!.error).toBe(rejected);
+      expect(failures[0]!.children.map((child) => child.status)).toEqual(['processed', 'failed', 'processed']);
+    });
+
+    it('runs the parent with the failed child shown under onChildFailure continue, and throws nothing', async () => {
+      await using ctx = await syncSetup();
+      failing.add(0);
+      await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2), { onChildFailure: 'continue' });
+      expect(calls).toEqual(['chart:0', 'chart:1', 'report:a']);
+      expect(reports[0]!.children.map((child) => child.status)).toEqual(['failed', 'processed']);
+      expect(reports[0]!.charts).toEqual([{ size: 10 }]);
+    });
+
+    it('throws the failure of the parent', async () => {
+      await using ctx = await syncSetup();
+      actions.set('report', () => {
+        throw new Error('report broke');
+      });
+      await expect(ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1))).rejects.toThrow('report broke');
+      expect(calls).toEqual(['chart:0', 'report:a']);
+    });
+
+    it('runs a nested flow inside out', async () => {
+      await using ctx = await syncSetup();
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(2));
+      await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] });
+      expect(calls).toEqual(['chart:5', 'chart:0', 'chart:1', 'section:s', 'summary:top']);
+      expect(summaries[0]!.sections).toEqual([{ total: 10 }]);
+    });
+
+    it('throws the failure of the outer parent, caused by the inner parent, caused by the child', async () => {
+      await using ctx = await syncSetup();
+      failing.add(0);
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(2));
+      const failed = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] }).catch((error: unknown) => error);
+      // The inner parent is a member of the outer flow: its failure is not thrown, the outer parent's is.
+      expect(failed).toBeInstanceOf(FlowFailedError);
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section', 'summary']);
+      expect(failed).toBe(nestedFailures[1]!.error);
+      const inner = (failed as FlowFailedError).cause;
+      expect(inner).toBe(nestedFailures[0]!.error);
+      expect(inner).toBeInstanceOf(FlowFailedError);
+      expect(((inner as FlowFailedError).cause as Error).message).toContain('chart 0 failed');
+    });
+
+    it('runs the outer parent and throws nothing under onChildFailure continue when an inner child fails', async () => {
+      await using ctx = await syncSetup();
+      failing.add(0);
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(2));
+      await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node], onChildFailure: 'continue' });
+      expect(calls).toEqual(['chart:5', 'chart:0', 'summary:top']);
+      expect(nestedFailures.map((entry) => entry.job)).toEqual(['section']);
+      expect(summaries).toHaveLength(1);
+    });
+
+    it('emits JobQueued for the children, those of nested flows too', async () => {
+      await using ctx = await syncSetup();
+      const node = ctx.queue.flowNode(SectionJob, { tag: 's' }, charts(2));
+      const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, [[ChartJob, { n: 5 }]] as const, { flows: [node] });
+      expect(queuedEvents.map((event) => event.jobId).toSorted()).toEqual([...flow.childIds, ...flow.flows[0]!.childIds].toSorted());
+    });
+
+    it('refuses job.batch.add() from a child of a flow', async () => {
+      await using ctx = await syncSetup();
+      actions.set('chart', (job) => Promise.resolve(job.batch!.add([[PlainJob, { n: 1 }]])).catch((error: unknown) => void thrown.push(error)));
+      await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      expect(thrown).toHaveLength(1);
+      expect(thrown[0]).toBeInstanceOf(QueueError);
+      expect((thrown[0] as Error).message).toContain('takes no more jobs');
+      expect(calls).toEqual(['chart:0', 'report:a']);
+    });
+
+    it('lets transaction() throw the FlowFailedError of a parent at the commit', async () => {
+      await using ctx = await syncSetup({ database: true });
+      const connections = ctx.application.container.make(Connections);
+      failing.add(0);
+      await expect(
+        connections.transaction(async () => {
+          await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+          expect(calls).toEqual([]);
+        }),
+      ).rejects.toBeInstanceOf(FlowFailedError);
+      expect(calls).toEqual(['chart:0']);
+    });
+
+    it('refuses a transaction the app began itself, and runs nothing', async () => {
+      await using ctx = await syncSetup({ database: true });
+      const connections = ctx.application.container.make(Connections);
+      await expect(connections.get().transaction().execute((trx) => ctx.queue.using(trx).flow(ReportJob, { tag: 'a' }, charts(1)))).rejects.toThrow(/cannot run a batch or flow for a transaction you began yourself/);
       expect(calls).toEqual([]);
+    });
+
+    it('runs nothing before the commit of a transaction, and nothing at all after a rollback', async () => {
+      await using ctx = await syncSetup({ database: true });
+      const connections = ctx.application.container.make(Connections);
+      class Rollback extends Error {}
+      await expect(
+        connections.transaction(async () => {
+          await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
+          expect(calls).toEqual([]);
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      expect(calls).toEqual([]);
+      await connections.transaction(async () => {
+        await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
+        expect(calls).toEqual([]);
+      });
+      expect(calls).toEqual(['chart:0', 'chart:1', 'report:a']);
+    });
+
+    it('ignores a delay with one warning, however many children have the job', async () => {
+      await using ctx = await syncSetup();
+      await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(3), { delay: 30 });
+      expect(calls).toEqual(['chart:0', 'chart:1', 'chart:2', 'report:a']);
+      expect(delayWarnings(ctx.lines)).toHaveLength(1);
+      expect(delayWarnings(ctx.lines)[0]!.message).toContain('test.chart');
     });
   });
 
@@ -1557,7 +1700,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       expect((await fake.failed()).map((entry) => entry.uuid)).toEqual([flow.jobId]);
     });
 
-    it('refuses the sync connection for now, like the real queue', async () => {
+    it('refuses the sync connection, which the real queue runs itself, until the fake takes it', async () => {
       await using ctx = await setup({ env: { QUEUE_DRIVER: 'sync' } });
       const fake = new QueueFake(ctx.application.container);
       await expect(fake.flow(ReportJob, { tag: 'a' }, charts(1))).rejects.toThrow('flow() runs on a worker\'s connection; the sync connection follows.');
