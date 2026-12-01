@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { formatProblems, isShippedMigration, labelProblems, migrationDirectoryProblems, migrationProblems, stable } from './api-label.ts';
+import { fixtureChanges, formatProblems, isShippedMigration, labelProblems, migrationDirectoryProblems, migrationProblems, releaseTags, stable } from './api-label.ts';
 import { compareSnapshots, renderSnapshot, type ApiItem, type ApiSection } from './api-snapshot.ts';
 import { tempDir } from './test/temp-dir.js';
 
@@ -123,8 +123,41 @@ describe('formatProblems', () => {
     expect(formatProblems(change('R100'), [])).toHaveLength(1);
   });
 
+  it('asks "breaking" only for a fixture that a release ships: one that no release has is free to change', () => {
+    const shipped = (file: string) => file.endsWith('v1.json');
+    const other = 'packages/queue/src/__fixtures__/formats/job/v2-new.json';
+    for (const status of ['M', 'D', 'R100']) {
+      expect(formatProblems(change(status), ['fix'], shipped)).toHaveLength(1);
+      expect(formatProblems(change(status, other), ['fix'], shipped), status).toEqual([]);
+    }
+    // Without the answer of a release every fixture counts as shipped.
+    expect(formatProblems(change('M', other), ['fix'])).toHaveLength(1);
+  });
+
   it('names every fixture it refuses', () => {
     expect(formatProblems([...change('M'), ...change('D', 'packages/http/src/__fixtures__/formats/page/v1.json'), ...change('A', 'x')], ['feature'])).toHaveLength(2);
+  });
+});
+
+describe('fixtureChanges', () => {
+  it('reads the NUL-separated list of git, with the old path of a rename and the names that git would quote', () => {
+    const list = ['M', 'packages/a/src/__fixtures__/formats/x/v1-ünï.json', 'D', 'packages/a/src/__fixtures__/formats/x/v2 with space.json', 'R087', 'packages/a/src/__fixtures__/formats/x/old\nname.json', 'packages/a/src/__fixtures__/formats/x/new.json', 'A', 'packages/a/src/__fixtures__/formats/x/v3.json', ''].join('\0');
+    expect(fixtureChanges(list)).toEqual([
+      { status: 'M', path: 'packages/a/src/__fixtures__/formats/x/v1-ünï.json' },
+      { status: 'D', path: 'packages/a/src/__fixtures__/formats/x/v2 with space.json' },
+      { status: 'R087', path: 'packages/a/src/__fixtures__/formats/x/old\nname.json' },
+      { status: 'A', path: 'packages/a/src/__fixtures__/formats/x/v3.json' },
+    ]);
+    expect(fixtureChanges('')).toEqual([]);
+  });
+});
+
+describe('releaseTags', () => {
+  it('takes every release, and none of the pre-releases or tags of another shape', () => {
+    expect(releaseTags(['v1.2.3', 'v1.10.0', 'v1.9.9', 'v1.0.0-rc.8', 'v2.0.0-rc.1'])).toEqual(['v1.2.3', 'v1.10.0', 'v1.9.9']);
+    expect(releaseTags([])).toEqual([]);
+    expect(releaseTags(['v1.0.0-rc.5', 'v1.0.0-rc.6'])).toEqual([]);
+    expect(releaseTags(['1.2.3', 'v1.2', 'vNext', 'v1.2.3+build', 'release-1', 'v01.2.3'])).toEqual([]);
   });
 });
 
@@ -139,6 +172,14 @@ describe('migrationProblems', () => {
       expect(rest, status).toEqual([]);
       expect(message, status).toContain(`${directory}/2026_01_01_000000_create_jobs_table.ts: a migration a package ships never changes or goes`);
     }
+  });
+
+  it('lets a change of content through only for a file no release has; a rename or a deletion stays refused', () => {
+    const unreleased = () => false;
+    expect(migrationProblems(at('M', '2026_01_01_000000_create_jobs_table.ts'), shipped, unreleased)).toEqual([]);
+    expect(migrationProblems(at('M', '2026_01_01_000000_create_jobs_table.ts'), shipped, () => true)).toHaveLength(1);
+    for (const status of ['D', 'T', 'R100', 'C090']) expect(migrationProblems(at(status, '2026_01_01_000000_create_jobs_table.ts'), shipped, unreleased), status).toHaveLength(1);
+    for (const mode of ['120000', '160000']) expect(migrationProblems([{ status: 'M', path: `${directory}/2026_01_01_000000_create_jobs_table.ts`, mode }], shipped, unreleased), mode).toHaveLength(1);
   });
 
   it('lets a file through that sorts after every shipped one, and one in a new directory', () => {
@@ -321,21 +362,34 @@ describe('the script', () => {
     expect(run(['breaking']).status).toBe(0);
   });
 
+  it('fails outside a git repository, without a word about fixtures', () => {
+    const directory = tempDir('marmeon-api-label-');
+    const result = spawnSync('node', [script], { cwd: directory, env: { PATH: process.env.PATH, LABELS: '["breaking"]' }, encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stdout + result.stderr).toContain('::error title=API label::');
+  });
+
   describe('fixtures of formats', () => {
     const fixture = 'packages/queue/src/__fixtures__/formats/job/v1.json';
     const other = 'packages/queue/src/__fixtures__/job.json';
 
     /** A merge commit whose base holds the two files above and whose pull request applies `change`. */
-    function withFixtures(change: (directory: string, git: (...args: string[]) => string) => void) {
+    function withFixtures(change: (directory: string, git: (...args: string[]) => string) => void, tags: { name: string; before?: boolean }[] = [], names: string[] = [fixture, other]) {
       const directory = tempDir('marmeon-api-label-');
       const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: directory, encoding: 'utf8' }).trim();
       git('init', '-q', '-b', 'main');
-      for (const file of [fixture, other]) {
+      // A release tag on the commit before the fixtures exist, or on the base that holds them.
+      writeFileSync(join(directory, 'README.md'), 'init');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'init');
+      for (const { name } of tags.filter((tag) => tag.before === true)) git('tag', name);
+      for (const file of names) {
         mkdirSync(dirname(join(directory, file)), { recursive: true });
         writeFileSync(join(directory, file), '{"v":1,"padding":"a record long enough for git to see a rename"}\n');
       }
       git('add', '-A');
       git('commit', '-q', '-m', 'base');
+      for (const { name } of tags.filter((tag) => tag.before !== true)) git('tag', name);
       git('checkout', '-q', '-b', 'pr');
       change(directory, git);
       git('add', '-A');
@@ -359,6 +413,58 @@ describe('the script', () => {
       expect(run(['internal']).status).toBe(0);
     });
 
+    const edit = (directory: string) => writeFileSync(join(directory, fixture), '{"v":1,"padding":"changed"}\n');
+
+    it('needs "breaking" for a fixture that the latest release ships, and lets one that no release has through', () => {
+      const shipped = withFixtures(edit, [{ name: 'v1.0.0' }]);
+      expect(shipped(['fix']).status).toBe(1);
+      expect(shipped(['breaking']).status).toBe(0);
+      // The release is older than the fixture: nobody has data in this format, so it is free to change, delete or rename.
+      expect(withFixtures(edit, [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+      expect(withFixtures((_directory, git) => git('rm', '-q', fixture), [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+      expect(withFixtures((_directory, git) => git('mv', fixture, fixture.replace('v1', 'v1-old')), [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+    });
+
+    describe('with names that git quotes or that look like patterns', () => {
+      const unicode = 'packages/queue/src/__fixtures__/formats/job/v1-ünï.json';
+      const names = [unicode, other];
+      const editUnicode = (directory: string) => writeFileSync(join(directory, unicode), '{"v":1,"padding":"changed"}\n');
+
+      it('needs "breaking" for a changed, deleted or renamed fixture of the release, and none for one that no release has', () => {
+        for (const change of [editUnicode, (_directory: string, git: (...args: string[]) => string) => git('rm', '-q', unicode), (_directory: string, git: (...args: string[]) => string) => git('mv', unicode, unicode.replace('v1', 'v1-old'))]) {
+          const shipped = withFixtures(change, [{ name: 'v1.0.0' }], names);
+          expect(shipped(['fix']).status).toBe(1);
+          expect(shipped(['fix']).out).toContain('v1-ünï.json');
+          expect(shipped(['breaking']).status).toBe(0);
+          expect(withFixtures(change, [{ name: 'v1.0.0', before: true }], names)(['fix']).status).toBe(0);
+        }
+      });
+    });
+
+    it('holds a fixture to the strict rule when a tag cannot be read: a tag on an object that is not there', () => {
+      // A tag names no object: git lists it, and cannot say what it holds.
+      const broken = (directory: string) => {
+        writeFileSync(join(directory, '.git/refs/tags/v9.9.9'), '1111111111111111111111111111111111111111\n');
+        edit(directory);
+      };
+      expect(withFixtures(broken, [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(1);
+    });
+
+    it('judges by every release, so a newer tag never frees a file an older release ships, and by no pre-release', () => {
+      // The fixture is in v1.1.0 but not in v1.0.0: a release ships it.
+      expect(withFixtures(edit, [{ name: 'v1.0.0', before: true }, { name: 'v1.1.0' }])(['fix']).status).toBe(1);
+      // A higher tag on an older commit (a stray tag, or the release of another line) lacks it: v1.0.0 still ships it.
+      expect(withFixtures(edit, [{ name: 'v9.0.0', before: true }, { name: 'v1.0.0' }])(['fix']).status).toBe(1);
+      // A pre-release that ships it is not a release: the only release does not have it.
+      expect(withFixtures(edit, [{ name: 'v1.0.0', before: true }, { name: 'v1.1.0-rc.1' }])(['fix']).status).toBe(0);
+    });
+
+    it('holds a fixture to the strict rule when no release can be found: no tag, or only pre-releases', () => {
+      expect(withFixtures(edit)(['fix']).status).toBe(1);
+      expect(withFixtures(edit, [{ name: 'v1.0.0-rc.1', before: true }])(['fix']).status).toBe(1);
+      expect(withFixtures(edit, [{ name: 'nightly' }])(['fix']).status).toBe(1);
+    });
+
     it('fails a changed, deleted or renamed fixture without "breaking", and "api-compatible" does not help', () => {
       const changed = withFixtures((directory) => writeFileSync(join(directory, fixture), '{"v":1,"padding":"changed"}\n'));
       const deleted = withFixtures((_directory, git) => git('rm', '-q', fixture));
@@ -378,10 +484,24 @@ describe('the script', () => {
     const manifest = (from?: string) => JSON.stringify({ name: 'x', ...(from === undefined ? {} : { marmeon: { migrations: { format: 2, module: 'x', from } } }) });
 
     /** A merge commit whose base ships a migration in each of `stubs` and one in `src/`, and whose pull request applies `change`. */
-    function withMigrations(change: (directory: string, git: (...args: string[]) => string) => void) {
+    function withMigrations(change: (directory: string, git: (...args: string[]) => string) => void, tags: { name: string; before?: boolean }[] = [], after: 'release' | 'changelog' | 'release-before' | undefined = undefined) {
       const directory = tempDir('marmeon-api-label-');
       const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: directory, encoding: 'utf8' }).trim();
       git('init', '-q', '-b', 'main');
+      if (after === 'release-before') {
+        // A release commit from before the migrations, with no tag.
+        mkdirSync(join(directory, '.github'), { recursive: true });
+        writeFileSync(join(directory, '.github/release-base'), 'queue\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'Release 1.0.0');
+      }
+      // A release tag on a commit before the migrations exist, or on the base that holds them.
+      if (tags.some((tag) => tag.before === true)) {
+        writeFileSync(join(directory, 'RELEASE.md'), 'init');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'init');
+        for (const { name } of tags.filter((tag) => tag.before === true)) git('tag', name);
+      }
       for (const file of [...stubs.map(first), 'packages/queue/src/migrations/2026_01_01_000000_inside.ts']) {
         mkdirSync(dirname(join(directory, file)), { recursive: true });
         writeFileSync(join(directory, file), 'export const up = () => 1;\n'.repeat(5));
@@ -395,6 +515,20 @@ describe('the script', () => {
       writeFileSync(join(directory, 'packages/cache/package.json'), manifest());
       git('add', '-A');
       git('commit', '-q', '-m', 'base');
+      for (const { name } of tags.filter((tag) => tag.before !== true)) git('tag', name);
+      if (after === 'release') {
+        // A release commit that holds the migrations, merged before its tag exists.
+        mkdirSync(join(directory, '.github'), { recursive: true });
+        writeFileSync(join(directory, '.github/release-base'), 'queue\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'Release 1.1.0');
+      } else if (after === 'changelog') {
+        // A pull request that adds a package writes its first changelog: no release.
+        mkdirSync(join(directory, 'packages/search'), { recursive: true });
+        writeFileSync(join(directory, 'packages/search/CHANGELOG.md'), '# @marmeon/search\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'Add a package');
+      }
       git('checkout', '-q', '-b', 'pr');
       change(directory, git);
       git('add', '-A');
@@ -409,6 +543,26 @@ describe('the script', () => {
         return { status: result.status, out: result.stdout + result.stderr };
       };
     }
+
+    it('lets the content of a migration change that no release has shipped, and refuses it once a release ships it or when no release can be found', () => {
+      const edit = (directory: string) => writeFileSync(join(directory, first(stubs[0]!)), 'export const up = () => 2;\n'.repeat(5));
+      expect(withMigrations(edit, [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+      const released = withMigrations(edit, [{ name: 'v1.0.0' }])(['fix']);
+      expect(released.status).toBe(1);
+      expect(released.out).toContain(`${first(stubs[0]!)}: a migration a package ships never changes or goes`);
+      // No release tag at all, or only a pre-release: every migration counts as released.
+      expect(withMigrations(edit)(['fix']).status).toBe(1);
+      expect(withMigrations(edit, [{ name: 'v1.0.0-rc.1', before: true }])(['fix']).status).toBe(1);
+      // A release commit that holds it counts before its tag exists, and so does any older release once a newer tag lacks it.
+      expect(withMigrations(edit, [{ name: 'v1.0.0', before: true }], 'release')(['fix']).status).toBe(1);
+      // A changelog alone makes no release: the commit that adds a package does not ship the migrations before it.
+      expect(withMigrations(edit, [{ name: 'v1.0.0', before: true }], 'changelog')(['fix']).status).toBe(0);
+      // A release commit without any release tag, from before the migrations: still the strict rule, not a lookup in that commit alone.
+      expect(withMigrations(edit, [], 'release-before')(['fix']).status).toBe(1);
+      expect(withMigrations(edit, [{ name: 'v9.0.0', before: true }, { name: 'v1.0.0' }])(['fix']).status).toBe(1);
+      // A deletion moves a name that main carries: refused also before any release.
+      expect(withMigrations((_directory, git) => git('rm', '-q', first(stubs[0]!)), [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(1);
+    });
 
     it('lets a later file, a file in a new directory and a change outside the stubs through', () => {
       const run = withMigrations((directory) => {

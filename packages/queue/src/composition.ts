@@ -1,5 +1,5 @@
-import type { NewBatch, PruneBatchesOptions, Settlement, StoredBatch, StoredMember, StoredPush } from './driver.ts';
-import { PRIORITY_LIMIT } from './registry.ts';
+import { BatchRefusedError, type NewBatch, type PruneBatchesOptions, type Settlement, type StoredBatch, type StoredBatchState, type StoredMember, type StoredPush } from './driver.ts';
+import { PRIORITY_LIMIT, QueueError } from './registry.ts';
 
 /** The format version of a stored batch: the `v` of its structure. A reader of another version never reads it and a writer never writes it. */
 export const BATCH_FORMAT = 1;
@@ -77,7 +77,7 @@ export interface MemberEntry {
   readonly state: 'pending';
 }
 
-/** Thrown for a stored member state this release does not know; a driver turns it into a `QueueError` and leaves the job claimed. */
+/** Thrown for a stored member state this release does not know; a driver turns it into a `BatchRefusedError` and writes nothing. */
 export class MemberStateError extends Error {}
 
 /** The state a driver stores for `member` in the step that applied an event: the member ended (`pending` is written by `create` only). */
@@ -363,6 +363,31 @@ export function toStoredBatch(state: BatchState, failedJobIds: readonly string[]
     failedJobIds: [...failedJobIds],
     allowFailures: state.allowFailures,
     ...(members === undefined ? {} : { members: members.map(({ id, job, state: member }) => ({ id, job, state: member })) }),
+    createdAt: state.createdAt,
+    ...(state.cancelledAt === undefined ? {} : { cancelledAt: state.cancelledAt }),
+    ...(state.finishedAt === undefined ? {} : { finishedAt: state.finishedAt }),
+  };
+}
+
+/**
+ * What a store throws for a read or a settlement it cannot do because the stored batch is not one this release reads (or a member state it does not know):
+ * the {@link BatchRefusedError} with the text of the `QueueError` the shared readers raise; anything else is passed on as it is.
+ */
+export function refusalOf(error: unknown): unknown {
+  return error instanceof QueueError ? new BatchRefusedError(error.message, { cause: error }) : error;
+}
+
+/** What `state()` reports of a batch: its counters and times, with no list of members or of failed ids. */
+export function toStoredState(state: BatchState): StoredBatchState {
+  return {
+    v: state.v,
+    id: state.id,
+    kind: state.kind,
+    ...(state.name === undefined ? {} : { name: state.name }),
+    totalJobs: state.totalJobs,
+    pendingJobs: state.pendingJobs,
+    failedJobs: state.failedJobs,
+    allowFailures: state.allowFailures,
     createdAt: state.createdAt,
     ...(state.cancelledAt === undefined ? {} : { cancelledAt: state.cancelledAt }),
     ...(state.finishedAt === undefined ? {} : { finishedAt: state.finishedAt }),

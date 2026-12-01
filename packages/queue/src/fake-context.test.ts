@@ -246,6 +246,12 @@ describe('fakeJobContext() as a member of a batch or a parent of a flow', () => 
     expect(done).toMatchObject({ finishedAt: 9, finished: true, cancelled: false });
   });
 
+  it('answers cancelled() from the snapshot: false by default, true with cancelledAt, and false when the batch is only finished', async () => {
+    expect(await fakeJobContext({ batch: { id: batchId } }).batch!.cancelled()).toBe(false);
+    expect(await fakeJobContext({ batch: { id: batchId, cancelledAt: 5 } }).batch!.cancelled()).toBe(true);
+    expect(await fakeJobContext({ batch: { id: batchId, finishedAt: 9 } }).batch!.cancelled()).toBe(false);
+  });
+
   it('hands out a copy of the snapshot on each get(), which add() does not change', async () => {
     const job = fakeJobContext({ batch: { id: batchId, totalJobs: 2, pendingJobs: 2, failedJobIds: ['x'] } });
     const first = await job.batch!.get();

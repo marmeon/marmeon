@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
-import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, settlementProblem, startBatch, toStoredBatch } from '../composition.ts';
+import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, refusalOf, settlementProblem, startBatch, toStoredBatch, toStoredState } from '../composition.ts';
 import { QueueError } from '../registry.ts';
 import { PRIORITY_LIMIT, priorityOf } from '../runner.ts';
 import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
@@ -20,6 +20,7 @@ import {
   type ReservedJob,
   type Settlement,
   type StoredBatch,
+  type StoredBatchState,
   type StoredPush,
   type StoredResult,
 } from '../driver.ts';
@@ -344,6 +345,7 @@ interface Scripts {
   readonly settle: RedisScript;
   readonly createBatches: RedisScript;
   readonly findBatch: RedisScript;
+  readonly stateBatch: RedisScript;
   readonly cancelBatch: RedisScript;
   readonly addToBatch: RedisScript;
   readonly batchResults: RedisScript;
@@ -654,6 +656,22 @@ return {
   verdicts,
   -- Only a flow's members hash is read: a batch's holds the members that ended, which can be many and which nothing reads.
   redis.call('hget', KEYS[1], 'kind') == 'flow' and redis.call('hgetall', KEYS[4]) or {},
+}`,
+    ),
+    // KEYS: batch hash. Reads what `findBatch` reads of the batch itself and no more: the fields, the queue and priority of each continuation and the verdicts. Never the failed hash,
+    // the order list or the members hash, which grow with the jobs; false when there is no batch.
+    stateBatch: defineRedisScript(
+      'queue.state-batch',
+      `${PAYLOAD_FITS}if redis.call('exists', KEYS[1]) == 0 then return false end
+local verdicts = {}
+for _, name in ipairs({ 'then', 'catch', 'finally', 'parent' }) do
+  local payload = redis.call('hget', KEYS[1], name .. '.payload')
+  verdicts[#verdicts + 1] = fitsPayload(payload) and 1 or (payload and -1 or 0)
+end
+return {
+  redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished', 'parentSettled', 'parentFailed'),
+  redis.call('hmget', KEYS[1], 'then.queue', 'then.priority', 'catch.queue', 'catch.priority', 'finally.queue', 'finally.priority', 'parent.queue', 'parent.priority'),
+  verdicts,
 }`,
     ),
     // KEYS: queue index, batch hash, then 4 keys per continuation the reading before the script found. ARGV: now (ms), the number of
@@ -1249,7 +1267,8 @@ export class RedisQueueDriver implements QueueDriver {
     const now = this.#now();
     const id = batch?.id ?? result?.batch;
     const block = id === undefined ? undefined : this.#batchKeys(redis, id);
-    const candidates = batch === undefined || block === undefined ? [] : await this.#continuations(redis, block.hash);
+    // A continuation that cannot be read is a batch this release cannot count, as the script below would find: the same refusal.
+    const candidates = batch === undefined || block === undefined ? [] : await this.#continuations(redis, block.hash).catch((error: unknown) => Promise.reject(refusalOf(error)));
     const continuations = this.#targets(redis, candidates);
     const keys = [this.#keys(redis, job.queue).reserved, redis.key('queues'), redis.key('queues-results')];
     const args: (string | number)[] = [member(job), now, batch?.outcome ?? '', batch?.member ?? '', batch?.job ?? '', id ?? '', block === undefined ? 0 : 1, result === undefined ? 0 : 1, parentOf === undefined ? 0 : failing ? 2 : 1, candidates.length, next.length];
@@ -1270,8 +1289,8 @@ export class RedisQueueDriver implements QueueDriver {
       args.push(push.queue, `${crypto.randomUUID()}:0:${push.payload}`, availableAtOf(now, push.delaySeconds), priorities[index]!);
     }
     const code = Number(await redis.run(settle, keys, args));
-    if (code === -3) throw refusal(-1, parentOf);
-    if (code < 0) throw refusal(code, id);
+    if (code === -3) throw refusalOf(refusal(-1, parentOf));
+    if (code < 0) throw refusalOf(refusal(code, id));
     return code === 1;
   }
 
@@ -1388,6 +1407,20 @@ export class RedisQueueDriver implements QueueDriver {
       );
     },
 
+    state: async (id: string): Promise<StoredBatchState | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const [redis, { stateBatch }] = await Promise.all([this.#connection(), loadScripts()]);
+      const found = await redis.run<[(string | null)[], (string | null)[], number[]] | null>(stateBatch, [this.#batchKeys(redis, id).hash]);
+      if (!Array.isArray(found)) return undefined;
+      try {
+        const state = this.#read(id, found[0]);
+        this.#readContinuations(id, found[1], found[2]);
+        return toStoredState(state);
+      } catch (error) {
+        throw refusalOf(error);
+      }
+    },
+
     cancel: async (id: string): Promise<boolean> => {
       if (!isCompositionId(id)) return false;
       const [redis, { cancelBatch }] = await Promise.all([this.#connection(), loadScripts()]);
@@ -1403,7 +1436,7 @@ export class RedisQueueDriver implements QueueDriver {
       if (!isCompositionId(id)) return false;
       const [redis, { reopenParent }] = await Promise.all([this.#connection(), loadScripts()]);
       const code = Number(await redis.run(reopenParent, [this.#batchKeys(redis, id).hash], []));
-      if (code < 0) throw refusal(code, id);
+      if (code < 0) throw refusalOf(refusal(code, id));
       return code === 1;
     },
 

@@ -1,8 +1,8 @@
 import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it, vi } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, openDriver, queueKinds, queueUnderTest, type QueueKind, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
+import { connectionOptions, databaseConnections, databaseKinds, openDriver, queueKinds, queueUnderTest, redisConnections, type QueueKind, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
 import { MAX_FLOW_CHILDREN } from '../composition.ts';
-import type { BatchSettlement, NewBatch, QueueComposition, ReservedJob, ResultWrite, Settlement, StoredPush } from '../driver.ts';
+import { BatchRefusedError, type BatchSettlement, type NewBatch, type QueueComposition, type ReservedJob, type ResultWrite, type Settlement, type StoredPush } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { DatabaseQueueDriver } from './database.ts';
 
@@ -13,6 +13,17 @@ import { DatabaseQueueDriver } from './database.ts';
 const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: true, pgsql: true, redis: true };
 
 type Outcome = BatchSettlement['outcome'];
+
+/** A refusal a worker of another release could answer: a `BatchRefusedError`, which is no `QueueError` (that would mean a settlement that can never be written). */
+async function refused(attempt: Promise<unknown>, message?: RegExp): Promise<void> {
+  const error = await attempt.then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+  expect(error).toBeInstanceOf(BatchRefusedError);
+  expect(error).not.toBeInstanceOf(QueueError);
+  if (message !== undefined) expect((error as Error).message).toMatch(message);
+}
 
 /** What a scenario works with: one batch of jobs on queues of their own, and the jobs its continuations queue on `follow`. */
 interface Harness {
@@ -1071,8 +1082,9 @@ const SCENARIOS: readonly Scenario[] = [
       await h.markFormat(id, version);
       const before = await h.raw(id);
       const late = { queue: 'late', payload: '{}', delaySeconds: 0 };
-      await expect(h.driver.ack(job, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') })).rejects.toThrow(QueueError);
-      await expect(h.driver.fail(job, { batch: h.settlement(id, members[0]!, 'failed') })).rejects.toThrow(QueueError);
+      await refused(h.driver.ack(job, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') }), /cannot be read/);
+      await refused(h.driver.fail(job, { batch: h.settlement(id, members[0]!, 'failed') }), /cannot be read/);
+      await refused(h.composition.state!(id));
       await expect(h.composition.find(id)).rejects.toThrow(QueueError);
       await expect(h.composition.cancel(id)).rejects.toThrow(QueueError);
       await expect(h.composition.add(id, [late])).rejects.toThrow(QueueError);
@@ -1083,6 +1095,37 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.raw(id)).toBe(before);
       // The job stayed claimed: it is claimed again only after its claim expires, with the next token.
       expect(await h.driver.reserve([`member:${members[0]}`])).toBeUndefined();
+      expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+    },
+  })),
+  {
+    name: 'refuses the end of a parent and the reopening of its flow when the flow has another format version, as a newer release may own it, and writes nothing',
+    async run(h) {
+      const flow = await h.create({ kind: 'flow', total: 1 });
+      await h.run(flow.id, flow.members[0]!, 'succeeded');
+      await h.markFormat(flow.id, 2);
+      const before = await h.raw(flow.id);
+      const parent = (await h.driver.reserve(['follow']))!;
+      await refused(h.driver.ack(parent, undefined, { parentOf: flow.id }), /cannot be read/);
+      await refused(h.driver.fail(parent, { parentOf: flow.id }), /cannot be read/);
+      await refused(h.composition.reopenParent(flow.id), /cannot be read/);
+      expect(await h.raw(flow.id)).toBe(before);
+      // The parent stayed claimed.
+      expect(await h.driver.reserve(['follow'])).toBeUndefined();
+    },
+  },
+  ...(['the flow', 'the batch'] as const).map((unreadable): Scenario => ({
+    name: `refuses a settlement with a batch part and a note on a flow when ${unreadable} has another format version, and writes neither`,
+    async run(h) {
+      const flow = await h.create({ kind: 'flow', total: 1 });
+      const { id, members } = await h.create({ total: 2, allowFailures: true });
+      const job = await h.claim(members[0]!);
+      await h.markFormat(unreadable === 'the flow' ? flow.id : id, 2);
+      const [flowBefore, batchBefore] = [await h.raw(flow.id), await h.raw(id)];
+      await refused(h.driver.ack(job, undefined, { batch: h.settlement(id, members[0]!, 'succeeded'), parentOf: flow.id }), /cannot be read/);
+      await refused(h.driver.fail(job, { batch: h.settlement(id, members[0]!, 'failed'), parentOf: flow.id }), /cannot be read/);
+      expect([await h.raw(flow.id), await h.raw(id)]).toEqual([flowBefore, batchBefore]);
+      // The job stayed claimed.
       expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
     },
   })),
@@ -1108,8 +1151,7 @@ const SCENARIOS: readonly Scenario[] = [
       if (kind === 'flow') expect(found?.members?.[0]?.state).toBe('pending');
       const result = resultOf(members[0]!, h.clock.now() + 60_000, id);
       for (const outcome of ['succeeded', 'skipped', 'failed'] as const) {
-        await expect(h.end(id, members[0]!, outcome, job, result), outcome).rejects.toThrow(QueueError);
-        await expect(h.end(id, members[0]!, outcome, job, result), outcome).rejects.toThrow(/state this release does not know/);
+        await refused(h.end(id, members[0]!, outcome, job, result), /state this release does not know/);
       }
       // Nothing visible was written: not the batch structure (`raw`), its counts, a continuation, a result. A driver's own tests compare the member store too.
       expect(await h.raw(id)).toBe(before);
@@ -1214,11 +1256,51 @@ const SCENARIOS: readonly Scenario[] = [
       await h.markMember(id, members[0]!, 'unknown');
       const retry = await h.claimAgain(members[0]!);
       const before = await h.raw(id);
-      await expect(h.driver.ack(retry, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') })).rejects.toThrow(/state this release does not know/);
+      await refused(h.driver.ack(retry, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') }), /state this release does not know/);
       expect(await h.raw(id)).toBe(before);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1 });
       expect(await h.follows()).toEqual([]);
       expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+    },
+  },
+  {
+    name: 'reads the state of a batch and of a flow as find reads them, without the members and the failed ids',
+    async run(h) {
+      const batch = await h.create({ total: 3, allowFailures: true });
+      expect(await h.run(batch.id, batch.members[0]!, 'failed')).toBe(true);
+      expect(await h.run(batch.id, batch.members[1]!, 'succeeded')).toBe(true);
+      const { members: _m, failedJobIds: _f, ...found } = (await h.composition.find(batch.id))!;
+      const state = (await h.composition.state!(batch.id))!;
+      expect(state).toEqual(found);
+      expect(state).toMatchObject({ kind: 'batch', pendingJobs: 2, failedJobs: 1 });
+      expect(Object.keys(state)).not.toContain('failedJobIds');
+      expect(Object.keys(state)).not.toContain('members');
+      expect(await h.composition.cancel(batch.id)).toBe(true);
+      expect((await h.composition.state!(batch.id))?.cancelledAt).toBe(h.clock.now());
+
+      const flow = await h.create({ kind: 'flow', total: 2, allowFailures: true });
+      expect(await h.run(flow.id, flow.members[0]!, 'succeeded')).toBe(true);
+      expect(await h.run(flow.id, flow.members[1]!, 'succeeded')).toBe(true);
+      const { members: _n, failedJobIds: _g, ...flowFound } = (await h.composition.find(flow.id))!;
+      expect(await h.composition.state!(flow.id)).toEqual(flowFound);
+      expect(await h.composition.state!(flow.id)).toMatchObject({ kind: 'flow', finishedAt: h.clock.now() });
+    },
+  },
+  {
+    name: 'reads no state for an unknown batch or an id that is no lowercase UUID',
+    async run(h) {
+      expect(await h.composition.state!(crypto.randomUUID())).toBeUndefined();
+      expect(await h.composition.state!("x' or '1'='1")).toBeUndefined();
+      expect(await h.composition.state!(crypto.randomUUID().toUpperCase())).toBeUndefined();
+    },
+  },
+  {
+    name: 'refuses to read the state of a batch of another format version, as find does',
+    async run(h) {
+      const { id } = await h.create({ total: 1 });
+      await h.markFormat(id, 2);
+      await refused(h.composition.state!(id));
+      await expect(h.composition.find(id)).rejects.toBeInstanceOf(QueueError);
     },
   },
 ];
@@ -1408,9 +1490,8 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       const job = (await queue.driver.reserve(['default']))!;
       const id = crypto.randomUUID();
       const attempt = queue.driver.ack(job, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } });
-      await expect(attempt).rejects.toThrow(/make:queue-table/);
       // Missing tables can pass later: not a refusal the worker may answer by writing the job again without its batch.
-      await expect(attempt).rejects.not.toBeInstanceOf(QueueError);
+      await refused(attempt, /make:queue-table/);
       expect(await queue.driver.size('default')).toBe(1);
       expect(await queue.driver.ack(job)).toBe(true);
     } finally {
@@ -1525,7 +1606,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
           .get()
           .transaction()
           .execute(async (trx) => {
-            await expect(end(driver.using(trx), job, { batch: h.settlement(id, members[0]!, outcome) })).rejects.toThrow(QueueError);
+            await refused(end(driver.using(trx), job, { batch: h.settlement(id, members[0]!, outcome) }));
           });
         expect(await driver.size(`member:${members[0]}`)).toBe(1);
         expect(await h.raw(id)).toBe(before);
@@ -1570,7 +1651,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       await sql`update job_batch_members set failed_job_id = null where batch_id = ${id} and member = ${members[0]!}`.execute(queue.connections!.get());
       const retry = await h.claimAgain(members[0]!);
       const before = await h.raw(id);
-      await expect(h.end(id, members[0]!, 'succeeded', retry)).rejects.toThrow(/state this release does not know/);
+      await refused(h.end(id, members[0]!, 'succeeded', retry), /state this release does not know/);
       expect(await h.raw(id)).toBe(before);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1 });
     } finally {
@@ -1969,7 +2050,55 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
         expect(await composition.find(id)).toMatchObject({ id });
         await queue.markContinuation(id, 'then', part, value);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+        await refused(composition.state!(id));
+        // A settlement of its member is refused the same way, for a newer release to count, and the claim stays held.
+        const job = (await queue.driver.reserve(['member']))!;
+        const member = crypto.randomUUID();
+        await refused(queue.driver.ack(job, undefined, { batch: { id, member, outcome: 'succeeded', job: member } }));
+        expect(await queue.driver.ack(job)).toBe(true);
       } finally {
+        await queue.close();
+      }
+    });
+  });
+
+  // `state` is only the cheap read if its script leaves the keys that grow with the jobs alone: the failed hash, the order list and the members hash. A key of the wrong type makes any command on it fail,
+  // so a read that never touches them still answers, and `find`, which reads them, does not — the same on every size of batch, with no count of commands that another test of the shared Redis could disturb.
+  describe.runIf(COMPOSES[kind] && kind === 'redis')('reading the state of a batch', () => {
+    it.each(['batch', 'flow'] as const)('does not touch the failed hash, the order list or the members hash of a %s', async (batchKind) => {
+      const queue = await queueUnderTest(kind);
+      const redis = redisConnections((queue.target as Extract<SharedTarget, { kind: 'redis' }>).url, (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        const members = Array.from({ length: 3 }, () => crypto.randomUUID());
+        const created = batchKind === 'batch' ? { id, kind: 'batch' as const, total: 3, allowFailures: true } : { id, kind: 'flow' as const, total: 3, allowFailures: true, members: members.map((member) => ({ id: member, job: 'test.child' })), parent: push('parent') };
+        await composition.create([created], members.map((member) => ({ queue: 'member', payload: JSON.stringify({ member }), delaySeconds: 0 })));
+        expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
+        const hash = redis.get().key(`queues-batch:${id}`);
+        for (const key of [`${hash}:failed`, `${hash}:order`, redis.get().key(`queues-batch-members:${id}`)]) await redis.get().command(['DEL', key]).then(() => redis.get().command(['SET', key, 'not a hash or a list']));
+        // The keys that grow with the jobs are unreadable now: the state is still there, the whole batch is not.
+        expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
+        await expect(composition.find(id)).rejects.toThrow();
+      } finally {
+        await redis.close();
+        await queue.close();
+      }
+    });
+
+    it.each(['parentSettled', 'parentFailed'] as const)('refuses a flow whose %s is no time, as find does', async (field) => {
+      const queue = await queueUnderTest(kind);
+      const redis = redisConnections((queue.target as Extract<SharedTarget, { kind: 'redis' }>).url, (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        const member = crypto.randomUUID();
+        await composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: member, job: 'test.child' }], parent: push('parent') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+        await redis.get().command(['HSET', redis.get().key(`queues-batch:${id}`), field, 'not-a-time']);
+        await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+        await refused(composition.state!(id));
+      } finally {
+        await redis.close();
         await queue.close();
       }
     });
@@ -1990,12 +2119,12 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
         await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then'), catch: push('catch'), finally: push('finally') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
         await queue.markContinuation(id, name, 'payload', value);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
-        // The settlement that would queue it is refused with a QueueError, and the claim stays held.
+        // The settlement that would queue it is refused with a BatchRefusedError, and the claim stays held.
         const member = crypto.randomUUID();
         await queue.driver.push('member', '{}', 0);
         const job = (await queue.driver.reserve(['member']))!;
         const settlement = { batch: { id, member, outcome, job: member } };
-        await expect(outcome === 'failed' ? queue.driver.fail(job, settlement) : queue.driver.ack(job, undefined, settlement)).rejects.toBeInstanceOf(QueueError);
+        await refused(outcome === 'failed' ? queue.driver.fail(job, settlement) : queue.driver.ack(job, undefined, settlement));
         // A plain ack succeeds only while the claim is still held.
         expect(await queue.driver.ack(job)).toBe(true);
       } finally {

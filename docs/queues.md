@@ -173,7 +173,7 @@ belongs to the framework, stop the app at the start.
 
 | Static | Default | What it does |
 | --- | --- | --- |
-| `job` | required | The stable name the queue stores. Never derived from the class name, so renaming the class breaks no waiting job. |
+| `job` | required | The stable name the queue stores, at most 255 characters (a longer name stops the start with a `Q4` error). Never derived from the class name, so renaming the class breaks no waiting job. |
 | `schema` | required | The payload's schema. Checked at the dispatch and again before `handle()` runs. |
 | `tries` | `1` | Attempts in all. `1` means no retry. |
 | `backoff` | `0` | The wait before the next attempt: one value, or one per retry, such as `[10, { minutes: 1 }, 300]`. A number is seconds, at most 2,147,483,647. The last repeats. |
@@ -609,7 +609,7 @@ When a batch, a flow or a job result is stored, the `redis` driver writes more k
 - `queues-batches` is a sorted set of the batches by the time they were created. A prune walks it a hundred batches at a time and removes each batch that is due, with its other keys, in one script. The result keys of a flow's members that have not expired stay until Redis removes them.
 - `queues-result:<id>` is a string with the result of a job. Redis removes it a second after the result expires. `queues-results` is a sorted set of the results that are not a flow member's, scored by their expiry, and a prune removes the entries of the results that expired.
 
-A worker acknowledges a job and settles it in one script, so a job counts once however often it runs, and only while its claim is held. When the job counts for a batch, a script that finds the batch in another format version, or a member with a state this release does not know, writes nothing and fails with a `QueueError`: the job stays claimed. A settlement that carries only a result acknowledges the job and writes the result. Let the queue's Redis user use these keys and commands before you deploy (see [Redis](redis.md#the-keys-the-framework-writes)).
+A worker acknowledges a job and settles it in one script, so a job counts once however often it runs, and only while its claim is held. When the job counts for a batch, a script that finds the batch in another format version, or a member with a state this release does not know, writes nothing and fails with a `BatchRefusedError` (not a `QueueError`). The worker never counts the job by guessing: what it does instead is described for jobs of a batch below. A settlement that carries only a result acknowledges the job and writes the result. Let the queue's Redis user use these keys and commands before you deploy (see [Redis](redis.md#the-keys-the-framework-writes)).
 
 The `database` driver needs its tables, `jobs` and `failed_jobs`, and the column `priority` of `jobs` to order by [priority](#priorities). A third migration creates `job_batches`, `job_batch_members` and `job_results`, the tables of job batches, flows and stored job results. The queue works and stays ready without them. A new app has all of them. Otherwise write the migrations and run them:
 
@@ -628,7 +628,7 @@ elsewhere.
 
 The `database` driver keeps job batches, flows and stored job results in `job_batches`, `job_batch_members` and `job_results`, on the connection of `jobs`. It writes the count of a job and its result in the transaction that ends the job's claim, and only while the worker still holds the claim. A job therefore counts once, and a `then`, `catch`, `finally` or parent is queued once, however many workers run and however often a job is delivered. The count of one job reads and writes its own row and the counters of its batch, so it does not grow with the size of the batch. The tables keep a job name of at most 255 characters: creating a flow with a member whose job name is longer is refused with a `QueueError`, and so is the settlement of a job whose stored result names a longer one, which then stays claimed. An expired result stays in `job_results` until [`queue:prune-batches`](#pruning-batches-and-results) removes it: `queue.result()` skips it, but the row and its value stay on disk until then.
 
-The driver offers batches and results once every column of the three tables exists, as it does for the priority column: it asks the schema once and remembers the answer, so restart the processes after `marmeon migrate`. While a table or column is missing, the driver offers no store, so the queue passes it no settlement and a job ends as it always did. A call that does pass a settlement is refused with an error that names the migration (not a `QueueError`, since the refusal can pass once the tables exist), and the job stays claimed. A batch stored by a release that writes another format version is neither read nor written, and its jobs stay claimed. Your app needs no code change for this.
+The driver offers batches and results once every column of the three tables exists, as it does for the priority column: it asks the schema once and remembers the answer, so restart the processes after `marmeon migrate`. While a table or column is missing, the driver offers no store, so the queue passes it no settlement and a job ends as it always did. A call that does pass a settlement is refused with a `BatchRefusedError` that names the migration (not a `QueueError`, since the refusal can pass once the tables exist), and nothing is written. A batch stored by a release that writes another format version is neither read nor written; the worker puts its jobs back, or records them as failed without the count, as described for jobs of a batch below. Your app needs no code change for this.
 
 ### Queue drivers and failed-job stores
 
@@ -1049,7 +1049,7 @@ export class DigestService {
 | `unique` | Not accepted: a batch queues no unique jobs. |
 | `flows`, `onChildFailure` | Not accepted: they belong to [`flow()`](#nested-flows), and a batch takes `allowFailures` where a flow takes `onChildFailure`. |
 
-A job name of more than 255 characters, in a job or in a continuation, is refused when you dispatch the batch.
+A job name of more than 255 characters stops the start (`Q4`), so no registered job has one.
 
 ### When `then`, `catch` and `finally` run
 
@@ -1070,14 +1070,18 @@ A continuation is a job like any other. It runs on any worker, and it can read t
 
 ### Reading a batch
 
-`queue.findBatch(id)` resolves with the batch or `undefined`. In a job, `job.batch` is the batch the job counts to, or the one it follows, and is `undefined` for any other job. Read it with `job.batch.get()`:
+`queue.findBatch(id)` resolves with the batch or `undefined`. In a job, `job.batch` is the batch the job counts to, or the one it follows, and is `undefined` for any other job. To stop a long-running job when its batch is cancelled, ask `job.batch.cancelled()`:
 
 ```ts
 async handle(payload: { userId: number }, job: JobContext): Promise<void> {
-  if ((await job.batch?.get())?.cancelled) return;
+  if (await job.batch?.cancelled()) return;
   // …
 }
 ```
+
+`cancelled()` reads the state of the batch and nothing else. The built-in drivers keep that state apart from the jobs, so it costs the same for a batch of ten jobs and for one of a million; a driver of your own that offers no `state()` is read as `get()` is, at the cost of `get()`. The worker reads the same state before it runs each member of a batch, which is how a cancelled batch skips its jobs, and a member of a batch that is gone is dropped there. So `cancelled()` resolves with `true` for a member whose batch is gone, because the worker would drop it, and with `false` for a `then`, `catch` or `finally` of a batch that is gone, and for a job on a connection that keeps no batches. It also answers in `failed()`. A batch of a format this release does not read makes it throw a `BatchRefusedError`.
+
+`job.batch.get()` resolves with the whole [`Batch`](#reading-a-batch), `failedJobIds` included. On `database` and `redis` its cost grows with the jobs of the batch that failed and with the children of a flow, not with the jobs that succeeded. `database` reads the failed members through an index on their state. The `memory` driver reads every member that ended. Call it when you need the counters, not in a loop over a large batch.
 
 A batch has `id`, `name`, `kind`, `totalJobs`, `pendingJobs`, `processedJobs`, `failedJobs`, `failedJobIds`, `progress`, `allowFailures`, `createdAt`, `cancelledAt`, `finishedAt`, `finished` and `cancelled`. The times are epoch milliseconds. `pendingJobs` counts the jobs that have not ended: a failed job stays in it. `progress` is a whole number from 0 to 100, rounded down, so it is 100 only when every job ended. `finished` means that every job has run, which a batch with a failed job reaches too. `failedJobIds` has no promised order and no payloads: a batch never gives out the data of its jobs.
 
@@ -1121,7 +1125,7 @@ Delivery stays [at least once](#at-least-once). The worker counts a job together
 
 A job that was queued for a batch that has been deleted or pruned does not run: the worker acknowledges it without counting it, reports it as discarded and logs one warning for the batch. So when a store prunes a cancelled or unfinished batch, its members that still wait go with it.
 
-A worker that finds a job of a batch on a connection that keeps no batches (a missing table, or a driver without a store) puts the job back and names the connection (and, for `database`, the migration to run), as for a record of a newer version: a deploy may be in between, and acknowledging the job would leave the batch waiting for it for ever. A batch the store cannot read, whether it is of a newer format or broken, is not touched either: the worker puts its jobs back. After six hours the job fails with the reason, without being counted, and a refused count never keeps a job claimed: the worker ends the job without it and logs a warning for the batch.
+A worker that finds a job of a batch on a connection that keeps no batches (a missing table, or a driver without a store) puts the job back and names the connection (and, for `database`, the migration to run), as for a record of a newer version: a deploy may be in between, and acknowledging the job would leave the batch waiting for it for ever. A batch the store cannot read, whether it is of a newer format or broken, is not touched either: the worker puts its jobs back. After six hours the job fails with the reason, without being counted. A job that comes back after its last try waits the same way instead of failing at once. When the store refuses the count of a job that has run (a batch that changed to a format this release does not read meanwhile, or a member state it does not know), the worker does not run the job again: it acknowledges it without the count, with its chain and its result, and writes an entry of the failed jobs that says why and holds the job as it was queued, without the chain that the acknowledgement handed on, so a retry does not hand it on again. The job counts as processed, its `failed()` does not run and no failure is reported, and the worker logs one warning for the batch. The batch stays as it was, so it does not finish until the job is counted: `queue:retry` the entry once every worker runs the release that reads the batch. `queue:retry` runs the job a second time, `handle()` included, and counts it only then, so make what it does safe to repeat. When that acknowledgement does not go through (the claim was lost, or the store failed), the entry stays as well, although the job may be counted later by the worker that holds it then: a retry of such a stale entry runs the job once more, the price of never removing an entry another worker wrote after this one (an entry it wrote before is replaced, since entries are written by the job's id). The worker logs a warning with the job's id then. If `findBatch()` shows the batch finished, the job was counted: forget the entry with `queue:forget` instead of retrying it. `job.once()` guards a step only with a `for` that outlasts the rollout, because its marker is gone after that time. A job that failed for good, and whose failure the store refuses to count, is recorded in the failed jobs with its real error and leaves the queue without the count: `failed()`, the `JobFailed` event and the error reporters run as for any failure, and `queue:retry` brings it back and counts it once it has run again.
 
 ### Batches and transactions
 
@@ -1216,7 +1220,7 @@ The id of the flow is what [`findBatch()`](#reading-a-batch) and [`cancelBatch()
 | `flows` | Flows nested in this one, made with `queue.flowNode()`. See [Nested flows](#nested-flows). |
 | `unique` | Not accepted: a flow queues no unique jobs. |
 
-A job name of more than 255 characters, in a child or in the parent, is refused when you dispatch the flow.
+A job name of more than 255 characters stops the start (`Q4`), so no registered job has one.
 
 ### When the parent runs, and when it fails
 

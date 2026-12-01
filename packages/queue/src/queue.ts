@@ -8,10 +8,10 @@ import { COMPOSITION_TABLES_MISSING, PRIORITY_COLUMN_MISSING } from './drivers/d
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
-import { batchGateOf, checkBatch, checkFlowTree, childOutcomes, childResultValues, continuationsOf, FlowFailedError, flowGateOf, flowOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareAdded, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, toBatch, type FlowTree } from './batches.ts';
+import { batchGateOf, checkBatch, checkFlowTree, childOutcomes, childResultValues, continuationsOf, FlowFailedError, flowGateOf, flowOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareAdded, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, readState, toBatch, type FlowTree } from './batches.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
-import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher, type Prepared as RunnerPrepared, type RunAttempt } from './runner.ts';
+import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, isQueueId, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher, type Prepared as RunnerPrepared, type RunAttempt } from './runner.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { longTimeout } from './timers.ts';
 import { JobTimeoutError, withoutValues } from './worker.ts';
@@ -746,7 +746,7 @@ export class QueueManager implements Queue {
    * One attempt of a job on the `sync` connection, the only one it has: the events, the middleware and `handle()`. A failure is returned, not thrown — the caller
    * records it and calls {@link QueueManager.#reportFailed}. A release is a failure here: nothing could run the job again.
    */
-  async #runOnce(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, reads: Pick<RunAttempt, 'readBatch' | 'readChildren' | 'readChildResults' | 'addToBatch'> = {}): Promise<{ readonly outcome: 'done' | 'discarded'; readonly result: ResultWrite | undefined } | { readonly outcome: 'failed'; readonly error: unknown }> {
+  async #runOnce(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, reads: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults' | 'addToBatch'> = {}): Promise<{ readonly outcome: 'done' | 'discarded'; readonly result: ResultWrite | undefined } | { readonly outcome: 'failed'; readonly error: unknown }> {
     const { connection, queue } = where;
     const { record } = ready;
     const about = { connection, queue, job: record.job, jobId: record.uuid };
@@ -779,7 +779,7 @@ export class QueueManager implements Queue {
   }
 
   /** The end of a job that failed on the `sync` connection: its `failed()`, then `JobFailed`. */
-  async #reportFailed(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, error: unknown, reads: Pick<RunAttempt, 'readBatch' | 'readChildren' | 'readChildResults'> = {}): Promise<void> {
+  async #reportFailed(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, error: unknown, reads: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'> = {}): Promise<void> {
     const { connection, queue } = where;
     const { record } = ready;
     await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.failed(ready, { ...reads, attempt: 1, queue, connection, signal }, error)).catch((thrown: unknown) => {
@@ -834,10 +834,14 @@ export class QueueManager implements Queue {
       if (ready.kind !== 'ready') throw new QueueError(ready.reason);
       const { record } = ready;
       const where = { connection, queue: reserved.queue };
-      const reads: Pick<RunAttempt, 'readBatch' | 'readChildren' | 'readChildResults' | 'addToBatch'> = {
+      const reads: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults' | 'addToBatch'> = {
         readBatch: async (id) => {
           const found = await store.find(id);
           return found === undefined ? undefined : toBatch(found);
+        },
+        readCancelled: async (id) => {
+          const state = await readState(store, id);
+          return state === undefined ? undefined : state.cancelledAt !== undefined;
         },
         readChildren: async (id) => childOutcomes(await flowOf(store, id)),
         readChildResults: async (id, job) => childResultValues(store, id, (await flowOf(store, id)).members, job, { cipher: runner.cipher, warn }),
@@ -858,7 +862,7 @@ export class QueueManager implements Queue {
           guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).error(`Failed ${record.job}: ${this.#redactor.text(text)}`, { queue: reserved.queue }));
         }
         // `failed()` gets no `addToBatch`: a failed job adds nothing, as on a worker.
-        await this.#reportFailed(runner, ready, where, error, { readBatch: reads.readBatch, readChildren: reads.readChildren, readChildResults: reads.readChildResults });
+        await this.#reportFailed(runner, ready, where, error, { readBatch: reads.readBatch, readCancelled: reads.readCancelled, readChildren: reads.readChildren, readChildResults: reads.readChildResults });
       };
       const endUnrun = async (settlement: Settlement | undefined): Promise<void> => {
         await driver.ack(reserved, [], settlement);
@@ -867,7 +871,7 @@ export class QueueManager implements Queue {
 
       // The gates of the worker, on the same decisions.
       if (record.batch !== undefined) {
-        const gate = batchGateOf(await store.find(record.batch.id));
+        const gate = batchGateOf(await readState(store, record.batch.id));
         if (gate !== 'run') {
           await endUnrun(gate === 'skip' ? settle('skipped') : undefined);
           continue;
@@ -1014,12 +1018,14 @@ export async function prepareRecord(
   await validatePayload(job, json, 'dispatch');
   const priority = priorityOf(extra.priority);
   const uuid = extra.uuid ?? crypto.randomUUID();
+  // A record of version 2 binds its payload to this id, and a reader refuses one that is no lowercase UUID.
+  if (version === COMPOSED_RECORD_VERSION && !isQueueId(uuid)) throw new QueueError('The id of a record of a batch or a flow is a lowercase UUID.');
   // Where it comes from: the request's id always — in a job, the request that job came from —, the trace context
   // when a tracer gave one at dispatch.
   const requestId = currentRequest()?.requestId ?? currentJob()?.requestId;
   // Queued by a reporter, or by a job that a reporter queued: its failure is never reported (see JobRecord.fromReporter).
   const fromReporter = startedByReporter() || currentJob()?.fromReporter === true;
-  const data = isEncryptedJob(job) ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version)) : json;
+  const data = isEncryptedJob(job) ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version, uuid)) : json;
   const record: JobRecord = {
     v: version,
     uuid,

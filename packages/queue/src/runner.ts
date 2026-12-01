@@ -15,9 +15,14 @@ export interface PayloadCipher {
 
 /**
  * What a job's payload is bound to when encrypted: the record's version and the job's name — a ciphertext cannot be moved to
- * another job, nor read under a meaning a later version gives `data`.
+ * another job, nor read under a meaning a later version gives `data`. From version 2 on it is bound to the job's own id as well (`queue:v2:<job>:<id>`),
+ * so that the ciphertext of one record of a class does not open in the slot of another record of the same class (the children of a flow, say). Version 1 binds the name only.
  */
-export const cipherContext = (name: string, version: number = RECORD_VERSION) => `queue:v${version}:${name}`;
+export function cipherContext(name: string, version: number = RECORD_VERSION, uuid?: string): string {
+  if (version === RECORD_VERSION) return `queue:v${version}:${name}`;
+  if (uuid === undefined) throw new Error(`The context of a payload of version ${version} needs the id of its job.`);
+  return `queue:v${version}:${name}:${uuid}`;
+}
 
 /**
  * @internal A static method a framework job can have: `(container, payload)` → why this app cannot run the payload's target
@@ -173,6 +178,11 @@ export interface RunAttempt {
   readonly bookkeeping?: (error: unknown) => void;
   /** Reads a batch for `job.batch.get()`. Without it the job's batch reads as gone: a connection that keeps no batches has none to read. */
   readonly readBatch?: (id: string) => Promise<Batch | undefined>;
+  /**
+   * Reads whether the batch is cancelled for `job.batch.cancelled()`, from the state the gate reads: `true` or `false`, and `undefined` for a batch that is gone. A member of a batch that is gone counts as
+   * cancelled (its gate would drop it), a continuation does not (it has no batch to be dropped from). Without it, as on a connection that keeps no batches, the answer is `false`.
+   */
+  readonly readCancelled?: (id: string) => Promise<boolean | undefined>;
   /** Queues jobs into the batch `id` for `job.batch.add()`, resolving with their ids. Without it the batch takes none: a connection that keeps no batches has nothing to add to. */
   readonly addToBatch?: (id: string, jobs: readonly PendingJob[], inherit: { readonly priority: number | undefined }) => Promise<string[]>;
   /** Reads the children of the flow `id` for `job.children()`. Without it `children()` of a parent throws a `QueueError`: a connection that keeps no flows. */
@@ -249,7 +259,7 @@ export class JobRunner {
       if (typeof data !== 'string') return { kind: 'poison', record, reason: `The encrypted payload of ${record.job} is not a ciphertext.` };
       let plain: string;
       try {
-        plain = await (await this.#cipher()).decrypt(data, cipherContext(record.job, record.v));
+        plain = await (await this.#cipher()).decrypt(data, cipherContext(record.job, record.v, record.uuid));
       } catch (error) {
         // Only a failed decryption is held; any other error is a fault of this worker and fails the record at once.
         const DecryptError = await import('@marmeon/encryption').then((module) => module.DecryptError, () => undefined);
@@ -405,7 +415,7 @@ export class JobRunner {
    */
   async failed(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readChildren' | 'readChildResults'>,
+    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'>,
     error: unknown,
   ): Promise<void> {
     const { record, job, payload } = prepared;
@@ -506,12 +516,18 @@ export const RECORD_VERSION = 1;
 export const COMPOSED_RECORD_VERSION = 2;
 
 /** What `job.batch` is for a record: the batch it counts to, or the one it follows; `undefined` for any other job. */
-function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'addToBatch'>): JobContext['batch'] {
+function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'addToBatch'>): JobContext['batch'] {
   const id = record.batch?.id ?? record.follows;
   if (id === undefined) return undefined;
   return {
     id,
     get: async () => attempt.readBatch?.(id),
+    cancelled: async () => {
+      if (attempt.readCancelled === undefined) return false;
+      const cancelled = await attempt.readCancelled(id);
+      // Gone: the gate drops a member of a batch that is gone, so a member that still runs stops; a continuation follows its batch, it does not count to it.
+      return cancelled ?? record.batch !== undefined;
+    },
     add: async (jobs) => {
       // A continuation runs once the jobs of its batch ran: adding then would reopen a batch whose `then` or `finally` is out already.
       if (record.batch === undefined) throw new QueueError('Only a job that counts to a batch adds jobs to it: a then, catch or finally follows its batch and cannot.');
@@ -668,6 +684,8 @@ export function checkComposition(fields: { readonly batch?: unknown; readonly fo
 
 /** Version 2: version 1 and the fields of a batch or a flow. A field that is there and unreadable makes the record invalid — it would run outside its batch. */
 function readV2(record: Record<string, unknown>, depth = 0): ReadResult {
+  // An encrypted payload of version 2 is bound to the record's id: one that is missing or unreadable is never replaced by an invented one.
+  if (!isQueueId(record.uuid)) return { kind: 'invalid', reason: 'The record has no id that is a lowercase UUID — its payload is bound to it.' };
   const read = readCore(record, depth, COMPOSED_RECORD_VERSION);
   if (read.kind !== 'record') return read;
   const checked = checkComposition(record);

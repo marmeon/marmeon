@@ -498,17 +498,22 @@ removed `Referenced, not exported` item counts as a change, since an app cannot 
 a release label other than `docs` and `internal`. Environment variables and commands are entries like any other; hiding a command moves it out of Commands, so it counts as a removal and needs `breaking`. The check
 reminds and does not protect — a pull request runs its own copy of the workflow, the review is the protection — and it runs on
 untrusted code, so it holds no token and installs nothing: `pnpm check-release` keeps that shape, down to the files the script
-may import.
+may import. What it says about a fixture or a migration depends on the releases at the time of the run: a pull request that was green can merge
+after a release shipped the file it changes, unless the ruleset of `main` requires the branch to be up to date, so that the check runs
+again on the merge commit.
 
 #### Fixtures of stored and wire formats
 
 A format that outlives a process — a stored record, a cookie, a message between two nodes — keeps one fixture per supported
 version in `packages/<name>/src/__fixtures__/formats/<format>/v<N>[-<case>].<ext>`. One test of the package reads every file
 of that directory and checks that the code still reads it, or refuses it once its version is no longer supported, so a
-fixture nobody tests cannot sit there. The directory is append-only: a new version adds a fixture and leaves the old ones.
+fixture nobody tests cannot sit there. The directory is append-only from the first release that ships a fixture: a new version adds a
+fixture and leaves the old ones, but a fixture that no release has shipped yet may still change or go.
 Only a version that was once supported gets a fixture; data without the mark is a negative case written inside the test.
-"api label" asks for `breaking` when a pull request changes, renames or deletes a file under `formats/` (a new file is
-free), and `api-compatible` does not lift that — an old node or old data would otherwise read something else without
+"api label" asks for `breaking` when a pull request changes, renames or deletes a file under `formats/` that a release ships: any
+`vMAJOR.MINOR.PATCH` tag (no pre-release) contains it, or the last release commit of the base does, which counts before its tag exists.
+A new file and a file no release contains are free. When the check finds no release tag (no tags, a shallow checkout) every file
+counts as shipped. `api-compatible` does not lift that — an old node or old data would otherwise read something else without
 anyone noticing before a rolling deploy.
 
 The DDL the schema builder writes is held the same way, per dialect, in `packages/database/src/__fixtures__/formats/ddl/{sqlite,pgsql}/`
@@ -981,11 +986,13 @@ mark. Seven rules:
    next. Without that step, a change of format belongs to a major release with an upgrade guide. A record that only a feature new in
    this release writes may carry N in that release: readers of the release before hold it untouched.
 5. **A fixture per version**, under `__fixtures__/formats/`, append-only, read by a test over the whole directory
-   ([fixtures](#fixtures-of-stored-and-wire-formats)). A format that a pull request changes needs `breaking`.
+   ([fixtures](#fixtures-of-stored-and-wire-formats)). A format that a pull request changes needs `breaking`, once a release ships its fixture.
 6. **Tables the framework creates have plain names** (`jobs`, `sessions`, …; only `migrations` and `migration_lock` are the migrator's),
    and the migrations a package ships (the files under a package's `stubs/`, the kit's among them) are append-only: once a file is
-   on `main` it never changes, moves or goes, and a change is a new file that sorts after every file in its directory and does
-   not repeat the name of one in its directory. A package ships its migrations from one directory, `stubs/migrations` (the kit's directory aside), and never moves them or adds a second. The "api
+   on `main` it never moves or goes, and once a release ships it, it never changes either (an app may have run it). Until then its
+   content may still change, judged by the releases as for fixtures, and every file counts as released when no release tag can be
+   found. Any other change is a new file that sorts after every file in its directory and does
+   not repeat the name of one in its directory. Change the copies in the apps and the starter's template in the same commit. A package ships its migrations from one directory, `stubs/migrations` (the kit's directory aside), and never moves them or adds a second. The "api
    label" check refuses a pull request that breaks this, whatever its labels. It judges each pull request against its own base:
    two pull requests that each add a file to the same directory are green apart and can sort wrongly once both are merged.
    An updated database is identical to a new one: tables, columns, and the names of indexes and constraints. Readiness is red

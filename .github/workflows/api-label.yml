@@ -8,10 +8,13 @@
 # expression inside it. The checkout is the merge commit GitHub builds; the script compares it with its first parent.
 #
 # The same script holds the fixtures of stored and wire formats (`packages/*/src/__fixtures__/formats/**`): changing, renaming or
-# deleting one needs `breaking`, and `api-compatible` does not lift that.
+# deleting one that a release ships (any release tag holds it, or the base's last release commit does) needs `breaking`, and `api-compatible`
+# does not lift that (the checkout fetches the tags the script looks that up in; without a tag every fixture counts as shipped). The answer depends
+# on the releases at the time of the run: a pull request that was green can still merge after a release shipped the file it changes, unless the ruleset of `main` makes the check run again on the
+# merge commit (the branch must be up to date). The run does not repeat by itself when a tag is pushed; the review is the protection.
 #
-# It also refuses a pull request that changes, renames or deletes a migration under a package's `stubs/` (the kit's among them)
-# or that adds a migration which sorts before a shipped file, repeats the name of one in its directory or sits in a directory its
+# It also refuses a pull request that renames or deletes a migration under a package's `stubs/` (the kit's among them), that
+# changes one that a release ships (the same lookup; without a tag every migration counts as shipped), or that adds a migration which sorts before a shipped file, repeats the name of one in its directory or sits in a directory its
 # package does not ship migrations from yet (the first `stubs/migrations` of a package aside). No label lifts that.
 #
 # Mark the check "api label" as required in the ruleset of `main`.

@@ -92,7 +92,7 @@ Inject `Encrypter`. It is one object for the whole app.
   context of its own, so a value from one place cannot be replayed in another: an encrypted discount code would otherwise pass
   as an encrypted role flag. The empty string is refused with a `TypeError`, also for a caller that is not type-checked.
 
-The framework's own contexts are `cookie:<name>`, `queue:v<N>:<job name>` for encrypted jobs, `queue-result:v<N>:<job name>:<job id>` for their results, `session:<key>`,
+The framework's own contexts are `cookie:<name>`, `queue:v1:<job name>` for encrypted jobs, and `queue:v2:<job name>:<job id>` for the encrypted jobs of batches and flows, so that the ciphertext of one job does not open in the record of another job of the same class, `queue-result:v<N>:<job name>:<job id>` for their results, `session:<key>`,
 `marmeon:cursor:…` for the cursors of lists and `marmeon-auth:two-factor:<user id>` for the secrets of two-factor
 authentication. Choose names that start with none of `cookie:`, `session:`, `queue:`, `queue-result:` or `marmeon`.
 

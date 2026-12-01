@@ -33,6 +33,9 @@ export default defineMigration({
       table.string('failed_job_id', 36).nullable();
       // One row per member of a job batch: the unique key keeps a member to a single row.
       table.unique(['batch_id', 'member']);
+      // The failed members of a job batch are found by their state, without reading the many that are done. State first: a read by
+      // batch alone has the unique key.
+      table.index(['state', 'batch_id']);
     });
     schema.create('job_results', (table) => {
       table.string('uuid', 64).primary();

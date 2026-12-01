@@ -2,7 +2,7 @@ import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it } from 'vitest';
 import { databaseKinds, queueUnderTest } from '../__fixtures__/targets.ts';
 import { QueueError } from '../registry.ts';
-import { DatabaseQueueDriver, findStatement, PRIORITY_COLUMN_MISSING, pruneBatchesStatement, pruneResultsStatement, resultsStatement, resultStatement } from './database.ts';
+import { DatabaseQueueDriver, findStatement, PRIORITY_COLUMN_MISSING, pruneBatchesStatement, pruneResultsStatement, resultsStatement, resultStatement, stateStatement } from './database.ts';
 
 /** Every statement `work` sends through `db`, as the database receives it (placeholders as `?`). */
 async function statementsOf(db: Connection<any>, work: (recording: Connection<any>) => Promise<void>): Promise<string[]> {
@@ -215,6 +215,96 @@ describe.each(databaseKinds)('the database queue driver on %s, with the tables o
     }
   });
 
+  it('reads the state of a batch from its own row alone: one statement that never touches the member rows', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      const open = (db: Connection<any>) => new DatabaseQueueDriver({ db, driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+      const driver = open(queue.connections!.get());
+      const id = crypto.randomUUID();
+      const flow = crypto.randomUUID();
+      const members = Array.from({ length: 3 }, () => crypto.randomUUID());
+      const store = (await driver.composition())!;
+      await store.create(
+        [
+          { id, kind: 'batch', total: 3, allowFailures: true },
+          { id: flow, kind: 'flow', total: 3, allowFailures: true, members: members.map((member) => ({ id: member, job: 'a.b' })), parent: { queue: 'parents', payload: '{}' } },
+        ],
+        [],
+      );
+      for (const [batch, kindOf] of [[id, 'batch'], [flow, 'flow']] as const) {
+        for (const member of members) {
+          await driver.push('m', '{}', 0);
+          const job = (await driver.reserve(['m']))!;
+          expect(await driver.fail(job, { batch: { id: batch, member, outcome: 'failed', job: member } })).toBe(true);
+        }
+        const stateSeen = await statementsOf(queue.connections!.get(), async (db) => {
+          expect(await (await open(db).composition())!.state!(batch)).toMatchObject({ kind: kindOf, failedJobs: 3 });
+        });
+        expect(stateSeen).toHaveLength(1);
+        expect(stateSeen[0], stateSeen[0]).toMatch(/job_batches/);
+        expect(stateSeen[0], stateSeen[0]).not.toMatch(/job_batch_members/);
+      }
+      // The old read, to show the probe sees member rows when there are some.
+      const findSeen = await statementsOf(queue.connections!.get(), async (db) => {
+        await (await open(db).composition())!.find(id);
+      });
+      expect(findSeen.join('\n')).toMatch(/job_batch_members/);
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it('lists the failed members of a batch without reading the members that are done: the cost of find grows with the failures, not with the batch', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      const db = queue.connections!.get();
+      const driver = new DatabaseQueueDriver({ db, driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+      const store = (await driver.composition())!;
+      const id = crypto.randomUUID();
+      const done = 600;
+      await store.create([{ id, kind: 'batch', total: done + 2, allowFailures: true }], []);
+      // The members that ended well, written as a settlement writes them: one row each, state `done`.
+      for (let at = 0; at < done; at += 200) {
+        const rows = Array.from({ length: Math.min(200, done - at) }, () => sql`(${id}, ${crypto.randomUUID()}, '', 0, 'done', null)`);
+        await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id) values ${sql.join(rows)}`.execute(db);
+      }
+      const failed = [crypto.randomUUID(), crypto.randomUUID()];
+      for (const member of failed) {
+        await driver.push('m', '{}', 0);
+        const job = (await driver.reserve(['m']))!;
+        expect(await driver.fail(job, { batch: { id, member, outcome: 'failed', job: member } })).toBe(true);
+      }
+      expect([...(await store.find(id))!.failedJobIds].sort()).toEqual([...failed].sort());
+      // SQLite counts no rows in a plan: there the plan proves that the failed members are sought by batch and state, not filtered out of all of them,
+      // and that the flow branch looks up the batch row before any member, so a plain batch reads none of its members there.
+      if (kind === 'sqlite') {
+        const plan = (await sql<{ detail: string }>`explain query plan ${findStatement(sql, id, kind)}`.execute(db)).rows.map((row) => row.detail).join(' | ');
+        expect(plan, plan).toMatch(/job_batch_members_state_batch_id_index \(state=\? AND batch_id=\?\)/);
+        expect(plan, plan).toMatch(/SEARCH k USING INDEX sqlite_autoindex_job_batches_1 \(id=\?\) \| SEARCH m USING INDEX job_batch_members_batch_id_member_unique \(batch_id=\?\)/);
+        return;
+      }
+      // Postgres: what each node actually read. Sequential scans are off, as in the EXPLAIN test below, so the choice between scan and index is not a near tie on a small table.
+      const lines = await db.transaction().execute(async (trx) => {
+        await sql`set local enable_seqscan = off`.execute(trx);
+        return (await sql<{ 'QUERY PLAN': string }>`explain (analyze, costs off, timing off, summary off) ${findStatement(sql, id, kind)}`.execute(trx)).rows.map((row) => row['QUERY PLAN']);
+      });
+      const plan = lines.join('\n');
+      // Every node that reads member rows says how many it returned per loop: none may come near the members that are done, however the planner joins them.
+      const reads = lines.filter((line) => /\bon job_batch_members\b/.test(line)).map((line) => {
+        if (line.includes('(never executed)')) return 0;
+        const counted = /actual rows=(\d+(?:\.\d+)?) loops=(\d+)/.exec(line);
+        return counted === null ? Number.POSITIVE_INFINITY : Number(counted[1]) * Number(counted[2]);
+      });
+      expect(reads.length, plan).toBeGreaterThan(0);
+      expect(Math.max(...reads), plan).toBeLessThan(done);
+      const removed = [...plan.matchAll(/Rows Removed by (?:Join )?Filter: (\d+)/g)].map((match) => Number(match[1]));
+      expect(Math.max(0, ...removed), plan).toBeLessThan(done);
+      expect(plan, plan).toMatch(/job_batch_members_state_batch_id_index/);
+    } finally {
+      await queue.close();
+    }
+  });
+
   it('reads a result through its key, and prunes batches and results through their indexes (EXPLAIN)', async () => {
     const queue = await queueUnderTest(kind);
     try {
@@ -238,13 +328,21 @@ describe.each(databaseKinds)('the database queue driver on %s, with the tables o
         expect(batches, `${prune}: ${batches}`).toMatch(/job_batches_finished_at_created_at_index/);
         expect(batches, `${prune}: ${batches}`).not.toMatch(/Seq Scan|SCAN job_batches/);
       }
+      const stateReading = await plan(stateStatement(sql, crypto.randomUUID()));
+      expect(stateReading, stateReading).toMatch(kind === 'sqlite' ? /sqlite_autoindex_job_batches_1/ : /job_batches_pkey/);
+      expect(stateReading, stateReading).not.toMatch(/Seq Scan|SCAN job_batches|job_batch_members/);
       // The members come out in order through a sort of one batch's rows, but the batch and its members are never scanned whole.
-      for (const read of [findStatement(sql, crypto.randomUUID()), resultsStatement(sql, crypto.randomUUID())]) {
+      for (const read of [findStatement(sql, crypto.randomUUID(), kind), resultsStatement(sql, crypto.randomUUID())]) {
         const reading = await plan(read);
         expect(reading, reading).toMatch(kind === 'sqlite' ? /sqlite_autoindex_job_batches_1/ : /job_batches_pkey/);
         expect(reading, reading).toMatch(/job_batch_members_batch_id_member_unique/);
         expect(reading, reading).not.toMatch(/Seq Scan|SCAN job_batches|SCAN m\b|SCAN job_batch_members/);
       }
+      // The failed members of a plain batch are read through `(state, batch_id)`, so the members that are done are never read.
+      const failedReading = await plan(findStatement(sql, crypto.randomUUID(), kind));
+      expect(failedReading, failedReading).toMatch(/job_batch_members_state_batch_id_index/);
+      if (kind === 'sqlite') expect(failedReading, failedReading).toMatch(/job_batch_members_state_batch_id_index \(state=\? AND batch_id=\?\)/);
+      else expect(failedReading, failedReading).toMatch(/Index Cond: \(\(\(?state\)?(::text)? = 'failed'.*\) AND \(\(?batch_id\)?(::text)? = /);
       const results = await plan(pruneResultsStatement(sql, 1));
       expect(results, results).toMatch(/job_results_expires_at_index/);
       expect(results, results).toMatch(/job_batch_members_batch_id_member_unique/);

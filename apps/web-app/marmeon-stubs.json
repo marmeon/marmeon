@@ -170,7 +170,7 @@
           "stub": "stubs/migrations/0001_01_01_000001_add_priority_to_jobs_table.ts"
         },
         "modules/system/migrations/2026_11_30_120000_create_job_batch_tables.ts": {
-          "sha256": "sha256:835e0f7fc238851298571b46bdd49edaf567f8cf033d0e938f99cd9654aca861",
+          "sha256": "sha256:d90dfc4b54b7f13b844f9ce85b0270eb7157e49944de9afbe5cfe7ce61a2e6ca",
           "stub": "stubs/migrations/0001_01_01_000002_create_job_batch_tables.ts"
         }
       },

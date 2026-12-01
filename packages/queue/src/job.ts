@@ -45,7 +45,7 @@ export interface JobContext {
    * The batch this job counts to, or follows as its `then`, `catch` or `finally`; `undefined` for any other job. See `docs/queues.md#batches`.
    *
    * ```ts
-   * if ((await job.batch?.get())?.cancelled) return;
+   * if (await job.batch?.cancelled()) return;
    * ```
    */
   readonly batch: JobBatch | undefined;
@@ -86,8 +86,18 @@ export interface ChildOutcome {
 export interface JobBatch {
   /** The batch's id. */
   readonly id: string;
-  /** Reads the batch now: `undefined` once it is gone (deleted or pruned). A batch of a format this release does not read throws a `QueueError`. */
+  /**
+   * Reads the batch now: `undefined` once it is gone (deleted or pruned). A batch of a format this release does not read throws a `QueueError`. On `database` and `redis` it costs work in proportion
+   * to the failed jobs (and a flow's children); for a batch of many jobs ask {@link JobBatch.cancelled} when that is all you need. See `docs/queues.md#reading-a-batch`.
+   */
   get(): Promise<Batch | undefined>;
+  /**
+   * Whether the batch is cancelled now (`queue.cancelBatch()`, or a failure without `allowFailures`): the check a long-running job makes between steps. It reads the batch's state alone, the one the worker reads before each
+   * member runs, so on a store that offers `state()` (the built-in drivers do) it costs the same for a batch of ten jobs and of a million. A member of a batch that is gone (deleted or pruned) is told `true`: the worker would drop it
+   * when it came up, so one that still runs should stop; a `then`, `catch` or `finally` gets `false`, and so does any job on a connection that keeps no batches. A batch of a format this release does not read throws a `BatchRefusedError`.
+   * Also in `failed()`. See `docs/queues.md#reading-a-batch`.
+   */
+  cancelled(): Promise<boolean>;
   /**
    * Adds jobs to this batch from one of its jobs: they count to it, run on this job's connection — on their own `static queue`, else this job's queue —
    * with the priority of this job (the batch's) and no delay, and `then` waits for them. Resolves with their ids. Queues at once, so a `QueueError` inside `connections.transaction()`; also when this job is a

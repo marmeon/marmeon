@@ -45,6 +45,10 @@ export interface BatchMember {
 export interface BatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique?: 'bulk() and chain() queue no unique jobs — dispatch them one by one';
 }
+// BatchRefusedError
+export declare class BatchRefusedError extends Error {
+    name: string;
+}
 // BatchSettlement
 export interface BatchSettlement {
     readonly id: string;
@@ -150,6 +154,7 @@ export interface FlowOptions extends Omit<BatchOptions, 'unique'> {
 export interface JobBatch {
     readonly id: string;
     get(): Promise<Batch | undefined>;
+    cancelled(): Promise<boolean>;
     add<const J extends readonly JobClass[]>(jobs: PendingJobs<J>): Promise<string[]>;
 }
 // JobClaimLostError
@@ -381,6 +386,7 @@ export declare const Queue: import("@marmeon/core").Token<Queue>;
 export interface QueueComposition {
     create(batches: readonly NewBatch[], jobs: readonly QueuedPush[]): Promise<void>;
     find(id: string): Promise<StoredBatch | undefined>;
+    state?(id: string): Promise<StoredBatchState | undefined>;
     cancel(id: string): Promise<boolean>;
     reopenParent(flow: string): Promise<boolean>;
     add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
@@ -570,6 +576,8 @@ export interface StoredBatch {
     readonly cancelledAt?: number;
     readonly finishedAt?: number;
 }
+// StoredBatchState
+export type StoredBatchState = Omit<StoredBatch, 'members' | 'failedJobIds'>;
 // StoredMember
 export interface StoredMember extends BatchMember {
     readonly state: 'pending' | 'done' | 'failed';
@@ -1014,6 +1022,7 @@ export interface FlowOptions extends Omit<BatchOptions, 'unique'> {
 export interface JobBatch {
     readonly id: string;
     get(): Promise<Batch | undefined>;
+    cancelled(): Promise<boolean>;
     add<const J extends readonly JobClass[]>(jobs: PendingJobs<J>): Promise<string[]>;
 }
 // JobClass
