@@ -11,7 +11,7 @@ import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, 
 import { batchGateOf, checkBatch, checkFlowTree, childOutcomes, childResultValues, continuationsOf, FlowFailedError, flowGateOf, flowOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareAdded, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, readState, toBatch, type FlowTree } from './batches.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
-import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher, type Prepared as RunnerPrepared, type RunAttempt } from './runner.ts';
+import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, isQueueId, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher, type Prepared as RunnerPrepared, type RunAttempt } from './runner.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { longTimeout } from './timers.ts';
 import { JobTimeoutError, withoutValues } from './worker.ts';
@@ -1018,12 +1018,14 @@ export async function prepareRecord(
   await validatePayload(job, json, 'dispatch');
   const priority = priorityOf(extra.priority);
   const uuid = extra.uuid ?? crypto.randomUUID();
+  // A record of version 2 binds its payload to this id, and a reader refuses one that is no lowercase UUID.
+  if (version === COMPOSED_RECORD_VERSION && !isQueueId(uuid)) throw new QueueError('The id of a record of a batch or a flow is a lowercase UUID.');
   // Where it comes from: the request's id always — in a job, the request that job came from —, the trace context
   // when a tracer gave one at dispatch.
   const requestId = currentRequest()?.requestId ?? currentJob()?.requestId;
   // Queued by a reporter, or by a job that a reporter queued: its failure is never reported (see JobRecord.fromReporter).
   const fromReporter = startedByReporter() || currentJob()?.fromReporter === true;
-  const data = isEncryptedJob(job) ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version)) : json;
+  const data = isEncryptedJob(job) ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version, uuid)) : json;
   const record: JobRecord = {
     v: version,
     uuid,

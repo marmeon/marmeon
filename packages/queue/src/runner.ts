@@ -15,9 +15,14 @@ export interface PayloadCipher {
 
 /**
  * What a job's payload is bound to when encrypted: the record's version and the job's name — a ciphertext cannot be moved to
- * another job, nor read under a meaning a later version gives `data`.
+ * another job, nor read under a meaning a later version gives `data`. From version 2 on it is bound to the job's own id as well (`queue:v2:<job>:<id>`),
+ * so that the ciphertext of one record of a class does not open in the slot of another record of the same class (the children of a flow, say). Version 1 binds the name only.
  */
-export const cipherContext = (name: string, version: number = RECORD_VERSION) => `queue:v${version}:${name}`;
+export function cipherContext(name: string, version: number = RECORD_VERSION, uuid?: string): string {
+  if (version === RECORD_VERSION) return `queue:v${version}:${name}`;
+  if (uuid === undefined) throw new Error(`The context of a payload of version ${version} needs the id of its job.`);
+  return `queue:v${version}:${name}:${uuid}`;
+}
 
 /**
  * @internal A static method a framework job can have: `(container, payload)` → why this app cannot run the payload's target
@@ -254,7 +259,7 @@ export class JobRunner {
       if (typeof data !== 'string') return { kind: 'poison', record, reason: `The encrypted payload of ${record.job} is not a ciphertext.` };
       let plain: string;
       try {
-        plain = await (await this.#cipher()).decrypt(data, cipherContext(record.job, record.v));
+        plain = await (await this.#cipher()).decrypt(data, cipherContext(record.job, record.v, record.uuid));
       } catch (error) {
         // Only a failed decryption is held; any other error is a fault of this worker and fails the record at once.
         const DecryptError = await import('@marmeon/encryption').then((module) => module.DecryptError, () => undefined);
@@ -679,6 +684,8 @@ export function checkComposition(fields: { readonly batch?: unknown; readonly fo
 
 /** Version 2: version 1 and the fields of a batch or a flow. A field that is there and unreadable makes the record invalid — it would run outside its batch. */
 function readV2(record: Record<string, unknown>, depth = 0): ReadResult {
+  // An encrypted payload of version 2 is bound to the record's id: one that is missing or unreadable is never replaced by an invented one.
+  if (!isQueueId(record.uuid)) return { kind: 'invalid', reason: 'The record has no id that is a lowercase UUID — its payload is bound to it.' };
   const read = readCore(record, depth, COMPOSED_RECORD_VERSION);
   if (read.kind !== 'record') return read;
   const checked = checkComposition(record);

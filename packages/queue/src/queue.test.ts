@@ -1865,6 +1865,18 @@ describe('the version of the job record', () => {
       expect(parseRecord(JSON.stringify({ ...head, chain: [{ ...link, batch: { id: 'x', member: MEMBER } }] }))).toMatchObject({ kind: 'invalid', reason: expect.stringMatching(/^Link 1 of the record's chain cannot be read/) });
     });
 
+    it('refuses a record without an id that is a lowercase UUID instead of inventing one: its payload is bound to it', () => {
+      for (const uuid of [undefined, '', 'not-a-uuid', MEMBER.toUpperCase(), 5, null]) {
+        const read = parseRecord(JSON.stringify({ v: 2, ...(uuid === undefined ? {} : { uuid }), job: 'test.welcome', data: {}, tries: 1, backoff: [], dispatchedAt: 5 })) as { kind: string; reason: string };
+        expect(read, String(uuid)).toMatchObject({ kind: 'invalid', reason: 'The record has no id that is a lowercase UUID — its payload is bound to it.' });
+      }
+      // A link of a chain too.
+      const link = { v: 2, job: 'test.welcome', data: {}, tries: 1, backoff: [], dispatchedAt: 5 };
+      expect(parseRecord(text({ chain: [link] }))).toMatchObject({ kind: 'invalid', reason: expect.stringMatching(/^Link 1 of the record's chain cannot be read/) });
+      // Version 1 reads as before: a record without an id gets one.
+      expect(parseRecord(JSON.stringify({ v: 1, job: 'test.welcome', data: {}, tries: 1, backoff: [], dispatchedAt: 5 }))).toMatchObject({ kind: 'record', record: { v: 1, uuid: expect.any(String) } });
+    });
+
     it('does not read the fields of a version 1 record', () => {
       expect((parseRecord(text({ v: 1, batch: { id: ID, member: MEMBER } })) as { record: object }).record).not.toHaveProperty('batch');
     });
@@ -1874,13 +1886,16 @@ describe('the version of the job record', () => {
       const encrypter = application.container.make((await import('@marmeon/encryption')).Encrypter);
       const secret = JSON.stringify({ email: 'a@b.c', token: 't' });
       const runner = new JobRunner(application.container, application.container.make(JobRegistry), async () => encrypter);
-      const encrypted = async (version: number, record: Record<string, unknown> = {}) =>
-        text({ job: 'test.reset-link', encrypted: true, data: await encrypter.encrypt(secret, cipherContext('test.reset-link', version)), ...record });
+      const encrypted = async (version: number, record: Record<string, unknown> = {}, boundTo = MEMBER) =>
+        text({ job: 'test.reset-link', encrypted: true, data: await encrypter.encrypt(secret, cipherContext('test.reset-link', version, boundTo)), ...record });
       expect(await runner.prepare(await encrypted(2))).toMatchObject({ kind: 'ready', payload: { email: 'a@b.c', token: 't' } });
       // The same ciphertext under the context of version 1 is not this record's: held like a key this worker does not know.
       expect(await runner.prepare(await encrypted(1))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
       // Rewritten to version 1 the ciphertext of version 2 does not open either.
       expect(await runner.prepare((await encrypted(2)).replace('"v":2', '"v":1'))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
+      // Bound to the record's own id: the ciphertext of another record of the same class, or one made without an id, does not open.
+      expect(await runner.prepare(await encrypted(2, {}, crypto.randomUUID()))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
+      expect(await runner.prepare(text({ job: 'test.reset-link', encrypted: true, data: await encrypter.encrypt(secret, 'queue:v2:test.reset-link') }))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
       // A member of a batch and the parent of a flow are decrypted and read as ready: the worker decides whether they run.
       expect(await runner.prepare(await encrypted(2, { batch: { id: ID, member: MEMBER } }))).toMatchObject({ kind: 'ready', payload: { email: 'a@b.c', token: 't' } });
       expect(await runner.prepare(await encrypted(2, { parentOf: ID }))).toMatchObject({ kind: 'ready', payload: { email: 'a@b.c', token: 't' } });
@@ -1988,13 +2003,14 @@ describe('the version of the job record', () => {
   });
 
   it('keeps one reader per version: a registered version 3 is read next to 1 and 2, a version 4 is foreign', async () => {
-    const text = (value: unknown) => JSON.stringify({ uuid: 'u', job: 'test.welcome', data: {}, dispatchedAt: 5, v: value });
+    const ID = 'c0000000-0000-4000-8000-0000000000aa';
+    const text = (value: unknown) => JSON.stringify({ uuid: ID, job: 'test.welcome', data: {}, dispatchedAt: 5, v: value });
     expect(parseRecord(text(3)).kind).toBe('foreign');
     await withSyntheticReader(() => {
       expect(parseRecord(text(1)).kind).toBe('record');
       expect(parseRecord(text(2))).toMatchObject({ kind: 'record', record: { v: 2 } });
       expect(parseRecord(text(3))).toMatchObject({ kind: 'record', record: { v: 1 } });
-      expect(parseRecord(text(4))).toMatchObject({ kind: 'foreign', envelope: { v: 4, uuid: 'u', job: 'test.welcome', dispatchedAt: 5 } });
+      expect(parseRecord(text(4))).toMatchObject({ kind: 'foreign', envelope: { v: 4, uuid: ID, job: 'test.welcome', dispatchedAt: 5 } });
     });
   });
 
@@ -2261,6 +2277,10 @@ describe('the version of the job record', () => {
 
   it('binds an encrypted payload to the record version: under the context of no version it does not decrypt', async () => {
     expect(cipherContext('test.reset-link')).toBe('queue:v1:test.reset-link');
+    // Version 1 binds the job's name only, whatever id is given; version 2 binds the job's own id too.
+    expect(cipherContext('test.reset-link', 1, 'd0000000-0000-4000-8000-000000000004')).toBe('queue:v1:test.reset-link');
+    expect(cipherContext('test.reset-link', 2, 'd0000000-0000-4000-8000-000000000004')).toBe('queue:v2:test.reset-link:d0000000-0000-4000-8000-000000000004');
+    expect(() => cipherContext('test.reset-link', 2)).toThrow(/needs the id/);
     await using application = await app();
     const { driver, failed, worker: w } = worker(application);
     const encrypter = application.container.make((await import('@marmeon/encryption')).Encrypter);

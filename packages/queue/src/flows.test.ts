@@ -172,6 +172,16 @@ class SecretReportJob {
   }
 }
 
+/** A child whose payload is kept encrypted. */
+class SecretChartJob {
+  static readonly job = 'test.secret-chart';
+  static readonly schema = v.object({ secret: v.string() });
+  static readonly encrypted = true;
+  handle(payload: JobPayload<typeof SecretChartJob>): void {
+    calls.push(`secret-chart:${payload.secret}`);
+  }
+}
+
 class OwnQueueReportJob {
   static readonly job = 'test.own-queue-report';
   static readonly schema = v.object({});
@@ -215,7 +225,7 @@ class QueuedRecorder {
   }
 }
 
-const JOBS = [ChartJob, LabelJob, PlainJob, ReportJob, SectionJob, SummaryJob, OwnQueueChartJob, OwnQueueSectionJob, SecretReportJob, OwnQueueReportJob, ProbeJob, ElsewhereJob];
+const JOBS = [ChartJob, LabelJob, PlainJob, ReportJob, SectionJob, SummaryJob, OwnQueueChartJob, OwnQueueSectionJob, SecretReportJob, SecretChartJob, OwnQueueReportJob, ProbeJob, ElsewhereJob];
 
 interface Line {
   readonly level: 'warn' | 'error' | 'info';
@@ -1167,10 +1177,32 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     const record = JSON.parse(stored) as { v: number; encrypted: boolean; data: string };
     expect(record).toMatchObject({ v: 2, encrypted: true });
     const cipher = await ctx.connections.cipher();
-    expect(JSON.parse(await cipher.decrypt(record.data, cipherContext('test.secret-report', 2)))).toEqual({ secret: 'hunter2' });
+    const { uuid } = JSON.parse(stored) as { uuid: string };
+    expect(JSON.parse(await cipher.decrypt(record.data, cipherContext('test.secret-report', 2, uuid)))).toEqual({ secret: 'hunter2' });
     await expect(cipher.decrypt(record.data, cipherContext('test.secret-report', 1))).rejects.toThrow();
+    // Bound to the job's own id: neither the context of version 2 without it nor another id opens it.
+    await expect(cipher.decrypt(record.data, 'queue:v2:test.secret-report')).rejects.toThrow();
+    await expect(cipher.decrypt(record.data, cipherContext('test.secret-report', 2, crypto.randomUUID()))).rejects.toThrow();
     await ctx.work();
     expect(calls).toContain('secret-report:hunter2');
+  });
+
+  it('does not decrypt the ciphertext of one child of a flow in the slot of another of the same class: each payload is bound to its own job id', async () => {
+    await using ctx = await setup();
+    const { created } = watch(await storeOf(ctx.under.driver));
+    const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, [[SecretChartJob, { secret: 'one' }], [SecretChartJob, { secret: 'two' }]]);
+    const [first, second] = created[0]!.jobs.map((push) => JSON.parse(push.payload) as Record<string, unknown>);
+    expect(first).toMatchObject({ uuid: flow.childIds[0], encrypted: true });
+    const container = ctx.application.container;
+    const runner = new JobRunner(container, container.make(JobRegistry), () => ctx.connections.cipher());
+    // Each slot opens with its own ciphertext.
+    expect(await runner.prepare(JSON.stringify(first))).toMatchObject({ kind: 'ready', payload: { secret: 'one' } });
+    expect(await runner.prepare(JSON.stringify(second))).toMatchObject({ kind: 'ready', payload: { secret: 'two' } });
+    // The ciphertext of the first, copied into the slot of the second, is held like a key this worker does not know: it is never decrypted.
+    const moved = await runner.prepare(JSON.stringify({ ...second, data: first!.data }));
+    expect(moved).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
+    // And the same under the id of the first: the record is the first's, whatever slot it came from.
+    expect(await runner.prepare(JSON.stringify({ ...first, data: second!.data }))).toMatchObject({ kind: 'foreign' });
   });
 
   it('puts the children on the queue option, else their own, and the parent on its own queue, else the option, else the default', async () => {

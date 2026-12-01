@@ -727,8 +727,10 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     const record = JSON.parse(stored) as { v: number; encrypted: boolean; data: string };
     expect(record).toMatchObject({ v: 2, encrypted: true });
     const cipher = await ctx.connections.cipher();
-    expect(JSON.parse(await cipher.decrypt(record.data, cipherContext('test.secret-then', 2)))).toEqual({ secret: 'hunter2' });
+    const { uuid } = JSON.parse(stored) as { uuid: string };
+    expect(JSON.parse(await cipher.decrypt(record.data, cipherContext('test.secret-then', 2, uuid)))).toEqual({ secret: 'hunter2' });
     await expect(cipher.decrypt(record.data, cipherContext('test.secret-then', 1))).rejects.toThrow();
+    await expect(cipher.decrypt(record.data, 'queue:v2:test.secret-then')).rejects.toThrow();
     await ctx.work();
     expect(calls).toContain('secret-then:hunter2');
   });
