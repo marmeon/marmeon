@@ -165,6 +165,23 @@ declare module '@marmeon/database' {
      * Owned by `lab`.
      * Timestamps.
      * Primary key: id.
+     * Unique: batch_id.
+     * Foreign key: user_id -> users.id (on delete cascade).
+     */
+    lab_queue_runs: {
+      id: Generated<string>;
+      user_id: number;
+      kind: string;
+      batch_id: string | null;
+      job_ids: JsonColumn<'lab_queue_runs.job_ids'> | null;
+      notified_at: Timestamp | null;
+      created_at: Generated<Timestamp>;
+      updated_at: Generated<Timestamp>;
+    };
+    /**
+     * Owned by `lab`.
+     * Timestamps.
+     * Primary key: id.
      * Unique: (survey, name).
      */
     lab_survey_questions: {
@@ -561,6 +578,9 @@ declare module '@marmeon/database' {
     email_changes: {
       user: { kind: 'belongsTo'; table: 'users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: false };
     };
+    lab_queue_runs: {
+      user: { kind: 'belongsTo'; table: 'users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: false };
+    };
     login_activity: {
       user: { kind: 'belongsTo'; table: 'users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: false };
     };
@@ -609,6 +629,7 @@ declare module '@marmeon/database' {
     users: {
       bookmarks: { kind: 'hasMany'; table: 'bookmarks'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
       email_changes: { kind: 'hasOne'; table: 'email_changes'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id'; nullable: true };
+      lab_queue_runs: { kind: 'hasMany'; table: 'lab_queue_runs'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
       login_activity: { kind: 'hasOne'; table: 'login_activity'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id'; nullable: true };
       notification_opt_outs: { kind: 'hasOne'; table: 'notification_opt_outs'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id'; nullable: true };
       passkeys: { kind: 'hasMany'; table: 'passkeys'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
@@ -632,6 +653,7 @@ declare module '@marmeon/database' {
     job_results: 'uuid';
     jobs: 'id';
     lab_one_time_links: 'id';
+    lab_queue_runs: 'id';
     lab_survey_questions: 'id';
     live_hints: 'id';
     login_activity: 'user_id';
@@ -670,6 +692,7 @@ declare module '@marmeon/database' {
     job_results: 'system';
     jobs: 'system';
     lab_one_time_links: 'lab';
+    lab_queue_runs: 'lab';
     lab_survey_questions: 'lab';
     live_hints: 'system';
     login_activity: 'user-profile';

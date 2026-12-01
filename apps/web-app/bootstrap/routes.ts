@@ -286,6 +286,8 @@ declare module '@marmeon/http/page' {
     'lab/LateError': true;
     'lab/LocalOidcAuthorize': true;
     'lab/OneTimeLink': true;
+    'lab/QueueRun': true;
+    'lab/QueueRuns': true;
     'lab/RenderError': true;
     'lab/Streaming': true;
     'lab/Survey': true;
