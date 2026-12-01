@@ -1441,6 +1441,7 @@ export class Worker {
     const pushes = next ? [{ queue: reserved.queue, payload: next, delaySeconds: 0, ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}) }] : [];
     // The parent of a flow that ran (or discarded itself) tells the flow so with its acknowledgement: the flow is needed no longer. Its gate found the store.
     let acknowledged: boolean;
+    let lostEntry = false;
     try {
       acknowledged = await this.#settled(record, batch, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept, record.parentOf);
     } catch (refused) {
@@ -1460,18 +1461,23 @@ export class Worker {
         failedAt: this.#deps.clock.now(),
       };
       await this.#deps.failed.record(entry);
-      acknowledged = await this.#settled(record, undefined, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept);
-      // The claim is lost: the worker that holds the job settles it itself, counting it or writing its own entry, so this entry would only mislead — but only this worker's own entry goes. The entry of another worker for
-      // the same job has another time and, as a rule, another text. The window is the time between `find` and `forget`: an entry that a worker writes in it goes too, which costs that job its entry. A store that cannot be read leaves the entry.
-      if (!acknowledged) {
-        const found = await this.#deps.failed.find(record.uuid).catch(() => undefined);
-        if (found !== undefined && found.exception === entry.exception && found.failedAt === entry.failedAt) await this.#deps.failed.forget(record.uuid);
+      // An acknowledgement that does not go through (a lost claim, a store that fails) leaves the entry: the worker that holds the job then, or this one on its next claim, may count it,
+      // and then the entry is stale and a retry runs the job once more. Removing it is not safe — entries are written and removed by uuid, so a removal could take an entry another
+      // worker wrote after this one, the only way left to retry a job it failed. Once too often beats lost.
+      try {
+        acknowledged = await this.#settled(record, undefined, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept);
+      } catch (error) {
+        guardedLog(() => logger.warn(`${record.job} could not be acknowledged without its count — the entry of the failed jobs written for it may be stale, and queue:retry would run it once more`, context));
+        throw error;
       }
-      if (!this.#warnedAbout(`settlement:${batch.id}`)) guardedLog(() => logger.warn(`The store refused to count ${record.job} for the batch ${batch.id} (${reason}) — the job ran and is acknowledged without its count, and an entry of the failed jobs says why: queue:retry it once every worker runs the newer release. It runs again then, so make it safe to run twice.`, context));
+      lostEntry = !acknowledged;
+      const outcome = acknowledged ? 'the job ran and is acknowledged without its count' : 'the job ran, and its claim was lost before it could be acknowledged without its count';
+      if (!this.#warnedAbout(`settlement:${batch.id}`)) guardedLog(() => logger.warn(`The store refused to count ${record.job} for the batch ${batch.id} (${reason}) — ${outcome}, and an entry of the failed jobs says why: queue:retry it once every worker runs the newer release. It runs again then, so make it safe to run twice.`, context));
     }
     if (!acknowledged) {
       // Another worker holds the job now: it acknowledges, frees the unique lock and hands the chain on.
-      logger.warn(`${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well`, context);
+      const stale = lostEntry ? ` — the entry of the failed jobs written for it may be stale, and queue:retry would run it once more` : '';
+      logger.warn(`${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well${stale}`, context);
     } else {
       await this.#releaseUnique(record, 'done');
     }

@@ -971,14 +971,37 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       expect(await ctx.under.failed.all()).toEqual([]);
     });
 
-    it('takes its own entry back when the acknowledgement without the count finds the claim lost: the job that holds it now settles it itself', async () => {
+    it('keeps its entry when the acknowledgement without the count finds the claim lost, and warns that it may be stale', async () => {
       await using ctx = await setup();
-      await plantCounted(ctx);
+      const { uuid } = await plantCounted(ctx);
       vi.spyOn(ctx.under.driver, 'ack').mockRejectedValueOnce(new BatchRefusedError('The stored batch cannot be read.')).mockResolvedValueOnce(false);
       expect(await ctx.work({ maxJobs: 1 })).toMatchObject({ processed: 1, failed: 0 });
       expect(calls).toEqual(['counted']);
-      expect(await ctx.under.failed.all()).toEqual([]);
-      expect(ctx.lines.some((line) => line.level === 'warn' && line.message.includes('finished after its claim expired'))).toBe(true);
+      // Without a delete that compares and removes in one step, the entry stays: a retry may run the job once more, but no entry written after it is removed.
+      expect((await ctx.under.failed.find(uuid))?.exception).toContain('ran successfully, but its store refused to count it');
+      expect(ctx.lines.some((line) => line.level === 'warn' && line.message.includes('finished after its claim expired') && line.message.includes('may be stale'))).toBe(true);
+      expect(ctx.lines.some((line) => line.level === 'warn' && line.message.includes('its claim was lost before it could be acknowledged'))).toBe(true);
+    });
+
+    it('never removes an entry by the id of the job after the claim was lost: an entry another worker writes later is the only way left to retry the job', async () => {
+      await using ctx = await setup();
+      const { uuid } = await plantCounted(ctx);
+      const forget = vi.spyOn(ctx.under.failed, 'forget');
+      vi.spyOn(ctx.under.driver, 'ack').mockRejectedValueOnce(new BatchRefusedError('The stored batch cannot be read.')).mockResolvedValueOnce(false);
+      await ctx.work({ maxJobs: 1 });
+      // Entries are removed by the job's id alone, so any removal here could take an entry another worker wrote after this one.
+      expect(forget).not.toHaveBeenCalled();
+      expect(await ctx.under.failed.find(uuid)).toBeDefined();
+    });
+
+    it('keeps its entry and warns that it may be stale when the acknowledgement without the count fails, and the job is claimed again', async () => {
+      await using ctx = await setup();
+      const { uuid } = await plantCounted(ctx);
+      vi.spyOn(ctx.under.driver, 'ack').mockRejectedValueOnce(new BatchRefusedError('The stored batch cannot be read.')).mockRejectedValueOnce(new Error('the store went away'));
+      await expect(ctx.work({ maxJobs: 1 })).rejects.toThrow('the store went away');
+      expect(await ctx.under.failed.find(uuid)).toBeDefined();
+      expect(await ctx.under.driver.counts?.('default')).toMatchObject({ reserved: 1 });
+      expect(ctx.lines.some((line) => line.level === 'warn' && line.message.includes('could not be acknowledged without its count') && line.message.includes('may be stale'))).toBe(true);
     });
 
     it('keeps an entry that another worker wrote meanwhile when the acknowledgement without the count finds the claim lost', async () => {
