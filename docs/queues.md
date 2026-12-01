@@ -1110,7 +1110,7 @@ await job.once(`add:${job.id}`, () => job.batch?.add(jobs));
 
 ### The batch id is no permission
 
-A batch id is a random UUID, written in lowercase like every id of the queue, but it grants no access. Store it with its owner, such as the user or the tenant who started the batch, and check that the reader may see it before you call `findBatch()`. Anybody who has the id can read the counters of the batch.
+A batch id is a random UUID, written in lowercase like every id of the queue, but it grants no access. Store it with its owner, such as the user or the tenant who started the batch, and check that the reader may see it before you call `findBatch()`. Anybody who has the id can read the counters of the batch. The example app's `lab` module (`/lab/queue`) stores each run with the user who started it and answers 404 to any other user.
 
 ### At least once, and when a batch is gone
 

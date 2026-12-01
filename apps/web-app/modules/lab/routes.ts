@@ -19,6 +19,7 @@ import { LocalOidcHost } from './LocalOidcHost.ts';
 import { OneTimeLinkRepository } from './OneTimeLinkRepository.ts';
 import { AddQuestionLabController, ShowSurveyLabController, StoreSurveyLabController } from './controllers/SurveyLabController.ts';
 import { Surveys } from './SurveyRepository.ts';
+import { ShowQueueRunLabController, ShowQueueRunsLabController, StartBatchLabController, StartFlowLabController } from './controllers/QueueLabController.ts';
 import { SendChatLabController, ShowChatLabController } from './controllers/ChatLabController.ts';
 import { PingWebhookLabController, ShowWebhookPingLabController } from './controllers/WebhookPingLabController.ts';
 import { ShowLocalOidcAuthorizeController, ShowLocalOidcConfigurationController, StoreLocalOidcAuthorizeController } from './controllers/LocalOidcController.ts';
@@ -91,6 +92,14 @@ export default defineRoutes((Route) => {
   const chat = lab.middleware(authenticate()).middleware(verified());
   chat.get('/chat', ShowChatLabController);
   chat.middleware(throttle('lab.chat')).post('/chat', SendChatLabController);
+
+  // Batches and flows: a signed-in user starts a run, and its progress page is read for its owner only. The page's address holds the run's own id
+  // (`QueueRunRepository`), not the queue's batch id, which is no permission; another user's run is a 404.
+  const queue = lab.middleware(authenticate()).middleware(verified());
+  queue.get('/queue', ShowQueueRunsLabController);
+  queue.middleware(throttle('lab.queue')).post('/queue/batches', StartBatchLabController);
+  queue.middleware(throttle('lab.queue')).post('/queue/flows', StartFlowLabController);
+  queue.get('/queue/:run', ShowQueueRunLabController);
 
   // The local OpenID Connect provider (`OAUTH_LOCAL_*`), whatever the lab says. `LocalOidcHost` answers only the app's own hosts (403 for another,
   // so a rebound DNS name cannot use it) and `LocalOidc.provider()` is a 404 outside development and test; in production the form post is
