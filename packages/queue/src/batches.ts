@@ -1,6 +1,6 @@
 import type { Clock } from '@marmeon/core';
-import { MAX_BATCH_NAME, MAX_FLOW_CHILDREN, MAX_FLOW_DEPTH, MAX_FLOW_JOBS } from './composition.ts';
-import type { JobRecord, NewBatch, QueueComposition, QueuedPush, StoredBatch, StoredMember, StoredPush } from './driver.ts';
+import { MAX_BATCH_NAME, MAX_FLOW_CHILDREN, MAX_FLOW_DEPTH, MAX_FLOW_JOBS, refusalOf } from './composition.ts';
+import type { JobRecord, NewBatch, QueueComposition, QueuedPush, StoredBatch, StoredBatchState, StoredMember, StoredPush } from './driver.ts';
 import type { Batch, BatchDispatchOptions, ChildOutcome, DispatchedFlow, FlowNode, FlowNodeOptions, FlowOptions, JobClass, PendingJob } from './job.ts';
 import { JobResultError, readResult } from './results.ts';
 import { prepareRecord } from './queue.ts';
@@ -320,7 +320,7 @@ export class FlowFailedError extends QueueError {
 export type BatchGate = 'gone' | 'skip' | 'run';
 
 /** The decision on a member of a batch, from the batch the store holds (`undefined`: deleted or pruned). Shared by the worker and the `sync` connection. @internal */
-export function batchGateOf(stored: StoredBatch | undefined): BatchGate {
+export function batchGateOf(stored: StoredBatchState | undefined): BatchGate {
   if (stored === undefined) return 'gone';
   return stored.cancelledAt === undefined ? 'run' : 'skip';
 }
@@ -341,6 +341,20 @@ export function flowGateOf(flow: string, job: string, stored: StoredBatch | unde
   const named = ids.slice(0, 10).join(', ') + (ids.length > 10 ? ` and ${ids.length - 10} more` : '');
   const why = ids.length > 0 ? `${ids.length} child job${ids.length === 1 ? '' : 's'} failed (${named})` : 'it was cancelled';
   return { action: 'fail', ids, message: `The flow ${flow} did not complete: ${why}, so ${job} did not run.` };
+}
+
+/**
+ * The state of the batch `id`, without its members: from the store's `state()`, else from `find` for a store that has none — the same answer at a cost that grows with the batch,
+ * never "no batch", and a refusal of `find` comes out as a `BatchRefusedError`, as `state()` throws it. What every member's gate and `job.batch.cancelled()` read. @internal
+ */
+export async function readState(store: QueueComposition, id: string): Promise<StoredBatchState | undefined> {
+  if (store.state !== undefined) return store.state(id);
+  // The same class as `state()` throws for a batch it cannot read, so a caller handles one.
+  try {
+    return await store.find(id);
+  } catch (error) {
+    throw refusalOf(error);
+  }
 }
 
 /** The members of the flow `id` and which of them failed: a `QueueError` when the flow is gone — a parent never reads an empty list for a flow it cannot see. @internal */

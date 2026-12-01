@@ -2,7 +2,7 @@ import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it } from 'vitest';
 import { databaseKinds, queueUnderTest } from '../__fixtures__/targets.ts';
 import { QueueError } from '../registry.ts';
-import { DatabaseQueueDriver, findStatement, PRIORITY_COLUMN_MISSING, pruneBatchesStatement, pruneResultsStatement, resultsStatement, resultStatement } from './database.ts';
+import { DatabaseQueueDriver, findStatement, PRIORITY_COLUMN_MISSING, pruneBatchesStatement, pruneResultsStatement, resultsStatement, resultStatement, stateStatement } from './database.ts';
 
 /** Every statement `work` sends through `db`, as the database receives it (placeholders as `?`). */
 async function statementsOf(db: Connection<any>, work: (recording: Connection<any>) => Promise<void>): Promise<string[]> {
@@ -215,6 +215,45 @@ describe.each(databaseKinds)('the database queue driver on %s, with the tables o
     }
   });
 
+  it('reads the state of a batch from its own row alone: one statement that never touches the member rows', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      const open = (db: Connection<any>) => new DatabaseQueueDriver({ db, driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+      const driver = open(queue.connections!.get());
+      const id = crypto.randomUUID();
+      const flow = crypto.randomUUID();
+      const members = Array.from({ length: 3 }, () => crypto.randomUUID());
+      const store = (await driver.composition())!;
+      await store.create(
+        [
+          { id, kind: 'batch', total: 3, allowFailures: true },
+          { id: flow, kind: 'flow', total: 3, allowFailures: true, members: members.map((member) => ({ id: member, job: 'a.b' })), parent: { queue: 'parents', payload: '{}' } },
+        ],
+        [],
+      );
+      for (const [batch, kindOf] of [[id, 'batch'], [flow, 'flow']] as const) {
+        for (const member of members) {
+          await driver.push('m', '{}', 0);
+          const job = (await driver.reserve(['m']))!;
+          expect(await driver.fail(job, { batch: { id: batch, member, outcome: 'failed', job: member } })).toBe(true);
+        }
+        const stateSeen = await statementsOf(queue.connections!.get(), async (db) => {
+          expect(await (await open(db).composition())!.state!(batch)).toMatchObject({ kind: kindOf, failedJobs: 3 });
+        });
+        expect(stateSeen).toHaveLength(1);
+        expect(stateSeen[0], stateSeen[0]).toMatch(/job_batches/);
+        expect(stateSeen[0], stateSeen[0]).not.toMatch(/job_batch_members/);
+      }
+      // The old read, to show the probe sees member rows when there are some.
+      const findSeen = await statementsOf(queue.connections!.get(), async (db) => {
+        await (await open(db).composition())!.find(id);
+      });
+      expect(findSeen.join('\n')).toMatch(/job_batch_members/);
+    } finally {
+      await queue.close();
+    }
+  });
+
   it('reads a result through its key, and prunes batches and results through their indexes (EXPLAIN)', async () => {
     const queue = await queueUnderTest(kind);
     try {
@@ -238,6 +277,9 @@ describe.each(databaseKinds)('the database queue driver on %s, with the tables o
         expect(batches, `${prune}: ${batches}`).toMatch(/job_batches_finished_at_created_at_index/);
         expect(batches, `${prune}: ${batches}`).not.toMatch(/Seq Scan|SCAN job_batches/);
       }
+      const stateReading = await plan(stateStatement(sql, crypto.randomUUID()));
+      expect(stateReading, stateReading).toMatch(kind === 'sqlite' ? /sqlite_autoindex_job_batches_1/ : /job_batches_pkey/);
+      expect(stateReading, stateReading).not.toMatch(/Seq Scan|SCAN job_batches|job_batch_members/);
       // The members come out in order through a sort of one batch's rows, but the batch and its members are never scanned whole.
       for (const read of [findStatement(sql, crypto.randomUUID()), resultsStatement(sql, crypto.randomUUID())]) {
         const reading = await plan(read);

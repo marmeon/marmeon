@@ -110,6 +110,7 @@ export class FakeJobContext implements JobContext {
     return {
       id: snapshot.id,
       get: async () => ({ ...snapshot, failedJobIds: [...snapshot.failedJobIds] }),
+      cancelled: async () => snapshot.cancelled,
       add: async (jobs: PendingJobs<readonly JobClass[]>) => {
         // What the worker's `add()` refuses, before anything is recorded.
         if (inTransaction()) throw new QueueError('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.');

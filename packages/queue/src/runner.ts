@@ -173,6 +173,11 @@ export interface RunAttempt {
   readonly bookkeeping?: (error: unknown) => void;
   /** Reads a batch for `job.batch.get()`. Without it the job's batch reads as gone: a connection that keeps no batches has none to read. */
   readonly readBatch?: (id: string) => Promise<Batch | undefined>;
+  /**
+   * Reads whether the batch is cancelled for `job.batch.cancelled()`, from the state the gate reads: `true` or `false`, and `undefined` for a batch that is gone. A member of a batch that is gone counts as
+   * cancelled (its gate would drop it), a continuation does not (it has no batch to be dropped from). Without it, as on a connection that keeps no batches, the answer is `false`.
+   */
+  readonly readCancelled?: (id: string) => Promise<boolean | undefined>;
   /** Queues jobs into the batch `id` for `job.batch.add()`, resolving with their ids. Without it the batch takes none: a connection that keeps no batches has nothing to add to. */
   readonly addToBatch?: (id: string, jobs: readonly PendingJob[], inherit: { readonly priority: number | undefined }) => Promise<string[]>;
   /** Reads the children of the flow `id` for `job.children()`. Without it `children()` of a parent throws a `QueueError`: a connection that keeps no flows. */
@@ -405,7 +410,7 @@ export class JobRunner {
    */
   async failed(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readChildren' | 'readChildResults'>,
+    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'>,
     error: unknown,
   ): Promise<void> {
     const { record, job, payload } = prepared;
@@ -506,12 +511,18 @@ export const RECORD_VERSION = 1;
 export const COMPOSED_RECORD_VERSION = 2;
 
 /** What `job.batch` is for a record: the batch it counts to, or the one it follows; `undefined` for any other job. */
-function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'addToBatch'>): JobContext['batch'] {
+function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'addToBatch'>): JobContext['batch'] {
   const id = record.batch?.id ?? record.follows;
   if (id === undefined) return undefined;
   return {
     id,
     get: async () => attempt.readBatch?.(id),
+    cancelled: async () => {
+      if (attempt.readCancelled === undefined) return false;
+      const cancelled = await attempt.readCancelled(id);
+      // Gone: the gate drops a member of a batch that is gone, so a member that still runs stops; a continuation follows its batch, it does not count to it.
+      return cancelled ?? record.batch !== undefined;
+    },
     add: async (jobs) => {
       // A continuation runs once the jobs of its batch ran: adding then would reopen a batch whose `then` or `finally` is out already.
       if (record.batch === undefined) throw new QueueError('Only a job that counts to a batch adds jobs to it: a then, catch or finally follows its batch and cannot.');

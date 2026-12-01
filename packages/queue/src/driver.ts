@@ -311,6 +311,12 @@ export interface StoredBatch {
   readonly finishedAt?: number;
 }
 
+/**
+ * A batch as {@link QueueComposition.state} reports it: what {@link StoredBatch} holds without the lists that grow with the jobs that ended
+ * (`failedJobIds`, `members`), so that reading it costs the same for a batch of ten jobs and one of a million.
+ */
+export type StoredBatchState = Omit<StoredBatch, 'members' | 'failedJobIds'>;
+
 /** A job result as the store keeps it. */
 export interface StoredResult {
   readonly id: string;
@@ -346,6 +352,12 @@ export interface QueueComposition {
   /** Creates the batches and queues `jobs` — all or nothing: a refused batch or job leaves nothing behind. A batch of no job queues its due continuations at once. It follows the `using` and `joinsTransaction` rules of `push`. */
   create(batches: readonly NewBatch[], jobs: readonly QueuedPush[]): Promise<void>;
   find(id: string): Promise<StoredBatch | undefined>;
+  /**
+   * Like `find`, without the failed ids and the members: the store reads the batch's own record and the counters, never a row or an entry per job that ended. A worker gates
+   * every member of a batch with it and `job.batch.cancelled()` answers from it, so its cost must not grow with the batch. It is optional: a store without it is read with `find`.
+   * The same rules as `find` hold (an id that is no lowercase UUID or an unknown batch gives `undefined`, a batch of another format version or a broken one throws a `QueueError`).
+   */
+  state?(id: string): Promise<StoredBatchState | undefined>;
   /** `false` when the batch is unknown, has finished (every job ran) or is cancelled already. A flow queues its parent at once. */
   cancel(id: string): Promise<boolean>;
   /**

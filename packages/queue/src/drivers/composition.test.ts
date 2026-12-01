@@ -1,6 +1,6 @@
 import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it, vi } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, openDriver, queueKinds, queueUnderTest, type QueueKind, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
+import { connectionOptions, databaseConnections, databaseKinds, openDriver, queueKinds, queueUnderTest, redisConnections, type QueueKind, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
 import { MAX_FLOW_CHILDREN } from '../composition.ts';
 import type { BatchSettlement, NewBatch, QueueComposition, ReservedJob, ResultWrite, Settlement, StoredPush } from '../driver.ts';
 import { QueueError } from '../registry.ts';
@@ -1221,6 +1221,46 @@ const SCENARIOS: readonly Scenario[] = [
       expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
     },
   },
+  {
+    name: 'reads the state of a batch and of a flow as find reads them, without the members and the failed ids',
+    async run(h) {
+      const batch = await h.create({ total: 3, allowFailures: true });
+      expect(await h.run(batch.id, batch.members[0]!, 'failed')).toBe(true);
+      expect(await h.run(batch.id, batch.members[1]!, 'succeeded')).toBe(true);
+      const { members: _m, failedJobIds: _f, ...found } = (await h.composition.find(batch.id))!;
+      const state = (await h.composition.state!(batch.id))!;
+      expect(state).toEqual(found);
+      expect(state).toMatchObject({ kind: 'batch', pendingJobs: 2, failedJobs: 1 });
+      expect(Object.keys(state)).not.toContain('failedJobIds');
+      expect(Object.keys(state)).not.toContain('members');
+      expect(await h.composition.cancel(batch.id)).toBe(true);
+      expect((await h.composition.state!(batch.id))?.cancelledAt).toBe(h.clock.now());
+
+      const flow = await h.create({ kind: 'flow', total: 2, allowFailures: true });
+      expect(await h.run(flow.id, flow.members[0]!, 'succeeded')).toBe(true);
+      expect(await h.run(flow.id, flow.members[1]!, 'succeeded')).toBe(true);
+      const { members: _n, failedJobIds: _g, ...flowFound } = (await h.composition.find(flow.id))!;
+      expect(await h.composition.state!(flow.id)).toEqual(flowFound);
+      expect(await h.composition.state!(flow.id)).toMatchObject({ kind: 'flow', finishedAt: h.clock.now() });
+    },
+  },
+  {
+    name: 'reads no state for an unknown batch or an id that is no lowercase UUID',
+    async run(h) {
+      expect(await h.composition.state!(crypto.randomUUID())).toBeUndefined();
+      expect(await h.composition.state!("x' or '1'='1")).toBeUndefined();
+      expect(await h.composition.state!(crypto.randomUUID().toUpperCase())).toBeUndefined();
+    },
+  },
+  {
+    name: 'refuses to read the state of a batch of another format version, as find does',
+    async run(h) {
+      const { id } = await h.create({ total: 1 });
+      await h.markFormat(id, 2);
+      await expect(h.composition.state!(id)).rejects.toBeInstanceOf(QueueError);
+      await expect(h.composition.find(id)).rejects.toBeInstanceOf(QueueError);
+    },
+  },
 ];
 
 describe.each(queueKinds)('the %s queue driver, composing batches', (kind) => {
@@ -1969,7 +2009,33 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
         expect(await composition.find(id)).toMatchObject({ id });
         await queue.markContinuation(id, 'then', part, value);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
+        await expect(composition.state!(id)).rejects.toBeInstanceOf(QueueError);
       } finally {
+        await queue.close();
+      }
+    });
+  });
+
+  // `state` is only the cheap read if its script leaves the keys that grow with the jobs alone: the failed hash, the order list and the members hash. A key of the wrong type makes any command on it fail,
+  // so a read that never touches them still answers, and `find`, which reads them, does not — the same on every size of batch, with no count of commands that another test of the shared Redis could disturb.
+  describe.runIf(COMPOSES[kind] && kind === 'redis')('reading the state of a batch', () => {
+    it.each(['batch', 'flow'] as const)('does not touch the failed hash, the order list or the members hash of a %s', async (batchKind) => {
+      const queue = await queueUnderTest(kind);
+      const redis = redisConnections((queue.target as Extract<SharedTarget, { kind: 'redis' }>).url, (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix);
+      try {
+        const composition = (await queue.driver.composition?.())!;
+        const id = crypto.randomUUID();
+        const members = Array.from({ length: 3 }, () => crypto.randomUUID());
+        const created = batchKind === 'batch' ? { id, kind: 'batch' as const, total: 3, allowFailures: true } : { id, kind: 'flow' as const, total: 3, allowFailures: true, members: members.map((member) => ({ id: member, job: 'test.child' })), parent: push('parent') };
+        await composition.create([created], members.map((member) => ({ queue: 'member', payload: JSON.stringify({ member }), delaySeconds: 0 })));
+        expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
+        const hash = redis.get().key(`queues-batch:${id}`);
+        for (const key of [`${hash}:failed`, `${hash}:order`, redis.get().key(`queues-batch-members:${id}`)]) await redis.get().command(['DEL', key]).then(() => redis.get().command(['SET', key, 'not a hash or a list']));
+        // The keys that grow with the jobs are unreadable now: the state is still there, the whole batch is not.
+        expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
+        await expect(composition.find(id)).rejects.toThrow();
+      } finally {
+        await redis.close();
         await queue.close();
       }
     });

@@ -51,6 +51,7 @@ export type {
   ResultWrite,
   Settlement,
   StoredBatch,
+  StoredBatchState,
   StoredMember,
   StoredPush,
   StoredResult,

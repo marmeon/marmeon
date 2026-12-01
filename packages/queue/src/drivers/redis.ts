@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
-import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, settlementProblem, startBatch, toStoredBatch } from '../composition.ts';
+import { BATCH_FORMAT, isCompositionId, type BatchState, newBatchProblem, readBatchState, settlementProblem, startBatch, toStoredBatch, toStoredState } from '../composition.ts';
 import { QueueError } from '../registry.ts';
 import { PRIORITY_LIMIT, priorityOf } from '../runner.ts';
 import { longTimeout, MAX_TIMER_MS, sleep, timerSpan } from '../timers.ts';
@@ -20,6 +20,7 @@ import {
   type ReservedJob,
   type Settlement,
   type StoredBatch,
+  type StoredBatchState,
   type StoredPush,
   type StoredResult,
 } from '../driver.ts';
@@ -344,6 +345,7 @@ interface Scripts {
   readonly settle: RedisScript;
   readonly createBatches: RedisScript;
   readonly findBatch: RedisScript;
+  readonly stateBatch: RedisScript;
   readonly cancelBatch: RedisScript;
   readonly addToBatch: RedisScript;
   readonly batchResults: RedisScript;
@@ -654,6 +656,22 @@ return {
   verdicts,
   -- Only a flow's members hash is read: a batch's holds the members that ended, which can be many and which nothing reads.
   redis.call('hget', KEYS[1], 'kind') == 'flow' and redis.call('hgetall', KEYS[4]) or {},
+}`,
+    ),
+    // KEYS: batch hash. Reads what `findBatch` reads of the batch itself and no more: the fields, the queue and priority of each continuation and the verdicts. Never the failed hash,
+    // the order list or the members hash, which grow with the jobs; false when there is no batch.
+    stateBatch: defineRedisScript(
+      'queue.state-batch',
+      `${PAYLOAD_FITS}if redis.call('exists', KEYS[1]) == 0 then return false end
+local verdicts = {}
+for _, name in ipairs({ 'then', 'catch', 'finally', 'parent' }) do
+  local payload = redis.call('hget', KEYS[1], name .. '.payload')
+  verdicts[#verdicts + 1] = fitsPayload(payload) and 1 or (payload and -1 or 0)
+end
+return {
+  redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished'),
+  redis.call('hmget', KEYS[1], 'then.queue', 'then.priority', 'catch.queue', 'catch.priority', 'finally.queue', 'finally.priority', 'parent.queue', 'parent.priority'),
+  verdicts,
 }`,
     ),
     // KEYS: queue index, batch hash, then 4 keys per continuation the reading before the script found. ARGV: now (ms), the number of
@@ -1386,6 +1404,16 @@ export class RedisQueueDriver implements QueueDriver {
         members.flatMap((entry) => failed.get(entry.id) ?? []),
         members,
       );
+    },
+
+    state: async (id: string): Promise<StoredBatchState | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const [redis, { stateBatch }] = await Promise.all([this.#connection(), loadScripts()]);
+      const found = await redis.run<[(string | null)[], (string | null)[], number[]] | null>(stateBatch, [this.#batchKeys(redis, id).hash]);
+      if (!Array.isArray(found)) return undefined;
+      const state = this.#read(id, found[0]);
+      this.#readContinuations(id, found[1], found[2]);
+      return toStoredState(state);
     },
 
     cancel: async (id: string): Promise<boolean> => {

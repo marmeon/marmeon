@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connection } from '@marmeon/database';
-import { applyBatchEvent, batchDueForPrune, isCompositionId, MemberStateError, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, type MemberState, type MemberWrite } from '../composition.ts';
+import { applyBatchEvent, batchDueForPrune, type BatchEvent, type BatchState, isCompositionId, type MemberState, MemberStateError, type MemberWrite, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, toStoredState, withAvailableAt } from '../composition.ts';
 import type {
   FailedJob,
   FailedJobStore,
@@ -15,6 +15,7 @@ import type {
   ReservedJob,
   Settlement,
   StoredBatch,
+  StoredBatchState,
   StoredMember,
   StoredPush,
   StoredResult,
@@ -433,6 +434,11 @@ export function findStatement(sql: Sql, id: string) {
     union all
     select 0, b.options, null, null, null, null, null, null, null, null, 0 from job_batches b where b.id = ${id}
     order by part, pos, member`;
+}
+
+/** The batch `id` alone (its `options` record), not one of its member rows: what `state` reads. Exported for the EXPLAIN test. */
+export function stateStatement(sql: Sql, id: string) {
+  return sql<Pick<PartRow, 'options'>>`select b.options from job_batches b where b.id = ${id}`;
 }
 
 /** The results of the jobs that are members of the flow `id`, in the order of the members (part 1), and the batch itself (part 0). Exported for the EXPLAIN test. */
@@ -962,6 +968,14 @@ export class DatabaseQueueDriver implements QueueDriver {
       const entries = rows.slice(1).flatMap((row) => (row.member === null || row.job === null ? [] : [{ member: row.member, job: row.job, state: row.state, failed: row.state === 'failed' ? row.failed_job_id : null }]));
       const failed = entries.flatMap(({ failed: job }) => (job === null ? [] : [job]));
       return toStoredBatch(state, failed, state.kind === 'flow' ? entries.map(({ member, job, state: stored, failed: failedJob }): StoredMember => ({ id: member, job, state: stored === 'done' ? 'done' : stored === 'failed' && failedJob !== null ? 'failed' : 'pending' })) : undefined);
+    },
+
+    state: async (id: string): Promise<StoredBatchState | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const { db, sql } = await use(this.#connection, this.#cache);
+      const { rows } = await stateStatement(sql, id).execute(db);
+      const head = rows[0];
+      return head === undefined || head.options === null ? undefined : toStoredState(batchStateOf(id, head.options));
     },
 
     cancel: async (id: string): Promise<boolean> => {

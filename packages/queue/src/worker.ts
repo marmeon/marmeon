@@ -4,7 +4,7 @@ import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { COMPOSITION_TABLES_MISSING, DatabaseQueueDriver } from './drivers/database.ts';
-import { batchGateOf, childOutcomes, childResultValues, FlowFailedError, flowGateOf, flowOf as storedFlowOf, prepareAdded, toBatch } from './batches.ts';
+import { batchGateOf, childOutcomes, childResultValues, FlowFailedError, flowGateOf, flowOf as storedFlowOf, prepareAdded, readState, toBatch } from './batches.ts';
 import type { BatchSettlement, FailedJobStore, JobRecord, QueueComposition, QueueDriver, ReservedJob, Settlement, StoredMember } from './driver.ts';
 import type { Batch, ChildOutcome, JobClass, PendingJob } from './job.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
@@ -1468,7 +1468,7 @@ export class Worker {
     if (store === undefined) return hold(`${record.job} belongs to a batch, but the ${this.#deps.connection} queue connection keeps no batches: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} It waits for a worker whose connection does.`);
     let stored;
     try {
-      stored = await store.find(batch.id);
+      stored = await readState(store, batch.id);
     } catch (error) {
       // A batch the store cannot read is never touched: held until a worker that can read it runs the job.
       if (!(error instanceof QueueError)) throw error;
@@ -1602,6 +1602,17 @@ export class Worker {
     const store = await this.#deps.driver.composition?.();
     const found = await store?.find(id);
     return found === undefined ? undefined : toBatch(found);
+  }
+
+  /**
+   * Reads whether the batch is cancelled for `job.batch.cancelled()` from the state the gate reads — the cost of a gate, however many jobs ended on a store that offers `state()`.
+   * `undefined` when the batch is gone (the runner decides what that means for the job), `false` when the connection keeps no batches.
+   */
+  async #readCancelled(id: string): Promise<boolean | undefined> {
+    const store = await this.#deps.driver.composition?.();
+    if (store === undefined) return false;
+    const state = await readState(store, id);
+    return state === undefined ? undefined : state.cancelledAt !== undefined;
   }
 
   /** The store of this connection, for a parent that reads its flow: a `QueueError` when there is none or the flow is gone — a parent never reads an empty list for a flow it cannot see. */
@@ -1812,6 +1823,7 @@ export class Worker {
         signal: abort.signal,
         now: () => this.#deps.clock.now(),
         readBatch: (id) => this.#readBatch(id),
+        readCancelled: (id) => this.#readCancelled(id),
         readChildren: (id) => this.#readChildren(id),
         readChildResults: (id, results) => this.#readChildResults(id, results),
         addToBatch: (id, jobs, inherit) => this.#addToBatch(id, jobs, reserved.queue, inherit.priority),
@@ -2039,7 +2051,7 @@ export class Worker {
     // The child logger is built inside the guard: a logger whose child() throws costs neither failed() nor JobFailed.
     const log = (message: string): void => guardedLog(() => this.#deps.logger.child(bindings).error(message, { queue: reserved.queue }));
     const running = this.#deps.runner
-      .failed(prepared, { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection, signal: abort.signal, readBatch: (id) => this.#readBatch(id), readChildren: (id) => this.#readChildren(id), readChildResults: (id, results) => this.#readChildResults(id, results) }, error)
+      .failed(prepared, { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection, signal: abort.signal, readBatch: (id) => this.#readBatch(id), readCancelled: (id) => this.#readCancelled(id), readChildren: (id) => this.#readChildren(id), readChildResults: (id, results) => this.#readChildResults(id, results) }, error)
       .then(
         () => undefined,
         (thrown: unknown) => log(`failed() of ${name} threw: ${this.#message(thrown)}`),

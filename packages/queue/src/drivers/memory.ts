@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
-import { applyBatchEvent, batchDueForPrune, isCompositionId, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, MemberStateError, type MemberState, type MemberWrite } from '../composition.ts';
-import type { FailedJob, FailedJobStore, NewBatch, PruneBatchesOptions, PushOptions, QueueComposition, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob, Settlement, StoredBatch, StoredPush, StoredResult } from '../driver.ts';
+import { applyBatchEvent, batchDueForPrune, type BatchEvent, type BatchState, isCompositionId, type MemberState, MemberStateError, type MemberWrite, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, toStoredState, withAvailableAt } from '../composition.ts';
+import type { FailedJob, FailedJobStore, NewBatch, PruneBatchesOptions, PushOptions, QueueComposition, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob, Settlement, StoredBatch, StoredBatchState, StoredPush, StoredResult } from '../driver.ts';
 import { availableAtOf, withReleaseFields } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 
@@ -296,6 +296,12 @@ export class MemoryQueueDriver implements QueueDriver {
       const entries = [...(store?.members ?? [])];
       const failedJobIds = entries.flatMap(([, { state: member }]) => (member.state === 'failed' ? [member.job] : []));
       return toStoredBatch(state, failedJobIds, state.kind === 'flow' ? entries.map(([memberId, { job, state: member }]) => ({ id: memberId, job: job!, state: member.state === 'done' || (member.state === 'failed' && typeof member.job === 'string') ? member.state : ('pending' as const) })) : undefined);
+    },
+
+    state: async (id: string): Promise<StoredBatchState | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const state = this.#read(id);
+      return state === undefined ? undefined : toStoredState(state);
     },
 
     cancel: async (id: string): Promise<boolean> => {

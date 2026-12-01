@@ -15,10 +15,10 @@ import type { FailedJobStore, NewBatch, QueueComposition, QueueDriver, QueuedPus
 import { JobQueued } from './events.ts';
 import { QueueFake, type DispatchedJob } from './fake.ts';
 import { fakeJobContext } from './fake-context.ts';
-import { JobPayloadError, Queue, QueueError, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
+import { JobPayloadError, JobRegistry, Queue, QueueError, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import type { JobClass } from './job.ts';
-import { cipherContext } from './runner.ts';
+import { cipherContext, JobRunner } from './runner.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Batches: `queue.batch()` queues jobs together with the jobs that follow them, and the worker settles each member with its acknowledgement. The
@@ -199,6 +199,109 @@ class NotRegisteredJob {
   handle(): void {}
 }
 
+/** What `job.batch.cancelled()` said inside `failed()` of the jobs below. */
+const failedAnswers: (boolean | string)[] = [];
+
+/** Fails for good on its first try, after the action of its name; its `failed()` asks whether the batch is cancelled. */
+class FailedReadsCancelledJob {
+  static readonly job = 'test.failed-reads-cancelled';
+  static readonly schema = v.object({ name: v.string() });
+  static readonly tries = 1;
+  async handle(payload: JobPayload<typeof FailedReadsCancelledJob>, job: JobContext): Promise<void> {
+    await actions.get(payload.name)?.(job);
+    throw new Error('it fails');
+  }
+  async failed(_payload: unknown, _error: Error, job: JobContext): Promise<void> {
+    failedAnswers.push(await job.batch!.cancelled());
+  }
+}
+
+/** The events a refused count must still report: `JobProcessed` for a job that ran, `JobFailed` for one that failed for good. */
+const processedEvents: string[] = [];
+const failedEvents: string[] = [];
+class OutcomeRecorder {
+  handle(event: JobProcessed | JobFailed): void {
+    (event instanceof JobFailed ? failedEvents : processedEvents).push(event.job);
+  }
+}
+
+/** What each of these does when it fails for good, to see that `failed()` runs once and the entry of the failed jobs carries the real error. */
+function failedHook(name: string) {
+  return (_payload: unknown, error: Error): void => void calls.push(`failed-hook:${name}:${error.message}`);
+}
+
+class ThrowsToTheEndJob {
+  static readonly job = 'test.throws-to-the-end';
+  static readonly schema = v.object({});
+  static readonly tries = 2;
+  static readonly backoff = [0];
+  handle(): void {
+    calls.push('throws-to-the-end');
+    throw new Error('it throws every time');
+  }
+  failed(payload: unknown, error: Error): void {
+    failedHook('throws-to-the-end')(payload, error);
+  }
+}
+
+class FailsItselfJob {
+  static readonly job = 'test.fails-itself';
+  static readonly schema = v.object({});
+  static readonly tries = 3;
+  handle(_payload: unknown, job: JobContext): void {
+    calls.push('fails-itself');
+    job.fail('the job gave up');
+  }
+  failed(payload: unknown, error: Error): void {
+    failedHook('fails-itself')(payload, error);
+  }
+}
+
+class MaxExceptionsJob {
+  static readonly job = 'test.max-exceptions';
+  static readonly schema = v.object({});
+  static readonly tries = 5;
+  static readonly backoff = [0];
+  static readonly maxExceptions = 2;
+  handle(): void {
+    calls.push('max-exceptions');
+    throw new Error('it throws again');
+  }
+  failed(payload: unknown, error: Error): void {
+    failedHook('max-exceptions')(payload, error);
+  }
+}
+
+class BadResultJob {
+  static readonly job = 'test.bad-result';
+  static readonly schema = v.object({});
+  static readonly result = v.object({ ok: v.boolean() });
+  static readonly tries = 3;
+  handle(): { ok: boolean } {
+    calls.push('bad-result');
+    // What the schema refuses: the job is typed right, the value is not.
+    return { ok: 'not a boolean' } as unknown as { ok: boolean };
+  }
+  failed(payload: unknown, error: Error): void {
+    failedHook('bad-result')(payload, error);
+  }
+}
+
+/** A member that succeeds and keeps a result, for the count the store refuses after it ran: three tries, and a hook that must not run. */
+class CountedJob {
+  static readonly job = 'test.counted';
+  static readonly schema = v.object({});
+  static readonly result = v.object({ ok: v.boolean() });
+  static readonly tries = 3;
+  handle(): { ok: boolean } {
+    calls.push('counted');
+    return { ok: true };
+  }
+  failed(payload: unknown, error: Error): void {
+    failedHook('counted')(payload, error);
+  }
+}
+
 /** A member that may be attempted again, as a job whose claim expired is. */
 class ManyTriesJob {
   static readonly job = 'test.many-tries';
@@ -236,7 +339,7 @@ class ActionThenJob {
   }
 }
 
-const JOBS = [FailingCatchJob, FailingFinallyJob, DefaultNamedJob, FailedAddsJob, ActionMemberJob, ActionThenJob, FailingThenJob, ManyTriesJob, MemberJob, ThenJob, CatchJob, FinallyJob, SecretThenJob, ResultMemberJob, DiscardingMemberJob, RetryingMemberJob, OtherQueueMemberJob, ElsewhereJob];
+const JOBS = [FailingCatchJob, FailingFinallyJob, DefaultNamedJob, FailedAddsJob, ActionMemberJob, ActionThenJob, FailingThenJob, ManyTriesJob, MemberJob, ThenJob, CatchJob, FinallyJob, SecretThenJob, ResultMemberJob, DiscardingMemberJob, RetryingMemberJob, OtherQueueMemberJob, ElsewhereJob, ThrowsToTheEndJob, FailsItselfJob, MaxExceptionsJob, BadResultJob, CountedJob, FailedReadsCancelledJob];
 
 interface Line {
   readonly level: 'warn' | 'error' | 'info';
@@ -325,6 +428,9 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
   async function setup(options: { driver?: (queue: QueueUnderTest) => QueueDriver; others?: (queue: QueueUnderTest) => Record<string, QueueDriver>; database?: boolean; env?: Record<string, string> } = {}) {
     calls.length = 0;
     queuedEvents.length = 0;
+    processedEvents.length = 0;
+    failedAnswers.length = 0;
+    failedEvents.length = 0;
     failing.clear();
     seen.clear();
     ranWith.clear();
@@ -705,11 +811,11 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     await using ctx = await setup();
     await ctx.queue.batch([[ManyTriesJob, { n: 0 }]]);
     const store = await storeOf(ctx.under.driver);
-    const find = vi.spyOn(store, 'find').mockRejectedValueOnce(new Error('the database is down'));
+    const state = vi.spyOn(store, 'state').mockRejectedValueOnce(new Error('the database is down'));
     await expect(ctx.work()).rejects.toThrow('the database is down');
     expect(calls).toEqual([]);
     expect(await ctx.under.driver.counts?.('default')).toMatchObject({ reserved: 1 });
-    find.mockRestore();
+    state.mockRestore();
     ctx.under.clock.travel({ seconds: 91 });
     await ctx.work();
     expect(calls).toEqual(['many-tries:0']);
@@ -867,6 +973,76 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       // The members and the continuations saw their batch while it ran.
       expect(seen.get('member:0')).toMatchObject({ id: dispatched.id, found: expect.objectContaining({ id: dispatched.id }) });
       expect(seen.get('then:a')?.id).toBe(dispatched.id);
+    });
+
+    it('answers job.batch.cancelled() while it runs, and gates each member through the state of the batch', async () => {
+      await using ctx = await syncSetup();
+      const answers: boolean[] = [];
+      actions.set('ask', async (job) => {
+        answers.push(await job.batch!.cancelled());
+      });
+      failing.add(1);
+      const dispatched = await ctx.queue.batch([[ActionMemberJob, { name: 'ask' }], ...members(3), [ActionMemberJob, { name: 'ask' }]], { then: [ThenJob, { tag: 'a' }], catch: [CatchJob, { tag: 'a' }] });
+      // The member after the failure never started, because the batch was cancelled.
+      expect(answers).toEqual([false]);
+      expect(dispatched).toMatchObject({ cancelled: true, failedJobs: 1 });
+    });
+
+    /** The store of the batch that the sync connection builds for a dispatch, with what it is asked counted: it is the memory store of a driver nobody else holds. */
+    function watchSyncStore() {
+      const asked = { find: 0, state: 0 };
+      const stores: QueueComposition[] = [];
+      const original = MemoryQueueDriver.prototype.composition;
+      const spy = vi.spyOn(MemoryQueueDriver.prototype, 'composition').mockImplementation(async function (this: MemoryQueueDriver) {
+        const store = await original.call(this);
+        if (!stores.includes(store)) {
+          stores.push(store);
+          const find = store.find.bind(store);
+          const state = store.state!.bind(store);
+          vi.spyOn(store, 'find').mockImplementation(async (id) => (asked.find++, find(id)));
+          vi.spyOn(store, 'state').mockImplementation(async (id) => (asked.state++, state(id)));
+        }
+        return store;
+      });
+      onTestFinished(() => spy.mockRestore());
+      return { asked, stores };
+    }
+
+    it('gates each member through the state of its batch: the reads of find do not grow with the members', async () => {
+      await using ctx = await syncSetup();
+      const { asked } = watchSyncStore();
+      const counts: { find: number; state: number }[] = [];
+      for (const size of [4, 12]) {
+        const before = { ...asked };
+        await ctx.queue.batch(Array.from({ length: size }, () => [ActionMemberJob, { name: 'none' }] as const), { allowFailures: true });
+        counts.push({ find: asked.find - before.find, state: asked.state - before.state });
+      }
+      // One state read for each member; find only for the end of the dispatch (the batches that did not finish, and the batch it resolves with), whatever the size.
+      expect(counts).toEqual([{ find: 2, state: 4 }, { find: 2, state: 12 }]);
+    });
+
+    it('answers job.batch.cancelled() true in failed() once the failure cancelled the batch', async () => {
+      await using ctx = await syncSetup();
+      await ctx.queue.batch([[FailedReadsCancelledJob, { name: 'none' }], [FailedReadsCancelledJob, { name: 'none' }]]);
+      expect(failedAnswers).toEqual([true]);
+    });
+
+    it('answers job.batch.cancelled() true for a member and false for a continuation when the batch is gone', async () => {
+      await using ctx = await syncSetup();
+      const { stores } = watchSyncStore();
+      const answers: boolean[] = [];
+      actions.set('gone', async (job) => {
+        await stores.at(-1)!.prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 });
+        answers.push(await job.batch!.cancelled());
+      });
+      actions.set('then-gone', async (job) => {
+        await stores.at(-1)!.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 });
+        answers.push(await job.batch!.cancelled());
+      });
+      // A batch that is gone ends the dispatch with an error (it did not finish), after the answers were given.
+      await expect(ctx.queue.batch([[ActionMemberJob, { name: 'gone' }]])).rejects.toThrow(/did not finish/);
+      await expect(ctx.queue.batch(members(1), { then: [ActionThenJob, { name: 'then-gone' }] })).rejects.toThrow(/did not finish/);
+      expect(answers).toEqual([true, false]);
     });
 
     it('runs catch and finally for a member that fails, does not throw, and resolves with a cancelled batch', async () => {
@@ -1127,6 +1303,166 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       });
       expect(queued().map((event) => event.jobId)).toEqual(ids);
       expect(queued().map((event) => event.job)).toEqual(['test.member', 'test.member']);
+    });
+  });
+
+  describe('the gate and cancelled()', () => {
+    /** Counts what the store is asked, and lets it through; `state` is left out of the count when the store has none. */
+    function ask(store: QueueComposition): { find: number; state: number } {
+      const asked = { find: 0, state: 0 };
+      const find = store.find.bind(store);
+      vi.spyOn(store, 'find').mockImplementation(async (id) => (asked.find++, find(id)));
+      if (store.state !== undefined) {
+        const state = store.state.bind(store);
+        vi.spyOn(store, 'state').mockImplementation(async (id) => (asked.state++, state(id)));
+      }
+      return asked;
+    }
+
+    it('lets every member through the state of its batch alone: the members and the failed ids are never read, however many ended', async () => {
+      await using ctx = await setup();
+      const asked = ask(await storeOf(ctx.under.driver));
+      await ctx.queue.batch(Array.from({ length: 4 }, () => [ActionMemberJob, { name: 'none' }] as const), { allowFailures: true });
+      await ctx.work();
+      expect(asked.find).toBe(0);
+      expect(asked.state).toBe(4);
+    });
+
+    it('answers job.batch.cancelled() from the state of the batch: false while it runs, true once cancelled, with no member read', async () => {
+      await using ctx = await setup();
+      const asked = ask(await storeOf(ctx.under.driver));
+      const answers: boolean[] = [];
+      actions.set('ask', async (job) => {
+        answers.push(await job.batch!.cancelled());
+        await ctx.queue.cancelBatch(job.batch!.id);
+        answers.push(await job.batch!.cancelled());
+      });
+      await ctx.queue.batch([[ActionMemberJob, { name: 'ask' }]], { then: [ThenJob, { tag: 'a' }], finally: [FinallyJob, { tag: 'a' }] });
+      await ctx.work();
+      expect(answers).toEqual([false, true]);
+      // The gate of the member and its two answers (the continuation reads `get()`, which is the whole batch).
+      expect(asked.state).toBe(3);
+      expect(asked.find).toBe(0);
+    });
+
+    it('answers job.batch.cancelled() true for a member whose batch is gone, and false for a continuation of a batch that is gone', async () => {
+      await using ctx = await setup();
+      const answers: boolean[] = [];
+      actions.set('then', async (job) => {
+        answers.push(await job.batch!.cancelled());
+      });
+      await ctx.queue.batch(members(1), { then: [ActionThenJob, { name: 'then' }] });
+      await ctx.work();
+      expect(answers).toEqual([false]);
+      const store = await storeOf(ctx.under.driver);
+      const gone = await ctx.queue.batch([[ActionMemberJob, { name: 'gone' }]]);
+      actions.set('gone', async (job) => {
+        await store.prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 });
+        answers.push(await job.batch!.cancelled());
+        expect(await job.batch!.get()).toBeUndefined();
+      });
+      await ctx.work();
+      expect(await ctx.queue.findBatch(gone.id)).toBeUndefined();
+      // A member of a batch that is gone is dropped by the gate when it comes up, so a running one stops as well; a continuation has no batch it could be dropped from.
+      expect(answers).toEqual([false, true]);
+      // The batch of a continuation, gone while it runs.
+      actions.set('then-gone', async (job) => {
+        await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 });
+        answers.push(await job.batch!.cancelled());
+      });
+      await ctx.queue.batch(members(1), { then: [ActionThenJob, { name: 'then-gone' }] });
+      await ctx.work();
+      expect(answers).toEqual([false, true, false]);
+    });
+
+    it('answers job.batch.cancelled() true in failed() after the failure cancelled the batch, and true when the batch is gone by then', async () => {
+      await using ctx = await setup();
+      await ctx.queue.batch([[FailedReadsCancelledJob, { name: 'none' }]]);
+      await ctx.work();
+      expect(failedAnswers).toEqual([true]);
+      const store = await storeOf(ctx.under.driver);
+      actions.set('prune', async () => void (await store.prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 })));
+      await ctx.queue.batch([[FailedReadsCancelledJob, { name: 'prune' }]], { allowFailures: true });
+      await ctx.work();
+      expect(failedAnswers).toEqual([true, true]);
+    });
+
+    it('gives a member of a gone batch true and a store without state() the same answers, from find', async () => {
+      const answers: boolean[] = [];
+      await using ctx = await setup({
+        driver: (queue) => ({
+          ...queue.driver,
+          push: (name, payload, delay, options) => queue.driver.push(name, payload, delay, options),
+          reserve: (queues) => queue.driver.reserve(queues),
+          ack: (job, next, settlement) => queue.driver.ack(job, next, settlement),
+          release: (job, delay, options) => queue.driver.release(job, delay, options),
+          fail: (job, settlement) => queue.driver.fail(job, settlement),
+          size: (name) => queue.driver.size(name),
+          queues: () => queue.driver.queues(),
+          composition: async () => {
+            const store = await queue.driver.composition!();
+            return store === undefined ? undefined : { ...store, state: undefined };
+          },
+        }),
+      });
+      const store = await storeOf(ctx.under.driver);
+      actions.set('gone', async (job) => {
+        answers.push(await job.batch!.cancelled());
+        await store.prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 });
+        answers.push(await job.batch!.cancelled());
+      });
+      await ctx.queue.batch([[ActionMemberJob, { name: 'gone' }]]);
+      await ctx.work();
+      expect(answers).toEqual([false, true]);
+    });
+
+    it.runIf(kind === 'memory')('answers job.batch.cancelled() false, for a member and for a continuation, when the runner is given no way to read a batch', async () => {
+      await using ctx = await setup();
+      const container = ctx.application.container;
+      const runner = new JobRunner(container, container.make(JobRegistry), () => ctx.connections.cipher());
+      const answers: boolean[] = [];
+      actions.set('ask', async (job) => void answers.push(await job.batch!.cancelled()));
+      const id = crypto.randomUUID();
+      const uuid = crypto.randomUUID();
+      const record = { v: 2, uuid, job: 'test.action-member', data: { name: 'ask' }, tries: 1, backoff: [], dispatchedAt: ctx.under.clock.now() };
+      for (const extra of [{ batch: { id, member: uuid } }, { follows: id }]) {
+        const prepared = await runner.prepare(JSON.stringify({ ...record, ...extra }));
+        if (prepared.kind !== 'ready') throw new Error(`The record is not ready: ${prepared.kind}`);
+        await runner.run(prepared, { attempt: 1, queue: 'default', connection: 'test', signal: new AbortController().signal });
+      }
+      expect(answers).toEqual([false, false]);
+    });
+
+    it('turns a refusal of the find that a store without state() falls back to into a BatchRefusedError, as state() throws it', async () => {
+      const errors: unknown[] = [];
+      let refusing = false;
+      await using ctx = await setup({
+        driver: (queue) => ({
+          ...queue.driver,
+          push: (name, payload, delay, options) => queue.driver.push(name, payload, delay, options),
+          reserve: (queues) => queue.driver.reserve(queues),
+          ack: (job, next, settlement) => queue.driver.ack(job, next, settlement),
+          release: (job, delay, options) => queue.driver.release(job, delay, options),
+          fail: (job, settlement) => queue.driver.fail(job, settlement),
+          size: (name) => queue.driver.size(name),
+          queues: () => queue.driver.queues(),
+          composition: async () => {
+            const store = await queue.driver.composition!();
+            return store === undefined ? undefined : { ...store, state: undefined, find: (id: string) => (refusing ? Promise.reject(new QueueError('The stored batch cannot be read.')) : store.find(id)) };
+          },
+        }),
+      });
+      await ctx.queue.batch([[ActionMemberJob, { name: 'ask' }]]);
+      // The gate passes, then the batch turns unreadable under the job.
+      actions.set('ask', async (job) => {
+        refusing = true;
+        await job.batch!.cancelled().catch((error: unknown) => void errors.push(error));
+        refusing = false;
+      });
+      await ctx.work();
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBeInstanceOf(BatchRefusedError);
+      expect(errors[0]).not.toBeInstanceOf(QueueError);
     });
   });
 

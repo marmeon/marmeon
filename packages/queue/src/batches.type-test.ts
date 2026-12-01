@@ -54,6 +54,12 @@ export async function shape(): Promise<void> {
 // `job.batch` is there for every job, and is `undefined` for a job outside a batch.
 export const batchId: string | undefined = job.batch?.id;
 export const read: Promise<Batch | undefined> | undefined = job.batch?.get();
+// `cancelled()` reads the state of the batch alone and resolves with a boolean; it takes no argument.
+export const isCancelled: Promise<boolean> | undefined = job.batch?.cancelled();
+// @ts-expect-error -- cancelled() resolves with a boolean, not the batch
+export const notABatch: Promise<Batch | undefined> | undefined = job.batch?.cancelled();
+// @ts-expect-error -- cancelled() takes no argument
+job.batch?.cancelled('id');
 // @ts-expect-error -- `batch` is not always there: a job outside a batch has none
 export const notAlways: string = job.batch.id;
 

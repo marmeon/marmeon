@@ -1,4 +1,4 @@
-import type { NewBatch, PruneBatchesOptions, Settlement, StoredBatch, StoredMember, StoredPush } from './driver.ts';
+import type { NewBatch, PruneBatchesOptions, Settlement, StoredBatch, StoredBatchState, StoredMember, StoredPush } from './driver.ts';
 import { PRIORITY_LIMIT } from './registry.ts';
 
 /** The format version of a stored batch: the `v` of its structure. A reader of another version never reads it and a writer never writes it. */
@@ -363,6 +363,23 @@ export function toStoredBatch(state: BatchState, failedJobIds: readonly string[]
     failedJobIds: [...failedJobIds],
     allowFailures: state.allowFailures,
     ...(members === undefined ? {} : { members: members.map(({ id, job, state: member }) => ({ id, job, state: member })) }),
+    createdAt: state.createdAt,
+    ...(state.cancelledAt === undefined ? {} : { cancelledAt: state.cancelledAt }),
+    ...(state.finishedAt === undefined ? {} : { finishedAt: state.finishedAt }),
+  };
+}
+
+/** What `state()` reports of a batch: its counters and times, with no list of members or of failed ids. */
+export function toStoredState(state: BatchState): StoredBatchState {
+  return {
+    v: state.v,
+    id: state.id,
+    kind: state.kind,
+    ...(state.name === undefined ? {} : { name: state.name }),
+    totalJobs: state.totalJobs,
+    pendingJobs: state.pendingJobs,
+    failedJobs: state.failedJobs,
+    allowFailures: state.allowFailures,
     createdAt: state.createdAt,
     ...(state.cancelledAt === undefined ? {} : { cancelledAt: state.cancelledAt }),
     ...(state.finishedAt === undefined ? {} : { finishedAt: state.finishedAt }),
