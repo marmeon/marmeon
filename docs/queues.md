@@ -573,7 +573,7 @@ package stops the app at its start, with what to do.
 | `redis` | Lists and sorted sets in Redis. | Many jobs, in an app that runs Redis anyway. |
 | `sync` | Nowhere: `handle()` runs at the dispatch, in a scope of its own, and its error is the dispatch's. It ignores `delay`, a valid `priority`, `tries`, `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`, and cannot stop a job at its `timeout`. | Scripts, and tests that want the work done at once. |
 
-The `database` and `redis` drivers keep no [job results](#job-results): they have no store for them, so `queue.result()` throws a `QueueError` on them, and a worker acknowledges a job with a `static result` without storing it. The in-memory driver behind the test queue keeps them.
+The `database` and `redis` drivers keep [job results](#job-results) next to their jobs, and so does the in-memory driver behind the test queue. The `database` driver needs its tables for them (see the tables below): until they exist and the processes have restarted, `queue.result()` throws a `QueueError` that names the migration, and a worker acknowledges a job with a `static result` without storing it.
 
 A `sync` job runs once, at its dispatch, or at the commit when you dispatch inside a transaction. It ignores `delay`, a valid `priority`, `tries`,
 `backoff`, `jitter`, `retryDelay`, `retryFor` and `maxExceptions`. At the job's `timeout`, `job.signal` aborts with a `JobTimeoutError`, and so does the signal of `failed()` at its own timeout. Nothing stops a job that ignores the signal: the dispatch waits until `handle()` returns, and an error that `handle()` throws after the abort reaches the caller as a `JobTimeoutError`. A delay logs one warning per app, connection and job name. A queued listener gets one per event and listener, a notification one per
@@ -623,6 +623,10 @@ the release before keep claiming and writing as they did. Without the priority c
 queue's migrations with `publish` sees `marmeon check` name the missing migration. The migration of the tables runs on
 `QUEUE_DATABASE_CONNECTION` (`queueTablesConnection`), the ones of the priority column and the batch tables on the same connection whatever `QUEUE_FAILED_CONNECTION` says (`queueJobsConnection`), and the [migrations](migrations.md#the-frameworks-tables) page says what to do when `failed_jobs` goes
 elsewhere.
+
+The `database` driver keeps job batches, flows and stored job results in `job_batches`, `job_batch_members` and `job_results`, on the connection of `jobs`. It writes the count of a job and its result in the transaction that ends the job's claim, and only while the worker still holds the claim. A job therefore counts once, and a `then`, `catch`, `finally` or parent is queued once, however many workers run and however often a job is delivered. The count of one job reads and writes its own row and the counters of its batch, so it does not grow with the size of the batch. The tables keep a job name of at most 255 characters: creating a flow with a member whose job name is longer is refused with a `QueueError`, and so is the settlement of a job whose stored result names a longer one, which then stays claimed. An expired result stays in `job_results` until a prune removes it: `queue.result()` skips it, but the row and its value stay on disk until then.
+
+The driver offers batches and results once every column of the three tables exists, as it does for the priority column: it asks the schema once and remembers the answer, so restart the processes after `marmeon migrate`. While a table or column is missing, the driver offers no store, so the queue passes it no settlement and a job ends as it always did. A call that does pass a settlement is refused with a `QueueError` that names the migration, and the job stays claimed. A batch stored by a release that writes another format version is neither read nor written, and its jobs stay claimed. Your app needs no code change for this.
 
 ### Queue drivers and failed-job stores
 
@@ -979,7 +983,7 @@ The id of a job is a random UUID, but it grants no access. Store it with its own
 
 ### Drivers, `sync` and the fake
 
-A driver keeps results in the [store it offers with `composition`](drivers.md#queue-drivers-and-failed-job-stores). A connection whose driver has none runs the job and acknowledges it without a result. The worker logs one warning for each job name and process, and `queue.result()` on that connection throws a `QueueError`. The `database` and `redis` drivers have no such store: only the in-memory driver of the test queue keeps results. A job whose id is not a lowercase UUID, as a record from outside the queue may have, runs and is acknowledged without a result as well.
+A driver keeps results in the [store it offers with `composition`](drivers.md#queue-drivers-and-failed-job-stores). A connection whose driver has none runs the job and acknowledges it without a result. The worker logs one warning for each job name and process, and `queue.result()` on that connection throws a `QueueError`. The `database`, `redis` and in-memory drivers have such a store; the `database` driver only once the tables of batches and results exist and the processes have restarted. A job whose id is not a lowercase UUID, as a record from outside the queue may have, runs and is acknowledged without a result as well.
 
 The `sync` connection stores no result: `queue.result()` throws a `QueueError` there. It still checks the value as a worker does, so a result that is too big or that its schema rejects fails the dispatch.
 

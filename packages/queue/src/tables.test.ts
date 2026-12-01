@@ -5,11 +5,14 @@ import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import { RedisServiceProvider } from '@marmeon/redis';
 import { CliServiceProvider } from 'marmeon';
+import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, freshTarget, migrate, REDIS_URL, silent, type SharedTarget } from './__fixtures__/targets.ts';
+import { QueueConfig } from './config.ts';
+import { QueueConnections } from './connections.ts';
 import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from './commands/failed.ts';
 import { JOB_BATCH_MEMBERS_COLUMNS, JOB_BATCH_MEMBERS_TABLE, JOB_BATCHES_COLUMNS, JOB_BATCHES_TABLE, JOB_RESULTS_COLUMNS, JOB_RESULTS_TABLE } from './drivers/database.ts';
-import { QueueServiceProvider } from './index.ts';
+import { Queue, QueueError, QueueServiceProvider } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const load = async (file: URL) => ((await import(file.href)) as { default: Migration }).default;
@@ -249,6 +252,55 @@ describe('the tables readiness waits for', () => {
     expect(names, 'the tables the test says it has').toEqual(options.batches ? ['job_batch_members', 'job_batches', 'job_results'] : []);
     const report = await application.container.make(HealthChecks).run(application.container);
     expect(report.ok, JSON.stringify(report.checks)).toBe(true);
+  });
+
+  it.each([false, true])('gives the queue driver of the app its store only when the tables exist (tables: %s), and writes through the transaction of the app', async (batches) => {
+    await using application = await createApplication(
+      { root: tempDir('marmeon-queue-tables-'), discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, EncryptionServiceProvider, QueueServiceProvider] },
+      {
+        env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=', NODE_ENV: 'test', QUEUE_DRIVER: 'database' },
+        override: (container) => container.instance(Logger, silent),
+      },
+    );
+    const connections = application.container.make(Connections);
+    await migrate(connections, { batches });
+    const driver = application.container.make(QueueConnections).driver(application.container.make(QueueConfig).default);
+    const store = await driver.composition?.();
+    expect(store !== undefined).toBe(batches);
+    if (store === undefined) {
+      // Without the tables a result cannot be read, and the refusal names the migration that adds them.
+      const ResultJob = class {
+        static readonly job = 'test.tables-result';
+        static readonly schema = v.object({});
+        static readonly result = v.object({});
+        handle() {
+          return {};
+        }
+      };
+      const refusal = application.container.make(Queue).result(ResultJob, crypto.randomUUID());
+      await expect(refusal).rejects.toThrow(QueueError);
+      await expect(application.container.make(Queue).result(ResultJob, crypto.randomUUID())).rejects.toThrow(/cannot keep job results yet: the tables .*make:queue-table/);
+      return;
+    }
+    const id = crypto.randomUUID();
+    const member = crypto.randomUUID();
+    await connections.transaction(async () => {
+      // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+      await store.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: { queue: 'follow', payload: '{}' } }], [{ queue: 'work', payload: '{}', delaySeconds: 0 }]);
+      const job = await driver.reserve(['work']);
+      expect(await driver.ack(job!, undefined, { batch: { id, member, job: member, outcome: 'succeeded' } })).toBe(true);
+    });
+    expect(await store.find(id)).toMatchObject({ pendingJobs: 0 });
+    expect(await driver.size('follow')).toBe(1);
+    const rolledBack = crypto.randomUUID();
+    await connections
+      .transaction(async () => {
+        await store.create([{ id: rolledBack, kind: 'batch', total: 1, allowFailures: false }], [{ queue: 'work', payload: '{}', delaySeconds: 0 }]);
+        throw new Error('rollback');
+      })
+      .catch(() => {});
+    expect(await store.find(rolledBack)).toBeUndefined();
+    expect(await driver.size('work')).toBe(0);
   });
 
   it.skipIf(!REDIS_URL)('are the failed-job table alone for a Redis queue that keeps its failures in the database', async () => {

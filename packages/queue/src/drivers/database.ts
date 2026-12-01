@@ -1,6 +1,23 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connection } from '@marmeon/database';
-import type { FailedJob, FailedJobStore, PushOptions, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob } from '../driver.ts';
+import { applyBatchEvent, isCompositionId, MemberStateError, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, type MemberState, type MemberWrite } from '../composition.ts';
+import type {
+  FailedJob,
+  FailedJobStore,
+  NewBatch,
+  PruneBatchesOptions,
+  PushOptions,
+  QueueComposition,
+  QueueCounts,
+  QueuedPush,
+  QueueDriver,
+  ReleaseOptions,
+  ReservedJob,
+  Settlement,
+  StoredBatch,
+  StoredPush,
+  StoredResult,
+} from '../driver.ts';
 import { availableAtOf, withReleaseFields } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { priorityOf } from '../runner.ts';
@@ -20,6 +37,28 @@ export const JOB_RESULTS_TABLE = 'job_results';
 export const JOB_BATCHES_COLUMNS = ['id', 'kind', 'name', 'total_jobs', 'pending_jobs', 'failed_jobs', 'options', 'created_at', 'cancelled_at', 'finished_at'];
 export const JOB_BATCH_MEMBERS_COLUMNS = ['batch_id', 'member', 'position', 'job', 'state', 'failed_job_id'];
 export const JOB_RESULTS_COLUMNS = ['uuid', 'batch_id', 'job', 'result', 'created_at', 'expires_at'];
+/** Every table the composition store writes, with the columns it needs: a store is offered only when all of them exist. */
+export const COMPOSITION_TABLES: Readonly<Record<string, readonly string[]>> = {
+  [JOB_BATCHES_TABLE]: JOB_BATCHES_COLUMNS,
+  [JOB_BATCH_MEMBERS_TABLE]: JOB_BATCH_MEMBERS_COLUMNS,
+  [JOB_RESULTS_TABLE]: JOB_RESULTS_COLUMNS,
+};
+
+/**
+ * Whether every column of {@link COMPOSITION_TABLES} exists, asking `has` (a `tableHasColumn` of the connection) for one column at a time.
+ * `keep` is false when one answer may not be remembered.
+ */
+export async function tablesFound(has: (table: string, column: string) => Promise<{ readonly found: boolean; readonly keep: boolean }>): Promise<{ readonly found: boolean; readonly keep: boolean }> {
+  let keep = true;
+  for (const [table, columns] of Object.entries(COMPOSITION_TABLES)) {
+    for (const column of columns) {
+      const answer = await has(table, column);
+      keep &&= answer.keep;
+      if (!answer.found) return { found: false, keep };
+    }
+  }
+  return { found: true, keep };
+}
 
 /** The database drivers the queue's and the failed-job store's SQL is written for: every caller that hands them a connection checks against this list. */
 export const DATABASE_QUEUE_DRIVERS = ['sqlite', 'pgsql'] as const;
@@ -51,7 +90,16 @@ export interface DatabaseQueueConnection {
    * with `keep: false` (a transaction of this process is changing the schema) the driver does not remember it.
    */
   readonly hasPriority?: (through?: Connection<any>) => Promise<boolean | { readonly found: boolean; readonly keep: boolean }>;
+  /**
+   * Whether the tables of job batches and results exist with every column of {@link COMPOSITION_TABLES} (see {@link tablesFound}), read exactly like
+   * `hasPriority`. Without it, or when it does not answer `true`, the driver offers no batches and results.
+   */
+  readonly hasTables?: (through?: Connection<any>) => Promise<boolean | { readonly found: boolean; readonly keep: boolean }>;
 }
+
+/** What a settlement is told while the tables of job batches and results are missing columns that this process knows of. */
+export const COMPOSITION_TABLES_MISSING =
+  'of job batches and results (job_batches, job_batch_members, job_results) are missing or lack columns that this process knows of: run marmeon make:queue-table (or marmeon publish @marmeon/queue, if your app publishes the queue\'s migrations) and marmeon migrate, then restart the processes that dispatch or work jobs.';
 
 /** What a dispatch with a priority is told while the jobs table has no integer column for it that this process knows of. */
 export const PRIORITY_COLUMN_MISSING =
@@ -293,6 +341,150 @@ async function claimPicked(
 }
 
 /**
+ * The last write of a driver on each transaction of an app: they run one after the other, since a savepoint takes back every statement sent
+ * while it is open. A write must not start another write of the queue on the same transaction from inside itself: it would wait for itself.
+ */
+const units = new WeakMap<object, Promise<unknown>>();
+/** Savepoint names are unique in the process. */
+let savepoints = 0;
+
+function serially<R>(transaction: object, run: () => Promise<R>): Promise<R> {
+  const result = (units.get(transaction) ?? Promise.resolve()).then(run);
+  units.set(transaction, result.catch(() => {}));
+  return result;
+}
+
+/** What applying an event to a stored batch gives: see {@link applyBatchEvent}. */
+interface Applied {
+  readonly state: BatchState;
+  readonly push: StoredPush[];
+  readonly changed: boolean;
+  readonly member?: MemberWrite;
+}
+
+/** How many batches one pruning transaction deletes. */
+const PRUNE_CHUNK = 500;
+
+/** The longest job name the tables keep: the columns `job` of `job_batch_members` and `job_results`. */
+const MAX_JOB_NAME = 255;
+
+interface ResultRow {
+  uuid: string;
+  batch_id: string | null;
+  job: string;
+  result: string;
+  expires_at: number | string;
+}
+
+function resultOf(row: ResultRow): StoredResult {
+  return { id: row.uuid, job: row.job, value: row.result, expiresAt: Number(row.expires_at), ...(row.batch_id === null ? {} : { batch: row.batch_id }) };
+}
+
+/** The state in a stored `options` text, or `undefined` when it is no JSON or no structure this release reads. */
+function readStoredState(options: string): BatchState | undefined {
+  try {
+    return readBatchState(JSON.parse(options)).state;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The state of the stored batch `id`, or a `QueueError` that says why it is not read: a structure of another version is never read or written. */
+function batchStateOf(id: string, options: string | object): BatchState {
+  let json: unknown;
+  try {
+    json = typeof options === 'string' ? JSON.parse(options) : options;
+  } catch {
+    throw new QueueError(`The stored batch ${id} cannot be read: it is not JSON. Nothing was changed.`);
+  }
+  const read = readBatchState(json);
+  if (read.state === undefined) throw new QueueError(`The stored batch ${id} cannot be read: ${read.reason}. Nothing was changed.`);
+  if (read.state.id !== id) throw new QueueError(`The stored batch ${id} cannot be read: its structure belongs to another batch. Nothing was changed.`);
+  return read.state;
+}
+
+interface PartRow {
+  part: number;
+  /** The text of `options`; the SQLite reader of `@marmeon/database` parses a column of a union that no table column leads, so it may arrive parsed. */
+  options: string | object | null;
+  member: string | null;
+  job: string | null;
+  state: string | null;
+  failed_job_id: string | null;
+  uuid: string | null;
+  batch_id: string | null;
+  result: string | null;
+  expires_at: number | string | null;
+}
+
+// The two statements below read the batch and its rows in one statement, so they are one snapshot. The rows of the members come first in
+// the union: the SQLite reader takes the declared type of a column from the first branch, and a column that has none is parsed when it looks
+// like JSON, which would change a stored result.
+
+/**
+ * The members of the stored batch `id` in the order `create` gave them (part 1: all of them for a flow, only the failed ones for a batch)
+ * and the batch itself (part 0). Exported for the EXPLAIN test.
+ */
+export function findStatement(sql: Sql, id: string) {
+  return sql<PartRow>`select 1 as part, null as options, m.member, m.job, m.state, m.failed_job_id, null as uuid, null as batch_id, null as result, null as expires_at, m."position" as pos
+      from job_batch_members m join job_batches b on b.id = m.batch_id
+      where m.batch_id = ${id} and (b.kind = 'flow' or (m.state = 'failed' and m.failed_job_id is not null))
+    union all
+    select 0, b.options, null, null, null, null, null, null, null, null, 0 from job_batches b where b.id = ${id}
+    order by part, pos, member`;
+}
+
+/** The results of the jobs that are members of the flow `id`, in the order of the members (part 1), and the batch itself (part 0). Exported for the EXPLAIN test. */
+export function resultsStatement(sql: Sql, id: string) {
+  return sql<PartRow>`select 1 as part, null as options, m.member, r.job, null as state, null as failed_job_id, r.uuid, r.batch_id, r.result, r.expires_at, m."position" as pos
+      from job_results r join job_batch_members m on m.batch_id = r.batch_id and m.member = r.uuid
+      join job_batches b on b.id = m.batch_id
+      where r.batch_id = ${id} and b.kind = 'flow'
+    union all
+    select 0, b.options, null, null, null, null, null, null, null, null, 0 from job_batches b where b.id = ${id}
+    order by part, pos, member`;
+}
+
+/** The result of the job `id` while it has not expired. Exported for the EXPLAIN test. */
+export function resultStatement(sql: Sql, { id, now }: { id: string; now: number }) {
+  return sql<ResultRow>`select uuid, batch_id, job, result, expires_at from job_results where uuid = ${id} and expires_at > cast(${now} as bigint)`;
+}
+
+/**
+ * The ids of the batches a pruning kind names (the caller judges each one again under a lock, see {@link pruneDue}): `finished` ones
+ * that finished before `before`, `cancelled` ones that did not finish and were cancelled before it, `unfinished` ones that did not finish and
+ * began before it. Each reads through the index on `(finished_at, created_at)`. Exported for the EXPLAIN test.
+ */
+export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' | 'unfinished', before: number) {
+  const where = {
+    finished: sql`finished_at < cast(${before} as bigint)`,
+    cancelled: sql`finished_at is null and cancelled_at is not null and cancelled_at < cast(${before} as bigint)`,
+    unfinished: sql`finished_at is null and created_at < cast(${before} as bigint)`,
+  }[kind];
+  return sql<{ id: string }>`select id from job_batches where ${where}`;
+}
+
+/**
+ * Whether a batch is due for pruning under all of `options`, the same test the other drivers make: a finished batch by `finishedBefore`, an
+ * unfinished one by `cancelledBefore` or `unfinishedBefore`. Read under the batch's lock, so a batch a worker finished after its id was read is judged as it is now.
+ */
+export function pruneDue(sql: Sql, options: PruneBatchesOptions) {
+  const before = (cutoff: number | undefined, condition: (at: number) => ReturnType<Sql>) => (cutoff === undefined ? sql`1 = 0` : condition(cutoff));
+  return sql`(case when finished_at is not null then ${before(options.finishedBefore, (at) => sql`finished_at < cast(${at} as bigint)`)}
+    else (${before(options.cancelledBefore, (at) => sql`cancelled_at is not null and cancelled_at < cast(${at} as bigint)`)}) or (${before(options.unfinishedBefore, (at) => sql`created_at < cast(${at} as bigint)`)}) end)`;
+}
+
+/**
+ * Deletes the results that expired by `now`, except those of a job that is a member of a stored flow: its parent reads them. The members
+ * are found through the unique key `(batch_id, member)`, the expired results through the index on `expires_at`. Exported for the EXPLAIN test.
+ */
+export function pruneResultsStatement(sql: Sql, now: number) {
+  return sql`delete from job_results where expires_at <= cast(${now} as bigint) and not exists (
+      select 1 from job_batch_members m join job_batches b on b.id = m.batch_id
+      where m.batch_id = job_results.batch_id and m.member = job_results.uuid and b.kind = 'flow')`;
+}
+
+/**
  * Jobs in the app's database (`QUEUE_DRIVER=database`) — the table `jobs`.
  *
  * **The claim is atomic across any number of workers:** one statement `UPDATE jobs … WHERE id = (SELECT id … LIMIT 1)` — on Postgres with
@@ -316,6 +508,9 @@ export class DatabaseQueueDriver implements QueueDriver {
   readonly #retryAfterSeconds: number;
   readonly #cache: { sql?: Promise<Sql> } = {};
   #column: Promise<boolean> | undefined;
+  #tables: Promise<boolean> | undefined;
+  /** The transaction of the app this driver writes through (`using(trx)`), if it is one. */
+  #transaction: object | undefined;
 
   /**
    * `connection`: resolved on first use (the driver is built before the database package boots).
@@ -327,13 +522,15 @@ export class DatabaseQueueDriver implements QueueDriver {
     this.#retryAfterSeconds = options.retryAfterSeconds;
   }
 
-  /** The same driver, writing through `db` — a transaction: its dispatches commit or roll back with it. It knows about the column from this driver. */
+  /** The same driver, writing through `db` — a transaction: its dispatches commit or roll back with it. It knows about the column and the tables from this driver. */
   using(db: Connection<any>): DatabaseQueueDriver {
     const outer = this.#connection;
-    return new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => true, hasPriority: (through) => this.priorities(through ?? db) }), {
+    const driver = new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true, hasPriority: (through) => this.priorities(through ?? db), hasTables: (through) => this.#hasTables(through ?? db) }), {
       retryAfterSeconds: this.#retryAfterSeconds,
       clock: this.#clock,
     });
+    if ((db as { isTransaction?: boolean }).isTransaction === true) driver.#transaction = db;
+    return driver;
   }
 
   /**
@@ -362,6 +559,33 @@ export class DatabaseQueueDriver implements QueueDriver {
     return (this.#column = asked);
   }
 
+  /**
+   * Whether the tables of job batches and results exist with every column the store writes: asked and remembered like {@link priorities}
+   * (not while a transaction or migration of this process changes the schema). A connection that cannot tell counts as without them.
+   */
+  #hasTables(through?: Connection<any>): Promise<boolean> {
+    if (this.#tables) return this.#tables;
+    const asked = this.#connection()
+      .then(async (connection) => {
+        const answer = await connection.hasTables?.(through);
+        if (typeof answer === 'object' && !answer.keep) {
+          if (this.#tables === asked) this.#tables = undefined;
+          return false;
+        }
+        return typeof answer === 'object' ? answer.found : answer === true;
+      })
+      .catch((error: unknown) => {
+        if (this.#tables === asked) this.#tables = undefined;
+        throw error;
+      });
+    return (this.#tables = asked);
+  }
+
+  /** The store of batches and results, or `undefined` while a table or column it needs is missing. See `docs/queues.md#drivers`. */
+  async composition(): Promise<QueueComposition | undefined> {
+    return (await this.#hasTables()) ? this.#store : undefined;
+  }
+
   /** The connection, and whether `jobs` has the column — asked first by every operation. */
   async #use(): Promise<DatabaseQueueConnection & { sql: Sql; column: boolean }> {
     const connection = await use(this.#connection, this.#cache);
@@ -379,10 +603,12 @@ export class DatabaseQueueDriver implements QueueDriver {
     return (await this.#connection()).inTransaction?.() ?? false;
   }
 
-  async push(queue: string, payload: string, delaySeconds: number, options: PushOptions = {}): Promise<string> {
-    const { db, sql, column } = await this.#use();
-    const priority = this.#priority(options.priority, column);
-    return this.#insert(db, sql, { queue, payload, delaySeconds, ...(column ? { priority } : {}) }, column);
+  push(queue: string, payload: string, delaySeconds: number, options: PushOptions = {}): Promise<string> {
+    return this.#turn(async () => {
+      const { db, sql, column } = await this.#use();
+      const priority = this.#priority(options.priority, column);
+      return this.#insert(db, sql, { queue, payload, delaySeconds, ...(column ? { priority } : {}) }, column);
+    });
   }
 
   /**
@@ -390,29 +616,35 @@ export class DatabaseQueueDriver implements QueueDriver {
    * app's, or `using(trx)`) the chunks are part of it; otherwise they run in one of their own — all jobs or none. One chunk is one
    * statement and needs none.
    */
-  async pushMany(entries: readonly QueuedPush[]): Promise<void> {
-    if (entries.length === 0) return;
-    const connection = await this.#use();
-    const now = this.#clock.now();
-    // Every delay and priority is checked before the first statement, so a refused entry leaves no part of the batch behind.
-    const available = entries.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
-    const priorities = entries.map(({ priority }) => this.#priority(priority, connection.column));
-    // Four bound values per row (five with the priority); the attempts and the claim are literals.
+  pushMany(entries: readonly QueuedPush[]): Promise<void> {
+    return this.#turn(async () => {
+      if (entries.length === 0) return;
+      const connection = await this.#use();
+      const now = this.#clock.now();
+      // Every delay and priority is checked before the first statement, so a refused entry leaves no part of the batch behind.
+      const available = entries.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
+      const priorities = entries.map(({ priority }) => this.#priority(priority, connection.column));
+      const insert = (db: Connection<any>) => this.#insertRows(connection, db, entries, available, priorities, now);
+      // Four bound values per row (five with the priority); the attempts and the claim are literals.
+      const size = Math.floor(PARAMETERS[connection.driver] / (connection.column ? 5 : 4));
+      if (connection.inTransaction?.() || entries.length <= size) return insert(connection.db);
+      if (connection.transaction) return connection.transaction(() => insert(connection.db));
+      return connection.db.transaction().execute(insert);
+    });
+  }
+
+  /** The jobs in multi-row inserts, as many rows each as the bound parameters allow; the caller owns the transaction. */
+  async #insertRows(connection: DatabaseQueueConnection & { sql: Sql; column: boolean }, db: Connection<any>, entries: readonly QueuedPush[], available: readonly number[], priorities: readonly number[], now: number): Promise<void> {
     const size = Math.floor(PARAMETERS[connection.driver] / (connection.column ? 5 : 4));
-    const insert = async (db: Connection<any>) => {
-      for (let at = 0; at < entries.length; at += size) {
-        const rows = entries.slice(at, at + size).map(({ queue, payload }, index) =>
-          connection.column
-            ? connection.sql`(${queue}, ${payload}, cast(${priorities[at + index]!} as integer), 0, null, cast(${available[at + index]!} as bigint), cast(${now} as bigint))`
-            : connection.sql`(${queue}, ${payload}, 0, null, cast(${available[at + index]!} as bigint), cast(${now} as bigint))`,
-        );
-        const columns = connection.column ? connection.sql`queue, payload, priority, attempts, reserved_at, available_at, created_at` : connection.sql`queue, payload, attempts, reserved_at, available_at, created_at`;
-        await connection.sql`insert into jobs (${columns}) values ${connection.sql.join(rows)}`.execute(db);
-      }
-    };
-    if (connection.inTransaction?.() || entries.length <= size) return insert(connection.db);
-    if (connection.transaction) return connection.transaction(() => insert(connection.db));
-    return connection.db.transaction().execute(insert);
+    for (let at = 0; at < entries.length; at += size) {
+      const rows = entries.slice(at, at + size).map(({ queue, payload }, index) =>
+        connection.column
+          ? connection.sql`(${queue}, ${payload}, cast(${priorities[at + index]!} as integer), 0, null, cast(${available[at + index]!} as bigint), cast(${now} as bigint))`
+          : connection.sql`(${queue}, ${payload}, 0, null, cast(${available[at + index]!} as bigint), cast(${now} as bigint))`,
+      );
+      const columns = connection.column ? connection.sql`queue, payload, priority, attempts, reserved_at, available_at, created_at` : connection.sql`queue, payload, attempts, reserved_at, available_at, created_at`;
+      await connection.sql`insert into jobs (${columns}) values ${connection.sql.join(rows)}`.execute(db);
+    }
   }
 
   async #insert(db: Connection<any>, sql: Sql, { queue, payload, delaySeconds, priority }: QueuedPush, column: boolean): Promise<string> {
@@ -468,48 +700,127 @@ export class DatabaseQueueDriver implements QueueDriver {
     return row ? { id: String(row.id), queue: row.queue, payload: row.payload, attempts: Number(row.attempts), reservedAt: now } : undefined;
   }
 
-  async ack(job: ReservedJob, next: readonly QueuedPush[] = []): Promise<boolean> {
-    if (next.length === 0) return this.#delete(job);
-    const connection = await this.#use();
-    // Every delay and priority is checked before the delete: inside an app's transaction a refused insert would not undo it. A table this
-    // process counts as one without the column takes the successor without its priority, instead of refusing it: another process, which
-    // saw the column, accepted the dispatch, and the claim must still end.
-    const checked = next.map(({ delaySeconds, priority }) => {
-      availableAtOf(this.#clock.now(), delaySeconds);
-      return priorityOf(priority);
+  ack(job: ReservedJob, next: readonly QueuedPush[] = [], settlement?: Settlement): Promise<boolean> {
+    if (settlement !== undefined) return this.#settle(job, next, settlement);
+    return this.#turn(async () => {
+      if (next.length === 0) return this.#delete(job);
+      const connection = await this.#use();
+      // Every delay and priority is checked before the delete: inside an app's transaction a refused insert would not undo it. A table this
+      // process counts as one without the column takes the successor without its priority, instead of refusing it: another process, which
+      // saw the column, accepted the dispatch, and the claim must still end.
+      const checked = next.map(({ delaySeconds, priority }) => {
+        availableAtOf(this.#clock.now(), delaySeconds);
+        return priorityOf(priority);
+      });
+      // The acknowledgement and the next job of the chain in ONE transaction: a crash (or a failed insert) between the two
+      // would otherwise lose the rest of the chain; this way the job stays claimed and runs again after retryAfterSeconds.
+      const handOff = async (db: Connection<any>) => {
+        if (!(await this.#delete(job, db))) return false;
+        for (const [index, push] of next.entries()) await this.#insert(db, connection.sql, { ...push, priority: checked[index]! }, connection.column);
+        return true;
+      };
+      if (connection.inTransaction?.()) return handOff(connection.db);
+      if (connection.transaction) return connection.transaction(() => handOff(connection.db));
+      return connection.db.transaction().execute((trx) => handOff(trx));
     });
-    // The acknowledgement and the next job of the chain in ONE transaction: a crash (or a failed insert) between the two
-    // would otherwise lose the rest of the chain; this way the job stays claimed and runs again after retryAfterSeconds.
-    const handOff = async (db: Connection<any>) => {
-      if (!(await this.#delete(job, db))) return false;
-      for (const [index, push] of next.entries()) await this.#insert(db, connection.sql, { ...push, priority: checked[index]! }, connection.column);
-      return true;
-    };
-    if (connection.inTransaction?.()) return handOff(connection.db);
-    if (connection.transaction) return connection.transaction(() => handOff(connection.db));
-    return connection.db.transaction().execute((trx) => handOff(trx));
   }
 
-  async release(job: ReservedJob, delaySeconds: number, options: ReleaseOptions = {}): Promise<boolean> {
-    const { db, sql } = await use(this.#connection, this.#cache);
-    const availableAt = availableAtOf(this.#clock.now(), delaySeconds);
-    const attempts = options.refund ? job.attempts - 1 : job.attempts;
-    const result = await sql`update jobs set reserved_at = null, available_at = cast(${availableAt} as bigint),
+  release(job: ReservedJob, delaySeconds: number, options: ReleaseOptions = {}): Promise<boolean> {
+    return this.#turn(async () => {
+      const { db, sql } = await use(this.#connection, this.#cache);
+      const availableAt = availableAtOf(this.#clock.now(), delaySeconds);
+      const attempts = options.refund ? job.attempts - 1 : job.attempts;
+      const result = await sql`update jobs set reserved_at = null, available_at = cast(${availableAt} as bigint),
       attempts = cast(${attempts} as integer), payload = ${withReleaseFields(job.payload, options)}
       where id = cast(${Number(job.id)} as bigint) and attempts = cast(${job.attempts} as integer) and reserved_at is not null`.execute(db);
-    return result.numAffectedRows === 1n;
+      return result.numAffectedRows === 1n;
+    });
   }
 
-  async fail(job: ReservedJob): Promise<boolean> {
-    return this.#delete(job);
+  fail(job: ReservedJob, settlement?: Settlement): Promise<boolean> {
+    if (settlement !== undefined) return this.#settle(job, [], settlement);
+    return this.#turn(() => this.#delete(job));
+  }
+
+  /**
+   * Runs a write in its turn on the transaction this driver writes through (`using(trx)`): a unit that runs in a savepoint (see {@link #within}) would
+   * take back a write that lands inside it, so writes and units on one transaction run one after the other. On any other connection `run` starts at once.
+   */
+  #turn<R>(run: () => Promise<R>): Promise<R> {
+    return this.#transaction === undefined ? run() : serially(this.#transaction, run);
+  }
+
+  /**
+   * Runs `work` in a transaction of its own, or, inside the transaction of the app, in a savepoint of it: a statement the database refuses
+   * (a trigger, a constraint) or a `QueueError` after the first write takes back that work only, and the app's transaction stays usable.
+   * On a driver that writes through a transaction handle (`using(trx)`), its writes on that transaction run one after the other, and a statement the
+   * app sends on that transaction while a unit runs is inside its savepoint; on the app's own connection, `Connections` refuses two transactions at the
+   * same time. A connection that is no transaction gets one of its own.
+   */
+  async #within<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
+    // `connections.transaction()` inside another transaction of its connection is a savepoint.
+    if (connection.transaction) return connection.transaction(() => work(connection.db));
+    const transaction = connection.db as { isTransaction?: boolean };
+    if (!connection.inTransaction?.() || transaction.isTransaction !== true) return connection.db.transaction().execute((trx) => work(trx));
+    const { sql, db } = await use(async () => connection, this.#cache);
+    return serially(connection.db, async () => {
+      const name = sql.id(`queue_savepoint_${(savepoints += 1)}`);
+      await sql`savepoint ${name}`.execute(db);
+      try {
+        const done = await work(db);
+        await sql`release savepoint ${name}`.execute(db);
+        return done;
+      } catch (error) {
+        // The outer transaction goes on, so the work is taken back; a failure of the rollback itself leaves the original error the one that is thrown.
+        await sql`rollback to savepoint ${name}`.execute(db).catch(() => {});
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Ends the claim of `job` and settles it in the same transaction: the claim-guarded delete first (a lost claim writes nothing, and on
+   * SQLite the delete takes the write lock before anything is read), then the batch row, its member row and the result, and the successors
+   * and continuations that became due. Everything that can refuse (an invalid settlement, a stored batch or member state this release
+   * cannot read) throws a `QueueError`, which rolls the delete back; inside a transaction of the app the work runs in a savepoint.
+   */
+  async #settle(job: ReservedJob, next: readonly QueuedPush[], settlement: Settlement): Promise<boolean> {
+    const problem = settlementProblem(settlement);
+    if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
+    const connection = await this.#use();
+    if (!(await this.#hasTables(connection.db))) throw new QueueError(`The tables ${COMPOSITION_TABLES_MISSING} The job stays claimed.`);
+    const now = this.#clock.now();
+    const checked = next.map(({ delaySeconds, priority }) => {
+      availableAtOf(now, delaySeconds);
+      return priorityOf(priority);
+    });
+    const { batch, result } = settlement;
+    if (result !== undefined && result.job.length > MAX_JOB_NAME) throw new QueueError(`The job name of a result is at most ${MAX_JOB_NAME} characters. The job stays claimed.`);
+    const work = async (db: Connection<any>): Promise<boolean> => {
+      if (!(await this.#delete(job, db))) return false;
+      for (const [index, push] of next.entries()) await this.#insert(db, connection.sql, { ...push, priority: checked[index]! }, connection.column);
+      const applied = batch === undefined ? undefined : await this.#apply(connection, db, batch.id, settlementEvent(batch), now, { takeLock: false });
+      if (applied !== undefined) await this.#write(connection, db, applied, now);
+      if (result !== undefined) {
+        const owner = result.batch ?? (applied?.state.kind === 'flow' ? batch?.id : undefined);
+        await connection.sql`insert into job_results (uuid, batch_id, job, result, created_at, expires_at)
+          values (${result.id}, ${owner ?? null}, ${result.job}, ${result.value}, cast(${now} as bigint), cast(${result.expiresAt} as bigint))
+          on conflict (uuid) do update set batch_id = excluded.batch_id, job = excluded.job, result = excluded.result,
+            created_at = excluded.created_at, expires_at = excluded.expires_at`.execute(db);
+      }
+      return true;
+    };
+    return this.#within(connection, work);
   }
 
   /** The claim holds from now on: `reserved_at` is what an expired claim is measured from. Only for this claim's token (`attempts`). */
-  async extend(job: ReservedJob): Promise<boolean> {
-    const { db, sql } = await use(this.#connection, this.#cache);
-    const result = await sql`update jobs set reserved_at = cast(${this.#clock.now()} as bigint)
+  extend(job: ReservedJob): Promise<boolean> {
+    return this.#turn(async () => {
+      const { db, sql } = await use(this.#connection, this.#cache);
+      const result = await sql`update jobs set reserved_at = cast(${this.#clock.now()} as bigint)
       where id = cast(${Number(job.id)} as bigint) and attempts = cast(${job.attempts} as integer) and reserved_at is not null`.execute(db);
-    return result.numAffectedRows === 1n;
+      return result.numAffectedRows === 1n;
+    });
   }
 
   async size(queue: string): Promise<number> {
@@ -518,12 +829,14 @@ export class DatabaseQueueDriver implements QueueDriver {
     return Number(rows[0]?.count ?? 0);
   }
 
-  async clear(queue: string): Promise<number> {
-    const { db, sql } = await use(this.#connection, this.#cache);
-    // Never a claimed row, also not an expired claim: judging expiry here would use this process's clock and retryAfterSeconds, and could
-    // delete a job a worker still runs for good.
-    const result = await sql`delete from jobs where queue = ${queue} and reserved_at is null`.execute(db);
-    return Number(result.numAffectedRows ?? 0n);
+  clear(queue: string): Promise<number> {
+    return this.#turn(async () => {
+      const { db, sql } = await use(this.#connection, this.#cache);
+      // Never a claimed row, also not an expired claim: judging expiry here would use this process's clock and retryAfterSeconds, and could
+      // delete a job a worker still runs for good.
+      const result = await sql`delete from jobs where queue = ${queue} and reserved_at is null`.execute(db);
+      return Number(result.numAffectedRows ?? 0n);
+    });
   }
 
   async counts(queue: string): Promise<QueueCounts> {
@@ -543,6 +856,187 @@ export class DatabaseQueueDriver implements QueueDriver {
     const { rows } = await sql<{ queue: string }>`select distinct queue from jobs order by queue`.execute(db);
     return rows.map((row) => row.queue);
   }
+
+  /**
+   * The state of batch `id` after `event`, read in the transaction `db` — nothing written; `undefined` for a batch that is not stored. On
+   * Postgres the batch row and the member row are locked (`for update`) until the transaction ends; on SQLite `takeLock` takes the write lock
+   * first, since a read that comes before the first write could be overtaken. Throws a `QueueError` for a batch or member state this
+   * release cannot read.
+   */
+  async #apply(connection: DatabaseQueueConnection & { sql: Sql }, db: Connection<any>, id: string, event: BatchEvent, now: number, { takeLock }: { takeLock: boolean }): Promise<Applied | undefined> {
+    const { sql, driver } = connection;
+    const lock = driver === 'pgsql' ? sql`for update` : sql``;
+    if (takeLock && driver === 'sqlite') await sql`update job_batches set id = id where id = ${id}`.execute(db);
+    const { rows } = await sql<{ options: string }>`select options from job_batches where id = ${id} ${lock}`.execute(db);
+    if (rows[0] === undefined) return undefined;
+    const state = batchStateOf(id, rows[0].options);
+    let member: MemberState | undefined;
+    if ('member' in event) {
+      const found = (await sql<{ state: string; failed_job_id: string | null }>`select state, failed_job_id from job_batch_members where batch_id = ${id} and member = ${event.member} ${lock}`.execute(db)).rows[0];
+      if (found !== undefined) {
+        // A failed member without the job that failed is no state this release wrote: it is passed on as unknown and refused.
+        member = (found.state === 'failed' && found.failed_job_id !== null ? { state: 'failed', job: found.failed_job_id } : found.state === 'pending' || found.state === 'done' ? { state: found.state } : { state: 'unknown' }) as MemberState;
+      }
+    }
+    try {
+      return applyBatchEvent(state, event, now, member);
+    } catch (error) {
+      if (error instanceof MemberStateError) throw new QueueError(`A member of the batch ${id} has a state this release does not know. Nothing was changed.`);
+      throw error;
+    }
+  }
+
+  /**
+   * Writes what {@link #apply} returned: the member first, as the gate (a member that counted already changes nothing else), then the batch row and the
+   * continuations that became due, queued with `availableAt` set to `now`.
+   */
+  async #write(connection: DatabaseQueueConnection & { sql: Sql; column: boolean }, db: Connection<any>, applied: Applied, now: number): Promise<void> {
+    if (!applied.changed) return;
+    const { sql } = connection;
+    const { state, member } = applied;
+    if (member !== undefined) {
+      // The rows of a flow exist from `create`; a batch gets one when its member ends, with no job name to keep. The batch row lock already keeps two
+      // settlements of one batch apart; a member that is `done` is not written again even without the lock, and then nothing else is written either.
+      const written = await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id)
+        values (${state.id}, ${member.member}, '', 0, ${member.state}, ${member.state === 'failed' ? member.job : null})
+        on conflict (batch_id, member) do update set state = excluded.state, failed_job_id = excluded.failed_job_id
+        where job_batch_members.state <> 'done'`.execute(db);
+      if (written.numAffectedRows !== 1n) return;
+    }
+    await sql`update job_batches set total_jobs = cast(${state.totalJobs} as integer), pending_jobs = cast(${state.pendingJobs} as integer), failed_jobs = cast(${state.failedJobs} as integer),
+        options = ${JSON.stringify(state)}, cancelled_at = cast(${state.cancelledAt ?? null} as bigint), finished_at = cast(${state.finishedAt ?? null} as bigint)
+      where id = ${state.id}`.execute(db);
+    for (const push of applied.push) await this.#queueContinuation(connection, db, push, now);
+  }
+
+  /** A continuation as a job, due now. A priority is dropped on a table without the column: the continuation must still be queued. */
+  async #queueContinuation(connection: DatabaseQueueConnection & { sql: Sql; column: boolean }, db: Connection<any>, push: StoredPush, now: number): Promise<void> {
+    await this.#insert(db, connection.sql, { queue: push.queue, payload: withAvailableAt(push.payload, now), delaySeconds: 0, ...(connection.column && push.priority !== undefined ? { priority: push.priority } : {}) }, connection.column);
+  }
+
+  readonly #store: QueueComposition = {
+    create: async (batches: readonly NewBatch[], jobs: readonly QueuedPush[]) => {
+      const connection = await this.#use();
+      const now = this.#clock.now();
+      const seen = new Set<string>();
+      for (const batch of batches) {
+        const problem = newBatchProblem(batch);
+        if (problem !== undefined) throw new QueueError(problem);
+        if (seen.has(batch.id)) throw new QueueError(`The batch ${batch.id} exists already.`);
+        seen.add(batch.id);
+        if (batch.members?.some(({ job }) => job.length > MAX_JOB_NAME)) throw new QueueError(`The job name of a member of a flow is at most ${MAX_JOB_NAME} characters.`);
+      }
+      // Every delay and priority is checked before the first statement.
+      const available = jobs.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
+      const priorities = jobs.map(({ priority }) => this.#priority(priority, connection.column));
+      const started = batches.map((batch) => startBatch(batch, now));
+      const { sql } = connection;
+      const size = Math.floor(PARAMETERS[connection.driver] / 4);
+      await this.#within(connection, async (db) => {
+        if (started.length > 0) {
+          const { rows } = await sql<{ id: string }>`select id from job_batches where id in (${sql.join(started.map(({ state }) => state.id))})`.execute(db);
+          if (rows[0] !== undefined) throw new QueueError(`The batch ${rows[0].id} exists already.`);
+        }
+        for (const { state, push, members } of started) {
+          await sql`insert into job_batches (id, kind, name, total_jobs, pending_jobs, failed_jobs, options, created_at, cancelled_at, finished_at)
+            values (${state.id}, ${state.kind}, ${state.name ?? null}, cast(${state.totalJobs} as integer), cast(${state.pendingJobs} as integer), cast(${state.failedJobs} as integer), ${JSON.stringify(state)},
+              cast(${state.createdAt} as bigint), cast(${state.cancelledAt ?? null} as bigint), cast(${state.finishedAt ?? null} as bigint))`.execute(db);
+          for (let at = 0; at < members.length; at += size) {
+            const rows = members.slice(at, at + size).map(({ member, job }, index) => sql`(${state.id}, ${member}, ${job}, cast(${at + index} as integer), 'pending', null)`);
+            await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id) values ${sql.join(rows)}`.execute(db);
+          }
+          for (const continuation of push) await this.#queueContinuation(connection, db, continuation, now);
+        }
+        await this.#insertRows(connection, db, jobs, available, priorities, now);
+      });
+    },
+
+    find: async (id: string): Promise<StoredBatch | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const { db, sql } = await use(this.#connection, this.#cache);
+      // One statement, so the counters and the members are one snapshot.
+      const { rows } = await findStatement(sql, id).execute(db);
+      const head = rows[0];
+      if (head?.part !== 0 || head.options === null) return undefined;
+      const state = batchStateOf(id, head.options);
+      const entries = rows.slice(1).flatMap((row) => (row.member === null || row.job === null ? [] : [{ member: row.member, job: row.job, failed: row.state === 'failed' ? row.failed_job_id : null }]));
+      const failed = entries.flatMap(({ failed: job }) => (job === null ? [] : [job]));
+      return toStoredBatch(state, failed, state.kind === 'flow' ? entries.map(({ member, job }) => ({ id: member, job })) : undefined);
+    },
+
+    cancel: async (id: string): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      const connection = await this.#use();
+      const now = this.#clock.now();
+      return this.#within(connection, async (db) => {
+        const applied = await this.#apply(connection, db, id, { type: 'cancelled' }, now, { takeLock: true });
+        if (applied?.changed !== true) return false;
+        await this.#write(connection, db, applied, now);
+        return true;
+      });
+    },
+
+    add: async (id: string, jobs: readonly QueuedPush[]): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      const connection = await this.#use();
+      const now = this.#clock.now();
+      const available = jobs.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
+      const priorities = jobs.map(({ priority }) => this.#priority(priority, connection.column));
+      return this.#within(connection, async (db) => {
+        const applied = await this.#apply(connection, db, id, { type: 'added', count: jobs.length }, now, { takeLock: true });
+        if (applied?.changed !== true) return false;
+        await this.#write(connection, db, applied, now);
+        await this.#insertRows(connection, db, jobs, available, priorities, now);
+        return true;
+      });
+    },
+
+    result: async (id: string): Promise<StoredResult | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const { db, sql } = await use(this.#connection, this.#cache);
+      const { rows } = await resultStatement(sql, { id, now: this.#clock.now() }).execute(db);
+      return rows[0] === undefined ? undefined : resultOf(rows[0]);
+    },
+
+    results: async (batch: string): Promise<StoredResult[]> => {
+      if (!isCompositionId(batch)) return [];
+      const { db, sql } = await use(this.#connection, this.#cache);
+      // One statement, so the flow and its results are one snapshot.
+      const { rows } = await resultsStatement(sql, batch).execute(db);
+      const head = rows[0];
+      if (head?.part !== 0 || head.options === null || batchStateOf(batch, head.options).kind !== 'flow') return [];
+      return rows.slice(1).map((row) => resultOf({ uuid: row.uuid!, batch_id: row.batch_id, job: row.job!, result: row.result!, expires_at: row.expires_at! }));
+    },
+
+    prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
+      const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore];
+      if (!Number.isFinite(options.now) || cutoffs.some((cutoff) => cutoff !== undefined && !Number.isFinite(cutoff))) throw new QueueError('Pruning takes finite times (epoch ms).');
+      const connection = await this.#use();
+      const { sql } = connection;
+      let batches = 0;
+      for (const [kind, before] of [['finished', options.finishedBefore], ['cancelled', options.cancelledBefore], ['unfinished', options.unfinishedBefore]] as const) {
+        if (before === undefined) continue;
+        const { rows } = await pruneBatchesStatement(sql, kind, before).execute(connection.db);
+        const ids = rows.map((row) => row.id).filter(isCompositionId);
+        for (let at = 0; at < ids.length; at += PRUNE_CHUNK) {
+          const chunk = ids.slice(at, at + PRUNE_CHUNK);
+          batches += await this.#within(connection, async (db) => {
+            // The batch rows are locked first, in the order everything else locks them (batch, then member), and judged under the lock: a batch another release
+            // rewrote since the ids were read belongs to that release, one a worker is settling is waited for, and one that finished since is due only by `finishedBefore`.
+            if (connection.driver === 'sqlite') await sql`update job_batches set id = id where id in (${sql.join(chunk)})`.execute(db);
+            const locked = await sql<{ id: string; options: string }>`select id, options from job_batches where id in (${sql.join(chunk)}) and ${pruneDue(sql, options)} order by id ${connection.driver === 'pgsql' ? sql`for update` : sql``}`.execute(db);
+            const kept = locked.rows.filter((row) => readStoredState(row.options)?.id === row.id).map((row) => row.id);
+            if (kept.length === 0) return 0;
+            const removed = await sql`delete from job_batches where id in (${sql.join(kept)})`.execute(db);
+            await sql`delete from job_batch_members where batch_id in (${sql.join(kept)})`.execute(db);
+            return Number(removed.numAffectedRows ?? 0n);
+          });
+        }
+      }
+      const results = await this.#turn(async () => Number((await pruneResultsStatement(sql, options.now).execute(connection.db)).numAffectedRows ?? 0n));
+      return { batches, results };
+    },
+  };
 
   async #delete(job: ReservedJob, through?: Connection<any>): Promise<boolean> {
     const connection = await use(this.#connection, this.#cache);

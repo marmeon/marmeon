@@ -1,8 +1,8 @@
-import type { Connection } from '@marmeon/database';
+import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it } from 'vitest';
 import { databaseKinds, queueUnderTest } from '../__fixtures__/targets.ts';
 import { QueueError } from '../registry.ts';
-import { DatabaseQueueDriver, PRIORITY_COLUMN_MISSING } from './database.ts';
+import { DatabaseQueueDriver, findStatement, PRIORITY_COLUMN_MISSING, pruneBatchesStatement, pruneResultsStatement, resultsStatement, resultStatement } from './database.ts';
 
 /** Every statement `work` sends through `db`, as the database receives it (placeholders as `?`). */
 async function statementsOf(db: Connection<any>, work: (recording: Connection<any>) => Promise<void>): Promise<string[]> {
@@ -141,6 +141,114 @@ describe.each(databaseKinds)('the database queue driver on %s, with a jobs table
       expect(JSON.parse(second.payload)).toEqual({ link: 2 });
       expect(await driver.ack(second)).toBe(true);
       expect(await driver.size('default')).toBe(0);
+    } finally {
+      await queue.close();
+    }
+  });
+});
+
+describe.each(databaseKinds)('the database queue driver on %s, with the tables of batches and results', (kind) => {
+  it('ends a claim with the one delete it always sent when no settlement comes along, and never asks for a batch table', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      const driver = new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+      await driver.push('default', 'a', 0);
+      await driver.push('default', 'b', 0);
+      const first = (await driver.reserve(['default']))!;
+      const second = (await driver.reserve(['default']))!;
+      const seen = await statementsOf(queue.connections!.get(), async (db) => {
+        const recording = new DatabaseQueueDriver({ db, driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+        expect(await recording.ack(first)).toBe(true);
+        expect(await recording.fail(second)).toBe(true);
+      });
+      const end = 'delete from jobs where id = cast(? as bigint) and attempts = cast(? as integer) and reserved_at is not null';
+      expect(seen).toEqual([end, end]);
+      expect(seen.some((statement) => /job_batch|job_results/.test(statement))).toBe(false);
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it.runIf(kind === 'sqlite')('takes the write lock of SQLite before it reads a batch: the delete first when a job ends, the lock-taking update first for a cancel and an add', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      const driver = new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+      const id = crypto.randomUUID();
+      const member = crypto.randomUUID();
+      await (await driver.composition())!.create([{ id, kind: 'batch', total: 1, allowFailures: false }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+      const job = (await driver.reserve(['member']))!;
+      const seen = await statementsOf(queue.connections!.get(), async (db) => {
+        const recording = new DatabaseQueueDriver({ db, driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+        expect(await recording.ack(job, undefined, { batch: { id, member, job: member, outcome: 'succeeded' } })).toBe(true);
+      });
+      expect(seen[0]).toMatch(/^delete from jobs /);
+      expect(seen.findIndex((statement) => /from job_batches/.test(statement))).toBeGreaterThan(0);
+      const other = crypto.randomUUID();
+      await (await driver.composition())!.create([{ id: other, kind: 'batch', total: 1, allowFailures: false }], []);
+      for (const run of [(store: Awaited<ReturnType<NonNullable<DatabaseQueueDriver['composition']>>> & {}) => store.cancel(other), (store: Awaited<ReturnType<NonNullable<DatabaseQueueDriver['composition']>>> & {}) => store.add(other, [])]) {
+        const recorded = await statementsOf(queue.connections!.get(), async (db) => {
+          const recording = new DatabaseQueueDriver({ db, driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+          await run((await recording.composition())!);
+        });
+        expect(recorded[0]).toBe('update job_batches set id = id where id = ?');
+        expect(recorded.findIndex((statement) => statement.startsWith('select options from job_batches'))).toBe(1);
+      }
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it('reads a batch and its members in one statement, and the results of a flow in one', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      const driver = new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock });
+      const id = crypto.randomUUID();
+      await (await driver.composition())!.create([{ id, kind: 'flow', total: 2, allowFailures: false, members: [crypto.randomUUID(), crypto.randomUUID()].map((member) => ({ id: member, job: 'a.b' })) }], []);
+      const seen = await statementsOf(queue.connections!.get(), async (db) => {
+        const store = (await new DatabaseQueueDriver({ db, driver: kind, hasPriority: async () => true, hasTables: async () => true }, { retryAfterSeconds: 90, clock: queue.clock }).composition())!;
+        expect((await store.find(id))?.members).toHaveLength(2);
+        expect(await store.results(id)).toEqual([]);
+      });
+      expect(seen).toHaveLength(2);
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it('reads a result through its key, and prunes batches and results through their indexes (EXPLAIN)', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      const connections = queue.connections!;
+      const plan = async (statement: unknown) => {
+        const compiled = statement as ReturnType<typeof resultStatement>;
+        if (kind === 'sqlite') return (await sql<{ detail: string }>`explain query plan ${compiled}`.execute(connections.get())).rows.map((row) => row.detail).join(' | ');
+        return connections
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            // An empty table is read whole by Postgres anyway: without sequential scans the plan shows which index it would walk.
+            await sql`set local enable_seqscan = off`.execute(trx);
+            return (await sql<{ 'QUERY PLAN': string }>`explain ${compiled}`.execute(trx)).rows.map((row) => row['QUERY PLAN'].trim()).join(' | ');
+          });
+      };
+      const result = await plan(resultStatement(sql, { id: crypto.randomUUID(), now: 1 }));
+      expect(result, result).toMatch(kind === 'sqlite' ? /sqlite_autoindex_job_results_1/ : /job_results_pkey/);
+      for (const prune of ['finished', 'cancelled', 'unfinished'] as const) {
+        const batches = await plan(pruneBatchesStatement(sql, prune, 1));
+        expect(batches, `${prune}: ${batches}`).toMatch(/job_batches_finished_at_created_at_index/);
+        expect(batches, `${prune}: ${batches}`).not.toMatch(/Seq Scan|SCAN job_batches/);
+      }
+      // The members come out in order through a sort of one batch's rows, but the batch and its members are never scanned whole.
+      for (const read of [findStatement(sql, crypto.randomUUID()), resultsStatement(sql, crypto.randomUUID())]) {
+        const reading = await plan(read);
+        expect(reading, reading).toMatch(kind === 'sqlite' ? /sqlite_autoindex_job_batches_1/ : /job_batches_pkey/);
+        expect(reading, reading).toMatch(/job_batch_members_batch_id_member_unique/);
+        expect(reading, reading).not.toMatch(/Seq Scan|SCAN job_batches|SCAN m\b|SCAN job_batch_members/);
+      }
+      const results = await plan(pruneResultsStatement(sql, 1));
+      expect(results, results).toMatch(/job_results_expires_at_index/);
+      expect(results, results).toMatch(/job_batch_members_batch_id_member_unique/);
+      expect(results, results).not.toMatch(/Seq Scan|SCAN job_results|SCAN m\b/);
     } finally {
       await queue.close();
     }

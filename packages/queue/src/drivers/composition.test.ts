@@ -1,14 +1,16 @@
-import { describe, expect, it } from 'vitest';
-import { queueKinds, queueUnderTest, type QueueKind, type QueueUnderTest } from '../__fixtures__/targets.ts';
+import { sql, type Connection } from '@marmeon/database';
+import { describe, expect, it, vi } from 'vitest';
+import { connectionOptions, databaseConnections, databaseKinds, openDriver, queueKinds, queueUnderTest, type QueueKind, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
 import { MAX_FLOW_CHILDREN } from '../composition.ts';
 import type { BatchSettlement, NewBatch, QueueComposition, ReservedJob, ResultWrite, Settlement, StoredPush } from '../driver.ts';
 import { QueueError } from '../registry.ts';
+import { DatabaseQueueDriver } from './database.ts';
 
 // The conformance suite of the composition contract: one table of scenarios that every driver which composes has to pass unchanged.
 // A driver that gets the capability turns its flag on in COMPOSES; the table is not copied.
 
 /** Whether a driver offers `composition()`: the flag a driver's step turns on once its store passes the table. */
-const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: false, pgsql: false, redis: true };
+const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: true, pgsql: true, redis: true };
 
 type Outcome = BatchSettlement['outcome'];
 
@@ -45,7 +47,7 @@ const RETRY_AFTER_SECONDS = 90;
 const record = (label: string) => JSON.stringify({ v: 1, label });
 const push = (label: string, payload = record): StoredPush => ({ queue: 'follow', payload: payload(label) });
 
-async function harness(kind: QueueKind, options: { retryAfterSeconds?: number } = {}): Promise<{ h: Harness; close: () => Promise<void> }> {
+async function harness(kind: QueueKind, options: { retryAfterSeconds?: number } = {}): Promise<{ h: Harness; close: () => Promise<void>; queue: QueueUnderTest }> {
   const queue = await queueUnderTest(kind, { retryAfterSeconds: RETRY_AFTER_SECONDS, ...options });
   const { driver, clock } = queue;
   const composition = await driver.composition?.();
@@ -106,7 +108,7 @@ async function harness(kind: QueueKind, options: { retryAfterSeconds?: number } 
       return (await h.drain()).map((payload) => (JSON.parse(payload) as { label: string }).label);
     },
   };
-  return { h, close: () => queue.close() };
+  return { h, queue, close: () => queue.close() };
 }
 
 const resultOf = (id: string, expiresAt: number, batch?: string): ResultWrite => ({ id, job: 'test.child', value: JSON.stringify({ v: 1, data: id }), expiresAt, ...(batch === undefined ? {} : { batch }) });
@@ -763,6 +765,7 @@ const SCENARIOS: readonly Scenario[] = [
       const result = resultOf(members[0]!, h.clock.now() + 60_000, id);
       for (const outcome of ['succeeded', 'skipped', 'failed'] as const) {
         await expect(h.end(id, members[0]!, outcome, job, result), outcome).rejects.toThrow(QueueError);
+        await expect(h.end(id, members[0]!, outcome, job, result), outcome).rejects.toThrow(/state this release does not know/);
       }
       // Nothing visible was written: not the batch structure (`raw`), its counts, a continuation, a result. A driver's own tests compare the member store too.
       expect(await h.raw(id)).toBe(before);
@@ -858,7 +861,22 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.composition.find(open.id)).toBeUndefined();
     },
   },
-
+  {
+    name: 'refuses the retry of a member of a plain batch whose stored state it does not know, and the job stays claimed',
+    async run(h) {
+      const { id, members } = await h.create({ total: 2, allowFailures: true });
+      expect(await h.run(id, members[0]!, 'failed')).toBe(true);
+      await h.follows();
+      await h.markMember(id, members[0]!, 'unknown');
+      const retry = await h.claimAgain(members[0]!);
+      const before = await h.raw(id);
+      await expect(h.driver.ack(retry, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') })).rejects.toThrow(/state this release does not know/);
+      expect(await h.raw(id)).toBe(before);
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1 });
+      expect(await h.follows()).toEqual([]);
+      expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+    },
+  },
 ];
 
 describe.each(queueKinds)('the %s queue driver, composing batches', (kind) => {
@@ -872,6 +890,20 @@ describe.each(queueKinds)('the %s queue driver, composing batches', (kind) => {
   });
 
   describe.runIf(COMPOSES[kind])('that composes', () => {
+    it('keeps a result value as it was written, byte for byte', async () => {
+      const { h, close } = await harness(kind);
+      try {
+        const { id, members } = await h.create({ total: 1 });
+        // Text a store must not re-encode: astral and non-Latin characters, an escaped surrogate, whitespace and key order a parser would not keep.
+        const value = `{"v":1,  "data":{"b":"€😀\\ud800 \u2028","a":${JSON.stringify('x'.repeat(60_000))},"b":2}}`;
+        const written = { ...resultOf(members[0]!, h.clock.now() + 60_000), value };
+        expect(await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), written)).toBe(true);
+        expect((await h.composition.result(members[0]!))?.value).toBe(value);
+      } finally {
+        await close();
+      }
+    });
+
     it.each(SCENARIOS.map(({ name, run }) => [name, run] as const))('%s', async (_name, run) => {
       const { h, close } = await harness(kind);
       try {
@@ -880,5 +912,687 @@ describe.each(queueKinds)('the %s queue driver, composing batches', (kind) => {
         await close();
       }
     });
+  });
+});
+
+describe.each(queueKinds)('the %s queue driver, settling two jobs of one member', (kind) => {
+  describe.runIf(COMPOSES[kind])('that composes', () => {
+    it('counts a retry that succeeded once when its failure comes first: pending 1, failed 0, catch once', async () => {
+      const { h, close } = await harness(kind);
+      try {
+        const { id, members } = await h.create({ total: 2, allowFailures: true });
+        const first = await h.claim(members[0]!);
+        const second = await h.claimAgain(members[0]!);
+        expect(await h.end(id, members[0]!, 'failed', second)).toBe(true);
+        expect(await h.end(id, members[0]!, 'succeeded', first)).toBe(true);
+        expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
+        expect(await h.follows()).toEqual(['catch']);
+      } finally {
+        await close();
+      }
+    });
+
+    it('ignores the failure of a second job of a member that succeeded already: pending 1, failed 0, nothing queued', async () => {
+      const { h, close } = await harness(kind);
+      try {
+        const { id, members } = await h.create({ total: 2, allowFailures: true });
+        const first = await h.claim(members[0]!);
+        const second = await h.claimAgain(members[0]!);
+        expect(await h.end(id, members[0]!, 'succeeded', first)).toBe(true);
+        expect(await h.end(id, members[0]!, 'failed', second)).toBe(true);
+        expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
+        expect(await h.follows()).toEqual([]);
+      } finally {
+        await close();
+      }
+    });
+  });
+});
+
+/** The jobs of `queue` in total. */
+const driverSize = (queue: QueueUnderTest, name: string) => queue.driver.size(name);
+
+/** Waits until `count` statements of this database wait for a lock — the statements are then queued behind it, whichever got there first. */
+async function waitForLockWaiters(queue: QueueUnderTest, count: number): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      const { rows } = await sql<{ n: number | string }>`select count(*) as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`.execute(queue.connections!.get());
+      expect(Number(rows[0]!.n)).toBeGreaterThanOrEqual(count);
+    },
+    { timeout: 10_000, interval: 20 },
+  );
+}
+
+/** A trigger that refuses a job with the payload `explode`. */
+async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql'): Promise<void> {
+  if (kind === 'sqlite') {
+    await sql`create trigger refuse before insert on jobs when new.payload = 'explode' begin select raise(abort, 'refused'); end`.execute(db);
+  } else {
+    await sql.raw(`create function refuse() returns trigger language plpgsql as $$ begin if new.payload = 'explode' then raise exception 'refused'; end if; return new; end $$`).execute(db);
+    await sql`create trigger refuse before insert on jobs for each row execute function refuse()`.execute(db);
+  }
+}
+
+/**
+ * The connections of a second worker. Postgres: a pool of its own, so that the row locks decide. SQLite: the same ones, since `node:sqlite` waits
+ * for a lock by blocking the thread, which would stop the other connection of this process from ever releasing it; the connection runs one
+ * transaction at a time, so the two drivers interleave their statements between transactions only.
+ */
+function otherConnections(queue: QueueUnderTest) {
+  return queue.target.kind === 'pgsql' ? databaseConnections(connectionOptions(queue.target)) : queue.connections!;
+}
+
+describe.each(databaseKinds)('the database queue driver on %s, composing batches in its own transaction', (kind) => {
+  it(`counts 20 members that two workers acknowledge together to exactly 0 pending, and queues then and finally once each (${kind === 'pgsql' ? 'on two pools of connections' : 'on one connection: the transactions run one after the other'})`, async () => {
+    const { h, queue, close } = await harness(kind);
+    const secondConnections = otherConnections(queue);
+    const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
+    try {
+      const { id, members } = await h.create({ total: 20 });
+      const jobs = await Promise.all(members.map((member) => h.claim(member)));
+      const settle = (driver: typeof h.driver, member: string, job: ReservedJob) => driver.ack(job, undefined, { batch: h.settlement(id, member, 'succeeded') });
+      const outcomes = await Promise.all(members.map((member, n) => settle(n % 2 === 0 ? h.driver : second.driver, member, jobs[n]!)));
+      expect(outcomes).toEqual(members.map(() => true));
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
+      expect(await h.follows()).toEqual(['then', 'finally']);
+      // A late ack of any of them, from either worker, writes nothing.
+      expect(await settle(second.driver, members[0]!, jobs[0]!)).toBe(false);
+      expect(await h.follows()).toEqual([]);
+    } finally {
+      await second.close();
+      if (secondConnections !== queue.connections) await secondConnections.destroy();
+      await close();
+    }
+  });
+
+  it('rolls the delete, the counters, the member and the result back when the insert of a continuation is refused, and the job stays claimed', async () => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const { id, members } = await h.create({ total: 1, payload: () => 'explode' });
+      const job = await h.claim(members[0]!);
+      await refuseExplode(queue.connections!.get(), kind);
+      const before = await h.raw(id);
+      await expect(h.end(id, members[0]!, 'succeeded', job, resultOf(members[0]!, h.clock.now() + 1000, id))).rejects.toThrow(/refused/);
+      expect(await h.raw(id)).toBe(before);
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
+      expect(await h.composition.result(members[0]!)).toBeUndefined();
+      const { rows } = await sql<{ n: number | string }>`select count(*) as n from job_batch_members`.execute(queue.connections!.get());
+      expect(Number(rows[0]!.n)).toBe(0);
+      expect(await h.driver.reserve([`member:${members[0]}`])).toBeUndefined();
+      expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it('leaves neither a batch nor a job when the app transaction that created them rolls back, and keeps both when it commits', async () => {
+    const { queue, close } = await harness(kind);
+    try {
+      const driver = queue.driver as DatabaseQueueDriver;
+      const id = crypto.randomUUID();
+      const batch: NewBatch = { id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: crypto.randomUUID(), job: 'test.child' }] };
+      const jobs = [{ queue: 'created', payload: '{}', delaySeconds: 0 }];
+      await queue.connections!
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          await (await driver.using(trx).composition())!.create([batch], jobs);
+          expect(await (await driver.using(trx).composition())!.find(id)).toBeDefined();
+          throw new Error('rollback');
+        })
+        .catch(() => {});
+      expect(await (await driver.composition())!.find(id)).toBeUndefined();
+      expect(await driver.size('created')).toBe(0);
+      const { rows } = await sql<{ n: number | string }>`select count(*) as n from job_batch_members`.execute(queue.connections!.get());
+      expect(Number(rows[0]!.n)).toBe(0);
+      await queue.connections!
+        .get()
+        .transaction()
+        .execute(async (trx) => (await driver.using(trx).composition())!.create([batch], jobs));
+      expect((await (await driver.composition())!.find(id))?.members).toEqual(batch.members);
+      expect(await driver.size('created')).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it('offers no store, and refuses a settlement with a message that names the migration, while a table of batches and results is missing', async () => {
+    const queue = await queueUnderTest(kind, { batches: false });
+    try {
+      expect(await queue.driver.composition?.()).toBeUndefined();
+      await queue.driver.push('default', '{}', 0);
+      const job = (await queue.driver.reserve(['default']))!;
+      const id = crypto.randomUUID();
+      const attempt = queue.driver.ack(job, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } });
+      await expect(attempt).rejects.toThrow(QueueError);
+      await expect(attempt).rejects.toThrow(/make:queue-table/);
+      expect(await queue.driver.size('default')).toBe(1);
+      expect(await queue.driver.ack(job)).toBe(true);
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it('offers no store while only some of the tables exist', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      await sql`drop table job_results`.execute(queue.connections!.get());
+      const fresh = openDriver(queue.target as SharedTarget, queue.connections!);
+      expect(await fresh.driver.composition?.()).toBeUndefined();
+    } finally {
+      await queue.close();
+    }
+  });
+
+  it('reads the flow members in the order they were given, and the job name in full', async () => {
+    const { h, close } = await harness(kind);
+    try {
+      const members = Array.from({ length: 12 }, (_, n) => ({ id: crypto.randomUUID(), job: `${'a'.repeat(80)}.${n}` }));
+      const id = crypto.randomUUID();
+      await h.composition.create([{ id, kind: 'flow', total: 12, allowFailures: true, members }], []);
+      for (const member of members.slice().reverse().slice(0, 6)) await h.driver.push(`member:${member.id}`, '{}', 0);
+      for (const member of members.slice().reverse().slice(0, 6)) await h.end(id, member.id, 'succeeded', await h.claim(member.id));
+      expect((await h.composition.find(id))?.members).toEqual(members);
+    } finally {
+      await close();
+    }
+  });
+
+  /** A trigger that refuses a row with the job `explode` in `job_results`. */
+  async function refuseResults(db: Connection<any>): Promise<void> {
+    if (kind === 'sqlite') {
+      await sql`create trigger refuse_result before insert on job_results begin select raise(abort, 'refused'); end`.execute(db);
+    } else {
+      await sql.raw(`create function refuse_result() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`).execute(db);
+      await sql`create trigger refuse_result before insert on job_results for each row execute function refuse_result()`.execute(db);
+    }
+  }
+
+  const countOf = async (queue: QueueUnderTest, table: string) => Number((await sql<{ n: number | string }>`select count(*) as n from ${sql.id(table)}`.execute(queue.connections!.get())).rows[0]!.n);
+
+  it('rolls the delete, the counters and the member back when the insert of the result is refused', async () => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const { id, members } = await h.create({ kind: 'flow', total: 2 });
+      const job = await h.claim(members[0]!);
+      await refuseResults(queue.connections!.get());
+      const before = await h.raw(id);
+      await expect(h.end(id, members[0]!, 'succeeded', job, resultOf(members[0]!, h.clock.now() + 1000, id))).rejects.toThrow(/refused/);
+      expect(await h.raw(id)).toBe(before);
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 0 });
+      const { rows } = await sql<{ state: string }>`select state from job_batch_members where member = ${members[0]!}`.execute(queue.connections!.get());
+      expect(rows.map((row) => row.state)).toEqual(['pending']);
+      expect(await countOf(queue, 'job_results')).toBe(0);
+      expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+    } finally {
+      await close();
+    }
+  });
+
+  describe.each([
+    ['ack', (driver: DatabaseQueueDriver, job: ReservedJob, settlement: Settlement) => driver.ack(job, undefined, settlement)],
+    ['fail', (driver: DatabaseQueueDriver, job: ReservedJob, settlement: Settlement) => driver.fail(job, settlement)],
+  ] as const)('through using(trx), the %s of a job', (name, end) => {
+    const outcome = name === 'ack' ? 'succeeded' : 'failed';
+
+    it('takes back the delete, the counters, the member and the result when the database refuses a write, and leaves the transaction of the app usable', async () => {
+      const { h, queue, close } = await harness(kind);
+      try {
+        const driver = queue.driver as DatabaseQueueDriver;
+        const { id, members } = await h.create({ total: 1, allowFailures: name === 'fail', payload: () => 'explode' });
+        const job = await h.claim(members[0]!);
+        await refuseExplode(queue.connections!.get(), kind);
+        const before = await h.raw(id);
+        await queue.connections!
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            const settlement = { batch: h.settlement(id, members[0]!, outcome), result: resultOf(members[0]!, h.clock.now() + 1000, id) };
+            await expect(end(driver.using(trx), job, settlement)).rejects.toThrow(/refused/);
+            // The app catches the refusal and goes on: its transaction still runs statements, and commits.
+            const { rows } = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(trx);
+            expect(Number(rows[0]!.n)).toBe(1);
+          });
+        expect(await h.raw(id)).toBe(before);
+        expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
+        expect(await driver.size(`member:${members[0]}`)).toBe(1);
+        expect(await countOf(queue, 'job_results')).toBe(0);
+        expect(await h.follows()).toEqual([]);
+        expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+      } finally {
+        await close();
+      }
+    });
+
+    it.each([
+      ['a batch of another format version', async (h: Harness, id: string) => h.markFormat(id, 2)],
+      ['a member state it does not know', async (h: Harness, id: string, member: string) => h.markMember(id, member, 'unknown')],
+    ] as const)('takes back the claim it ended for %s, and the job stays when the app commits', async (_what, plant) => {
+      const { h, queue, close } = await harness(kind);
+      try {
+        const driver = queue.driver as DatabaseQueueDriver;
+        const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
+        const job = await h.claim(members[0]!);
+        await plant(h, id, members[0]!);
+        const before = await h.raw(id);
+        await queue.connections!
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            await expect(end(driver.using(trx), job, { batch: h.settlement(id, members[0]!, outcome) })).rejects.toThrow(QueueError);
+          });
+        expect(await driver.size(`member:${members[0]}`)).toBe(1);
+        expect(await h.raw(id)).toBe(before);
+        expect(await h.driver.reserve([`member:${members[0]}`])).toBeUndefined();
+        expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
+      } finally {
+        await close();
+      }
+    });
+  });
+
+  it('takes back a cancel and an add through using(trx) when the database refuses a write, and the transaction of the app stays usable', async () => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const driver = queue.driver as DatabaseQueueDriver;
+      const { id } = await h.create({ total: 1 });
+      await refuseExplode(queue.connections!.get(), kind);
+      const before = await h.raw(id);
+      await queue.connections!
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          const store = (await driver.using(trx).composition())!;
+          await expect(store.add(id, [{ queue: 'late', payload: 'explode', delaySeconds: 0 }])).rejects.toThrow(/refused/);
+          expect(await store.cancel(id)).toBe(true);
+          await expect(store.create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: 'explode' } }], [])).rejects.toThrow(/refused/);
+        });
+      expect(await h.composition.find(id)).toMatchObject({ totalJobs: 1, pendingJobs: 1, cancelledAt: h.clock.now() });
+      expect(await h.raw(id)).not.toBe(before);
+      expect(await countOf(queue, 'job_batches')).toBe(1);
+      expect(await driver.size('late')).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
+  it('refuses a member state "failed" without the job that failed like a state it does not know', async () => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const { id, members } = await h.create({ total: 2, allowFailures: true });
+      await h.run(id, members[0]!, 'failed');
+      await sql`update job_batch_members set failed_job_id = null where batch_id = ${id} and member = ${members[0]!}`.execute(queue.connections!.get());
+      const retry = await h.claimAgain(members[0]!);
+      const before = await h.raw(id);
+      await expect(h.end(id, members[0]!, 'succeeded', retry)).rejects.toThrow(/state this release does not know/);
+      expect(await h.raw(id)).toBe(before);
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1 });
+    } finally {
+      await close();
+    }
+  });
+
+  it('settles through a plain connection in a transaction of its own: a refused write takes everything back and leaves the connection usable, a good one commits', async () => {
+    const { h, queue, close } = await harness(kind);
+    const other = databaseConnections(connectionOptions(queue.target as SharedTarget));
+    try {
+      const driver = queue.driver as DatabaseQueueDriver;
+      const plain = driver.using(queue.connections!.get());
+      const seen = openDriver(queue.target as SharedTarget, other, { clock: queue.clock }).driver;
+      const { id, members } = await h.create({ total: 1, payload: () => 'explode' });
+      const refused = await h.claim(members[0]!);
+      const good = await h.create({ total: 1 });
+      const accepted = await h.claim(good.members[0]!);
+      await refuseExplode(queue.connections!.get(), kind);
+      const before = await h.raw(id);
+      await expect(plain.ack(refused, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') })).rejects.toThrow(/refused/);
+      expect(await h.raw(id)).toBe(before);
+      expect(await driver.size(`member:${members[0]}`)).toBe(1);
+      // The connection is no transaction now, and a transaction of the app starts on it.
+      await queue.connections!.get().transaction().execute((trx) => sql`select 1`.execute(trx));
+      // Another connection sees what a push of this process wrote: nothing is left open.
+      await plain.push('visible', '{}', 0);
+      expect(await seen.size('visible')).toBe(1);
+      // A settlement that needs no refused write commits.
+      expect(await plain.ack(accepted, undefined, { batch: h.settlement(good.id, good.members[0]!, 'succeeded') })).toBe(true);
+      expect(await seen.size(`member:${good.members[0]}`)).toBe(0);
+      expect(await seen.size('follow')).toBe(2);
+      expect(await h.composition.find(good.id)).toMatchObject({ pendingJobs: 0 });
+    } finally {
+      await other.destroy();
+      await close();
+    }
+  });
+
+  it('keeps two units on one transaction of the app apart: the one the database refuses is taken back, the other stays', async () => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const driver = queue.driver as DatabaseQueueDriver;
+      await refuseExplode(queue.connections!.get(), kind);
+      const refused = crypto.randomUUID();
+      const kept = crypto.randomUUID();
+      const job = { queue: 'kept', payload: '{}', delaySeconds: 0 };
+      let outcomes: PromiseSettledResult<void>[] = [];
+      await queue.connections!
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          const first = (await driver.using(trx).composition())!;
+          const second = (await driver.using(trx).composition())!;
+          outcomes = await Promise.allSettled([
+            first.create([{ id: refused, kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: 'explode' } }], [{ ...job, queue: 'refused' }]),
+            second.create([{ id: kept, kind: 'batch', total: 1, allowFailures: false }], [job]),
+          ]);
+        });
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
+      expect(await h.composition.find(refused)).toBeUndefined();
+      expect(await h.composition.find(kept)).toBeDefined();
+      expect(await driver.size('refused')).toBe(0);
+      expect(await driver.size('kept')).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it.runIf(kind === 'pgsql')('lets exactly one of two workers on two pools fail the same claim, and counts the failure and queues catch once', async () => {
+    const { h, queue, close } = await harness(kind);
+    const secondConnections = databaseConnections(connectionOptions(queue.target as SharedTarget));
+    const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
+    try {
+      const { id, members } = await h.create({ total: 2 });
+      const job = await h.claim(members[0]!);
+      const settlement = { batch: h.settlement(id, members[0]!, 'failed') };
+      const outcomes = await Promise.all([h.driver.fail(job, settlement), second.driver.fail(job, settlement)]);
+      expect(outcomes.filter(Boolean)).toHaveLength(1);
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1, failedJobIds: [members[0]!] });
+      expect(await h.follows()).toEqual(['catch']);
+    } finally {
+      await second.close();
+      await secondConnections.destroy();
+      await close();
+    }
+  });
+
+  it('keeps a plain connection out of the transaction path of the existing writes: a refused successor leaves the job claimed', async () => {
+    const { queue, close } = await harness(kind);
+    try {
+      const driver = queue.driver as DatabaseQueueDriver;
+      await driver.push('chain', '{}', 0);
+      const job = (await driver.reserve(['chain']))!;
+      await refuseExplode(queue.connections!.get(), kind);
+      await expect(driver.using(queue.connections!.get()).ack(job, [{ queue: 'x', payload: 'explode', delaySeconds: 0 }])).rejects.toThrow(/refused/);
+      expect(await driver.size('chain')).toBe(1);
+      expect(await driver.size('x')).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each([
+    ['an ack with a successor', async (driver: DatabaseQueueDriver, job: ReservedJob) => driver.ack(job, [{ queue: 'next', payload: '{}', delaySeconds: 0 }]), 'next'],
+    ['a push', async (driver: DatabaseQueueDriver) => driver.push('pushed', '{}', 0), 'pushed'],
+    ['a push of many', async (driver: DatabaseQueueDriver) => driver.pushMany([{ queue: 'pushed', payload: '{}', delaySeconds: 0 }]), 'pushed'],
+  ] as const)('keeps %s that resolves on a transaction of the app while a unit of it is taken back', async (_what, write, queueName) => {
+    const { queue, close } = await harness(kind);
+    try {
+      const driver = queue.driver as DatabaseQueueDriver;
+      await driver.push('chain', '{}', 0);
+      const job = (await driver.reserve(['chain']))!;
+      await refuseExplode(queue.connections!.get(), kind);
+      let outcomes: PromiseSettledResult<unknown>[] = [];
+      await queue.connections!
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          const store = (await driver.using(trx).composition())!;
+          outcomes = await Promise.allSettled([
+            store.create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: 'explode' } }], []),
+            write(driver.using(trx), job),
+          ]);
+        });
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
+      // What resolved is there after the commit.
+      expect(await driver.size(queueName)).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it('offers no store while a table lacks one of its columns', async () => {
+    const queue = await queueUnderTest(kind);
+    try {
+      await sql`alter table job_batch_members drop column "position"`.execute(queue.connections!.get());
+      expect(await openDriver(queue.target as SharedTarget, queue.connections!).driver.composition?.()).toBeUndefined();
+    } finally {
+      await queue.close();
+    }
+  });
+
+  describe('asking the connection whether the tables exist', () => {
+    const open = (queue: QueueUnderTest, hasTables: () => Promise<boolean | { found: boolean; keep: boolean }>) =>
+      new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind, hasTables }, { retryAfterSeconds: 90, clock: queue.clock });
+
+    it('does not keep an answer that may not stay, and asks again', async () => {
+      const queue = await queueUnderTest(kind);
+      try {
+        const answers = [{ found: true, keep: false }, { found: true, keep: true }];
+        let asked = 0;
+        const driver = open(queue, async () => answers[asked++]!);
+        expect(await driver.composition()).toBeUndefined();
+        expect(await driver.composition()).toBeDefined();
+        expect(await driver.composition()).toBeDefined();
+        expect(asked).toBe(2);
+      } finally {
+        await queue.close();
+      }
+    });
+
+    it('keeps a yes or a no, but not a failed load', async () => {
+      const queue = await queueUnderTest(kind);
+      try {
+        let asked = 0;
+        let outage = true;
+        const driver = open(queue, async () => {
+          asked++;
+          if (outage) throw new Error('database unreachable');
+          return true;
+        });
+        await expect(driver.composition()).rejects.toThrow(/unreachable/);
+        const id = crypto.randomUUID();
+        await expect(driver.ack({ id: '1', queue: 'default', payload: '{}', attempts: 1, reservedAt: 0 }, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } })).rejects.toThrow(/unreachable/);
+        outage = false;
+        asked = 0;
+        expect(await driver.composition()).toBeDefined();
+        expect(await driver.composition()).toBeDefined();
+        expect(asked).toBe(1);
+      } finally {
+        await queue.close();
+      }
+    });
+
+    it('counts a connection that says anything but yes as one without the tables', async () => {
+      const queue = await queueUnderTest(kind);
+      try {
+        expect(await new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind }, { retryAfterSeconds: 90 }).composition()).toBeUndefined();
+        expect(await open(queue, (async () => 'yes') as unknown as () => Promise<boolean>).composition()).toBeUndefined();
+      } finally {
+        await queue.close();
+      }
+    });
+  });
+
+  it('refuses a job name it cannot store, before anything is written', async () => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const id = crypto.randomUUID();
+      const member = (job: string) => ({ id: crypto.randomUUID(), job });
+      await expect(h.composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [member('a'.repeat(256))] }], [{ queue: 'created', payload: '{}', delaySeconds: 0 }])).rejects.toThrow(/at most 255 characters/);
+      expect(await h.composition.find(id)).toBeUndefined();
+      expect(await driverSize(queue, 'created')).toBe(0);
+      const longest = member('a'.repeat(255));
+      await h.composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [longest] }], []);
+      expect((await h.composition.find(id))?.members).toEqual([longest]);
+      // The name of the job of a result is checked before the claim ends.
+      const batch = await h.create({ total: 1 });
+      const job = await h.claim(batch.members[0]!);
+      await expect(h.end(batch.id, batch.members[0]!, 'succeeded', job, { ...resultOf(batch.members[0]!, h.clock.now() + 1000, batch.id), job: 'a'.repeat(256) })).rejects.toThrow(/at most 255 characters/);
+      expect(await h.composition.find(batch.id)).toMatchObject({ pendingJobs: 1 });
+      expect((await h.reclaim(batch.members[0]!))?.attempts).toBe(2);
+    } finally {
+      await close();
+    }
+  });
+
+  it('keeps a batch another release rewrote after the ids were read, and removes the others', async () => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const rewritten = await h.create({ kind: 'flow', total: 1 });
+      const other = await h.create({ kind: 'flow', total: 1 });
+      const connections = queue.connections!;
+      let hooked = 0;
+      const driver = new DatabaseQueueDriver(
+        {
+          db: connections.get(),
+          driver: kind,
+          hasTables: async () => true,
+          // The ids are read before the transaction begins: another release rewrites a batch in between.
+          transaction: async (work) => {
+            hooked++;
+            await queue.markBatchFormat(rewritten.id, 2);
+            return connections.transaction(() => work());
+          },
+          inTransaction: () => connections.inTransaction(),
+        },
+        { retryAfterSeconds: 90, clock: queue.clock },
+      );
+      const now = queue.clock.now() + 1000;
+      expect(await (await driver.composition())!.prune({ now, unfinishedBefore: now })).toEqual({ batches: 1, results: 0 });
+      expect(hooked).toBe(1);
+      expect(await h.composition.find(other.id)).toBeUndefined();
+      expect(JSON.parse((await h.raw(rewritten.id))!)).toMatchObject({ v: 2 });
+      expect(await countOf(queue, 'job_batch_members')).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each([
+    ['unfinished', (before: number) => ({ unfinishedBefore: before })],
+    ['cancelled', (before: number) => ({ cancelledBefore: before })],
+    // The flow finishes at `before - 1000`: not before this `finishedBefore`, so the finished half of the test keeps it too.
+    ['unfinished (finished ones asked for too)', (before: number) => ({ unfinishedBefore: before, finishedBefore: before - 1000 })],
+  ] as const)('keeps a %s batch that finished after the ids were read, and the results its parent reads', async (label, cutoff) => {
+    const { h, queue, close } = await harness(kind);
+    try {
+      const flow = await h.create({ kind: 'flow', total: 1, allowFailures: label === 'unfinished' });
+      const job = await h.claim(flow.members[0]!);
+      if (label === 'cancelled') expect(await h.composition.cancel(flow.id)).toBe(true);
+      const expiresAt = h.clock.now() + 10;
+      const connections = queue.connections!;
+      let hooked = 0;
+      const driver = new DatabaseQueueDriver(
+        {
+          db: connections.get(),
+          driver: kind,
+          hasTables: async () => true,
+          // The ids are read before the transaction begins: a worker ends the last member in between, and the flow finishes.
+          transaction: async (work) => {
+            hooked++;
+            expect(await h.end(flow.id, flow.members[0]!, 'succeeded', job, resultOf(flow.members[0]!, expiresAt))).toBe(true);
+            return connections.transaction(() => work());
+          },
+          inTransaction: () => connections.inTransaction(),
+        },
+        { retryAfterSeconds: 90, clock: queue.clock },
+      );
+      const now = h.clock.now() + 1000;
+      expect(await (await driver.composition())!.prune({ now, ...cutoff(now) })).toEqual({ batches: 0, results: 0 });
+      expect(hooked).toBe(1);
+      // The flow finished after its cutoff and stays, with its member; its parent can still read the child's expired result.
+      expect(await h.composition.find(flow.id)).toMatchObject({ pendingJobs: 0 });
+      expect(await countOf(queue, 'job_batch_members')).toBe(1);
+      expect(await countOf(queue, 'job_results')).toBe(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it.runIf(kind === 'pgsql')('locks a batch before its members when it prunes, so a settlement that holds the batch cannot deadlock with it', async () => {
+    const { h, queue, close } = await harness(kind);
+    const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
+    try {
+      const { id, members } = await h.create({ kind: 'flow', total: 1 });
+      const now = h.clock.now() + 1000;
+      let pruning: Promise<{ batches: number; results: number }> | undefined;
+      await holder
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          // What a settlement holds: the batch row, and next it wants the member row.
+          await sql`select id from job_batches where id = ${id} for update`.execute(trx);
+          pruning = h.composition.prune({ now, unfinishedBefore: now });
+          await waitForLockWaiters(queue, 1);
+          await sql`select member from job_batch_members where batch_id = ${id} and member = ${members[0]!} for update`.execute(trx);
+        });
+      expect(await pruning).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.find(id)).toBeUndefined();
+    } finally {
+      await holder.destroy();
+      await close();
+    }
+  });
+
+  it.runIf(kind === 'pgsql')('judges a batch again after waiting for its lock, and keeps one a settlement finished meanwhile', async () => {
+    const { h, queue, close } = await harness(kind);
+    const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
+    try {
+      const { id } = await h.create({ kind: 'flow', total: 1 });
+      const now = h.clock.now() + 1000;
+      let pruning: Promise<{ batches: number; results: number }> | undefined;
+      await holder
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          // A settlement holds the batch row while prune waits for it, and finishes the batch before it lets go.
+          await sql`select id from job_batches where id = ${id} for update`.execute(trx);
+          pruning = h.composition.prune({ now, unfinishedBefore: now });
+          await waitForLockWaiters(queue, 1);
+          await sql`update job_batches set finished_at = cast(${h.clock.now()} as bigint) where id = ${id}`.execute(trx);
+        });
+      expect(await pruning).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.find(id)).toBeDefined();
+    } finally {
+      await holder.destroy();
+      await close();
+    }
+  });
+
+  it.runIf(kind === 'pgsql')('settles two jobs of one member that wait for the same batch lock, in either order, and counts the member once', async () => {
+    const { h, queue, close } = await harness(kind);
+    const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
+    try {
+      const { id, members } = await h.create({ total: 2, allowFailures: true });
+      const first = await h.claim(members[0]!);
+      const second = await h.claimAgain(members[0]!);
+      let ended: Promise<boolean[]> | undefined;
+      await holder
+        .get()
+        .transaction()
+        .execute(async (trx) => {
+          await sql`select id from job_batches where id = ${id} for update`.execute(trx);
+          ended = Promise.all([h.end(id, members[0]!, 'succeeded', first), h.end(id, members[0]!, 'failed', second)]);
+          await waitForLockWaiters(queue, 2);
+        });
+      expect(await ended).toEqual([true, true]);
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
+      const follows = await h.follows();
+      expect(follows.length).toBeLessThanOrEqual(1);
+      expect(follows.filter((label) => label !== 'catch')).toEqual([]);
+      const { rows } = await sql<{ state: string }>`select state from job_batch_members where batch_id = ${id}`.execute(queue.connections!.get());
+      expect(rows.map((row) => row.state)).toEqual(['done']);
+    } finally {
+      await holder.destroy();
+      await close();
+    }
   });
 });

@@ -22,7 +22,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 // that keeps results; a driver gets its flag here when its store passes the table of drivers/composition.test.ts.
 
 /** Whether a driver offers `composition()` — the flag a driver's step turns on. */
-const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: false, pgsql: false, redis: false };
+const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: true, pgsql: true, redis: true };
 const kinds = queueKinds.filter((kind) => COMPOSES[kind]);
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
