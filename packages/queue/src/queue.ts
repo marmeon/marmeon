@@ -4,7 +4,7 @@ import { followsTransaction, guardedLog, messageBase, startedByReporter, trace }
 import type { Transaction } from '@marmeon/database';
 import type { JobRecord, QueueComposition, QueueDriver, UniqueRecord } from './driver.ts';
 import { isCompositionId } from './composition.ts';
-import { PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
+import { COMPOSITION_TABLES_MISSING, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { BatchOptions, CheckJob, CheckResult, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
@@ -371,7 +371,13 @@ export class QueueManager implements Queue {
     const look = async () => {
       store ??= await this.#driver(name).composition?.();
       if (ended) return undefined;
-      if (store === undefined) throw new QueueError(`The queue connection "${name}" cannot keep job results (its driver has no store for them), so there is no result to read.`);
+      if (store === undefined) {
+        throw new QueueError(
+          this.#connection(name).driver === 'database'
+            ? `The queue connection "${name}" cannot keep job results yet: the tables ${COMPOSITION_TABLES_MISSING}`
+            : `The queue connection "${name}" cannot keep job results (its driver has no store for them), so there is no result to read.`,
+        );
+      }
       return fetchResult(store, job, id, deps);
     };
     let found;

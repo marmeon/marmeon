@@ -5,13 +5,14 @@ import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import { RedisServiceProvider } from '@marmeon/redis';
 import { CliServiceProvider } from 'marmeon';
+import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, freshTarget, migrate, REDIS_URL, silent, type SharedTarget } from './__fixtures__/targets.ts';
 import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
 import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from './commands/failed.ts';
 import { JOB_BATCH_MEMBERS_COLUMNS, JOB_BATCH_MEMBERS_TABLE, JOB_BATCHES_COLUMNS, JOB_BATCHES_TABLE, JOB_RESULTS_COLUMNS, JOB_RESULTS_TABLE } from './drivers/database.ts';
-import { QueueServiceProvider } from './index.ts';
+import { Queue, QueueError, QueueServiceProvider } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const load = async (file: URL) => ((await import(file.href)) as { default: Migration }).default;
@@ -266,7 +267,21 @@ describe('the tables readiness waits for', () => {
     const driver = application.container.make(QueueConnections).driver(application.container.make(QueueConfig).default);
     const store = await driver.composition?.();
     expect(store !== undefined).toBe(batches);
-    if (store === undefined) return;
+    if (store === undefined) {
+      // Without the tables a result cannot be read, and the refusal names the migration that adds them.
+      const ResultJob = class {
+        static readonly job = 'test.tables-result';
+        static readonly schema = v.object({});
+        static readonly result = v.object({});
+        handle() {
+          return {};
+        }
+      };
+      const refusal = application.container.make(Queue).result(ResultJob, crypto.randomUUID());
+      await expect(refusal).rejects.toThrow(QueueError);
+      await expect(application.container.make(Queue).result(ResultJob, crypto.randomUUID())).rejects.toThrow(/cannot keep job results yet: the tables .*make:queue-table/);
+      return;
+    }
     const id = crypto.randomUUID();
     const member = crypto.randomUUID();
     await connections.transaction(async () => {

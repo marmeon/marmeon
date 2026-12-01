@@ -890,6 +890,20 @@ describe.each(queueKinds)('the %s queue driver, composing batches', (kind) => {
   });
 
   describe.runIf(COMPOSES[kind])('that composes', () => {
+    it('keeps a result value as it was written, byte for byte', async () => {
+      const { h, close } = await harness(kind);
+      try {
+        const { id, members } = await h.create({ total: 1 });
+        // Text a store must not re-encode: astral and non-Latin characters, an escaped surrogate, whitespace and key order a parser would not keep.
+        const value = `{"v":1,  "data":{"b":"€😀\\ud800 \u2028","a":${JSON.stringify('x'.repeat(60_000))},"b":2}}`;
+        const written = { ...resultOf(members[0]!, h.clock.now() + 60_000), value };
+        expect(await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), written)).toBe(true);
+        expect((await h.composition.result(members[0]!))?.value).toBe(value);
+      } finally {
+        await close();
+      }
+    });
+
     it.each(SCENARIOS.map(({ name, run }) => [name, run] as const))('%s', async (_name, run) => {
       const { h, close } = await harness(kind);
       try {
