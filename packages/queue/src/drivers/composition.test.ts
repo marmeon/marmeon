@@ -28,6 +28,8 @@ interface Harness {
   /** Writes the state of a member as a release that knows another one would. */
   markMember(id: string, member: string, state: string): Promise<void>;
   raw(id: string): Promise<string | undefined>;
+  /** Writes the stored result of `member` of the flow `batch` as broken text. */
+  markResult(batch: string, member: string, value: string): Promise<void>;
   /** The records of the continuations queued since the last call, in order; each is taken off the queue. */
   drain(): Promise<string[]>;
   /** Claims the job of `member`. */
@@ -62,6 +64,7 @@ async function harness(kind: QueueKind, options: { retryAfterSeconds?: number } 
     markFormat: (id, v) => queue.markBatchFormat(id, v),
     markMember: (id, member, state) => queue.markMemberState(id, member, state),
     raw: (id) => queue.rawBatch(id),
+    markResult: (batch, member, value) => queue.markResult(batch, member, value),
     async reclaim(member) {
       clock.travel({ seconds: (options.retryAfterSeconds ?? RETRY_AFTER_SECONDS) + 1 });
       return driver.reserve([queueOf(member)]);
@@ -414,6 +417,22 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.composition.find(cancelled.id)).toBeUndefined();
       expect(await h.composition.find(finished.id)).toBeDefined();
       expect(await h.composition.find(fresh.id)).toBeDefined();
+    },
+  },
+  {
+    name: 'still lists a member whose stored result cannot be read, so that reading it is refused and the member is not taken for one that kept none',
+    async run(h) {
+      const { id, members } = await h.create({ kind: 'flow', total: 3, allowFailures: true });
+      const expiresAt = h.clock.now() + 60_000;
+      for (const member of members) await h.end(id, member, 'succeeded', await h.claim(member), resultOf(member, expiresAt, id));
+      await h.markResult(id, members[1]!, '{"v":1,"data":');
+      const found = await h.composition.results(id);
+      expect(found.map((result) => result.id)).toEqual(members);
+      // A store gives the raw text or an empty job: either way a reader of the class refuses it.
+      const broken = found[1]!;
+      expect(broken.job === '' || broken.value === '{"v":1,"data":').toBe(true);
+      expect(found[0]).toEqual(resultOf(members[0]!, expiresAt, id));
+      expect(found[2]).toEqual(resultOf(members[2]!, expiresAt, id));
     },
   },
   {

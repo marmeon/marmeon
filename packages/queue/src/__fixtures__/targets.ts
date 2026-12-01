@@ -15,7 +15,7 @@ import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } fr
 import type { MemberState } from '../composition.ts';
 import type { FailedJobStore, QueueDriver } from '../driver.ts';
 import { DatabaseFailedJobStore, DatabaseQueueDriver, tablesFound } from '../drivers/database.ts';
-import { MemoryFailedJobStore, memoryBatches, memoryMembers, MemoryQueueDriver } from '../drivers/memory.ts';
+import { MemoryFailedJobStore, memoryBatches, memoryMembers, memoryResults, MemoryQueueDriver } from '../drivers/memory.ts';
 import { RedisQueueDriver } from '../drivers/redis.ts';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), Redis when `MARMEON_TEST_REDIS_URL` is (`pnpm test:redis`). */
@@ -134,6 +134,8 @@ export interface QueueUnderTest {
   rawBatch(id: string): Promise<string | undefined>;
   /** Writes the state of `member` of the batch `id` as a release this one does not know it would: `state` is a name the driver has no meaning for. */
   markMemberState(id: string, member: string, state: string): Promise<void>;
+  /** Writes the stored result of `member` of the flow `batch` again with `value` as its text — what a stray write or another release leaves behind. For redis the stored outer record is replaced, so `value` is the raw entry. */
+  markResult(batch: string, member: string, value: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -172,6 +174,10 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
         let store = stored.get(id);
         if (store === undefined) stored.set(id, (store = { flow: false, members: new Map() }));
         store.members.set(member, { job: store.members.get(member)?.job, state: { state } as unknown as MemberState });
+      },
+      async markResult(_batch, member, value) {
+        const results = memoryResults(driver);
+        results.set(member, { ...results.get(member)!, value });
       },
       close: drop,
     };
@@ -237,6 +243,13 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
       // A member that has not ended yet has no row in a plain batch: it gets one, as an ended member of a plain batch does (no job name, position 0).
       await sql`insert into job_batch_members (batch_id, member, position, job, state, failed_job_id) values (${id}, ${member}, 0, '', ${state}, null)
         on conflict (batch_id, member) do update set state = ${state}`.execute(connections.get());
+    },
+    async markResult(batch, member, value) {
+      if (target.kind === 'redis') {
+        await redis!.get().command(['HSET', redis!.get().key(`queues-batch:${batch}:results`), member, `1 ${value}`]);
+        return;
+      }
+      await sql`update job_results set result = ${value} where uuid = ${member}`.execute(connections.get());
     },
     close: async () => {
       await redis?.close();

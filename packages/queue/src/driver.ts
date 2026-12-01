@@ -341,7 +341,7 @@ export interface QueueComposition {
   add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
   /** The result of the job `id` — only while `expiresAt` is in the future. */
   result(id: string): Promise<StoredResult | undefined>;
-  /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not, in the order of the flow's members. */
+  /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not, in the order of the flow's members. An entry a store cannot read as a result comes back all the same, with an empty `job`, so that reading it gives `undefined` and is not mistaken for a job that kept none. */
   results(batch: string): Promise<StoredResult[]>;
   /** Removes what the options name and results that expired, except those of the members of a flow that is still stored. Throws a `QueueError` for a value that is not finite. Returns how many of each. */
   prune(options: PruneBatchesOptions): Promise<{ batches: number; results: number }>;

@@ -632,6 +632,46 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     expect(reports[0]!.charts).toEqual([]);
   });
 
+  it.each([
+    ['broken JSON', '{"v":1,"data":'],
+    ['an unknown version', '{"v":99,"data":{"size":1}}'],
+  ])('throws a JobResultError for a child result of %s, and not for a child of another class whose result is broken', async (_what, broken) => {
+    await using ctx = await setup();
+    const store = await storeOf(ctx.under.driver);
+    const results = store.results.bind(store);
+    const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, [[LabelJob, { n: 1 }], [ChartJob, { n: 2 }]] as const);
+    // Only the label is broken: the chart parent reads on, whatever the label holds.
+    vi.spyOn(store, 'results').mockImplementation(async (batch) => (await results(batch)).map((result) => (result.id === flow.childIds[0] ? { ...result, value: broken } : result)));
+    await ctx.work();
+    expect(readFailures).toEqual([]);
+    expect(reports[0]!.charts).toEqual([{ size: 20 }]);
+    // Now the chart is the broken one: it is wanted, so the call throws.
+    vi.restoreAllMocks();
+    const again = await ctx.queue.flow(ReportJob, { tag: 'b' }, [[ChartJob, { n: 3 }]] as const);
+    vi.spyOn(store, 'results').mockImplementation(async (batch) => (await results(batch)).map((result) => (result.id === again.childIds[0] ? { ...result, value: broken } : result)));
+    await ctx.work();
+    expect(readFailures).toHaveLength(1);
+    expect(readFailures[0]).toBeInstanceOf(JobResultError);
+    expect((readFailures[0] as Error).message).toContain('cannot be read');
+  });
+
+  it('throws a QueueError, not an empty list, when the flow is pruned between the read of its children and the read of their results', async () => {
+    await using ctx = await setup();
+    const store = await storeOf(ctx.under.driver);
+    const results = store.results.bind(store);
+    vi.spyOn(store, 'results').mockImplementation(async (batch) => {
+      await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 });
+      return results(batch);
+    });
+    await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
+    await ctx.work();
+    expect(calls.at(-1)).toBe('report:a');
+    expect(readFailures).toHaveLength(1);
+    expect(readFailures[0]).toBeInstanceOf(QueueError);
+    expect((readFailures[0] as Error).message).toContain('is gone');
+    expect(reports[0]!.charts).toEqual([]);
+  });
+
   it('gives the results in the order of the children when the store answers in another order', async () => {
     await using ctx = await setup();
     const store = await storeOf(ctx.under.driver);

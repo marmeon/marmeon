@@ -1584,7 +1584,10 @@ export class Worker {
   async #readChildResults(id: string, job: JobClass): Promise<unknown[]> {
     const { store, members } = await this.#flowOf(id);
     const wanted = new Set(members.filter((member) => member.job === job.job).map((member) => member.id));
-    const stored = new Map((await store.results(id)).filter((result) => wanted.has(result.id)).map((result) => [result.id, result] as const));
+    const all = await store.results(id);
+    // A store answers [] for a flow that is gone: only a flow that is still there tells that the list is complete.
+    if ((await store.find(id))?.kind !== 'flow') throw new QueueError(`The flow ${id} is gone (deleted or pruned): its children cannot be read.`);
+    const stored = new Map(all.filter((result) => wanted.has(result.id)).map((result) => [result.id, result] as const));
     const deps = { cipher: this.#deps.runner.cipher, warn: (message: string) => guardedLog(() => this.#deps.logger.warn(message)) };
     const values: unknown[] = [];
     // The order of the children, whatever order the store answers in.

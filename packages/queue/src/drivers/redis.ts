@@ -1385,8 +1385,12 @@ export class RedisQueueDriver implements QueueDriver {
         const order = new Map(members.map((entry, index) => [entry.slice(0, 36), index] as const));
         const results: StoredResult[] = [];
         for (let index = 0; index + 1 < flat.length; index += 2) {
-          const stored = parseStoredResult(flat[index + 1]!.slice(flat[index + 1]!.indexOf(' ') + 1));
-          if (stored !== undefined && stored.id === flat[index] && stored.batch === batch && order.has(stored.id)) results.push(stored);
+          const field = flat[index]!;
+          if (!order.has(field)) continue;
+          const text = flat[index + 1]!.slice(flat[index + 1]!.indexOf(' ') + 1);
+          const stored = parseStoredResult(text);
+          // A member's entry that cannot be read is no job that kept no result: it comes back with no job name, which no class reads, so a parent that wants it is told.
+          results.push(stored !== undefined && stored.id === field && stored.batch === batch ? stored : { id: field, job: '', value: text, expiresAt: 0, batch });
         }
         return results.toSorted((a, b) => order.get(a.id)! - order.get(b.id)!);
       }
