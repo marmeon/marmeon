@@ -1700,11 +1700,23 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       expect((await fake.failed()).map((entry) => entry.uuid)).toEqual([flow.jobId]);
     });
 
-    it('refuses the sync connection, which the real queue runs itself, until the fake takes it', async () => {
+    it('takes a flow on the sync connection, records it and runs it in work()', async () => {
       await using ctx = await setup({ env: { QUEUE_DRIVER: 'sync' } });
       const fake = new QueueFake(ctx.application.container);
-      await expect(fake.flow(ReportJob, { tag: 'a' }, charts(1))).rejects.toThrow('flow() runs on a worker\'s connection; the sync connection follows.');
-      expect(fake.dispatchedFlows()).toEqual([]);
+      calls.length = 0;
+      const flow = await fake.flow(ReportJob, { tag: 'a' }, charts(1));
+      expect(calls).toEqual([]);
+      fake.assertFlowDispatched(ReportJob, (dispatched) => dispatched.id === flow.id && dispatched.connection === 'sync');
+      await fake.work();
+      expect(calls).toEqual(['chart:0', 'report:a']);
+    });
+
+    it('refuses a flow on the sync connection for a transaction you began yourself, as the real queue does', async () => {
+      await using ctx = await setup({ database: true, env: { QUEUE_DRIVER: 'sync' } });
+      const fake = new QueueFake(ctx.application.container);
+      const connections = ctx.application.container.make(Connections);
+      await expect(connections.get().transaction().execute((trx) => (fake.using(trx) as QueueFake).flow(ReportJob, { tag: 'a' }, charts(1)))).rejects.toThrow(/cannot run a batch or flow for a transaction you began yourself/);
+      expect(fake.flows()).toEqual([]);
     });
 
     it('creates the flow inside a transaction only with the commit', async () => {

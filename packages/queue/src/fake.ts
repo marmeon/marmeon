@@ -236,16 +236,17 @@ export class QueueFake implements Queue {
   }
 
   /**
-   * Queues the batch into the fake's memory for any configured connection but `sync`, checked as the real queue checks it; `work()` runs it and counts it with the real rules. See `docs/fakes.md#queue`. Like the real queue, it
-   * refuses the `sync` connection for now, and inside a transaction it exists once the transaction commits.
+   * Queues the batch into the fake's memory for any configured connection, `sync` included, checked as the real queue checks it; `work()` runs it and counts it with the real rules. See `docs/fakes.md#queue`.
+   * Inside a transaction it exists once the transaction commits.
    */
   async batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
     const pending = checkBatch(jobs, options);
     const following = continuationsOf(options).map(({ pending: entry }) => entry);
     const shared = withSharedConnection('batch', [...pending, ...following], options as DispatchOptions, this.#defaultConnection());
+    // Before the general check, whose message speaks of a single job.
+    this.#acceptsSyncComposition(shared.connection ?? this.#defaultConnection());
     this.#acceptsConnection(shared);
     const name = shared.connection ?? this.#defaultConnection();
-    if (this.#configured(name)?.driver === 'sync') throw new QueueError('batch() runs on a worker\'s connection; the sync connection follows.');
     await this.#acceptsPriority(shared);
     const owner = this.#owner;
     const store = (await owner.#memory().composition())!;
@@ -285,15 +286,16 @@ export class QueueFake implements Queue {
   }
 
   /**
-   * Queues the flow into the fake's memory for any configured connection but `sync`, checked as the real queue checks it; `work()` runs the children and then the parent with the real rules. See `docs/fakes.md#queue`. Like the real queue, it
-   * refuses the `sync` connection for now, and inside a transaction it exists once the transaction commits.
+   * Queues the flow into the fake's memory for any configured connection, `sync` included, checked as the real queue checks it; `work()` runs the children and then the parent with the real rules. See `docs/fakes.md#queue`.
+   * Inside a transaction it exists once the transaction commits.
    */
   async flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options: FlowOptions = {}): Promise<DispatchedFlow> {
     const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
     const shared = withSharedConnection('flow', jobsOfTree(tree), options as DispatchOptions, this.#defaultConnection());
+    // Before the general check, whose message speaks of a single job.
+    this.#acceptsSyncComposition(shared.connection ?? this.#defaultConnection());
     this.#acceptsConnection(shared);
     const name = shared.connection ?? this.#defaultConnection();
-    if (this.#configured(name)?.driver === 'sync') throw new QueueError('flow() runs on a worker\'s connection; the sync connection follows.');
     await this.#acceptsPriority(shared);
     const owner = this.#owner;
     const store = (await owner.#memory().composition())!;
@@ -656,6 +658,13 @@ export class QueueFake implements Queue {
       if (options.unique !== undefined) {
         throw new QueueError('A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.');
       }
+    }
+  }
+
+  /** Like the real queue: `sync` takes a batch or flow, but not for a transaction nothing reports on, as it could not tell when to run it. */
+  #acceptsSyncComposition(name: string): void {
+    if (this.#configured(name)?.driver === 'sync' && this.#transaction !== undefined && !followsTransaction(this.#transaction)) {
+      throw new QueueError('The sync queue cannot run a batch or flow for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
     }
   }
 

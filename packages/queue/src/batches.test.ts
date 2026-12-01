@@ -1335,12 +1335,25 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       expect(await fake.findBatch(dispatched.id)).toMatchObject({ totalJobs: 2, pendingJobs: 0, finished: true });
     });
 
-    it('refuses the sync connection, which the real queue runs itself, until the fake takes it', async () => {
+    it('takes a batch on the sync connection, records it and runs it in work(), and keeps it out of findBatch() as the real queue does', async () => {
       await using ctx = await setup({ env: { QUEUE_DRIVER: 'sync' } });
       const fake = new QueueFake(ctx.application.container);
-      await expect(fake.batch(members(1))).rejects.toThrow('batch() runs on a worker\'s connection; the sync connection follows.');
-      expect(await fake.findBatch(crypto.randomUUID())).toBeUndefined();
-      expect(fake.dispatchedBatches()).toEqual([]);
+      calls.length = 0;
+      const dispatched = await fake.batch(members(2), { then: [ThenJob, { tag: 's' }] });
+      expect(calls).toEqual([]);
+      fake.assertBatched((batch) => batch.id === dispatched.id && batch.connection === 'sync' && batch.jobs.length === 2).assertBatchCount(1);
+      await fake.work();
+      expect(calls).toEqual(['member:0', 'member:1', 'then:s']);
+      expect(await fake.findBatch(dispatched.id)).toBeUndefined();
+      expect(await fake.cancelBatch(dispatched.id)).toBe(false);
+    });
+
+    it('refuses a batch on the sync connection for a transaction you began yourself, as the real queue does', async () => {
+      await using ctx = await setup({ database: true, env: { QUEUE_DRIVER: 'sync' } });
+      const fake = new QueueFake(ctx.application.container);
+      const connections = ctx.application.container.make(Connections);
+      await expect(connections.get().transaction().execute((trx) => (fake.using(trx) as QueueFake).batch(members(1)))).rejects.toThrow(/cannot run a batch or flow for a transaction you began yourself/);
+      fake.assertNothingBatched();
     });
 
     it('creates the batch inside a transaction only with the commit', async () => {
