@@ -277,7 +277,7 @@ describe('a new batch', () => {
     expect(startBatch(batch(), 7).push).toEqual([]);
     expect(startBatch(batch(), 7).members).toEqual([]);
     expect(startBatch(flow({ total: 2 }), 7).members).toEqual([member(1), member(2)].map((id) => ({ member: id, job: 'test.child', state: 'pending' })));
-    expect(toStoredBatch(startBatch(flow(), 7).state, [], [{ id: member(1), job: 'a' }]).members).toEqual([{ id: member(1), job: 'a' }]);
+    expect(toStoredBatch(startBatch(flow(), 7).state, [], [{ id: member(1), job: 'a', state: 'pending' }]).members).toEqual([{ id: member(1), job: 'a', state: 'pending' }]);
     expect(startBatch(batch(), 7).state).not.toHaveProperty('finishedAt');
   });
 

@@ -411,6 +411,8 @@ describe('ResendTransport in the queued mail job', () => {
       connection: 'database',
       signal: new AbortController().signal,
       batch: undefined,
+      children: async () => [],
+      childResults: async () => [],
       discard: () => undefined,
       release: (delay: number) => void calls.released.push(delay),
       fail: (reason: unknown) => void calls.failed.push(reason),

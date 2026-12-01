@@ -179,7 +179,7 @@ A dispatch counts on the connection and queue it went to, and the fake stores it
 the jobs still waiting, `failed()` the jobs `work()` recorded as failed, and `size(queue)` counts a queue. A unique job takes its
 lock in the app's cache as on a real queue, so a second dispatch with the same key is not recorded until `work()` ran the first. With `uniqueUntil: 'expiry'` (`unique.until` is `'expiry'`), `work()` does not free the key: a rollback around the dispatch or the end of `uniqueFor` (`app.travel()`) does.
 After `work()`, `app.queue.result(Job, id)` reads what a job with a [`static result`](queues.md#job-results) returned, the way the real queue does, from the fake's memory for any configured connection, `sync` included. A connection that is not configured throws the same `QueueError`. `wait` and `signal` work as there.
-`app.queue.batch()`, `app.queue.findBatch()` and `app.queue.cancelBatch()` work on the fake's memory for any configured connection but `sync`, which refuses a batch for now and cancels none (`cancelBatch()` resolves `false`). `work()` runs the batch and counts it with the rules of [batches](queues.md#batches); a job that runs in `work()` can call `job.batch.add()`.
+`app.queue.batch()`, `app.queue.findBatch()` and `app.queue.cancelBatch()` work on the fake's memory for any configured connection but `sync`, which refuses a batch for now and cancels none (`cancelBatch()` resolves `false`). `work()` runs the batch and counts it with the rules of [batches](queues.md#batches); a job that runs in `work()` can call `job.batch.add()`. `app.queue.flow()` queues a [flow](queues.md#flows) the same way: `work()` runs the children and then the parent, which reads `job.children()` and `job.childResults()`, and a cancelled flow fails its parent without running it.
 The [queues](queues.md) page covers jobs. The fake refuses a `priority` other than 0 exactly as your configured connection does: a connection whose driver does not order by priority throws the same `QueueError`, and nothing is recorded. A connection your app does not configure, named by an option or by a job class's `static connection`, throws the `QueueError` the real queue throws.
 
 ### Testing a job on its own
@@ -202,7 +202,7 @@ it('discards itself when the account is gone', async () => {
 });
 ```
 
-`fakeJobContext({ id, name, attempt, tries, queue, connection })` takes every field but `batch` as an option; `batch` is always `undefined`; `attempt` and `tries` are whole numbers from 1, and a key it does not know throws a `TypeError`. Without them `id` is a new UUID, `name` is `test.job`, `attempt` and `tries` are 1, `queue` is `default` and `connection` is `fake`.
+`fakeJobContext({ id, name, attempt, tries, queue, connection })` takes every one of these fields as an option; `batch` is always `undefined` and `children()` and `childResults()` always resolve `[]`; `attempt` and `tries` are whole numbers from 1, and a key it does not know throws a `TypeError`. Without them `id` is a new UUID, `name` is `test.job`, `attempt` and `tries` are 1, `queue` is `default` and `connection` is `fake`.
 
 | Member | Passes when, or does |
 | --- | --- |

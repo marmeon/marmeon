@@ -2,7 +2,7 @@ import { Application, Clock, durationToSeconds, outsideTransaction, type Contain
 import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/core/internal';
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, ResultWrite, UniqueRecord } from './driver.ts';
-import type { Batch, JobClass, JobContext, JobMiddleware, JobMiddlewareContext, PendingJob } from './job.ts';
+import type { Batch, ChildOutcome, JobClass, JobContext, JobMiddleware, JobMiddlewareContext, PendingJob } from './job.ts';
 import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 import { JobResultError, writeResult } from './results.ts';
@@ -175,6 +175,10 @@ export interface RunAttempt {
   readonly readBatch?: (id: string) => Promise<Batch | undefined>;
   /** Queues jobs into the batch `id` for `job.batch.add()`, resolving with their ids. Without it the batch takes none: a connection that keeps no batches has nothing to add to. */
   readonly addToBatch?: (id: string, jobs: readonly PendingJob[], inherit: { readonly priority: number | undefined }) => Promise<string[]>;
+  /** Reads the children of the flow `id` for `job.children()`. Without it `children()` of a parent throws a `QueueError`: a connection that keeps no flows. */
+  readonly readChildren?: (id: string) => Promise<readonly ChildOutcome[]>;
+  /** Reads the results of the children of the flow `id` that ran `job`, in the order of the children, for `job.childResults()`. Without it `childResults()` of a parent throws a `QueueError`. */
+  readonly readChildResults?: (id: string, job: JobClass) => Promise<unknown[]>;
 }
 
 /** What an attempt came to: the outcome the job chose through its `JobContext` (if any), and what became of its result. */
@@ -269,8 +273,6 @@ export class JobRunner {
       const payload = await validatePayload(job, data, 'run', isEncryptedJob(job) || record.encrypted === true);
       const unknown = await (job as { [TARGET_UNKNOWN]?: (container: Container, payload: unknown) => string | undefined | Promise<string | undefined> })[TARGET_UNKNOWN]?.(this.#container, payload);
       if (unknown) return { kind: 'foreign', reason: unknown, envelope: envelopeOf(record), record };
-      // The parent of a flow runs only inside its flow; this worker does not run flows yet, so it holds it.
-      if (record.parentOf) return { kind: 'foreign', reason: COMPOSITION_NOT_YET, envelope: envelopeOf(record), record };
       return { kind: 'ready', record, job, payload };
     } catch (error) {
       // A newer release may have widened the schema (a new enum member): another worker may accept what this one rejects.
@@ -366,6 +368,11 @@ export class JobRunner {
       connection: attempt.connection,
       signal: attempt.signal,
       batch: batchOf(record, attempt),
+      children: async () => (record.parentOf === undefined ? [] : childrenOf(record, attempt)),
+      childResults: (async (results: JobClass) => {
+        refuseWithoutResult(results);
+        return record.parentOf === undefined ? [] : childResultsOf(record, attempt, results);
+      }) as JobContext['childResults'],
       discard: (reason) => request({ kind: 'discard', reason }),
       release: (delay) => request({ kind: 'release', delay: delaySeconds(delay) }),
       fail: (reason) => request({ kind: 'fail', reason }),
@@ -398,7 +405,7 @@ export class JobRunner {
    */
   async failed(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch'>,
+    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch' | 'readChildren' | 'readChildResults'>,
     error: unknown,
   ): Promise<void> {
     const { record, job, payload } = prepared;
@@ -498,9 +505,6 @@ export const RECORD_VERSION = 1;
 /** The version of a record that belongs to a batch or a flow (`batch`, `follows`, `parentOf`) — and of every link of its chain. */
 export const COMPOSED_RECORD_VERSION = 2;
 
-/** Why a worker holds the parent of a flow, until it runs flows. */
-export const COMPOSITION_NOT_YET = 'This worker does not run the parents of flows yet.';
-
 /** What `job.batch` is for a record: the batch it counts to, or the one it follows; `undefined` for any other job. */
 function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'addToBatch'>): JobContext['batch'] {
   const id = record.batch?.id ?? record.follows;
@@ -515,6 +519,25 @@ function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'add
       return attempt.addToBatch(record.batch.id, jobs as readonly PendingJob[], { priority: record.priority });
     },
   };
+}
+
+/** The class `childResults()` reads must keep a result: a `QueueError` for a class without `static result` and for a value that is no class, before anything is read. @internal */
+export function refuseWithoutResult(job: unknown): void {
+  if (typeof job !== 'function' || (job as Partial<JobClass>).result === undefined) {
+    throw new QueueError(`${typeof job === 'function' ? job.name : 'This value'} keeps no result: add static result (a Standard Schema of what handle() returns) to its class.`);
+  }
+}
+
+/** What `job.children()` is for the parent of a flow: its connection's store reads them. */
+async function childrenOf(record: JobRecord, attempt: Pick<RunAttempt, 'readChildren'>): Promise<readonly ChildOutcome[]> {
+  if (attempt.readChildren === undefined) throw new QueueError('The children of a flow are read on a connection that keeps flows: not on the sync connection.');
+  return attempt.readChildren(record.parentOf!);
+}
+
+/** What `job.childResults(Job)` is for the parent of a flow. */
+async function childResultsOf(record: JobRecord, attempt: Pick<RunAttempt, 'readChildResults'>, job: JobClass): Promise<unknown[]> {
+  if (attempt.readChildResults === undefined) throw new QueueError('The results of the children of a flow are read on a connection that keeps flows: not on the sync connection.');
+  return attempt.readChildResults(record.parentOf!, job);
 }
 
 const QUEUE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

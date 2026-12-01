@@ -281,7 +281,7 @@ export class MemoryQueueDriver implements QueueDriver {
       const store = this.#members.get(id);
       const entries = [...(store?.members ?? [])];
       const failedJobIds = entries.flatMap(([, { state: member }]) => (member.state === 'failed' ? [member.job] : []));
-      return toStoredBatch(state, failedJobIds, state.kind === 'flow' ? entries.map(([memberId, { job }]) => ({ id: memberId, job: job! })) : undefined);
+      return toStoredBatch(state, failedJobIds, state.kind === 'flow' ? entries.map(([memberId, { job, state: member }]) => ({ id: memberId, job: job!, state: member.state === 'done' || (member.state === 'failed' && typeof member.job === 'string') ? member.state : ('pending' as const) })) : undefined);
     },
 
     cancel: async (id: string): Promise<boolean> => {

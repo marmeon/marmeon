@@ -1875,7 +1875,7 @@ describe('the batches and results of a redis queue', () => {
         failedJobs: 1,
         failedJobIds: [failedJob],
         allowFailures: true,
-        members: members.map((id) => ({ id, job: 'test.child' })),
+        members: members.map((id) => ({ id, job: 'test.child', state: midway.members[id] === 'done' ? 'done' : midway.members[id]?.startsWith('failed:') ? 'failed' : 'pending' })),
         createdAt: 1_790_000_000_000,
       });
       // The pending member succeeds: every job that is left has failed, so the flow, which goes on after a failure, queues its parent with the priority it was stored with.

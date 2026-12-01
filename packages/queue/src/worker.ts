@@ -4,12 +4,13 @@ import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { COMPOSITION_TABLES_MISSING, DatabaseQueueDriver } from './drivers/database.ts';
-import { prepareAdded, toBatch } from './batches.ts';
-import type { BatchSettlement, FailedJobStore, JobRecord, QueueDriver, ReservedJob, Settlement } from './driver.ts';
-import type { Batch, PendingJob } from './job.ts';
+import { FlowFailedError, prepareAdded, toBatch } from './batches.ts';
+import type { BatchSettlement, FailedJobStore, JobRecord, QueueComposition, QueueDriver, ReservedJob, Settlement, StoredMember } from './driver.ts';
+import type { Batch, ChildOutcome, JobClass, PendingJob } from './job.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
+import { JobResultError, readResult } from './results.ts';
 import { MAX_DELAY_SECONDS, QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
 import { CLOCK_SKEW_MS, envelopeOf, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Attempted, type Requested } from './runner.ts';
 import { bounded, longTimeout, pause, sleep } from './timers.ts';
@@ -1315,6 +1316,11 @@ export class Worker {
       if ('outcome' in gate) return gate.outcome;
       settles = gate.settles;
     }
+    // The parent of a flow runs only when its flow allows it: a failed or cancelled flow fails it without a run.
+    if (record.parentOf !== undefined) {
+      const gate = await this.#flowGate(reserved, prepared, attempt, claim, { prepared, grace: stopTimeout, signal: options.signal, stoppedAt });
+      if (gate !== undefined) return gate.outcome;
+    }
 
     // The job's identity is bound, not passed: a call's context cannot carry the framework's `job`, `jobId` and `attempt`.
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
@@ -1468,13 +1474,54 @@ export class Worker {
       if (!(error instanceof QueueError)) throw error;
       return hold(error.message);
     }
-    if (stored === undefined) return this.#endUnrun(reserved, record, undefined, `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`, claim);
+    if (stored === undefined) return this.#endUnrun(reserved, record, undefined, `The batch ${batch.id} of ${record.job} is gone (deleted or pruned): the job is dropped without running.`, claim, batch.id);
     if (stored.cancelledAt === undefined) return { settles: true };
-    return this.#endUnrun(reserved, record, this.#batchSettlement(record, 'skipped')!, `Skipped ${record.job}: its batch ${batch.id} was cancelled`, claim);
+    return this.#endUnrun(reserved, record, this.#batchSettlement(record, 'skipped')!, `Skipped ${record.job}: its batch ${batch.id} was cancelled`, claim, batch.id);
   }
 
-  /** Ends a job of a batch without running it: acknowledged, with `settlement` when it is to count, reported as discarded. */
-  async #endUnrun(reserved: ReservedJob, record: JobRecord, settlement: BatchSettlement | undefined, message: string, claim: Claim): Promise<{ readonly outcome: Outcome }> {
+  /**
+   * The check the parent of a flow passes before it runs, after the check of its own batch if it is a member of one. A connection with no store (a missing table, a driver without one) or a flow the store cannot read holds the parent like a record of a newer version,
+   * as for a member of a batch. A flow that is gone (deleted or pruned) ends the parent without running it (one warning per flow): a parent never runs without proof that its flow let it. A flow that has children that have not ended and is not cancelled holds the parent too. A cancelled flow, whether by a failed child or by `cancelBatch`,
+   * fails the parent for good without running it: it is recorded as failed, `failed()` runs and `JobFailed` fires. A finished flow runs it. `undefined` means: run.
+   */
+  async #flowGate(
+    reserved: ReservedJob,
+    prepared: Extract<Prepared, { kind: 'ready' }>,
+    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string },
+    claim: Claim,
+    final: FinalContext,
+  ): Promise<{ readonly outcome: Outcome } | undefined> {
+    const { record } = prepared;
+    const flow = record.parentOf!;
+    const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({ outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim) });
+    const store = await this.#deps.driver.composition?.();
+    if (store === undefined) return hold(`${record.job} is the parent of a flow, but the ${this.#deps.connection} queue connection keeps no flows: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} It waits for a worker whose connection does.`);
+    let stored;
+    try {
+      stored = await store.find(flow);
+    } catch (error) {
+      // A flow the store cannot read is never touched: held until a worker that can read it runs the parent.
+      if (!(error instanceof QueueError)) throw error;
+      return hold(error.message);
+    }
+    if (stored === undefined || stored.kind !== 'flow') {
+      return this.#endUnrun(reserved, record, undefined, `The flow ${flow} of ${record.job} is gone (deleted or pruned), or is no flow: the parent is dropped without running.`, claim, flow);
+    }
+    if (stored.cancelledAt === undefined) {
+      // Only a flow whose children all ended queues its parent: one that has not finished is no proof, so the parent waits.
+      if (stored.finishedAt !== undefined) return undefined;
+      return hold(`${record.job} is the parent of the flow ${flow}, which still has children that have not ended. It waits until they have.`);
+    }
+    if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
+    const ids = stored.failedJobIds;
+    const named = ids.slice(0, 10).join(', ') + (ids.length > 10 ? ` and ${ids.length - 10} more` : '');
+    const why = ids.length > 0 ? `${ids.length} child job${ids.length === 1 ? '' : 's'} failed (${named})` : 'it was cancelled';
+    await this.#fail(reserved, record, new FlowFailedError(`The flow ${flow} did not complete: ${why}, so ${record.job} did not run.`, ids), ' at once (its flow did not complete)', undefined, undefined, undefined, final);
+    return { outcome: 'failed' };
+  }
+
+  /** Ends a job of a batch or flow without running it: acknowledged, with `settlement` when it is to count, reported as discarded. `warnKey` names the batch or flow that a missing one warns about, once. */
+  async #endUnrun(reserved: ReservedJob, record: JobRecord, settlement: BatchSettlement | undefined, message: string, claim: Claim, warnKey: string): Promise<{ readonly outcome: Outcome }> {
     if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
     const acknowledged = await this.#settled(record, settlement, (given) => this.#deps.driver.ack(reserved, [], given));
@@ -1482,7 +1529,7 @@ export class Worker {
     else guardedLog(() => logger.warn(`${record.job} was dropped after its claim expired (retryAfterSeconds) — another worker may have run it as well`, { queue: reserved.queue }));
     // Without a settlement the batch is gone: one warning for it. A skipped job is the batch's own doing.
     if (settlement === undefined) {
-      if (!this.#warnedAbout(record.batch!.id)) guardedLog(() => logger.warn(message, { queue: reserved.queue }));
+      if (!this.#warnedAbout(warnKey)) guardedLog(() => logger.warn(message, { queue: reserved.queue }));
     } else guardedLog(() => logger.info(message, { queue: reserved.queue }));
     await this.#emit(new JobProcessed({ ...this.#about(reserved, record), attempt: reserved.attempts, ms: 0, discarded: true }));
     return { outcome: 'processed' };
@@ -1516,6 +1563,40 @@ export class Worker {
     const store = await this.#deps.driver.composition?.();
     const found = await store?.find(id);
     return found === undefined ? undefined : toBatch(found);
+  }
+
+  /** The store of this connection, for a parent that reads its flow: a `QueueError` when there is none or the flow is gone — a parent never reads an empty list for a flow it cannot see. */
+  async #flowOf(id: string): Promise<{ readonly store: QueueComposition; readonly members: readonly StoredMember[]; readonly failed: ReadonlySet<string> }> {
+    const store = await this.#deps.driver.composition?.();
+    if (store === undefined) throw new QueueError(`The ${this.#deps.connection} queue connection keeps no flows: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} The children of ${id} cannot be read.`);
+    const found = await store.find(id);
+    if (found?.kind !== 'flow' || found.members === undefined) throw new QueueError(`The flow ${id} is gone (deleted or pruned): its children cannot be read.`);
+    return { store, members: found.members, failed: new Set(found.failedJobIds) };
+  }
+
+  /** The children of the flow `id` for `job.children()`. */
+  async #readChildren(id: string): Promise<readonly ChildOutcome[]> {
+    const { members, failed } = await this.#flowOf(id);
+    return members.map(({ id: child, job, state }) => ({ id: child, job, status: failed.has(child) || state === 'failed' ? ('failed' as const) : state === 'done' ? ('processed' as const) : ('pending' as const) }));
+  }
+
+  /** The results of the children of the flow `id` that ran `job`, in the order of the children, each read and checked as `queue.result()` reads it. */
+  async #readChildResults(id: string, job: JobClass): Promise<unknown[]> {
+    const { store, members } = await this.#flowOf(id);
+    const wanted = new Set(members.filter((member) => member.job === job.job).map((member) => member.id));
+    const stored = new Map((await store.results(id)).filter((result) => wanted.has(result.id)).map((result) => [result.id, result] as const));
+    const deps = { cipher: this.#deps.runner.cipher, warn: (message: string) => guardedLog(() => this.#deps.logger.warn(message)) };
+    const values: unknown[] = [];
+    // The order of the children, whatever order the store answers in.
+    for (const { id: child } of members) {
+      const result = stored.get(child);
+      if (result === undefined) continue;
+      const read = await readResult(job, child, result, deps);
+      // A result that is stored but cannot be read must not look like a child that kept none.
+      if (read === undefined) throw new JobResultError(`The stored result of ${job.job} for the child ${child} cannot be read: it is of a later release, broken, or cannot be decrypted. Nothing was changed.`);
+      values.push(read.value);
+    }
+    return values;
   }
 
   /**
@@ -1708,6 +1789,8 @@ export class Worker {
         signal: abort.signal,
         now: () => this.#deps.clock.now(),
         readBatch: (id) => this.#readBatch(id),
+        readChildren: (id) => this.#readChildren(id),
+        readChildResults: (id, results) => this.#readChildResults(id, results),
         addToBatch: (id, jobs, inherit) => this.#addToBatch(id, jobs, reserved.queue, inherit.priority),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: this.#deps.retryAfterSeconds }),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
@@ -1931,7 +2014,7 @@ export class Worker {
     // The child logger is built inside the guard: a logger whose child() throws costs neither failed() nor JobFailed.
     const log = (message: string): void => guardedLog(() => this.#deps.logger.child(bindings).error(message, { queue: reserved.queue }));
     const running = this.#deps.runner
-      .failed(prepared, { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection, signal: abort.signal, readBatch: (id) => this.#readBatch(id) }, error)
+      .failed(prepared, { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection, signal: abort.signal, readBatch: (id) => this.#readBatch(id), readChildren: (id) => this.#readChildren(id), readChildResults: (id, results) => this.#readChildResults(id, results) }, error)
       .then(
         () => undefined,
         (thrown: unknown) => log(`failed() of ${name} threw: ${this.#message(thrown)}`),

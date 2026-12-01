@@ -659,7 +659,7 @@ Some jobs can never succeed, and they fail at once, after one attempt:
 - a record that is no job record, has no version, or has a chain with a link the worker cannot read.
 
 A job the worker cannot read, but a worker of another release perhaps can, does not fail: it waits. That is a record of a newer
-version, a record of a batch or a flow, which this worker does not run, a job whose name the worker does not know, a payload the job's schema rejects, as after a deploy that widened it, and an encrypted
+version, a job whose name the worker does not know, a payload the job's schema rejects, as after a deploy that widened it, and an encrypted
 payload that `APP_KEY` and `APP_PREVIOUS_KEYS` cannot decrypt, as when a server already writes with a new key during a
 [rotation](encryption.md#rotating-the-key). Such a record is held like one of a newer release, up to six hours, and then fails with the reason.
 The framework's own jobs are held the same way: a queued listener or notification this app has no name for, and an event or
@@ -801,7 +801,7 @@ it puts back what it does not:
 | Payload the job's schema rejects | Puts it back. A newer release may have widened the schema, for example with a new enum member. |
 | No version, or a version that is not a positive whole number | Fails it at once, with the reason. Its payload stays in the failed jobs for reading, and it never runs. |
 | A chain with a link the worker cannot read | Fails the whole record at once. No part of the chain runs. |
-| A record of a batch or a flow | Is written as version 2, and so is every record of a chain that holds one. A worker of the release before puts it back like any newer version. A worker that reads version 2 puts the parent of a flow back as well, until it runs flows. |
+| A record of a batch or a flow | Is written as version 2, and so is every record of a chain that holds one. A worker of the release before puts it back like any newer version. |
 
 A record that waits goes back with its attempt given back, so waiting does not use up its `tries`, and with a pause of a quarter
 of the time it has been claimable, at least 15 seconds and at most five minutes. That time starts when the job could first run:
@@ -1130,6 +1130,149 @@ Inside `connections.transaction()`, a batch exists only if the transaction commi
 ### Deploying a batch
 
 A record of a batch is written as version 2. A worker of the release before holds such a job for up to six hours and then fails it, so roll out the workers before the code that dispatches batches ([a mixed fleet](deployment.md#what-else-a-mixed-fleet-does)). A job outside a batch is written as before.
+
+## Flows
+
+A flow queues children and a parent. The parent runs once every child has run, and it reads what the children returned. Use it when one job needs the work of several others, such as a report that waits for its charts.
+
+```ts title="modules/reports/FlowReportService.ts"
+import { Queue } from '@marmeon/queue';
+import { PublishReportJob } from './jobs/PublishReportJob.ts';
+import { RenderChartJob } from './jobs/RenderChartJob.ts';
+
+export class FlowReportService {
+  readonly #queue: Queue;
+
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async build(reportId: number, charts: string[]): Promise<string> {
+    const flow = await this.#queue.flow(
+      PublishReportJob,
+      { reportId },
+      charts.map((chart) => [RenderChartJob, { reportId, chart }] as const),
+      { name: 'report' },
+    );
+    return flow.id;
+  }
+}
+```
+
+`flow(parent, payload, children, options)` checks every payload before it writes anything. It resolves with `{ id, jobId, childIds }`: the id of the flow, the id of the parent job and the ids of the children in the order you gave them. A flow has 1 to 1000 children. The children and the parent run on the connection you name with `connection`, else the one their classes name, else the default, and they must all name the same one, or `flow()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the flow with a `QueueError` as well. The `database`, `redis` and in-memory drivers have one. The `database` driver needs its tables for flows (see the tables [above](#drivers)): until they exist and the processes have restarted, `flow()` throws a `QueueError` that names the migration.
+
+The id of the flow is what [`findBatch()`](#reading-a-batch) and [`cancelBatch()`](#cancelling-a-batch) take, and it is [no permission](#the-batch-id-is-no-permission) either.
+
+### Options
+
+| Option | What it does |
+| --- | --- |
+| `onChildFailure` | `'fail'` by default: the first child that fails cancels the flow. With `'continue'` every child runs and the parent runs after the last one. |
+| `name` | A label of at most 255 characters, for you to read in `Batch.name`. |
+| `connection`, `priority` | As for [`bulk()`](#dispatching-jobs). They apply to the children and to the parent. |
+| `delay` | As for `bulk()`, for the children. The parent is queued when its condition holds, without a delay. |
+| `queue` | The queue of the children; it wins over their `static queue`, as in `bulk()`. The parent runs on its own class's `static queue` first, then on this option. |
+| `unique` | Not accepted: a flow queues no unique jobs. |
+
+A job name of more than 255 characters, in a child or in the parent, is refused when you dispatch the flow.
+
+### When the parent runs, and when it fails
+
+The parent never waits for a child that cannot finish. It runs, or it fails, as soon as the flow is decided.
+
+| Event | What happens |
+| --- | --- |
+| Every child ended | The parent runs. A child *ends* when it succeeds, discards itself or is skipped. |
+| A child fails for good, with `'fail'` | The flow is cancelled. The parent fails without running, and the children that have not started are skipped as workers claim them. |
+| A child fails for good, with `'continue'` | The other children run. The parent runs after the last child and sees the failed one in `job.children()`. |
+| You call [`cancelBatch()`](#cancelling-a-batch) on the flow | The parent fails without running, and the children that have not started are skipped as workers claim them. |
+
+A parent that fails without running ends with a `FlowFailedError`. Its `failedJobIds` are the ids of the children that failed before the flow ended, which are none after a `cancelBatch()` that came first, and its message names them or says that the flow was cancelled. The parent lands in the failed jobs like any job that failed for good. Its `failed()` runs with the error, and `JobFailed` fires. Retrying such a parent with `queue:retry` fails it again as long as its flow is cancelled, and drops it once the flow is gone.
+
+A child keeps its own [retries](#retries-and-failures). It fails for good only after its last try, so a flaky child does not cancel the flow. A job that is running when the flow is cancelled runs to its end.
+
+### Reading the children
+
+In the parent, `job.children()` resolves with one entry for each child, in the order you gave them:
+
+```ts title="modules/reports/jobs/RenderChartJob.ts"
+import type { JobPayload } from '@marmeon/queue';
+import { rules as r } from '@marmeon/validation';
+
+export class RenderChartJob {
+  static readonly job = 'reports.render-chart';
+  static readonly schema = r.object({ reportId: r.number(), chart: r.string() });
+  static readonly result = r.object({ url: r.string() });
+
+  async handle(payload: JobPayload<typeof RenderChartJob>): Promise<{ url: string }> {
+    return { url: `https://charts.example.com/${payload.reportId}/${payload.chart}.png` };
+  }
+}
+```
+
+```ts title="modules/reports/jobs/PublishReportJob.ts"
+import type { JobContext, JobPayload } from '@marmeon/queue';
+import { rules as r } from '@marmeon/validation';
+import { RenderChartJob } from './RenderChartJob.ts';
+
+export class PublishReportJob {
+  static readonly job = 'reports.publish';
+  static readonly schema = r.object({ reportId: r.number() });
+
+  async handle(payload: JobPayload<typeof PublishReportJob>, job: JobContext): Promise<void> {
+    const failed = (await job.children()).filter((child) => child.status === 'failed');
+    const charts = await job.childResults(RenderChartJob);
+    console.log(`report ${payload.reportId}: ${charts.length} charts, ${failed.length} failed`, charts.map((chart) => chart.url));
+  }
+
+  async failed(payload: JobPayload<typeof PublishReportJob>, error: Error, job: JobContext): Promise<void> {
+    // A `pending` child has not ended yet: it may still run, or be skipped later.
+    const pending = (await job.children()).filter((child) => child.status === 'pending');
+    console.error(`report ${payload.reportId} failed: ${error.message}; ${pending.length} charts have not ended`);
+  }
+}
+```
+
+An entry has `id`, `job` (the child's `static job`) and `status`:
+
+- `failed` is a child that failed for good and has not been retried successfully.
+- `pending` is a child that has not ended: it waits, is delayed or runs.
+- `processed` is a child that has *ended*: it succeeded, discarded itself or was skipped. It does not mean that the child ran.
+
+A parent that fails when its flow is cancelled can see `pending` children, because it fails without waiting for them: a child that has not started is skipped when a worker claims it, which can be after the parent failed. Code in `failed()` that undoes the work of children checks for `pending` as well as for `processed`. `job.children()` and `job.childResults()` give `[]` in any job that is no parent. In `failed()` of a parent they read the flow too.
+
+### Reading the results
+
+`job.childResults(Job)` resolves with the results of the children that ran `Job`, in the order you gave the children, whatever order they ended in. The type of each is the output of the class's `static result`, and every value is checked against that schema again when it is read; a stored result that no longer matches throws a `JobResultError` in the parent. A child that stored no result is not in the list: one that failed, one that was skipped, one that has not ended, and one whose class has no `static result`, which `children()` still lists. A result that is stored but cannot be read, such as one of a later release, one that is broken or one that cannot be decrypted, is not left out: `childResults()` throws a `JobResultError`. Passing a class with no `static result` is a type error, and a `QueueError` for a caller that skips the types. See [job results](#job-results) for what a result may be.
+
+The results of the children of a flow stay as long as the flow is stored, also after their `resultFor` has passed, so the parent can read them when it runs late.
+
+`job.children()` and `job.childResults()` throw a `QueueError` when the flow is gone (deleted or pruned) while the parent runs, instead of giving a list that looks complete.
+
+### At least once, and when a flow is gone
+
+Delivery stays [at least once](#at-least-once). The store queues the parent in the step that ends the last child, and removes it from the flow in the same step, so a parent is queued once even when two workers end the last children at the same time. After that it is an ordinary job: if its worker dies, it runs again, so make it safe to run twice.
+
+A parent never runs without proof that its flow allows it. The worker reads the flow before it starts the parent:
+
+- A flow that is gone (deleted or pruned) drops the parent without running it. The worker acknowledges it, reports it as discarded and logs one warning for the flow.
+- A flow that is cancelled fails the parent without running it, as above.
+- A flow that is not cancelled and has children that have not ended holds the parent: it is put back until they have. A parent that is queued early, by hand or by a store that was changed, never runs ahead of its children.
+- A connection that keeps no store (a missing table, or a driver without one) puts the parent back and names the connection (and, for `database`, the migration to run). A flow the store cannot read, such as one of a newer format, puts it back as well.
+
+Every hold ends after six hours: the parent fails with the reason.
+
+### Flows and transactions
+
+Inside `connections.transaction()`, a flow exists only if the transaction commits: after a rollback nothing is queued and `findBatch()` finds none.
+
+### The `sync` connection
+
+`flow()` runs on a worker's connection. The `sync` connection refuses it with a `QueueError` for now. In a test, [`app.queue`](fakes.md#queue) takes a flow and `work()` runs it with the rules above.
+
+### Deploying a flow
+
+The children and the parent of a flow are written as version 2. A worker of the release before holds such a job for up to six hours and then fails it, so roll out the workers before the code that dispatches flows ([a mixed fleet](deployment.md#what-else-a-mixed-fleet-does)). A job outside a batch or a flow is written as before.
 
 ## Job middleware
 

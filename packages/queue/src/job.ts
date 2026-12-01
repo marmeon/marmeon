@@ -49,6 +49,37 @@ export interface JobContext {
    * ```
    */
   readonly batch: JobBatch | undefined;
+  /**
+   * The children of the flow this job is the parent of, in the order they were given, each with its `status`; `[]` for any other job. `processed` means that the child has ended,
+   * a skipped one included — not that it has run: a parent that fails when its flow is cancelled can see children that never started as `pending`, and one that was skipped as `processed`.
+   * A `QueueError` when the flow is gone (deleted or pruned) or cannot be read. See `docs/queues.md#flows`.
+   *
+   * ```ts
+   * const failed = (await job.children()).filter((child) => child.status === 'failed');
+   * ```
+   */
+  children(): Promise<readonly ChildOutcome[]>;
+  /**
+   * The results of the children of this flow that ran `job`, in the order the children were given, each checked against that class's `static result`;
+   * `[]` for a job that is no parent. A child that stored no result (it failed, was skipped or has not ended) is left out. A `JobResultError` when a stored result cannot be read
+   * or no longer matches the schema (a later envelope, a broken or undecryptable value), a `QueueError` when `job` has no `static result` or the flow is gone. See `docs/queues.md#flows`.
+   *
+   * ```ts
+   * const sizes = await job.childResults(ResizeImageJob);   // { url: string }[]
+   * ```
+   */
+  childResults<J extends JobClass>(job: J & CheckResult<J>): Promise<JobResult<J>[]>;
+}
+
+/** One child of a flow, seen from its parent: the child's id, its job name (`static job`) and where it stands. */
+export interface ChildOutcome {
+  readonly id: string;
+  readonly job: string;
+  /**
+   * `failed` for a child that failed for good and has not been retried successfully; `pending` for a child that has not ended (it waits, is delayed or runs);
+   * `processed` for a child that has ended — it succeeded, discarded itself or was skipped, so `processed` does not mean that it ran.
+   */
+  readonly status: 'processed' | 'failed' | 'pending';
 }
 
 /** The batch a job belongs to, seen from the job: its id, and a read of its counters. */
@@ -273,6 +304,28 @@ export interface BatchDispatchOptions<T extends JobClass = never, C extends JobC
   readonly catch?: Continuation<C>;
   /** Runs once, when every job has run: it ended or failed. */
   readonly finally?: Continuation<F>;
+}
+
+/**
+ * Options of `flow()`: where and when the children run (never a unique key), a name, and what a failed child does. Without `onChildFailure: 'continue'` the first failed child
+ * cancels the flow and the parent fails without running. See `docs/queues.md#flows`.
+ */
+export interface FlowOptions extends Omit<BatchOptions, 'unique'> {
+  /** A flow queues no unique jobs: any value is refused, by the type and with a `QueueError` at run time. */
+  readonly unique?: 'flow() queues no unique jobs — dispatch them one by one';
+  /** A label for the flow, at most 255 characters. */
+  readonly name?: string;
+  /** `fail` (default): the first failed child cancels the flow, the children that have not started are skipped and the parent fails without running. `continue`: the parent runs once every child ran and reads the failed ones with `job.children()`. */
+  readonly onChildFailure?: 'fail' | 'continue';
+}
+
+/** What `flow()` resolves with: the id of the flow, the id of its parent job and the ids of its children in the order given. */
+export interface DispatchedFlow {
+  /** The flow's id — what `queue.findBatch()` and `queue.cancelBatch()` take. */
+  readonly id: string;
+  /** The parent job's id. */
+  readonly jobId: string;
+  readonly childIds: readonly string[];
 }
 
 /** A batch as the queue reports it: counters, times (epoch ms) and ids — never a payload. */

@@ -1259,4 +1259,17 @@ describe.each(databaseKinds)('batches on the app\'s own %s database queue', (kin
     expect(calls).toEqual([]);
     expect(ctx.lines.some((line) => line.level === 'warn' && line.message.startsWith('Holding test.member') && /the tables .*make:queue-table/.test(line.message))).toBe(true);
   });
+
+  it('says which migration to run when the tables are missing, for flow() and a worker that finds the parent of a flow', async () => {
+    await using ctx = await setup(false);
+    await expect(ctx.queue.flow(ThenJob, { tag: 'p' }, [[MemberJob, { n: 1 }]] as const)).rejects.toThrow(/cannot keep flows yet: the tables .*make:queue-table/);
+    expect(await ctx.queue.size('default')).toBe(0);
+    // The parent of a flow that a process with the tables queued: this one holds it and says why.
+    const uuid = crypto.randomUUID();
+    const now = Date.now();
+    await ctx.driver.push('default', JSON.stringify({ v: 2, uuid, job: 'test.then', data: { tag: 'p' }, tries: 1, backoff: [], dispatchedAt: now, parentOf: crypto.randomUUID() }), 0);
+    expect(await ctx.work()).toMatchObject({ released: 1, failed: 0 });
+    expect(calls).toEqual([]);
+    expect(ctx.lines.some((line) => line.level === 'warn' && line.message.startsWith('Holding test.then') && /keeps no flows: the tables .*make:queue-table/.test(line.message))).toBe(true);
+  });
 });

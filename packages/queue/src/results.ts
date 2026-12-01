@@ -15,7 +15,7 @@ export const MAX_RESULT_BYTES = 65_536;
 /** How long a result can be read when the class sets no `resultFor`: a day. */
 export const DEFAULT_RESULT_SECONDS = 86_400;
 
-/** A result that cannot be kept, or no longer matches what is read: more than 64 KiB, no JSON, or rejected by the job's `static result`. See `docs/queues.md#job-results`. */
+/** A result that cannot be kept, or no longer matches what is read: more than 64 KiB, no JSON, or rejected by the job's `static result` — or a stored result of a flow's child that cannot be read. See `docs/queues.md#job-results`. */
 export class JobResultError extends QueueError {
   override name = 'JobResultError';
   declare readonly issues: readonly StandardIssue[];

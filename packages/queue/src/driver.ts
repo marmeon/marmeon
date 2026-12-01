@@ -227,6 +227,11 @@ export interface BatchMember {
   readonly job: string;
 }
 
+/** A member of a flow as the store reports it: where it stands, `done` for a job that succeeded or was skipped (it has ended, not necessarily run), `failed`, or `pending` while it waits, is delayed or runs. */
+export interface StoredMember extends BatchMember {
+  readonly state: 'pending' | 'done' | 'failed';
+}
+
 /** A batch or flow to create — see {@link QueueComposition.create}. `then`, `catch` and `finally` belong to a batch, `parent` to a flow. */
 export interface NewBatch {
   /** A UUID. */
@@ -293,8 +298,8 @@ export interface StoredBatch {
   /** In no promised order. */
   readonly failedJobIds: readonly string[];
   readonly allowFailures: boolean;
-  /** The members of a flow, in the order `create` was given them; a batch has none. */
-  readonly members?: readonly BatchMember[];
+  /** The members of a flow with their state, in the order `create` was given them; a batch has none. */
+  readonly members?: readonly StoredMember[];
   /** Epoch ms. */
   readonly createdAt: number;
   readonly cancelledAt?: number;

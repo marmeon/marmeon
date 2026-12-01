@@ -566,7 +566,7 @@ const SCENARIOS: readonly Scenario[] = [
       const id = crypto.randomUUID();
       const members = Array.from({ length: MAX_FLOW_CHILDREN }, (_, n) => ({ id: crypto.randomUUID(), job: `test.child${n}` }));
       await h.composition.create([{ id, kind: 'flow', total: MAX_FLOW_CHILDREN, allowFailures: false, members }], []);
-      expect((await h.composition.find(id))?.members).toEqual(members);
+      expect((await h.composition.find(id))?.members).toEqual(members.map((member) => ({ ...member, state: 'pending' })));
     },
   },
   ...(
@@ -638,7 +638,25 @@ const SCENARIOS: readonly Scenario[] = [
       expect((await h.raw(id))!.length - first.length).toBeLessThan(8);
       const found = await h.composition.find(id);
       expect(found).toMatchObject({ pendingJobs: 300 - 1 - 100, failedJobs: 100 });
-      expect(found?.members).toEqual(members.map((member) => ({ id: member, job: 'test.child' })));
+      const ended = new Map([[members[0]!, 'done'], ...members.slice(1, 201).map((member, n) => [member, n % 2 === 0 ? 'failed' : 'done'] as const)]);
+      expect(found?.members).toEqual(members.map((member) => ({ id: member, job: 'test.child', state: ended.get(member) ?? 'pending' })));
+    },
+  },
+  {
+    name: 'reports where each member of a flow stands: pending until it ends, then done or failed, and a skipped one as done',
+    async run(h) {
+      const { id, members } = await h.create({ kind: 'flow', total: 4, allowFailures: true });
+      expect((await h.composition.find(id))?.members?.map((member) => member.state)).toEqual(['pending', 'pending', 'pending', 'pending']);
+      await h.run(id, members[0]!, 'succeeded');
+      await h.run(id, members[1]!, 'failed');
+      await h.run(id, members[2]!, 'skipped');
+      const found = await h.composition.find(id);
+      expect(found?.members?.map(({ id: member, state }) => [member, state])).toEqual([
+        [members[0], 'done'],
+        [members[1], 'failed'],
+        [members[2], 'done'],
+        [members[3], 'pending'],
+      ]);
     },
   },
   {
@@ -765,6 +783,16 @@ const SCENARIOS: readonly Scenario[] = [
       expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
     },
   })),
+  ...(['running', 'failed', 'failed:x', 'failed:'] as const).map((stored): Scenario => ({
+    name: `reports a member of a flow whose stored state is "${stored}" (one this release does not write) as pending, and the member after it by its own state`,
+    async run(h) {
+      const { id, members } = await h.create({ kind: 'flow', total: 3, allowFailures: true });
+      await h.run(id, members[2]!, 'succeeded');
+      await h.markMember(id, members[0]!, stored);
+      const found = await h.composition.find(id);
+      expect(found?.members?.map((member) => member.state)).toEqual(['pending', 'pending', 'done']);
+    },
+  })),
   ...(['batch', 'flow'] as const).map((kind): Scenario => ({
     name: `refuses an ack and a fail of a member of a ${kind} whose state it does not know, and the job stays claimed`,
     async run(h) {
@@ -773,6 +801,8 @@ const SCENARIOS: readonly Scenario[] = [
       await h.markMember(id, members[0]!, 'running');
       const before = await h.raw(id);
       const found = await h.composition.find(id);
+      // A flow reports a state it does not know as pending: a caller that compensates for work then treats the job as possibly running.
+      if (kind === 'flow') expect(found?.members?.[0]?.state).toBe('pending');
       const result = resultOf(members[0]!, h.clock.now() + 60_000, id);
       for (const outcome of ['succeeded', 'skipped', 'failed'] as const) {
         await expect(h.end(id, members[0]!, outcome, job, result), outcome).rejects.toThrow(QueueError);
@@ -1060,7 +1090,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
         .get()
         .transaction()
         .execute(async (trx) => (await driver.using(trx).composition())!.create([batch], jobs));
-      expect((await (await driver.composition())!.find(id))?.members).toEqual(batch.members);
+      expect((await (await driver.composition())!.find(id))?.members).toEqual(batch.members?.map((member) => ({ ...member, state: 'pending' })));
       expect(await driver.size('created')).toBe(1);
     } finally {
       await close();
@@ -1104,7 +1134,8 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       await h.composition.create([{ id, kind: 'flow', total: 12, allowFailures: true, members }], []);
       for (const member of members.slice().reverse().slice(0, 6)) await h.driver.push(`member:${member.id}`, '{}', 0);
       for (const member of members.slice().reverse().slice(0, 6)) await h.end(id, member.id, 'succeeded', await h.claim(member.id));
-      expect((await h.composition.find(id))?.members).toEqual(members);
+      const ended = new Set(members.slice().reverse().slice(0, 6).map(({ id: member }) => member));
+      expect((await h.composition.find(id))?.members).toEqual(members.map((member) => ({ ...member, state: ended.has(member.id) ? 'done' : 'pending' })));
     } finally {
       await close();
     }
@@ -1443,7 +1474,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       expect(await driverSize(queue, 'created')).toBe(0);
       const longest = member('a'.repeat(255));
       await h.composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [longest] }], []);
-      expect((await h.composition.find(id))?.members).toEqual([longest]);
+      expect((await h.composition.find(id))?.members).toEqual([{ ...longest, state: 'pending' }]);
       // The name of the job of a result is checked before the claim ends.
       const batch = await h.create({ total: 1 });
       const job = await h.claim(batch.members[0]!);
