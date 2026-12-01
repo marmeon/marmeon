@@ -364,6 +364,7 @@ describe('PostmarkTransport in the queued mail job', () => {
       queue: 'default',
       connection: 'database',
       signal: new AbortController().signal,
+      batch: undefined,
       discard: () => undefined,
       release: (delay: number) => void calls.released.push(delay),
       fail: (reason: unknown) => void calls.failed.push(reason),

@@ -74,6 +74,7 @@ function context(signal = new AbortController().signal): JobContext & { failed: 
     queue: 'default',
     connection: 'sync',
     signal,
+    batch: undefined,
     discard: () => undefined,
     release: () => undefined,
     fail: (reason) => void failed.push(reason),

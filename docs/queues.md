@@ -626,7 +626,7 @@ elsewhere.
 
 The `database` driver keeps job batches, flows and stored job results in `job_batches`, `job_batch_members` and `job_results`, on the connection of `jobs`. It writes the count of a job and its result in the transaction that ends the job's claim, and only while the worker still holds the claim. A job therefore counts once, and a `then`, `catch`, `finally` or parent is queued once, however many workers run and however often a job is delivered. The count of one job reads and writes its own row and the counters of its batch, so it does not grow with the size of the batch. The tables keep a job name of at most 255 characters: creating a flow with a member whose job name is longer is refused with a `QueueError`, and so is the settlement of a job whose stored result names a longer one, which then stays claimed. An expired result stays in `job_results` until a prune removes it: `queue.result()` skips it, but the row and its value stay on disk until then.
 
-The driver offers batches and results once every column of the three tables exists, as it does for the priority column: it asks the schema once and remembers the answer, so restart the processes after `marmeon migrate`. While a table or column is missing, the driver offers no store, so the queue passes it no settlement and a job ends as it always did. A call that does pass a settlement is refused with a `QueueError` that names the migration, and the job stays claimed. A batch stored by a release that writes another format version is neither read nor written, and its jobs stay claimed. Your app needs no code change for this.
+The driver offers batches and results once every column of the three tables exists, as it does for the priority column: it asks the schema once and remembers the answer, so restart the processes after `marmeon migrate`. While a table or column is missing, the driver offers no store, so the queue passes it no settlement and a job ends as it always did. A call that does pass a settlement is refused with an error that names the migration (not a `QueueError`, since the refusal can pass once the tables exist), and the job stays claimed. A batch stored by a release that writes another format version is neither read nor written, and its jobs stay claimed. Your app needs no code change for this.
 
 ### Queue drivers and failed-job stores
 
@@ -801,7 +801,7 @@ it puts back what it does not:
 | Payload the job's schema rejects | Puts it back. A newer release may have widened the schema, for example with a new enum member. |
 | No version, or a version that is not a positive whole number | Fails it at once, with the reason. Its payload stays in the failed jobs for reading, and it never runs. |
 | A chain with a link the worker cannot read | Fails the whole record at once. No part of the chain runs. |
-| A record of a batch or a flow | Is written as version 2, and so is every record of a chain that holds one. A worker of the release before puts it back like any newer version. So does a worker that reads version 2 but does not run batches or flows. |
+| A record of a batch or a flow | Is written as version 2, and so is every record of a chain that holds one. A worker of the release before puts it back like any newer version. A worker that reads version 2 puts the parent of a flow back as well, until it runs flows. |
 
 A record that waits goes back with its attempt given back, so waiting does not use up its `tries`, and with a pause of a quarter
 of the time it has been claimable, at least 15 seconds and at most five minutes. That time starts when the job could first run:
@@ -992,6 +992,114 @@ In tests, `app.queue.result()` reads what `app.queue.work()` ran; see [Testing](
 ### Deploying a job with a result
 
 A worker of the release before does not know `static result`. It runs the job, acknowledges it and stores nothing, so `queue.result()` stays `undefined` for every job that worker took. Deploy the workers first, as with any [change to a job](#deploying-while-jobs-wait), and read results only from code that ships with them.
+
+## Batches
+
+A batch queues many jobs together with the jobs that follow them: `then` when every job succeeded, `catch` at the first failure, `finally` when every job has run. Each of the three is a job class with its payload, checked when you dispatch the batch.
+
+```ts title="modules/digests/DigestService.ts"
+import { Queue } from '@marmeon/queue';
+import { DigestSentJob } from './jobs/DigestSentJob.ts';
+import { DigestFailedJob } from './jobs/DigestFailedJob.ts';
+import { SendDigestJob } from './jobs/SendDigestJob.ts';
+
+export class DigestService {
+  readonly #queue: Queue;
+
+  constructor(queue: Queue) {
+    this.#queue = queue;
+  }
+
+  async send(userIds: number[]): Promise<string> {
+    const batch = await this.#queue.batch(
+      userIds.map((userId) => [SendDigestJob, { userId }] as const),
+      {
+        name: 'weekly digest',
+        then: [DigestSentJob, { count: userIds.length }],
+        catch: [DigestFailedJob, { reason: 'a digest could not be sent' }],
+      },
+    );
+    return batch.id;
+  }
+
+  // later, for example when an admin reloads the page
+  async progress(id: string): Promise<number | undefined> {
+    return (await this.#queue.findBatch(id))?.progress;
+  }
+}
+```
+
+`batch()` needs at least one job. It resolves with the batch as it was queued, which is a [`Batch`](#reading-a-batch) with `jobIds` added, the ids of its jobs in the order you gave them. The jobs run on the connection you name with `connection`, else the one their classes name, else the default. The jobs and the three continuations must all name the same connection, or `batch()` throws a `QueueError` and writes nothing. A connection whose driver keeps no [store for batches](drivers.md#queue-drivers-and-failed-job-stores) refuses the batch with a `QueueError` as well. The `database` and `redis` drivers keep batches next to their jobs, and so does the in-memory driver behind the test queue. The `database` driver needs its tables for them (see the tables [above](#drivers)): until they exist and the processes have restarted, `batch()` and `findBatch()` throw a `QueueError` that names the migration.
+
+### Options
+
+| Option | What it does |
+| --- | --- |
+| `then`, `catch`, `finally` | A pair `[Job, payload]`, queued by the queue itself when its condition holds. Each is queued once. |
+| `allowFailures` | `false` by default: the first failure cancels the batch. With `true` every job runs, and a failed job stays in the batch until a retry of it succeeds. |
+| `name` | A label of at most 255 characters, for you to read in `Batch.name`. |
+| `connection`, `priority` | As for [`bulk()`](#dispatching-jobs). They apply to the jobs of the batch and to its continuations. |
+| `delay` | As for `bulk()`, for the jobs of the batch. A continuation is queued when its condition holds, without a delay. |
+| `queue` | The queue of the jobs of the batch; it wins over their `static queue`, as in `bulk()`. A continuation runs on its own class's `static queue` first, then on this option. |
+| `unique` | Not accepted: a batch queues no unique jobs. |
+
+A job name of more than 255 characters, in a job or in a continuation, is refused when you dispatch the batch.
+
+### When `then`, `catch` and `finally` run
+
+The counting follows these rules, the same for every driver. A job *ends* when it succeeds, discards itself or is skipped. A job *fails* when it fails for good: after its last try, or when it fails itself. A job that is released or retried is neither.
+
+| Event | What happens |
+| --- | --- |
+| A job ends | The batch counts it once and the job leaves the failed list if it was in it (a retry of it worked). |
+| A job fails | The job is listed in `failedJobIds`, once. Without `allowFailures` the batch is cancelled. |
+| `then` | Runs when every job ended and the batch was not cancelled. |
+| `catch` | Runs at the first failure of the batch, whether or not `allowFailures` is set. |
+| `finally` | Runs when every job has run: the others ended, and only the failed ones are left. It runs once, also after a later retry. |
+| Cancelled | The jobs that have not started are skipped: the worker acknowledges them without running them and counts them as ended. A job that is already running runs to its end. |
+
+A job of a batch that is [retried](#failed-jobs) with `queue:retry` stays in its batch. When it succeeds, it ends there and `then` can still run for a batch with `allowFailures`. A batch that was cancelled skips the retried job as it skips any other of its jobs, and counts it as ended.
+
+A continuation is a job like any other. It runs on any worker, and it can read the batch it follows with `job.batch`. A `then` or `catch` that fails does not change the batch.
+
+### Reading a batch
+
+`queue.findBatch(id)` resolves with the batch or `undefined`. In a job, `job.batch` is the batch the job counts to, or the one it follows, and is `undefined` for any other job. Read it with `job.batch.get()`:
+
+```ts
+async handle(payload: { userId: number }, job: JobContext): Promise<void> {
+  if ((await job.batch?.get())?.cancelled) return;
+  // …
+}
+```
+
+A batch has `id`, `name`, `kind`, `totalJobs`, `pendingJobs`, `processedJobs`, `failedJobs`, `failedJobIds`, `progress`, `allowFailures`, `createdAt`, `cancelledAt`, `finishedAt`, `finished` and `cancelled`. The times are epoch milliseconds. `pendingJobs` counts the jobs that have not ended: a failed job stays in it. `progress` is a whole number from 0 to 100, rounded down, so it is 100 only when every job ended. `finished` means that every job has run, which a batch with a failed job reaches too. `failedJobIds` has no promised order and no payloads: a batch never gives out the data of its jobs.
+
+`findBatch` reads from `options.connection`, else the default connection. It resolves with `undefined` for an id that is not a lowercase UUID, without asking the store, and for the `sync` connection, which keeps no batches. For a connection that is not configured, or whose driver keeps no batches, it throws a `QueueError`.
+
+### The batch id is no permission
+
+A batch id is a random UUID, written in lowercase like every id of the queue, but it grants no access. Store it with its owner, such as the user or the tenant who started the batch, and check that the reader may see it before you call `findBatch()`. Anybody who has the id can read the counters of the batch.
+
+### At least once, and when a batch is gone
+
+Delivery stays [at least once](#at-least-once). The worker counts a job together with its acknowledgement, in one step of the driver, and only while the job's claim is held. A job that runs twice because its worker died or its claim expired counts once, and the late acknowledgement of an expired claim counts nothing. Make the job itself safe to run again, as for any job.
+
+A job that was queued for a batch that has been deleted or pruned does not run: the worker acknowledges it without counting it, reports it as discarded and logs one warning for the batch. So when a store prunes a cancelled or unfinished batch, its members that still wait go with it.
+
+A worker that finds a job of a batch on a connection that keeps no batches (a missing table, or a driver without a store) puts the job back and names the connection (and, for `database`, the migration to run), as for a record of a newer version: a deploy may be in between, and acknowledging the job would leave the batch waiting for it for ever. A batch the store cannot read, whether it is of a newer format or broken, is not touched either: the worker puts its jobs back. After six hours the job fails with the reason, without being counted, and a refused count never keeps a job claimed: the worker ends the job without it and logs a warning for the batch.
+
+### Batches and transactions
+
+Inside `connections.transaction()`, a batch exists only if the transaction commits: after a rollback nothing is queued and `findBatch()` finds none, and until the commit `findBatch()` finds none either.
+
+### The `sync` connection
+
+`batch()` runs on a worker's connection. The `sync` connection refuses it with a `QueueError` for now.
+
+### Deploying a batch
+
+A record of a batch is written as version 2. A worker of the release before holds such a job for up to six hours and then fails it, so roll out the workers before the code that dispatches batches ([a mixed fleet](deployment.md#what-else-a-mixed-fleet-does)). A job outside a batch is written as before.
 
 ## Job middleware
 

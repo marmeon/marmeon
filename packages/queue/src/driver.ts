@@ -151,6 +151,7 @@ export interface QueueDriver {
    * queue whose driver has `composition`) is written in the same step and only while the claim is held: when this returns `false`, no part of it is
    * written. A settlement that is invalid (an id that is no UUID, an unknown outcome) is refused with a `QueueError` before anything changes and the
    * claim stays held; a valid one for a batch the store does not hold changes nothing about the acknowledgement.
+   * Throw a `QueueError` only for a settlement that can never be written; the worker then writes the job again without its batch part. A refusal that may pass later must be another error: the claim stays held.
    * See `docs/drivers.md#queue-drivers-and-failed-job-stores`.
    */
   ack(job: ReservedJob, next?: readonly QueuedPush[], settlement?: Settlement): Promise<boolean>;
@@ -162,7 +163,7 @@ export interface QueueDriver {
   release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
   /**
    * Leaves the queue for good — the worker has recorded it in the failed jobs first. A `settlement` is written in the same atomic step
-   * and only while the claim is held, and refused when invalid, like that of `ack`: `false` means none of it is written.
+   * and only while the claim is held, and refused when invalid, like that of `ack`: `false` means none of it is written. A `QueueError` follows the rule of `ack`.
    */
   fail(job: ReservedJob, settlement?: Settlement): Promise<boolean>;
   /**
@@ -289,6 +290,7 @@ export interface StoredBatch {
   /** Jobs that have not succeeded or been skipped; a failed job stays counted until a retry succeeds. */
   readonly pendingJobs: number;
   readonly failedJobs: number;
+  /** In no promised order. */
   readonly failedJobIds: readonly string[];
   readonly allowFailures: boolean;
   /** The members of a flow, in the order `create` was given them; a batch has none. */
@@ -325,7 +327,7 @@ export interface PruneBatchesOptions {
  * key that is unique per batch and member. See `docs/drivers.md#counting-rules-of-a-batch`.
  */
 export interface QueueComposition {
-  /** Creates the batches and queues `jobs` — all or nothing: a refused batch or job leaves nothing behind. A batch of no job queues its due continuations at once. */
+  /** Creates the batches and queues `jobs` — all or nothing: a refused batch or job leaves nothing behind. A batch of no job queues its due continuations at once. It follows the `using` and `joinsTransaction` rules of `push`. */
   create(batches: readonly NewBatch[], jobs: readonly QueuedPush[]): Promise<void>;
   find(id: string): Promise<StoredBatch | undefined>;
   /** `false` when the batch is unknown, has finished (every job ran) or is cancelled already. A flow queues its parent at once. */
@@ -334,7 +336,7 @@ export interface QueueComposition {
   add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
   /** The result of the job `id` — only while `expiresAt` is in the future. */
   result(id: string): Promise<StoredResult | undefined>;
-  /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not. */
+  /** The results of the jobs of a flow (those whose id is one of its members), whether they expired or not, in the order of the flow's members. */
   results(batch: string): Promise<StoredResult[]>;
   /** Removes what the options name and results that expired, except those of the members of a flow that is still stored. Throws a `QueueError` for a value that is not finite. Returns how many of each. */
   prune(options: PruneBatchesOptions): Promise<{ batches: number; results: number }>;

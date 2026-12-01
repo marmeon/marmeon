@@ -720,6 +720,17 @@ const SCENARIOS: readonly Scenario[] = [
     },
   },
   {
+    name: 'returns the results of a flow in the order of its members, whatever order the jobs ended in',
+    async run(h) {
+      const { id, members } = await h.create({ kind: 'flow', total: 8 });
+      const expiresAt = h.clock.now() + 60_000;
+      // A fixed shuffle: neither the order of the members nor its reverse, so a store that returns them in the order they were written fails.
+      const shuffled = [5, 2, 7, 0, 3, 6, 1, 4].map((index) => members[index]!);
+      for (const member of shuffled) await h.end(id, member, 'succeeded', await h.claim(member), resultOf(member, expiresAt, id));
+      expect((await h.composition.results(id)).map((result) => result.id)).toEqual(members);
+    },
+  },
+  {
     name: 'refuses a prune with a time that is not finite, and deletes nothing',
     async run(h) {
       const { id, members } = await h.create({ total: 1 });
@@ -1064,8 +1075,9 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       const job = (await queue.driver.reserve(['default']))!;
       const id = crypto.randomUUID();
       const attempt = queue.driver.ack(job, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } });
-      await expect(attempt).rejects.toThrow(QueueError);
       await expect(attempt).rejects.toThrow(/make:queue-table/);
+      // Missing tables can pass later: not a refusal the worker may answer by writing the job again without its batch.
+      await expect(attempt).rejects.not.toBeInstanceOf(QueueError);
       expect(await queue.driver.size('default')).toBe(1);
       expect(await queue.driver.ack(job)).toBe(true);
     } finally {

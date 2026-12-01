@@ -2,7 +2,7 @@ import { Application, Clock, durationToSeconds, outsideTransaction, type Contain
 import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/core/internal';
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, ResultWrite, UniqueRecord } from './driver.ts';
-import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
+import type { Batch, JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
 import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 import { JobResultError, writeResult } from './results.ts';
@@ -158,6 +158,23 @@ export interface RecordIdentity {
 
 const attempts = channels.tracing('queue.job');
 
+/** What the worker or the `sync` connection tells the runner about one attempt. */
+export interface RunAttempt {
+  readonly attempt: number;
+  readonly queue: string;
+  readonly connection: string;
+  readonly signal: AbortSignal;
+  readonly now?: () => number;
+  readonly retryAfterSeconds?: number;
+  readonly holdSeconds?: number;
+  readonly locks?: AttemptLocks;
+  readonly started?: () => Promise<void>;
+  readonly interruption?: (reason: unknown) => boolean;
+  readonly bookkeeping?: (error: unknown) => void;
+  /** Reads a batch for `job.batch.get()`. Without it the job's batch reads as gone: a connection that keeps no batches has none to read. */
+  readonly readBatch?: (id: string) => Promise<Batch | undefined>;
+}
+
 /** What an attempt came to: the outcome the job chose through its `JobContext` (if any), and what became of its result. */
 export interface Attempted {
   readonly requested: Requested | undefined;
@@ -245,8 +262,8 @@ export class JobRunner {
       const payload = await validatePayload(job, data, 'run', isEncryptedJob(job) || record.encrypted === true);
       const unknown = await (job as { [TARGET_UNKNOWN]?: (container: Container, payload: unknown) => string | undefined | Promise<string | undefined> })[TARGET_UNKNOWN]?.(this.#container, payload);
       if (unknown) return { kind: 'foreign', reason: unknown, envelope: envelopeOf(record), record };
-      // A record of a batch or a flow runs only inside its batch; this worker does not run batches or flows, so it holds it.
-      if (record.batch || record.follows || record.parentOf) return { kind: 'foreign', reason: COMPOSITION_NOT_YET, envelope: envelopeOf(record), record };
+      // The parent of a flow runs only inside its flow; this worker does not run flows yet, so it holds it.
+      if (record.parentOf) return { kind: 'foreign', reason: COMPOSITION_NOT_YET, envelope: envelopeOf(record), record };
       return { kind: 'ready', record, job, payload };
     } catch (error) {
       // A newer release may have widened the schema (a new enum member): another worker may accept what this one rejects.
@@ -261,7 +278,7 @@ export class JobRunner {
    */
   run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly now?: () => number; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
+    attempt: RunAttempt,
   ): Promise<Attempted> {
     if (!attempts.hasSubscribers || !this.#container.has(Application)) return this.#run(prepared, attempt);
     const { record } = prepared;
@@ -328,7 +345,7 @@ export class JobRunner {
   /** The context of one attempt; `request` takes what the job asks for through it (`discard`, `release`, `fail`). */
   #context(
     { record, job }: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly now?: () => number; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
+    attempt: RunAttempt,
     request: (requested: Requested) => void,
     running: () => boolean = () => false,
     asked: () => boolean = () => false,
@@ -341,6 +358,7 @@ export class JobRunner {
       queue: attempt.queue,
       connection: attempt.connection,
       signal: attempt.signal,
+      batch: batchOf(record, attempt.readBatch),
       discard: (reason) => request({ kind: 'discard', reason }),
       release: (delay) => request({ kind: 'release', delay: delaySeconds(delay) }),
       fail: (reason) => request({ kind: 'fail', reason }),
@@ -373,7 +391,7 @@ export class JobRunner {
    */
   async failed(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal },
+    attempt: Pick<RunAttempt, 'attempt' | 'queue' | 'connection' | 'signal' | 'readBatch'>,
     error: unknown,
   ): Promise<void> {
     const { record, job, payload } = prepared;
@@ -390,7 +408,7 @@ export class JobRunner {
 
   async #run(
     prepared: Extract<Prepared, { kind: 'ready' }>,
-    attempt: { readonly attempt: number; readonly queue: string; readonly connection: string; readonly signal: AbortSignal; readonly now?: () => number; readonly retryAfterSeconds?: number; readonly holdSeconds?: number; readonly locks?: AttemptLocks; readonly started?: () => Promise<void>; readonly interruption?: (reason: unknown) => boolean; readonly bookkeeping?: (error: unknown) => void },
+    attempt: RunAttempt,
   ): Promise<Attempted> {
     const { record, job, payload } = prepared;
     let requested: Requested | undefined;
@@ -473,8 +491,15 @@ export const RECORD_VERSION = 1;
 /** The version of a record that belongs to a batch or a flow (`batch`, `follows`, `parentOf`) — and of every link of its chain. */
 export const COMPOSED_RECORD_VERSION = 2;
 
-/** Why a worker holds a record of a batch or a flow, until it runs them. */
-export const COMPOSITION_NOT_YET = 'This worker does not run jobs of batches or flows yet.';
+/** Why a worker holds the parent of a flow, until it runs flows. */
+export const COMPOSITION_NOT_YET = 'This worker does not run the parents of flows yet.';
+
+/** What `job.batch` is for a record: the batch it counts to, or the one it follows; `undefined` for any other job. */
+function batchOf(record: JobRecord, read: RunAttempt['readBatch']): JobContext['batch'] {
+  const id = record.batch?.id ?? record.follows;
+  if (id === undefined) return undefined;
+  return { id, get: async () => read?.(id) };
+}
 
 const QUEUE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -580,7 +605,7 @@ function timeOf(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-function envelopeOf(record: JobRecord): RecordEnvelope {
+export function envelopeOf(record: JobRecord): RecordEnvelope {
   return { v: record.v, uuid: record.uuid, job: record.job, dispatchedAt: timeOf(record.dispatchedAt), availableAt: timeOf(record.availableAt) };
 }
 

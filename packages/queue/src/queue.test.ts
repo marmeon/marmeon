@@ -1765,13 +1765,14 @@ describe('the version of the job record', () => {
     application.clock.freeze(1_790_000_000_000);
     const { driver, failed, worker: w } = worker(application);
     for (const { text } of files) await driver.push('default', text, 0);
-    // The three records of a batch or a flow are held (nothing here runs them yet); the rest runs.
-    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 13, failed: 0, released: 3 });
+    // The parent of a flow is held (nothing here runs flows yet); a member of a batch is dropped (its batch is gone here), and a continuation runs with the rest.
+    expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 13, failed: 0, released: 1 });
     expect(await failed.all()).toEqual([]);
-    expect(driver.entries().map(({ payload }) => (JSON.parse(payload) as { uuid: string }).uuid).toSorted()).toEqual(['d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000003']);
+    expect(driver.entries().map(({ payload }) => (JSON.parse(payload) as { uuid: string }).uuid)).toEqual(['d0000000-0000-4000-8000-000000000003']);
     expect(application.seen.entries.map(({ payload }) => payload)).toEqual(
-      expect.arrayContaining([{ userId: 7 }, { userId: 1 }, { userId: 2 }, { userId: 3 }, { userId: 4 }, { userId: 5 }, { userId: 6 }, { email: 'ada@example.com', token: 'reset-token' }]),
+      expect.arrayContaining([{ userId: 7 }, { userId: 1 }, { userId: 2 }, { userId: 3 }, { userId: 4 }, { userId: 5 }, { userId: 6 }, { userId: 12 }, { email: 'ada@example.com', token: 'reset-token' }]),
     );
+    expect(application.seen.entries.map(({ payload }) => payload)).not.toContainEqual({ userId: 13 });
     expect(application.seen.entries.map(({ payload }) => payload)).not.toContainEqual({ userId: 11 });
   });
 
@@ -1855,11 +1856,12 @@ describe('the version of the job record', () => {
       expect(await runner.prepare(await encrypted(1))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
       // Rewritten to version 1 the ciphertext of version 2 does not open either.
       expect(await runner.prepare((await encrypted(2)).replace('"v":2', '"v":1'))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/cannot be decrypted/) });
-      // A composed record is decrypted first, then held.
-      expect(await runner.prepare(await encrypted(2, { batch: { id: ID, member: MEMBER } }))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/batches or flows/) });
+      // A member of a batch is decrypted and runs; the parent of a flow is decrypted first, then held.
+      expect(await runner.prepare(await encrypted(2, { batch: { id: ID, member: MEMBER } }))).toMatchObject({ kind: 'ready', payload: { email: 'a@b.c', token: 't' } });
+      expect(await runner.prepare(await encrypted(2, { parentOf: ID }))).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/parents of flows/) });
     });
 
-    it('holds a record of a batch or a flow without running it, and runs one without the fields', async () => {
+    it('holds the parent of a flow without running it, drops a member of a batch that is gone, and runs a continuation and a record without the fields', async () => {
       await using application = await app();
       application.clock.freeze();
       const events: JobEvent[] = [];
@@ -1869,11 +1871,17 @@ describe('the version of the job record', () => {
       const w = new Worker({ driver, connection: 'memory', runner, failed: new MemoryFailedJobStore(), clock: container.make(Clock), logger: silent, events: async (event) => void events.push(event) });
       const now = application.clock.now();
       const at = { dispatchedAt: now, availableAt: now };
-      for (const extra of [{ batch: { id: ID, member: MEMBER } }, { follows: ID }, { parentOf: ID }]) await raw(driver, { ...JSON.parse(text(extra)), ...at });
-      expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 3, released: 3, failed: 0 });
+      await raw(driver, { ...JSON.parse(text({ parentOf: ID })), ...at });
+      expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, released: 1, failed: 0 });
       expect(application.seen.entries).toEqual([]);
-      expect(events.filter((event) => event instanceof JobReleased).map((event) => (event as JobReleased).reason)).toEqual(['unknown', 'unknown', 'unknown']);
-      expect(driver.entries()).toHaveLength(3);
+      expect(events.filter((event) => event instanceof JobReleased).map((event) => (event as JobReleased).reason)).toEqual(['unknown']);
+      expect(driver.entries()).toHaveLength(1);
+      // A member of a batch whose batch is gone is dropped without running; a continuation runs, as does a record without the fields.
+      for (const extra of [{ batch: { id: ID, member: MEMBER } }, { follows: ID }]) await raw(driver, { ...JSON.parse(text(extra)), ...at });
+      expect(await w.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 2, released: 0, failed: 0 });
+      expect(application.seen.entries).toMatchObject([{ payload: { userId: 1 } }]);
+      expect(driver.entries()).toHaveLength(1);
+      application.seen.entries.length = 0;
       const plain = worker(application);
       await raw(plain.driver, { ...JSON.parse(text({})), ...at });
       expect(await plain.worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 1, released: 0, failed: 0 });
@@ -1894,7 +1902,9 @@ describe('the version of the job record', () => {
       const both = await prepareRecord(deps, WelcomeJob, { userId: 1 }, { version: 2, batch: { id: ID, member: MEMBER }, follows: ID });
       expect(parseRecord(both.serialized)).toMatchObject({ kind: 'record', record: { follows: ID } });
       const runner = new JobRunner(application.container, deps.registry, deps.cipher);
-      expect(await runner.prepare(serialized)).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/batches or flows/) });
+      expect(await runner.prepare(serialized)).toMatchObject({ kind: 'ready' });
+      const parent = await prepareRecord(deps, WelcomeJob, { userId: 1 }, { version: 2, parentOf: ID });
+      expect(await runner.prepare(parent.serialized)).toMatchObject({ kind: 'foreign', reason: expect.stringMatching(/parents of flows/) });
       expect(isQueueId(ID)).toBe(true);
       expect(isQueueId(ID.toUpperCase())).toBe(false);
     });

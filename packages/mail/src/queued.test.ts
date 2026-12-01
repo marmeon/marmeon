@@ -394,6 +394,7 @@ describe('SendQueuedMail delivery errors', () => {
       queue: 'default',
       connection: 'sync',
       signal: controller.signal,
+      batch: undefined,
       discard: () => undefined,
       release: (delay) => void calls.released.push(delay),
       fail: (reason) => void calls.failed.push(reason),

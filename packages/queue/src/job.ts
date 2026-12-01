@@ -40,6 +40,22 @@ export interface JobContext {
    * again: repeats get rare, not impossible. Needs @marmeon/cache. On `sync` a busy key fails the job with a `JobOnceBusyError`. See `docs/queues.md#at-least-once`.
    */
   once(key: string, fn: () => unknown, options?: { readonly for?: Duration }): Promise<boolean>;
+  /**
+   * The batch this job counts to, or follows as its `then`, `catch` or `finally`; `undefined` for any other job. See `docs/queues.md#batches`.
+   *
+   * ```ts
+   * if ((await job.batch?.get())?.cancelled) return;
+   * ```
+   */
+  readonly batch: JobBatch | undefined;
+}
+
+/** The batch a job belongs to, seen from the job: its id, and a read of its counters. */
+export interface JobBatch {
+  /** The batch's id. */
+  readonly id: string;
+  /** Reads the batch now: `undefined` once it is gone (deleted or pruned). A batch of a format this release does not read throws a `QueueError`. */
+  get(): Promise<Batch | undefined>;
 }
 
 /** What a job middleware gets: the attempt's context and payload, and the app's cache (for locks and counters). */
@@ -223,6 +239,58 @@ export interface DispatchOptions {
 /** Options of `bulk()` and `chain()`: where and when — never a unique key. */
 export interface BatchOptions extends Omit<DispatchOptions, 'unique'> {
   readonly unique?: 'bulk() and chain() queue no unique jobs — dispatch them one by one';
+}
+
+/** A `then`, `catch` or `finally` of a batch: the job class and its payload, checked like any dispatch. */
+type Continuation<J extends JobClass> = readonly [job: J & CheckJob<J>, payload: JobInput<J>];
+
+/**
+ * Options of `batch()`: where and when the jobs run (never a unique key), a name, and the jobs that follow the batch. `then` runs once every job has
+ * succeeded, `catch` at the first failure, `finally` once every job has run. See `docs/queues.md#batches`.
+ */
+export interface BatchDispatchOptions<T extends JobClass = never, C extends JobClass = never, F extends JobClass = never> extends Omit<BatchOptions, 'unique'> {
+  /** A batch queues no unique jobs: any value is refused, by the type and with a `QueueError` at run time. */
+  readonly unique?: 'batch() queues no unique jobs — dispatch them one by one';
+  /** A label for the batch, at most 255 characters. */
+  readonly name?: string;
+  /** Whether the batch goes on after a job failed (default `false`: the first failure cancels it, and the jobs that have not started are skipped). */
+  readonly allowFailures?: boolean;
+  /** Runs once, when every job has succeeded (a batch that was cancelled never runs it). */
+  readonly then?: Continuation<T>;
+  /** Runs once, at the first failure of a job. */
+  readonly catch?: Continuation<C>;
+  /** Runs once, when every job has run: it ended or failed. */
+  readonly finally?: Continuation<F>;
+}
+
+/** A batch as the queue reports it: counters, times (epoch ms) and ids — never a payload. */
+export interface Batch {
+  readonly id: string;
+  readonly name: string | undefined;
+  /** `batch`, or `flow` for the id of a flow. */
+  readonly kind: 'batch' | 'flow';
+  readonly totalJobs: number;
+  /** The jobs that have not succeeded or been skipped: a failed job counts as pending until a retry succeeds. */
+  readonly pendingJobs: number;
+  /** The jobs that succeeded or were skipped. */
+  readonly processedJobs: number;
+  readonly failedJobs: number;
+  /** The ids of the jobs that failed, in no promised order. */
+  readonly failedJobIds: readonly string[];
+  /** 0 to 100, a whole number; 100 only when every job is processed. */
+  readonly progress: number;
+  readonly allowFailures: boolean;
+  readonly createdAt: number;
+  readonly cancelledAt: number | undefined;
+  /** Set once every job ran: the others succeeded and the failed ones are all that is left. */
+  readonly finishedAt: number | undefined;
+  readonly finished: boolean;
+  readonly cancelled: boolean;
+}
+
+/** What `batch()` resolves with: the batch as it was when queued, and the ids of its jobs in the order given. */
+export interface DispatchedBatch extends Batch {
+  readonly jobIds: readonly string[];
 }
 
 /** What `dispatch()` resolves with: the job's id — or, for a unique dispatch, undefined when one with its key is queued already. */

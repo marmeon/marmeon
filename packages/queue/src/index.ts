@@ -56,11 +56,15 @@ export type {
 } from './driver.ts';
 export { JobEvent, JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased } from './events.ts';
 export type {
+  Batch,
+  BatchDispatchOptions,
   BatchOptions,
   CheckJob,
   CheckResult,
+  DispatchedBatch,
   DispatchOptions,
   DispatchResult,
+  JobBatch,
   JobClass,
   JobContext,
   JobInput,

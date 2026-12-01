@@ -311,8 +311,13 @@ export class MemoryQueueDriver implements QueueDriver {
     results: async (batch: string): Promise<StoredResult[]> => {
       if (!isCompositionId(batch)) return [];
       if (this.#read(batch)?.kind !== 'flow') return [];
-      const members = this.#members.get(batch)?.members;
-      return [...this.#results.values()].filter((result) => result.batch === batch && members?.has(result.id) === true).map((result) => ({ ...result }));
+      // In the order of the flow's members, whatever order the jobs ended in.
+      const found: StoredResult[] = [];
+      for (const member of this.#members.get(batch)?.members.keys() ?? []) {
+        const result = this.#results.get(member);
+        if (result?.batch === batch) found.push({ ...result });
+      }
+      return found;
     },
 
     prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
