@@ -978,7 +978,8 @@ mark. Seven rules:
    untouched, since a newer process may be running. An older version, or none, is carried over by a migration, or counts as
    missing: never interpreted, never defaulted.
 4. **A writer writes version N only once every reader of the release before reads N**: expand in one release, contract in the
-   next. Without that step, a change of format belongs to a major release with an upgrade guide.
+   next. Without that step, a change of format belongs to a major release with an upgrade guide. A record that only a feature new in
+   this release writes may carry N in that release: readers of the release before hold it untouched.
 5. **A fixture per version**, under `__fixtures__/formats/`, append-only, read by a test over the whole directory
    ([fixtures](#fixtures-of-stored-and-wire-formats)). A format that a pull request changes needs `breaking`.
 6. **Tables the framework creates have plain names** (`jobs`, `sessions`, …; only `migrations` and `migration_lock` are the migrator's),

@@ -169,6 +169,12 @@ export interface JobRecord {
     readonly priority?: number;
     readonly unique?: UniqueRecord;
     readonly chain?: readonly JobRecord[];
+    readonly batch?: {
+        readonly id: string;
+        readonly member: string;
+    };
+    readonly follows?: string;
+    readonly parentOf?: string;
     readonly requestId?: string;
     readonly traceparent?: string;
     readonly fromReporter?: true;

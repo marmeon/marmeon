@@ -641,7 +641,7 @@ Some jobs can never succeed, and they fail at once, after one attempt:
 - a record that is no job record, has no version, or has a chain with a link the worker cannot read.
 
 A job the worker cannot read, but a worker of another release perhaps can, does not fail: it waits. That is a record of a newer
-version, a job whose name the worker does not know, a payload the job's schema rejects, as after a deploy that widened it, and an encrypted
+version, a record of a batch or a flow, which this worker does not run, a job whose name the worker does not know, a payload the job's schema rejects, as after a deploy that widened it, and an encrypted
 payload that `APP_KEY` and `APP_PREVIOUS_KEYS` cannot decrypt, as when a server already writes with a new key during a
 [rotation](encryption.md#rotating-the-key). Such a record is held like one of a newer release, up to six hours, and then fails with the reason.
 The framework's own jobs are held the same way: a queued listener or notification this app has no name for, and an event or
@@ -783,6 +783,7 @@ it puts back what it does not:
 | Payload the job's schema rejects | Puts it back. A newer release may have widened the schema, for example with a new enum member. |
 | No version, or a version that is not a positive whole number | Fails it at once, with the reason. Its payload stays in the failed jobs for reading, and it never runs. |
 | A chain with a link the worker cannot read | Fails the whole record at once. No part of the chain runs. |
+| A record of a batch or a flow | Is written as version 2, and so is every record of a chain that holds one. A worker of the release before puts it back like any newer version. So does a worker that reads version 2 but does not run batches or flows. |
 
 A record that waits goes back with its attempt given back, so waiting does not use up its `tries`, and with a pause of a quarter
 of the time it has been claimable, at least 15 seconds and at most five minutes. That time starts when the job could first run:
