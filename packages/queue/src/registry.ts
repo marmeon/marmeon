@@ -206,6 +206,9 @@ export function timeoutOf(job: JobClass): number {
   return job.timeout === undefined ? DEFAULT_TIMEOUT : (spanSeconds(job.timeout) ?? DEFAULT_TIMEOUT);
 }
 
+/** The lowest and highest priority a job is dispatched with. */
+export const PRIORITY_LIMIT = 1000;
+
 /** The longest delay or wait a queue accepts, in seconds (about 68 years). @internal */
 export const MAX_DELAY_SECONDS = 2_147_483_647;
 

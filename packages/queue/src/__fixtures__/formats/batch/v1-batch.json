@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "id": "7c2e4b10-5a3d-4f68-9b21-0d8e6a4c3f55",
+  "kind": "batch",
+  "name": "send-newsletter",
+  "totalJobs": 3,
+  "pendingJobs": 1,
+  "failedJobs": 1,
+  "allowFailures": false,
+  "createdAt": 1790000000000,
+  "cancelledAt": 1790000005000,
+  "finishedAt": 1790000009000,
+  "then": {
+    "queue": "default",
+    "payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000007\",\"job\":\"test.welcome\",\"data\":{\"label\":\"then\"},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}"
+  },
+  "catch": {
+    "queue": "default",
+    "payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000008\",\"job\":\"test.welcome\",\"data\":{\"label\":\"catch\"},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}",
+    "priority": 3
+  },
+  "finally": {
+    "queue": "mail",
+    "payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000009\",\"job\":\"test.welcome\",\"data\":{\"label\":\"finally\"},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}"
+  }
+}

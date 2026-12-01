@@ -1,6 +1,8 @@
 import { SystemClock, type Clock } from '@marmeon/core';
-import type { FailedJob, FailedJobStore, PushOptions, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob } from '../driver.ts';
+import { applyBatchEvent, isCompositionId, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, MemberStateError, type MemberState, type MemberWrite } from '../composition.ts';
+import type { FailedJob, FailedJobStore, NewBatch, PruneBatchesOptions, PushOptions, QueueComposition, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob, Settlement, StoredBatch, StoredPush, StoredResult } from '../driver.ts';
 import { availableAtOf, withReleaseFields } from '../driver.ts';
+import { QueueError } from '../registry.ts';
 
 interface Entry {
   readonly id: string;
@@ -12,26 +14,55 @@ interface Entry {
   readonly priority: number;
 }
 
+/** The batches of a driver as stored JSON, by driver: for the tests of the composition contract, which plant and read a stored batch. @internal */
+const BATCH_STORES = new WeakMap<MemoryQueueDriver, Map<string, string>>();
+
+/** The map of a driver's stored batches (id → JSON). Not exported from the package. @internal */
+export function memoryBatches(driver: MemoryQueueDriver): Map<string, string> {
+  const batches = BATCH_STORES.get(driver);
+  if (batches === undefined) throw new Error('Not a MemoryQueueDriver.');
+  return batches;
+}
+
 /**
  * Jobs in this process's memory — what the `QueueFake` runs `app.queue.work()` on, and a driver for unit tests. Every
- * operation is synchronous, so it is atomic within the process; it is never shared between processes.
+ * operation is synchronous, so it is atomic within the process; it is never shared between processes. It keeps batches and results too
+ * (`composition()`); `ack` and `fail` settle them without an `await` between reading and writing.
  */
 export class MemoryQueueDriver implements QueueDriver {
   readonly #clock: Clock;
   readonly #retryAfterSeconds: number;
   readonly #entries: Entry[] = [];
+  /** Batches as the JSON of their state, so what is read is what the format says and nothing aliases the caller's objects. */
+  readonly #batches = new Map<string, string>();
+  /**
+   * The members of each batch, outside the batch JSON: settling a job touches its own member and the counters only. A flow has an entry
+   * (with its job name) for each member from `create` on, in the order it gave them; a batch gets one when a member ends.
+   */
+  readonly #members = new Map<string, { readonly flow: boolean; readonly members: Map<string, { readonly job: string | undefined; state: MemberState }> }>();
+  readonly #results = new Map<string, StoredResult>();
   #next = 1;
 
   constructor(options: { clock?: Clock; retryAfterSeconds?: number } = {}) {
+    BATCH_STORES.set(this, this.#batches);
     this.#clock = options.clock ?? new SystemClock();
     this.#retryAfterSeconds = options.retryAfterSeconds ?? 90;
   }
 
   async push(queue: string, payload: string, delaySeconds: number, options: PushOptions = {}): Promise<string> {
+    return this.#enqueue(queue, payload, delaySeconds, options.priority);
+  }
+
+  /** The one way a job enters the queue — `push`, the rest of a chain and a continuation of a batch all come through here. */
+  #enqueue(queue: string, payload: string, delaySeconds: number, priority: number | undefined): string {
     const availableAt = availableAtOf(this.#clock.now(), delaySeconds);
     const id = String(this.#next++);
-    this.#entries.push({ id, queue, payload, attempts: 0, reservedAt: undefined, availableAt, priority: options.priority ?? 0 });
+    this.#entries.push({ id, queue, payload, attempts: 0, reservedAt: undefined, availableAt, priority: priority ?? 0 });
     return id;
+  }
+
+  #enqueueContinuation(continuation: StoredPush): void {
+    this.#enqueue(continuation.queue, withAvailableAt(continuation.payload, this.#clock.now()), 0, continuation.priority);
   }
 
   async priorities(): Promise<boolean> {
@@ -91,12 +122,12 @@ export class MemoryQueueDriver implements QueueDriver {
     return { id: entry.id, queue: entry.queue, payload: entry.payload, attempts: entry.attempts, reservedAt: now };
   }
 
-  async ack(job: ReservedJob, next: readonly QueuedPush[] = []): Promise<boolean> {
-    // Every delay is checked before the claim goes: a refused successor leaves the job claimed.
+  async ack(job: ReservedJob, next: readonly QueuedPush[] = [], settlement?: Settlement): Promise<boolean> {
+    // Every delay is checked, and the batch read, before the claim goes: a refused successor or an unreadable batch leaves the job claimed.
     for (const { delaySeconds } of next) availableAtOf(0, delaySeconds);
-    if (!this.#remove(job)) return false;
-    for (const push of next) await this.push(push.queue, push.payload, push.delaySeconds, push.priority === undefined ? undefined : { priority: push.priority });
-    return true;
+    return this.#end(job, settlement, () => {
+      for (const push of next) this.#enqueue(push.queue, push.payload, push.delaySeconds, push.priority);
+    });
   }
 
   async release(job: ReservedJob, delaySeconds: number, options: ReleaseOptions = {}): Promise<boolean> {
@@ -110,8 +141,12 @@ export class MemoryQueueDriver implements QueueDriver {
     return true;
   }
 
-  async fail(job: ReservedJob): Promise<boolean> {
-    return this.#remove(job);
+  async fail(job: ReservedJob, settlement?: Settlement): Promise<boolean> {
+    return this.#end(job, settlement, () => {});
+  }
+
+  async composition(): Promise<QueueComposition> {
+    return this.#composition;
   }
 
   async extend(job: ReservedJob): Promise<boolean> {
@@ -152,15 +187,153 @@ export class MemoryQueueDriver implements QueueDriver {
     return this.#entries.map((entry) => ({ id: entry.id, queue: entry.queue, payload: entry.payload, attempts: entry.attempts, reserved: entry.reservedAt !== undefined, availableAt: entry.availableAt, priority: entry.priority }));
   }
 
-  #claimed(job: ReservedJob): Entry | undefined {
-    return this.#entries.find((entry) => entry.id === job.id && entry.attempts === job.attempts && entry.reservedAt !== undefined);
-  }
-
-  #remove(job: ReservedJob): boolean {
+  /**
+   * Ends a claim and settles in the same synchronous step, the way a transaction would: it checks and reads everything that can refuse
+   * before it writes, and writes only while the claim is held.
+   */
+  #end(job: ReservedJob, settlement: Settlement | undefined, queueNext: () => void): boolean {
+    const problem = settlementProblem(settlement);
+    if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
     const entry = this.#claimed(job);
     if (!entry) return false;
+    const batch = settlement?.batch;
+    const result = settlement?.result;
+    const settled = batch === undefined ? undefined : this.#apply(batch.id, settlementEvent(batch));
+    // The result of a job of a flow belongs to the flow, whether or not it says so; that is the only result that outlives its expiry.
+    const resultBatch = result?.batch ?? (settled?.state.kind === 'flow' ? batch?.id : undefined);
     this.#entries.splice(this.#entries.indexOf(entry), 1);
+    queueNext();
+    if (settled?.changed === true) this.#write(settled.state, settled.push, settled.member);
+    if (result !== undefined) {
+      this.#results.set(result.id, { id: result.id, job: result.job, value: result.value, expiresAt: result.expiresAt, ...(resultBatch === undefined ? {} : { batch: resultBatch }) });
+    }
     return true;
+  }
+
+  /** The state of batch `id` after `event` — nothing written; `undefined` for a batch that is not here. Throws for a stored batch this release cannot read. */
+  #apply(id: string, event: BatchEvent): { state: BatchState; push: StoredPush[]; changed: boolean; member?: MemberWrite } | undefined {
+    const state = this.#read(id);
+    if (state === undefined) return undefined;
+    const member = 'member' in event ? this.#members.get(id)?.members.get(event.member)?.state : undefined;
+    try {
+      return applyBatchEvent(state, event, this.#clock.now(), member);
+    } catch (error) {
+      if (error instanceof MemberStateError) throw new QueueError(`A member of the batch ${id} has a state this release does not know. Nothing was changed.`);
+      throw error;
+    }
+  }
+
+  #read(id: string): BatchState | undefined {
+    const stored = this.#batches.get(id);
+    if (stored === undefined) return undefined;
+    const read = readBatchState(JSON.parse(stored));
+    if (read.state === undefined) throw new QueueError(`The stored batch ${id} cannot be read: ${read.reason}. Nothing was changed.`);
+    return read.state;
+  }
+
+  #write(state: BatchState, push: readonly StoredPush[], member?: MemberWrite): void {
+    this.#batches.set(state.id, JSON.stringify(state));
+    if (member !== undefined) {
+      const { member: id, ...ended } = member;
+      let store = this.#members.get(state.id);
+      if (store === undefined) this.#members.set(state.id, (store = { flow: state.kind === 'flow', members: new Map() }));
+      store.members.set(id, { job: store.members.get(id)?.job, state: ended });
+    }
+    for (const continuation of push) this.#enqueueContinuation(continuation);
+  }
+
+  readonly #composition: QueueComposition = {
+    create: async (batches: readonly NewBatch[], jobs: readonly QueuedPush[]) => {
+      const now = this.#clock.now();
+      const seen = new Set<string>();
+      for (const batch of batches) {
+        const problem = newBatchProblem(batch);
+        if (problem !== undefined) throw new QueueError(problem);
+        if (this.#batches.has(batch.id) || seen.has(batch.id)) throw new QueueError(`The batch ${batch.id} exists already.`);
+        seen.add(batch.id);
+      }
+      for (const { delaySeconds } of jobs) availableAtOf(0, delaySeconds);
+      const started = batches.map((batch) => startBatch(batch, now));
+      for (const { state, push } of started) this.#write(state, push);
+      for (const { state, members } of started) {
+        if (state.kind === 'flow') this.#members.set(state.id, { flow: true, members: new Map(members.map(({ member, job, state: entry }) => [member, { job, state: { state: entry } }] as const)) });
+      }
+      for (const job of jobs) this.#enqueue(job.queue, job.payload, job.delaySeconds, job.priority);
+    },
+
+    find: async (id: string): Promise<StoredBatch | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const state = this.#read(id);
+      if (state === undefined) return undefined;
+      const store = this.#members.get(id);
+      const entries = [...(store?.members ?? [])];
+      const failedJobIds = entries.flatMap(([, { state: member }]) => (member.state === 'failed' ? [member.job] : []));
+      return toStoredBatch(state, failedJobIds, state.kind === 'flow' ? entries.map(([memberId, { job }]) => ({ id: memberId, job: job! })) : undefined);
+    },
+
+    cancel: async (id: string): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      const applied = this.#apply(id, { type: 'cancelled' });
+      if (applied?.changed !== true) return false;
+      this.#write(applied.state, applied.push);
+      return true;
+    },
+
+    add: async (id: string, jobs: readonly QueuedPush[]): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      for (const { delaySeconds } of jobs) availableAtOf(0, delaySeconds);
+      const applied = this.#apply(id, { type: 'added', count: jobs.length });
+      if (applied?.changed !== true) return false;
+      this.#write(applied.state, applied.push);
+      for (const job of jobs) this.#enqueue(job.queue, job.payload, job.delaySeconds, job.priority);
+      return true;
+    },
+
+    result: async (id: string): Promise<StoredResult | undefined> => {
+      if (!isCompositionId(id)) return undefined;
+      const result = this.#results.get(id);
+      return result !== undefined && result.expiresAt > this.#clock.now() ? { ...result } : undefined;
+    },
+
+    results: async (batch: string): Promise<StoredResult[]> => {
+      if (!isCompositionId(batch)) return [];
+      if (this.#read(batch)?.kind !== 'flow') return [];
+      const members = this.#members.get(batch)?.members;
+      return [...this.#results.values()].filter((result) => result.batch === batch && members?.has(result.id) === true).map((result) => ({ ...result }));
+    },
+
+    prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
+      const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore];
+      if (!Number.isFinite(options.now) || cutoffs.some((cutoff) => cutoff !== undefined && !Number.isFinite(cutoff))) throw new QueueError('Pruning takes finite times (epoch ms).');
+      let batches = 0;
+      for (const [id, stored] of this.#batches) {
+        const read = readBatchState(JSON.parse(stored));
+        // A batch this release cannot read belongs to the release that wrote it.
+        if (read.state === undefined) continue;
+        const { finishedAt, cancelledAt, createdAt } = read.state;
+        const due =
+          finishedAt !== undefined
+            ? options.finishedBefore !== undefined && finishedAt < options.finishedBefore
+            : (cancelledAt !== undefined && options.cancelledBefore !== undefined && cancelledAt < options.cancelledBefore) || (options.unfinishedBefore !== undefined && createdAt < options.unfinishedBefore);
+        if (!due) continue;
+        this.#batches.delete(id);
+        this.#members.delete(id);
+        batches++;
+      }
+      let results = 0;
+      for (const [id, result] of this.#results) {
+        // The results of a flow outlive their expiry for as long as a stored flow lists the job as a member: its parent reads them.
+        const store = result.batch === undefined ? undefined : this.#members.get(result.batch);
+        if (result.expiresAt > options.now || (store?.flow === true && store.members.has(id))) continue;
+        this.#results.delete(id);
+        results++;
+      }
+      return { batches, results };
+    },
+  };
+
+  #claimed(job: ReservedJob): Entry | undefined {
+    return this.#entries.find((entry) => entry.id === job.id && entry.attempts === job.attempts && entry.reservedAt !== undefined);
   }
 }
 

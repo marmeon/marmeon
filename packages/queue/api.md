@@ -9,9 +9,21 @@ Types from other packages: none
 ### Stable
 
 ```ts
+// BatchMember
+export interface BatchMember {
+    readonly id: string;
+    readonly job: string;
+}
 // BatchOptions
 export interface BatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique?: 'bulk() and chain() queue no unique jobs — dispatch them one by one';
+}
+// BatchSettlement
+export interface BatchSettlement {
+    readonly id: string;
+    readonly member: string;
+    readonly outcome: 'succeeded' | 'skipped' | 'failed';
+    readonly job: string;
 }
 // CheckJob
 export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? unknown : IsJson<JobInput<J>> extends false ? {
@@ -218,10 +230,30 @@ export declare class JobStuckError extends Error {
 export declare class JobTimeoutError extends Error {
     name: string;
 }
+// NewBatch
+export interface NewBatch {
+    readonly id: string;
+    readonly kind: 'batch' | 'flow';
+    readonly name?: string;
+    readonly total: number;
+    readonly allowFailures: boolean;
+    readonly members?: readonly BatchMember[];
+    readonly then?: StoredPush;
+    readonly catch?: StoredPush;
+    readonly finally?: StoredPush;
+    readonly parent?: StoredPush;
+}
 // PendingJobs
 export type PendingJobs<J extends readonly JobClass[]> = {
     readonly [K in keyof J]: readonly [job: J[K] & CheckJob<J[K]>, payload: JobInput<J[K]>];
 };
+// PruneBatchesOptions
+export interface PruneBatchesOptions {
+    readonly now: number;
+    readonly finishedBefore?: number;
+    readonly cancelledBefore?: number;
+    readonly unfinishedBefore?: number;
+}
 // PushOptions
 export interface PushOptions {
     readonly priority?: number;
@@ -237,6 +269,19 @@ export interface Queue {
     }): Promise<number>;
 }
 export declare const Queue: import("@marmeon/core").Token<Queue>;
+// QueueComposition
+export interface QueueComposition {
+    create(batches: readonly NewBatch[], jobs: readonly QueuedPush[]): Promise<void>;
+    find(id: string): Promise<StoredBatch | undefined>;
+    cancel(id: string): Promise<boolean>;
+    add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
+    result(id: string): Promise<StoredResult | undefined>;
+    results(batch: string): Promise<StoredResult[]>;
+    prune(options: PruneBatchesOptions): Promise<{
+        batches: number;
+        results: number;
+    }>;
+}
 // QueueConfig
 export declare const QueueConfig: import("@marmeon/core").ConfigDefinition<{
     default: string;
@@ -303,15 +348,16 @@ export interface QueueDriver {
     pushMany?(entries: readonly QueuedPush[]): Promise<void>;
     reserve(queues: readonly string[]): Promise<ReservedJob | undefined>;
     reserveAny?(except?: readonly string[]): Promise<ReservedJob | undefined>;
-    ack(job: ReservedJob, next?: readonly QueuedPush[]): Promise<boolean>;
+    ack(job: ReservedJob, next?: readonly QueuedPush[], settlement?: Settlement): Promise<boolean>;
     release(job: ReservedJob, delaySeconds: number, options?: ReleaseOptions): Promise<boolean>;
-    fail(job: ReservedJob): Promise<boolean>;
+    fail(job: ReservedJob, settlement?: Settlement): Promise<boolean>;
     extend?(job: ReservedJob): Promise<boolean>;
     wait?(queues: readonly string[] | undefined, options: QueueWaitOptions): Promise<void>;
     clear?(queue: string): Promise<number>;
     size(queue: string): Promise<number>;
     counts?(queue: string): Promise<QueueCounts>;
     queues(): Promise<string[]>;
+    composition?(): Promise<QueueComposition | undefined>;
     using?(transaction: Transaction<any>): QueueDriver;
     joinsTransaction?(): Promise<boolean>;
 }
@@ -384,6 +430,49 @@ export interface ReleaseOptions {
 export interface ReservedJob extends QueuedJob {
     readonly attempts: number;
     readonly reservedAt: number;
+}
+// ResultWrite
+export interface ResultWrite {
+    readonly id: string;
+    readonly job: string;
+    readonly value: string;
+    readonly expiresAt: number;
+    readonly batch?: string;
+}
+// Settlement
+export interface Settlement {
+    readonly batch?: BatchSettlement;
+    readonly result?: ResultWrite;
+}
+// StoredBatch
+export interface StoredBatch {
+    readonly v: number;
+    readonly id: string;
+    readonly kind: 'batch' | 'flow';
+    readonly name?: string;
+    readonly totalJobs: number;
+    readonly pendingJobs: number;
+    readonly failedJobs: number;
+    readonly failedJobIds: readonly string[];
+    readonly allowFailures: boolean;
+    readonly members?: readonly BatchMember[];
+    readonly createdAt: number;
+    readonly cancelledAt?: number;
+    readonly finishedAt?: number;
+}
+// StoredPush
+export interface StoredPush {
+    readonly queue: string;
+    readonly payload: string;
+    readonly priority?: number;
+}
+// StoredResult
+export interface StoredResult {
+    readonly id: string;
+    readonly job: string;
+    readonly value: string;
+    readonly expiresAt: number;
+    readonly batch?: string;
 }
 // ThrottleExceptionsOptions
 export interface ThrottleExceptionsOptions<P = unknown> {

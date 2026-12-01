@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "id": "3f6c9a52-81d4-4b7e-a0c3-5e2d7b9f1a64",
+  "kind": "flow",
+  "name": "import-customers",
+  "totalJobs": 3,
+  "pendingJobs": 2,
+  "failedJobs": 1,
+  "allowFailures": true,
+  "createdAt": 1790000000000,
+  "parent": {
+    "queue": "default",
+    "payload": "{\"v\":1,\"uuid\":\"b1a2c3d4-0000-4000-8000-000000000009\",\"job\":\"test.welcome\",\"data\":{\"userId\":9},\"tries\":1,\"backoff\":[],\"dispatchedAt\":1790000000000}",
+    "priority": -5
+  }
+}

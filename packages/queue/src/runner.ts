@@ -4,7 +4,7 @@ import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, UniqueRecord } from './driver.ts';
 import type { JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
 import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
-import { MAX_DELAY_SECONDS, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
+import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 
 /** Encrypts and decrypts encrypted payloads (`static encrypted`) — the app's `Encrypter`. */
 export interface PayloadCipher {
@@ -106,8 +106,7 @@ export function delaySeconds(delay: Duration | undefined): number {
   return seconds;
 }
 
-/** The lowest and highest priority a job is dispatched with. */
-export const PRIORITY_LIMIT = 1000;
+export { PRIORITY_LIMIT };
 
 /** A priority as dispatched: a whole number from -1000 to 1000, 0 when none is given. Throws a {@link QueueError} for anything else. */
 export function priorityOf(priority: unknown): number {
