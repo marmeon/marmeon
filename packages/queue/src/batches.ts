@@ -128,3 +128,41 @@ export function toBatch(stored: StoredBatch): Batch {
     cancelled: stored.cancelledAt !== undefined,
   };
 }
+
+/**
+ * The jobs a running member of `batch` adds, ready to hand to a store: records of version 2 that count to the batch, each on its class's `static queue`, else on
+ * `from.queue`, and on `from.connection` only — a class that names another connection is refused, since one store holds the batch. Every payload is checked, the first mistake
+ * throws and nothing is written. They take the priority `from.priority` (that of the job that adds them) and no delay, so they may run at once. @internal
+ */
+export async function prepareAdded(
+  deps: BatchDependencies,
+  batch: string,
+  jobs: unknown,
+  from: { readonly queue: string; readonly connection: string; readonly priority?: number },
+): Promise<{ pushes: QueuedPush[]; ids: string[]; names: string[] }> {
+  if (!Array.isArray(jobs) || jobs.length === 0) throw new QueueError('add() needs at least one job.');
+  for (const entry of jobs) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw new QueueError('Each job to add is a job class and its payload: [SendMailJob, { … }].');
+  }
+  const pending = jobs as readonly PendingJob[];
+  for (const [job] of pending) {
+    checkJobName(job);
+    const connection = typeof job === 'function' ? (job as Partial<JobClass>).connection : undefined;
+    if (connection !== undefined && connection !== from.connection) {
+      throw new QueueError(`${(job as JobClass).job} runs on the queue connection "${connection}", but the batch lives on "${from.connection}": a batch keeps its jobs on one connection.`);
+    }
+  }
+  const availableAt = deps.clock.now();
+  const priority = priorityOf(from.priority);
+  const members = await Promise.all(
+    pending.map(([job, payload]) => {
+      const uuid = crypto.randomUUID();
+      return prepareRecord(deps, job, payload, { version: COMPOSED_RECORD_VERSION, priority, uuid, batch: { id: batch, member: uuid } });
+    }),
+  );
+  return {
+    pushes: members.map(({ record }, index) => ({ queue: staticQueue(pending[index]![0]) ?? from.queue, payload: JSON.stringify({ ...record, availableAt }), delaySeconds: 0, ...(priority === 0 ? {} : { priority }) })),
+    ids: members.map(({ record }) => record.uuid),
+    names: members.map(({ record }) => record.job),
+  };
+}

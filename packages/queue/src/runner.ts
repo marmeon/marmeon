@@ -2,7 +2,7 @@ import { Application, Clock, durationToSeconds, outsideTransaction, type Contain
 import { messageBase, runWithJob, trace, withCode, withoutCode } from '@marmeon/core/internal';
 import { channels, type QueueJobMessage } from '@marmeon/core/diagnostics';
 import type { JobRecord, ResultWrite, UniqueRecord } from './driver.ts';
-import type { Batch, JobClass, JobContext, JobMiddleware, JobMiddlewareContext } from './job.ts';
+import type { Batch, JobClass, JobContext, JobMiddleware, JobMiddlewareContext, PendingJob } from './job.ts';
 import { JOB_LOCKS, JOB_REGISTRY, JOB_ATTEMPT_STATE, JOB_RELEASE_UNCOUNTED, runOnce, type AttemptLocks, type AttemptState, type CacheSource } from './locks.ts';
 import { MAX_DELAY_SECONDS, PRIORITY_LIMIT, QueueError, QueueSetupError, timeoutOf, type JobRegistry } from './registry.ts';
 import { JobResultError, writeResult } from './results.ts';
@@ -173,6 +173,8 @@ export interface RunAttempt {
   readonly bookkeeping?: (error: unknown) => void;
   /** Reads a batch for `job.batch.get()`. Without it the job's batch reads as gone: a connection that keeps no batches has none to read. */
   readonly readBatch?: (id: string) => Promise<Batch | undefined>;
+  /** Queues jobs into the batch `id` for `job.batch.add()`, resolving with their ids. Without it the batch takes none: a connection that keeps no batches has nothing to add to. */
+  readonly addToBatch?: (id: string, jobs: readonly PendingJob[], inherit: { readonly priority: number | undefined }) => Promise<string[]>;
 }
 
 /** What an attempt came to: the outcome the job chose through its `JobContext` (if any), and what became of its result. */
@@ -211,6 +213,11 @@ export class JobRunner {
   /** The app's cipher, for the results of encrypted jobs. */
   get cipher(): () => Promise<PayloadCipher> {
     return this.#cipher;
+  }
+
+  /** The jobs this runner knows, for the records of the jobs a member adds to its batch. */
+  get registry(): JobRegistry {
+    return this.#registry;
   }
 
   /** The cache this runner gives jobs (`job.once`, middleware). */
@@ -358,7 +365,7 @@ export class JobRunner {
       queue: attempt.queue,
       connection: attempt.connection,
       signal: attempt.signal,
-      batch: batchOf(record, attempt.readBatch),
+      batch: batchOf(record, attempt),
       discard: (reason) => request({ kind: 'discard', reason }),
       release: (delay) => request({ kind: 'release', delay: delaySeconds(delay) }),
       fail: (reason) => request({ kind: 'fail', reason }),
@@ -495,10 +502,19 @@ export const COMPOSED_RECORD_VERSION = 2;
 export const COMPOSITION_NOT_YET = 'This worker does not run the parents of flows yet.';
 
 /** What `job.batch` is for a record: the batch it counts to, or the one it follows; `undefined` for any other job. */
-function batchOf(record: JobRecord, read: RunAttempt['readBatch']): JobContext['batch'] {
+function batchOf(record: JobRecord, attempt: Pick<RunAttempt, 'readBatch' | 'addToBatch'>): JobContext['batch'] {
   const id = record.batch?.id ?? record.follows;
   if (id === undefined) return undefined;
-  return { id, get: async () => read?.(id) };
+  return {
+    id,
+    get: async () => attempt.readBatch?.(id),
+    add: async (jobs) => {
+      // A continuation runs once the jobs of its batch ran: adding then would reopen a batch whose `then` or `finally` is out already.
+      if (record.batch === undefined) throw new QueueError('Only a job that counts to a batch adds jobs to it: a then, catch or finally follows its batch and cannot.');
+      if (attempt.addToBatch === undefined) throw new QueueError('Jobs are added to a batch while its job runs, on a connection that keeps batches: not from failed() and not on the sync connection.');
+      return attempt.addToBatch(record.batch.id, jobs as readonly PendingJob[], { priority: record.priority });
+    },
+  };
 }
 
 const QUEUE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

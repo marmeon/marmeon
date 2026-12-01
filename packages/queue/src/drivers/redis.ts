@@ -172,7 +172,12 @@ end
  * A script that uses it checks the types of its keys first, so it refuses before it writes. The codes the scripts return for a refusal are
  * negative: -1 a stored batch this release cannot read, -2 a member state it does not know, -5 a batch that exists already.
  */
-const BATCH = `local MAX = 9007199254740991
+/** The one test of a continuation's payload that `plan` and `findBatch` share: the text of an object with fields, starting with a brace. A field that is missing reads as `false` in a script, which is no text. */
+const PAYLOAD_FITS = `local function fitsPayload(payload)
+  return type(payload) == 'string' and string.sub(payload, 1, 1) == '{' and not string.find(payload, '^{%s*}')
+end
+`;
+const BATCH = `${PAYLOAD_FITS}local MAX = 9007199254740991
 local HEX = '[0-9a-f]'
 local UUID = string.rep(HEX, 8) .. '%-' .. string.rep(HEX, 4) .. '%-' .. string.rep(HEX, 4) .. '%-' .. string.rep(HEX, 4) .. '%-' .. string.rep(HEX, 12)
 local function whole(value)
@@ -258,7 +263,7 @@ local function plan(key, take, conts)
       local payload = redis.call('hget', key, name .. '.payload')
       local priority = redis.call('hget', key, name .. '.priority') or '0'
       local cont = conts[name]
-      if not payload or string.sub(payload, 1, 1) ~= '{' or string.find(payload, '^{%s*}') or not cont or cont.queue ~= queue or cont.priority ~= priority then return false end
+      if not fitsPayload(payload) or not cont or cont.queue ~= queue or cont.priority ~= priority then return false end
       payloads[name] = payload
     end
   end
@@ -606,14 +611,23 @@ end
 return nBatches`,
     ),
     // KEYS: batch hash, its failed hash, its order list. Reads the batch as one step: false when there is none, else the fields
-    // v, kind, name, total, pending, failed, allow, created, cancelled and finished, the failed hash (member, job, ...) and the members of a flow in order.
+    // v, kind, name, total, pending, failed, allow, created, cancelled and finished, the failed hash (member, job, ...), the members of a flow in order, the queue and
+    // priority of each continuation (then, catch, finally, parent) and a verdict on each continuation's payload: 1 fits, 0 none, -1 broken (the test `plan` applies).
     findBatch: defineRedisScript(
       'queue.find-batch',
-      `if redis.call('exists', KEYS[1]) == 0 then return false end
+      `${PAYLOAD_FITS}if redis.call('exists', KEYS[1]) == 0 then return false end
+local verdicts = {}
+for _, name in ipairs({ 'then', 'catch', 'finally', 'parent' }) do
+  local payload = redis.call('hget', KEYS[1], name .. '.payload')
+  -- A field that is not there reads as false in a script, so 0 (none) is what a missing payload gives.
+  verdicts[#verdicts + 1] = fitsPayload(payload) and 1 or (payload and -1 or 0)
+end
 return {
   redis.call('hmget', KEYS[1], 'v', 'kind', 'name', 'total', 'pending', 'failed', 'allow', 'created', 'cancelled', 'finished'),
   redis.call('hgetall', KEYS[2]),
   redis.call('lrange', KEYS[3], 0, -1),
+  redis.call('hmget', KEYS[1], 'then.queue', 'then.priority', 'catch.queue', 'catch.priority', 'finally.queue', 'finally.priority', 'parent.queue', 'parent.priority'),
+  verdicts,
 }`,
     ),
     // KEYS: queue index, batch hash, then 4 keys per continuation the reading before the script found. ARGV: now (ms), the number of
@@ -1158,12 +1172,7 @@ export class RedisQueueDriver implements QueueDriver {
     for (const [index, name] of CONTINUATIONS.entries()) {
       const queue = fields[1 + 2 * index];
       if (queue === null || queue === undefined) continue;
-      const priority = fields[2 + 2 * index] ?? '0';
-      const named = queueNameProblem(queue);
-      if (named !== undefined) throw new QueueError(`${named} The stored ${name} of a batch names it. Nothing was changed.`);
-      if (!/^-?\d+$/.test(priority)) throw new QueueError(`The stored priority of the ${name} of a batch is not a whole number. Nothing was changed.`);
-      priorityOf(Number(priority));
-      found.push({ name, queue, priority });
+      found.push(checkedContinuation(name, queue, fields[2 + 2 * index] ?? '0'));
     }
     return found;
   }
@@ -1209,6 +1218,25 @@ export class RedisQueueDriver implements QueueDriver {
     const code = Number(await redis.run(settle, keys, args));
     if (code < 0) throw refusal(code, id);
     return code === 1;
+  }
+
+  /**
+   * Refuses a continuation the settlement, cancel and add scripts would refuse: a queue without a payload that fits (the script's own test: the text of an object with fields),
+   * a queue name the driver cannot use, or a priority out of range. It refuses a payload without a queue as well, which the scripts only skip: an extra fail-closed rule of `find`,
+   * so a worker never runs the members of a batch it cannot count.
+   * `verdicts` holds, per continuation, 1 for a payload that fits, 0 for none and -1 for one that is broken.
+   */
+  #readContinuations(id: string, fields: readonly (string | null)[], verdicts: readonly number[]): void {
+    for (const [index, name] of CONTINUATIONS.entries()) {
+      const queue = fields[2 * index];
+      const verdict = Number(verdicts[index]);
+      if (queue === null || queue === undefined) {
+        if (verdict !== 0) throw new QueueError(`The stored batch ${id} cannot be read: the ${name} has a payload and no queue. Nothing was changed.`);
+        continue;
+      }
+      if (verdict !== 1) throw new QueueError(`The stored batch ${id} cannot be read: the ${name} has a queue and no payload that is a job record. Nothing was changed.`);
+      checkedContinuation(name, queue, fields[2 * index + 1] ?? '0');
+    }
   }
 
   /** A batch as `find` reports it, or a `QueueError` for a stored structure this release cannot read. */
@@ -1280,9 +1308,10 @@ export class RedisQueueDriver implements QueueDriver {
       if (!isCompositionId(id)) return undefined;
       const [redis, { findBatch }] = await Promise.all([this.#connection(), loadScripts()]);
       const keys = this.#batchKeys(redis, id);
-      const found = await redis.run<[(string | null)[], string[], string[]] | null>(findBatch, [keys.hash, keys.failed, keys.order]);
+      const found = await redis.run<[(string | null)[], string[], string[], (string | null)[], number[]] | null>(findBatch, [keys.hash, keys.failed, keys.order]);
       if (!Array.isArray(found)) return undefined;
       const state = this.#read(id, found[0]);
+      this.#readContinuations(id, found[3], found[4]);
       const failed = new Map<string, string>();
       for (let index = 0; index + 1 < found[1].length; index += 2) failed.set(found[1][index]!, found[1][index + 1]!);
       if (state.kind === 'batch') return toStoredBatch(state, [...failed.values()].toSorted(), undefined);
@@ -1413,6 +1442,15 @@ export class RedisQueueDriver implements QueueDriver {
 }
 
 const CONTINUATIONS = ['then', 'catch', 'finally', 'parent'] as const;
+/** A continuation as the batch hash stores it, refused with a `QueueError` unless its queue is a name the driver can use and its priority a whole number in range. */
+function checkedContinuation(name: Candidate['name'], queue: string, priority: string): Candidate {
+  const named = queueNameProblem(queue);
+  if (named !== undefined) throw new QueueError(`${named} The stored ${name} of a batch names it. Nothing was changed.`);
+  if (!/^-?\d+$/.test(priority)) throw new QueueError(`The stored priority of the ${name} of a batch is not a whole number. Nothing was changed.`);
+  priorityOf(Number(priority));
+  return { name, queue, priority };
+}
+
 /** A continuation a batch still owes, as the reading before a script found it: the priority is the text stored. */
 interface Candidate {
   readonly name: (typeof CONTINUATIONS)[number];

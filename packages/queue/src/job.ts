@@ -1,5 +1,6 @@
 import type { Cache } from '@marmeon/cache';
 import type { Duration, IsJson, StandardSchemaV1 } from '@marmeon/core';
+import type { PendingJobs } from './queue.ts';
 
 /**
  * What a job's `handle(payload, job)` gets besides its payload: who it is, which attempt this is, a signal that aborts
@@ -56,6 +57,17 @@ export interface JobBatch {
   readonly id: string;
   /** Reads the batch now: `undefined` once it is gone (deleted or pruned). A batch of a format this release does not read throws a `QueueError`. */
   get(): Promise<Batch | undefined>;
+  /**
+   * Adds jobs to this batch from one of its jobs: they count to it, run on this job's connection — on their own `static queue`, else this job's queue —
+   * with the priority of this job (the batch's) and no delay, and `then` waits for them. Resolves with their ids. Queues at once, so a `QueueError` inside `connections.transaction()`; also when this job is a
+   * `then`, `catch` or `finally`, when it is called from `failed()`, when a class names another connection, and when the batch is cancelled, finished, a flow or gone.
+   * A job that runs again adds again: guard it with `job.once`. See `docs/queues.md#adding-jobs-to-a-batch`.
+   *
+   * ```ts
+   * await job.once(`more:${job.id}`, () => job.batch?.add([[SendDigestJob, { userId: next }]]));
+   * ```
+   */
+  add<const J extends readonly JobClass[]>(jobs: PendingJobs<J>): Promise<string[]>;
 }
 
 /** What a job middleware gets: the attempt's context and payload, and the app's cache (for locks and counters). */

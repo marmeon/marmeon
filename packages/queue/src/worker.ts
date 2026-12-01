@@ -1,12 +1,12 @@
 import type { Cache } from '@marmeon/cache';
-import { durationToSeconds, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
+import { durationToSeconds, inTransaction, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
 import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
 import { COMPOSITION_TABLES_MISSING, DatabaseQueueDriver } from './drivers/database.ts';
-import { toBatch } from './batches.ts';
+import { prepareAdded, toBatch } from './batches.ts';
 import type { BatchSettlement, FailedJobStore, JobRecord, QueueDriver, ReservedJob, Settlement } from './driver.ts';
-import type { Batch } from './job.ts';
+import type { Batch, PendingJob } from './job.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
@@ -116,6 +116,8 @@ export interface WorkerDependencies {
   readonly driver: QueueDriver;
   /** The connection's name, as failed jobs and job contexts report it. */
   readonly connection: string;
+  /** The queue connection a batch lives on, when it is not this worker's `connection`: the fake's worker runs on a name of its own, while its batches keep the connection they were dispatched on. A job class added to the batch may name only this one. */
+  readonly batchConnection?: (batchId: string) => string | undefined;
   readonly runner: JobRunner;
   readonly failed: FailedJobStore;
   readonly clock: Clock;
@@ -1517,6 +1519,22 @@ export class Worker {
   }
 
   /**
+   * Queues `jobs` into the batch `id` for a running member (`job.batch.add()`), with the priority of that member: a `QueueError` when the store refuses, so a job never believes it added what the batch does not count.
+   * It writes at once, so it refuses inside a transaction, which would otherwise see its jobs queued before the commit and kept after a rollback.
+   */
+  async #addToBatch(id: string, jobs: readonly PendingJob[], queue: string, priority: number | undefined): Promise<string[]> {
+    const { runner, connection, clock, batchConnection } = this.#deps;
+    if (inTransaction()) throw new QueueError('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.');
+    // A member runs only after the worker read its batch from the store, so the store is there; a driver that lost it meanwhile is refused all the same.
+    const store = await this.#deps.driver.composition?.();
+    if (store === undefined) throw new QueueError(`The ${connection} queue connection keeps no batches: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} There is no batch to add jobs to.`);
+    const { pushes, ids, names } = await prepareAdded({ registry: runner.registry, cipher: runner.cipher, clock }, id, jobs, { queue, connection: batchConnection?.(id) ?? connection, ...(priority === undefined ? {} : { priority }) });
+    if (!(await store.add(id, pushes))) throw new QueueError(`The batch ${id} takes no more jobs: it is finished, cancelled, a flow or gone.`);
+    for (const [index, push] of pushes.entries()) await this.#emit(new JobQueued({ connection, queue: push.queue, job: names[index]!, jobId: ids[index]!, delaySeconds: 0 }));
+    return ids;
+  }
+
+  /**
    * Whether the driver keeps this job's result: a driver without a store, or a job id that is no lowercase UUID (a driver would refuse the
    * settlement and leave the finished job claimed), is said once per job name and process, and the job is acknowledged without a result.
    */
@@ -1690,6 +1708,7 @@ export class Worker {
         signal: abort.signal,
         now: () => this.#deps.clock.now(),
         readBatch: (id) => this.#readBatch(id),
+        addToBatch: (id, jobs, inherit) => this.#addToBatch(id, jobs, reserved.queue, inherit.priority),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: this.#deps.retryAfterSeconds }),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
         ...(claim.locks ? { locks: claim.locks } : {}),

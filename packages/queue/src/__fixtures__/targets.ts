@@ -128,6 +128,8 @@ export interface QueueUnderTest {
   readonly connections: Connections | undefined;
   /** Writes the stored batch `id` again with its format version `v` (`undefined`: the field removed) — what a process of another release leaves behind. */
   markBatchFormat(id: string, v: unknown): Promise<void>;
+  /** Writes one part of the continuation `name` (`then`, `catch`, `finally`, `parent`) of the stored batch `id` as another release or a stray write would leave it (`undefined`: the part removed). */
+  markContinuation(id: string, name: string, part: 'queue' | 'payload' | 'priority', value: string | number | undefined): Promise<void>;
   /** The stored batch `id` as the driver keeps it, opaque to the caller: compared before and after, to show that nothing was written. */
   rawBatch(id: string): Promise<string | undefined>;
   /** Writes the state of `member` of the batch `id` as a release this one does not know it would: `state` is a name the driver has no meaning for. */
@@ -152,6 +154,14 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
         const stored = JSON.parse(batches.get(id)!) as Record<string, unknown>;
         if (v === undefined) delete stored.v;
         else stored.v = v;
+        batches.set(id, JSON.stringify(stored));
+      },
+      async markContinuation(id, name, part, value) {
+        const stored = JSON.parse(batches.get(id)!) as Record<string, Record<string, unknown> | undefined>;
+        const continuation = stored[name] ?? {};
+        if (value === undefined) delete continuation[part];
+        else continuation[part] = value;
+        stored[name] = continuation;
         batches.set(id, JSON.stringify(stored));
       },
       async rawBatch(id) {
@@ -192,6 +202,22 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
       const stored = JSON.parse(row.options) as Record<string, unknown>;
       if (v === undefined) delete stored.v;
       else stored.v = v;
+      await sql`update job_batches set options = ${JSON.stringify(stored)} where id = ${id}`.execute(connections.get());
+    },
+    async markContinuation(id, name, part, value) {
+      if (target.kind === 'redis') {
+        const hash = redis!.get().key(`queues-batch:${id}`);
+        if (value === undefined) await redis!.get().command(['HDEL', hash, `${name}.${part}`]);
+        else await redis!.get().command(['HSET', hash, `${name}.${part}`, String(value)]);
+        return;
+      }
+      // The database keeps the state of the batch, continuations included, as the JSON of its `options` column.
+      const row = (await sql<{ options: string }>`select options from job_batches where id = ${id}`.execute(connections.get())).rows[0]!;
+      const stored = JSON.parse(row.options) as Record<string, Record<string, unknown> | undefined>;
+      const continuation = stored[name] ?? {};
+      if (value === undefined) delete continuation[part];
+      else continuation[part] = value;
+      stored[name] = continuation;
       await sql`update job_batches set options = ${JSON.stringify(stored)} where id = ${id}`.execute(connections.get());
     },
     async rawBatch(id) {
