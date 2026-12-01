@@ -87,8 +87,8 @@ export interface JobBatch {
   /** The batch's id. */
   readonly id: string;
   /**
-   * Reads the batch now: `undefined` once it is gone (deleted or pruned). A batch of a format this release does not read throws a `QueueError`. The read costs work in proportion to the jobs
-   * of the batch that failed (and, for a flow, to its children), so for a batch of many jobs ask {@link JobBatch.cancelled} when that is all you need.
+   * Reads the batch now: `undefined` once it is gone (deleted or pruned). A batch of a format this release does not read throws a `QueueError`. On `database` and `redis` it costs work in proportion
+   * to the failed jobs (and a flow's children); for a batch of many jobs ask {@link JobBatch.cancelled} when that is all you need. See `docs/queues.md#reading-a-batch`.
    */
   get(): Promise<Batch | undefined>;
   /**

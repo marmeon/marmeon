@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { fixtureChanges, formatProblems, isShippedMigration, labelProblems, latestReleaseTag, migrationDirectoryProblems, migrationProblems, stable } from './api-label.ts';
+import { fixtureChanges, formatProblems, isShippedMigration, labelProblems, migrationDirectoryProblems, migrationProblems, releaseTags, stable } from './api-label.ts';
 import { compareSnapshots, renderSnapshot, type ApiItem, type ApiSection } from './api-snapshot.ts';
 import { tempDir } from './test/temp-dir.js';
 
@@ -152,25 +152,12 @@ describe('fixtureChanges', () => {
   });
 });
 
-describe('latestReleaseTag', () => {
-  it('takes the highest version of the releases, by number and not by text, and none of the pre-releases', () => {
-    expect(latestReleaseTag(['v1.2.3', 'v1.10.0', 'v1.9.9', 'v1.0.0-rc.8', 'v2.0.0-rc.1'])).toBe('v1.10.0');
-    expect(latestReleaseTag(['v1.0.0-rc.5', 'v1.0.0'])).toBe('v1.0.0');
-  });
-
-  it('compares the patch of two releases that differ only in it, whatever the order of the tags', () => {
-    expect(latestReleaseTag(['v1.2.9', 'v1.2.10', 'v1.2.3'])).toBe('v1.2.10');
-    expect(latestReleaseTag(['v1.2.3', 'v1.2.10', 'v1.2.9'])).toBe('v1.2.10');
-    expect(latestReleaseTag(['v1.2.10', 'v1.2.9', 'v1.2.3'])).toBe('v1.2.10');
-    expect(latestReleaseTag(['v1.10.0', 'v1.9.99'])).toBe('v1.10.0');
-    expect(latestReleaseTag(['v1.9.99', 'v1.10.0'])).toBe('v1.10.0');
-    expect(latestReleaseTag(['v2.0.0', 'v1.99.99'])).toBe('v2.0.0');
-  });
-
-  it('knows no release when there is none: no tag, only pre-releases, or tags of another shape', () => {
-    expect(latestReleaseTag([])).toBeUndefined();
-    expect(latestReleaseTag(['v1.0.0-rc.5', 'v1.0.0-rc.6'])).toBeUndefined();
-    expect(latestReleaseTag(['1.2.3', 'v1.2', 'vNext', 'v1.2.3+build', 'release-1', 'v01.2.3'])).toBeUndefined();
+describe('releaseTags', () => {
+  it('takes every release, and none of the pre-releases or tags of another shape', () => {
+    expect(releaseTags(['v1.2.3', 'v1.10.0', 'v1.9.9', 'v1.0.0-rc.8', 'v2.0.0-rc.1'])).toEqual(['v1.2.3', 'v1.10.0', 'v1.9.9']);
+    expect(releaseTags([])).toEqual([]);
+    expect(releaseTags(['v1.0.0-rc.5', 'v1.0.0-rc.6'])).toEqual([]);
+    expect(releaseTags(['1.2.3', 'v1.2', 'vNext', 'v1.2.3+build', 'release-1', 'v01.2.3'])).toEqual([]);
   });
 });
 
@@ -185,6 +172,14 @@ describe('migrationProblems', () => {
       expect(rest, status).toEqual([]);
       expect(message, status).toContain(`${directory}/2026_01_01_000000_create_jobs_table.ts: a migration a package ships never changes or goes`);
     }
+  });
+
+  it('lets a change of content through only for a file no release has; a rename or a deletion stays refused', () => {
+    const unreleased = () => false;
+    expect(migrationProblems(at('M', '2026_01_01_000000_create_jobs_table.ts'), shipped, unreleased)).toEqual([]);
+    expect(migrationProblems(at('M', '2026_01_01_000000_create_jobs_table.ts'), shipped, () => true)).toHaveLength(1);
+    for (const status of ['D', 'T', 'R100', 'C090']) expect(migrationProblems(at(status, '2026_01_01_000000_create_jobs_table.ts'), shipped, unreleased), status).toHaveLength(1);
+    for (const mode of ['120000', '160000']) expect(migrationProblems([{ status: 'M', path: `${directory}/2026_01_01_000000_create_jobs_table.ts`, mode }], shipped, unreleased), mode).toHaveLength(1);
   });
 
   it('lets a file through that sorts after every shipped one, and one in a new directory', () => {
@@ -446,8 +441,8 @@ describe('the script', () => {
       });
     });
 
-    it('holds a fixture to the strict rule when the newest tag cannot be read: a tag on an object that is not there', () => {
-      // The newest tag names no object: git lists it, and cannot say what it holds.
+    it('holds a fixture to the strict rule when a tag cannot be read: a tag on an object that is not there', () => {
+      // A tag names no object: git lists it, and cannot say what it holds.
       const broken = (directory: string) => {
         writeFileSync(join(directory, '.git/refs/tags/v9.9.9'), '1111111111111111111111111111111111111111\n');
         edit(directory);
@@ -455,10 +450,11 @@ describe('the script', () => {
       expect(withFixtures(broken, [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(1);
     });
 
-    it('judges by the newest release, not an older one, and by no pre-release', () => {
-      // The fixture is in v1.1.0 but not in v1.0.0: the newest release counts.
-      const newest = withFixtures(edit, [{ name: 'v1.0.0', before: true }, { name: 'v1.1.0' }]);
-      expect(newest(['fix']).status).toBe(1);
+    it('judges by every release, so a newer tag never frees a file an older release ships, and by no pre-release', () => {
+      // The fixture is in v1.1.0 but not in v1.0.0: a release ships it.
+      expect(withFixtures(edit, [{ name: 'v1.0.0', before: true }, { name: 'v1.1.0' }])(['fix']).status).toBe(1);
+      // A higher tag on an older commit (a stray tag, or the release of another line) lacks it: v1.0.0 still ships it.
+      expect(withFixtures(edit, [{ name: 'v9.0.0', before: true }, { name: 'v1.0.0' }])(['fix']).status).toBe(1);
       // A pre-release that ships it is not a release: the only release does not have it.
       expect(withFixtures(edit, [{ name: 'v1.0.0', before: true }, { name: 'v1.1.0-rc.1' }])(['fix']).status).toBe(0);
     });
@@ -488,10 +484,24 @@ describe('the script', () => {
     const manifest = (from?: string) => JSON.stringify({ name: 'x', ...(from === undefined ? {} : { marmeon: { migrations: { format: 2, module: 'x', from } } }) });
 
     /** A merge commit whose base ships a migration in each of `stubs` and one in `src/`, and whose pull request applies `change`. */
-    function withMigrations(change: (directory: string, git: (...args: string[]) => string) => void) {
+    function withMigrations(change: (directory: string, git: (...args: string[]) => string) => void, tags: { name: string; before?: boolean }[] = [], after: 'release' | 'changelog' | 'release-before' | undefined = undefined) {
       const directory = tempDir('marmeon-api-label-');
       const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: directory, encoding: 'utf8' }).trim();
       git('init', '-q', '-b', 'main');
+      if (after === 'release-before') {
+        // A release commit from before the migrations, with no tag.
+        mkdirSync(join(directory, '.github'), { recursive: true });
+        writeFileSync(join(directory, '.github/release-base'), 'queue\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'Release 1.0.0');
+      }
+      // A release tag on a commit before the migrations exist, or on the base that holds them.
+      if (tags.some((tag) => tag.before === true)) {
+        writeFileSync(join(directory, 'RELEASE.md'), 'init');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'init');
+        for (const { name } of tags.filter((tag) => tag.before === true)) git('tag', name);
+      }
       for (const file of [...stubs.map(first), 'packages/queue/src/migrations/2026_01_01_000000_inside.ts']) {
         mkdirSync(dirname(join(directory, file)), { recursive: true });
         writeFileSync(join(directory, file), 'export const up = () => 1;\n'.repeat(5));
@@ -505,6 +515,20 @@ describe('the script', () => {
       writeFileSync(join(directory, 'packages/cache/package.json'), manifest());
       git('add', '-A');
       git('commit', '-q', '-m', 'base');
+      for (const { name } of tags.filter((tag) => tag.before !== true)) git('tag', name);
+      if (after === 'release') {
+        // A release commit that holds the migrations, merged before its tag exists.
+        mkdirSync(join(directory, '.github'), { recursive: true });
+        writeFileSync(join(directory, '.github/release-base'), 'queue\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'Release 1.1.0');
+      } else if (after === 'changelog') {
+        // A pull request that adds a package writes its first changelog: no release.
+        mkdirSync(join(directory, 'packages/search'), { recursive: true });
+        writeFileSync(join(directory, 'packages/search/CHANGELOG.md'), '# @marmeon/search\n');
+        git('add', '-A');
+        git('commit', '-q', '-m', 'Add a package');
+      }
       git('checkout', '-q', '-b', 'pr');
       change(directory, git);
       git('add', '-A');
@@ -519,6 +543,26 @@ describe('the script', () => {
         return { status: result.status, out: result.stdout + result.stderr };
       };
     }
+
+    it('lets the content of a migration change that no release has shipped, and refuses it once a release ships it or when no release can be found', () => {
+      const edit = (directory: string) => writeFileSync(join(directory, first(stubs[0]!)), 'export const up = () => 2;\n'.repeat(5));
+      expect(withMigrations(edit, [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(0);
+      const released = withMigrations(edit, [{ name: 'v1.0.0' }])(['fix']);
+      expect(released.status).toBe(1);
+      expect(released.out).toContain(`${first(stubs[0]!)}: a migration a package ships never changes or goes`);
+      // No release tag at all, or only a pre-release: every migration counts as released.
+      expect(withMigrations(edit)(['fix']).status).toBe(1);
+      expect(withMigrations(edit, [{ name: 'v1.0.0-rc.1', before: true }])(['fix']).status).toBe(1);
+      // A release commit that holds it counts before its tag exists, and so does any older release once a newer tag lacks it.
+      expect(withMigrations(edit, [{ name: 'v1.0.0', before: true }], 'release')(['fix']).status).toBe(1);
+      // A changelog alone makes no release: the commit that adds a package does not ship the migrations before it.
+      expect(withMigrations(edit, [{ name: 'v1.0.0', before: true }], 'changelog')(['fix']).status).toBe(0);
+      // A release commit without any release tag, from before the migrations: still the strict rule, not a lookup in that commit alone.
+      expect(withMigrations(edit, [], 'release-before')(['fix']).status).toBe(1);
+      expect(withMigrations(edit, [{ name: 'v9.0.0', before: true }, { name: 'v1.0.0' }])(['fix']).status).toBe(1);
+      // A deletion moves a name that main carries: refused also before any release.
+      expect(withMigrations((_directory, git) => git('rm', '-q', first(stubs[0]!)), [{ name: 'v1.0.0', before: true }])(['fix']).status).toBe(1);
+    });
 
     it('lets a later file, a file in a new directory and a change outside the stubs through', () => {
       const run = withMigrations((directory) => {

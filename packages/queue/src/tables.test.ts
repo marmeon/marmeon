@@ -120,7 +120,7 @@ describe.each(databaseKinds)('the job batch tables migration on %s', (kind) => {
       },
       job_batch_members: {
         columns: ['batch_id varchar(36) not null', 'failed_job_id varchar(36) null', 'job varchar(255) not null', 'member varchar(36) not null', 'position integer not null', 'state varchar(8) not null'],
-        indexes: ['job_batch_members_batch_id_member_unique'],
+        indexes: ['job_batch_members_batch_id_member_unique', 'job_batch_members_state_batch_id_index'],
       },
       job_results: {
         columns: ['batch_id varchar(36) null', 'created_at integer not null', 'expires_at integer not null', 'job varchar(255) not null', 'result text not null', 'uuid varchar(64) null'],
@@ -134,7 +134,7 @@ describe.each(databaseKinds)('the job batch tables migration on %s', (kind) => {
       },
       job_batch_members: {
         columns: ['batch_id character varying(36) not null', 'failed_job_id character varying(36) null', 'job character varying(255) not null', 'member character varying(36) not null', 'position integer not null', 'state character varying(8) not null'],
-        indexes: ['job_batch_members_batch_id_member_unique'],
+        indexes: ['job_batch_members_batch_id_member_unique', 'job_batch_members_state_batch_id_index'],
       },
       job_results: {
         columns: ['batch_id character varying(36) null', 'created_at bigint not null', 'expires_at bigint not null', 'job character varying(255) not null', 'result text not null', 'uuid character varying(64) not null'],

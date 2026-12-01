@@ -425,12 +425,22 @@ interface PartRow {
 
 /**
  * The members of the stored batch `id` in the order `create` gave them (part 1: all of them for a flow, only the failed ones for a batch)
- * and the batch itself (part 0). Exported for the EXPLAIN test.
+ * and the batch itself (part 0). The flow branch reads no member of a plain batch: SQLite walks the tables in the order a `cross join` names
+ * them, so the batch row decides before a member is read; Postgres may reorder a join, so there the kind comes from a subquery it answers
+ * once, before it reads a member. The failed members of a batch are read through the index on `(state, batch_id)`: a batch may hold many
+ * members that are done, and none of them is read. Exported for the EXPLAIN test.
  */
-export function findStatement(sql: Sql, id: string) {
+export function findStatement(sql: Sql, id: string, driver: DatabaseQueueConnection['driver']) {
+  const flowMembers =
+    driver === 'sqlite'
+      ? sql`from job_batches k cross join job_batch_members m where k.id = ${id} and k.kind = 'flow' and m.batch_id = k.id`
+      : sql`from job_batch_members m where m.batch_id = ${id} and (select k.kind from job_batches k where k.id = ${id}) = 'flow'`;
   return sql<PartRow>`select 1 as part, null as options, m.member, m.job, m.state, m.failed_job_id, null as uuid, null as batch_id, null as result, null as expires_at, m."position" as pos
-      from job_batch_members m join job_batches b on b.id = m.batch_id
-      where m.batch_id = ${id} and (b.kind = 'flow' or (m.state = 'failed' and m.failed_job_id is not null))
+      ${flowMembers}
+    union all
+    select 1, null, m.member, m.job, m.state, m.failed_job_id, null, null, null, null, m."position"
+      from job_batch_members m
+      where m.state = 'failed' and m.batch_id = ${id} and m.failed_job_id is not null and (select k.kind from job_batches k where k.id = ${id}) <> 'flow'
     union all
     select 0, b.options, null, null, null, null, null, null, null, null, 0 from job_batches b where b.id = ${id}
     order by part, pos, member`;
@@ -959,9 +969,9 @@ export class DatabaseQueueDriver implements QueueDriver {
 
     find: async (id: string): Promise<StoredBatch | undefined> => {
       if (!isCompositionId(id)) return undefined;
-      const { db, sql } = await use(this.#connection, this.#cache);
+      const { db, sql, driver } = await use(this.#connection, this.#cache);
       // One statement, so the counters and the members are one snapshot.
-      const { rows } = await findStatement(sql, id).execute(db);
+      const { rows } = await findStatement(sql, id, driver).execute(db);
       const head = rows[0];
       if (head?.part !== 0 || head.options === null) return undefined;
       const state = batchStateOf(id, head.options);
