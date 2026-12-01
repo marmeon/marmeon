@@ -9,7 +9,8 @@ import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJob, JobRecord } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
-import type { BatchOptions, CheckJob, CheckResult, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
+import { checkBatch, continuationsOf, prepareBatch, toBatch } from './batches.ts';
+import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
 import { assertPriority, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
@@ -86,6 +87,7 @@ const dispatches = channels.tracing('queue.dispatch');
 export class QueueFake implements Queue {
   readonly #container: Container;
   readonly #dispatched: DispatchedJob[] = [];
+  readonly #batches: DispatchedBatch[] = [];
   #driver: MemoryQueueDriver | undefined;
   readonly #failed = new MemoryFailedJobStore();
   readonly #inTransaction: boolean;
@@ -188,6 +190,47 @@ export class QueueFake implements Queue {
     const deps = { cipher: () => connections.cipher(), warn: (message: string) => logger.child({ channel: 'queue', job: job.job }).warn(message) };
     const found = await pollResult(() => fetchResult(store, job, id, deps), seconds, options.signal);
     return found?.value as JobResult<J> | undefined;
+  }
+
+  /**
+   * Queues the batch into the fake's memory for any configured connection but `sync`, checked as the real queue checks it; `work()` runs it and counts it with the real rules. See `docs/fakes.md#queue`. Like the real queue, it
+   * refuses the `sync` connection for now, and inside a transaction it exists once the transaction commits.
+   */
+  async batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
+    const pending = checkBatch(jobs, options);
+    const following = continuationsOf(options).map(({ pending: entry }) => entry);
+    const shared = withSharedConnection('batch', [...pending, ...following], options as DispatchOptions, this.#defaultConnection());
+    this.#acceptsConnection(shared);
+    const name = shared.connection ?? this.#defaultConnection();
+    if (this.#configured(name)?.driver === 'sync') throw new QueueError('batch() runs on a worker\'s connection; the sync connection follows.');
+    await this.#acceptsPriority(shared);
+    const owner = this.#owner;
+    const store = (await owner.#memory().composition())!;
+    const { batch, pushes, ids } = await prepareBatch(this.#deps(), pending, options, { queue: this.#defaultQueue(name) });
+    const dispatched: DispatchedBatch = { ...toBatch({ v: 1, id: batch.id, kind: 'batch', ...(batch.name === undefined ? {} : { name: batch.name }), totalJobs: batch.total, pendingJobs: batch.total, failedJobs: 0, failedJobIds: [], allowFailures: batch.allowFailures, createdAt: this.#container.make(Clock).now() }), jobIds: ids };
+    const record = async () => {
+      await store.create([batch], pushes);
+      owner.#batches.push(dispatched);
+    };
+    // Like `#store`: a batch dispatched inside a transaction exists once it commits, never after a rollback.
+    if ((!this.#inTransaction && inTransaction()) || (this.#transaction !== undefined && followsTransaction(this.#transaction))) await afterCommit(record);
+    else await record();
+    return dispatched;
+  }
+
+  /** The batch `id` that `work()` has been counting, or `undefined` (also for an id that is no lowercase UUID). It reads the fake's memory for any configured connection but `sync`, which keeps none. See `docs/fakes.md#queue`. */
+  async findBatch(id: string, options: { readonly connection?: string } = {}): Promise<Batch | undefined> {
+    const connections = this.#owner.#container.make(QueueConnections);
+    const name = options.connection ?? connections.default;
+    if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
+    if (this.#configured(name)?.driver === 'sync' || !isCompositionId(id)) return undefined;
+    const found = await (await this.#owner.#memory().composition())!.find(id);
+    return found === undefined ? undefined : toBatch(found);
+  }
+
+  /** @internal The batches dispatched, oldest first. */
+  dispatchedBatches(): readonly DispatchedBatch[] {
+    return [...this.#owner.#batches];
   }
 
   // --- Inspection and assertions -------------------------------------------

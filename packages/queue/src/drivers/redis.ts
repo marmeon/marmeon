@@ -1349,7 +1349,9 @@ export class RedisQueueDriver implements QueueDriver {
           const stored = parseStoredResult(found[index + 1]!.slice(found[index + 1]!.indexOf(' ') + 1));
           if (stored !== undefined && stored.id === found[index] && stored.batch === batch) results.push(stored);
         }
-        return results;
+        // A hash keeps no order: the flow's member list does.
+        const order = new Map((await redis.command<string[]>(['LRANGE', keys.order, 0, -1])).map((entry, index) => [entry.slice(0, 36), index] as const));
+        return results.toSorted((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
       }
       if (Number(found) < 0) throw refusal(Number(found), batch);
       return [];

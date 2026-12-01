@@ -6,7 +6,8 @@ import type { JobRecord, QueueComposition, QueueDriver, UniqueRecord } from './d
 import { isCompositionId } from './composition.ts';
 import { COMPOSITION_TABLES_MISSING, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
-import type { BatchOptions, CheckJob, CheckResult, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
+import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchOptions, DispatchResult, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
+import { checkBatch, continuationsOf, prepareBatch, toBatch } from './batches.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher } from './runner.ts';
@@ -98,6 +99,23 @@ export interface Queue {
    * ```
    */
   result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
+  /**
+   * Queues jobs as one batch and resolves with the batch and the ids of its jobs. `then` runs once when every job has succeeded, `catch` at
+   * the first failure, `finally` once every job has run; each is a job class with its payload, checked now. Without `allowFailures` the first
+   * failure cancels the batch: its jobs that have not started are skipped. Every job and the continuations run on one connection whose driver
+   * keeps batches, else a `QueueError`; a batch of no job is one too. Inside a transaction the batch exists only if it commits. See `docs/queues.md#batches`.
+   *
+   * ```ts
+   * const batch = await queue.batch(users.map((user) => [SendDigestJob, { userId: user.id }] as const), { then: [DigestSentJob, { count: users.length }] });
+   * ```
+   */
+  batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+  /**
+   * The batch `id`, or `undefined` when there is none (also an id that is no lowercase UUID, which asks no store, and a `sync` connection, which keeps no batches). It reads
+   * from `options.connection`, else the default. A `QueueError` for a connection that is not configured or whose driver keeps no batches. The id is no permission: see
+   * `docs/queues.md#batches`.
+   */
+  findBatch(id: string, options?: { readonly connection?: string }): Promise<Batch | undefined>;
 }
 export const Queue = token<Queue>('Queue');
 
@@ -189,7 +207,7 @@ export function withStatics<O extends DispatchOptions | UniqueDispatchOptions>(j
  * (a class that names none counts as `fallback`, the default). Jobs that name different ones refuse — a chain's links travel in one record.
  * @internal
  */
-export function withSharedConnection<O extends DispatchOptions>(kind: 'bulk' | 'chain', jobs: readonly PendingJob[], options: O, fallback: string): O {
+export function withSharedConnection<O extends DispatchOptions>(kind: 'bulk' | 'chain' | 'batch', jobs: readonly PendingJob[], options: O, fallback: string): O {
   if (options.connection !== undefined) return options;
   // Each class once per connection, so a large bulk() of one class costs one look per job.
   const classes = new Map<string, Set<string>>();
@@ -204,7 +222,7 @@ export function withSharedConnection<O extends DispatchOptions>(kind: 'bulk' | '
   }
   if (classes.size > 1) {
     const list = [...classes].map(([name, names]) => `${[...names].join(', ')} on "${name}"`).join('; ');
-    throw new QueueError(`${kind}() queues its jobs on one connection, but they name different ones: ${list}. Name one with the connection option, or queue them in separate calls.`);
+    throw new QueueError(`${kind}() queues its jobs${kind === 'batch' ? ' and its then, catch and finally' : ''} on one connection, but they name different ones: ${list}. Name one with the connection option${kind === 'batch' ? '' : ', or queue them in separate calls'}.`);
   }
   return named === undefined ? options : copyOptions(options, undefined, named);
 }
@@ -244,6 +262,11 @@ interface Prepared {
   readonly record: JobRecord;
   readonly serialized: string;
   readonly queue?: string;
+}
+
+/** Why a connection keeps no batches: the tables a `database` connection lacks (and what to run), or a driver without a store. */
+function noBatchStore(driver: string, name: string): string {
+  return driver === 'database' ? `The queue connection "${name}" cannot keep batches yet: the tables ${COMPOSITION_TABLES_MISSING}` : `The ${driver} queue connection "${name}" does not keep batches (its driver has no store for them).`;
 }
 
 /** The `Queue` of a running app: one driver per connection (`QUEUE_DRIVER`, or `{ connection }` per dispatch). */
@@ -311,6 +334,47 @@ export class QueueManager implements Queue {
     return trace(dispatches, message, () => run(message.traceparent), (ended, ids) => {
       ended.jobIds = ids;
     });
+  }
+
+  async batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
+    const pending = checkBatch(jobs, options);
+    const following = continuationsOf(options).map(({ pending: entry }) => entry);
+    // One store holds the batch and what follows it: members and continuations share a connection, the option or what their classes name.
+    const shared = withSharedConnection('batch', [...pending, ...following], options as DispatchOptions, this.#deps.default);
+    const name = shared.connection ?? this.#deps.default;
+    const connection = this.#connection(name);
+    if (connection.driver === 'sync') throw new QueueError('batch() runs on a worker\'s connection; the sync connection follows.');
+    const driver = this.#driver(name);
+    await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
+    const store = await driver.composition?.();
+    if (store === undefined) throw new QueueError(noBatchStore(connection.driver, name));
+    const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, options, { queue: connection.queue });
+    const delay = delaySeconds(options.delay);
+    const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: (pending[index]![0] as JobClass).job, jobId: ids[index]!, delaySeconds: delay }))));
+    const createdAt = this.#deps.clock.now();
+    const create = () => store.create([batch], pushes);
+    // Like `#push`: through a transaction (`using(trx)`), or joining the ambient one, the batch is part of it; where the driver cannot join, it is created after the commit.
+    if (this.#transaction === undefined && inTransaction() && !(await driver.joinsTransaction?.())) {
+      await afterCommit(async () => {
+        await create();
+        await queued();
+      });
+    } else {
+      await create();
+      if (!this.#detached()) await afterCommit(queued);
+    }
+    return { ...toBatch({ v: 1, id: batch.id, kind: 'batch', ...(batch.name === undefined ? {} : { name: batch.name }), totalJobs: batch.total, pendingJobs: batch.total, failedJobs: 0, failedJobIds: [], allowFailures: batch.allowFailures, createdAt }), jobIds: ids };
+  }
+
+  async findBatch(id: string, options: { readonly connection?: string } = {}): Promise<Batch | undefined> {
+    const name = options?.connection ?? this.#deps.default;
+    const connection = this.#connection(name);
+    // The sync connection keeps nothing, and an id that is no UUID names nothing: neither asks a store.
+    if (connection.driver === 'sync' || !isCompositionId(id)) return undefined;
+    const store = await this.#driver(name).composition?.();
+    if (store === undefined) throw new QueueError(`${noBatchStore(connection.driver, name)} There is no batch to read.`);
+    const found = await store.find(id);
+    return found === undefined ? undefined : toBatch(found);
   }
 
   /** A `queue.dispatch` message — only built while something listens. */
@@ -651,6 +715,8 @@ export async function prepareRecord(
     readonly priority?: number;
     /** The record version (default 1); version 2 for a record that carries `batch`, `follows` or `parentOf`. */
     readonly version?: typeof RECORD_VERSION | typeof COMPOSED_RECORD_VERSION;
+    /** The job's id, when the caller needs it before the record exists (a member names itself in its `batch`). */
+    readonly uuid?: string;
     readonly batch?: JobRecord['batch'];
     readonly follows?: string;
     readonly parentOf?: string;
@@ -675,7 +741,7 @@ export async function prepareRecord(
   const json = toJson(job, payload);
   await validatePayload(job, json, 'dispatch');
   const priority = priorityOf(extra.priority);
-  const uuid = crypto.randomUUID();
+  const uuid = extra.uuid ?? crypto.randomUUID();
   // Where it comes from: the request's id always — in a job, the request that job came from —, the trace context
   // when a tracer gave one at dispatch.
   const requestId = currentRequest()?.requestId ?? currentJob()?.requestId;

@@ -36,6 +36,8 @@ export class FakeJobContext implements JobContext {
   readonly tries: number;
   readonly queue: string;
   readonly connection: string;
+  /** Always `undefined`: a job tested on its own belongs to no batch. */
+  readonly batch: JobContext['batch'] = undefined;
   readonly #abort = new AbortController();
   readonly #markers = new Set<string>();
   readonly #held = new Set<string>();

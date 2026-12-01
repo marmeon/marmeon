@@ -125,7 +125,7 @@ The promise of a version covers the public API. These are part of it:
 - Other interfaces an app implements itself, such as the drivers of cache, queue and storage: a new required member is a break. An
   extension arrives as an optional member, or as an optional argument a driver may ignore.
 - Interfaces your code is given but does not implement: `Disk`, `Storage`, `Broadcaster`, `HttpKernel`, `Prompt`, `Output`,
-  `CommandInput` and `DevtoolsStore`. A later release may add a member to them. A disk of your own implements `DiskDriver`.
+  `CommandInput`, `DevtoolsStore`, `JobContext` and `JobMiddlewareContext`. A later release may add a member to them. A disk of your own implements `DiskDriver`.
 - A class you extend (`Repository`, `Controller` …) may gain members in a minor release. A member of your subclass
   with the same name may then need another name; the [upgrade guide](../UPGRADING.md) lists each such member with a `Low` line.
 - The names and defaults of environment variables.

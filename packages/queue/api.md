@@ -9,6 +9,33 @@ Types from other packages: none
 ### Stable
 
 ```ts
+// Batch
+export interface Batch {
+    readonly id: string;
+    readonly name: string | undefined;
+    readonly kind: 'batch' | 'flow';
+    readonly totalJobs: number;
+    readonly pendingJobs: number;
+    readonly processedJobs: number;
+    readonly failedJobs: number;
+    readonly failedJobIds: readonly string[];
+    readonly progress: number;
+    readonly allowFailures: boolean;
+    readonly createdAt: number;
+    readonly cancelledAt: number | undefined;
+    readonly finishedAt: number | undefined;
+    readonly finished: boolean;
+    readonly cancelled: boolean;
+}
+// BatchDispatchOptions
+export interface BatchDispatchOptions<T extends JobClass = never, C extends JobClass = never, F extends JobClass = never> extends Omit<BatchOptions, 'unique'> {
+    readonly unique?: 'batch() queues no unique jobs — dispatch them one by one';
+    readonly name?: string;
+    readonly allowFailures?: boolean;
+    readonly then?: Continuation<T>;
+    readonly catch?: Continuation<C>;
+    readonly finally?: Continuation<F>;
+}
 // BatchMember
 export interface BatchMember {
     readonly id: string;
@@ -48,6 +75,10 @@ export interface DispatchOptions {
 export type DispatchResult<O> = O extends {
     readonly unique: string;
 } ? string | undefined : string;
+// DispatchedBatch
+export interface DispatchedBatch extends Batch {
+    readonly jobIds: readonly string[];
+}
 // ExponentialBackoffOptions
 export interface ExponentialBackoffOptions {
     readonly factor?: number;
@@ -78,6 +109,11 @@ export interface FailedJobStoreContext {
 }
 // FailedJobStoreFactory
 export type FailedJobStoreFactory = (context: FailedJobStoreContext) => FailedJobStore;
+// JobBatch
+export interface JobBatch {
+    readonly id: string;
+    get(): Promise<Batch | undefined>;
+}
 // JobClaimLostError
 export declare class JobClaimLostError extends Error {
     name: string;
@@ -99,6 +135,7 @@ export interface JobContext {
     once(key: string, fn: () => unknown, options?: {
         readonly for?: Duration;
     }): Promise<boolean>;
+    readonly batch: JobBatch | undefined;
 }
 // JobEvent
 export declare abstract class JobEvent {
@@ -288,6 +325,10 @@ export interface Queue {
         readonly connection?: string;
     }): Promise<number>;
     result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
+    batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+    findBatch(id: string, options?: {
+        readonly connection?: string;
+    }): Promise<Batch | undefined>;
 }
 export declare const Queue: import("@marmeon/core").Token<Queue>;
 // QueueComposition
@@ -592,6 +633,8 @@ export declare function withoutOverlapping<J extends {
 ```ts
 // CheckReturn
 type CheckReturn<J extends JobClass> = [ReturnFailure<J>] extends [never] ? unknown : ReturnFailure<J>;
+// Continuation
+type Continuation<J extends JobClass> = readonly [job: J & CheckJob<J>, payload: JobInput<J>];
 // Limits
 type Limits = Limit | readonly Limit[];
 // ResultFailure
@@ -685,6 +728,7 @@ export declare class FakeJobContext implements JobContext {
     readonly tries: number;
     readonly queue: string;
     readonly connection: string;
+    readonly batch: JobContext['batch'];
     get signal(): AbortSignal;
     get released(): {
         readonly delaySeconds: number;
@@ -728,6 +772,10 @@ export declare class QueueFake implements Queue {
         readonly connection?: string;
     }): Promise<number>;
     result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
+    batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+    findBatch(id: string, options?: {
+        readonly connection?: string;
+    }): Promise<Batch | undefined>;
     dispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): DispatchedJob<J>[];
     assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: DispatchFilter & {
         readonly unique?: string;
@@ -754,6 +802,33 @@ export declare function fakeJobContext(options?: FakeJobContextOptions): FakeJob
 ### Referenced, not exported
 
 ```ts
+// Batch
+export interface Batch {
+    readonly id: string;
+    readonly name: string | undefined;
+    readonly kind: 'batch' | 'flow';
+    readonly totalJobs: number;
+    readonly pendingJobs: number;
+    readonly processedJobs: number;
+    readonly failedJobs: number;
+    readonly failedJobIds: readonly string[];
+    readonly progress: number;
+    readonly allowFailures: boolean;
+    readonly createdAt: number;
+    readonly cancelledAt: number | undefined;
+    readonly finishedAt: number | undefined;
+    readonly finished: boolean;
+    readonly cancelled: boolean;
+}
+// BatchDispatchOptions
+export interface BatchDispatchOptions<T extends JobClass = never, C extends JobClass = never, F extends JobClass = never> extends Omit<BatchOptions, 'unique'> {
+    readonly unique?: 'batch() queues no unique jobs — dispatch them one by one';
+    readonly name?: string;
+    readonly allowFailures?: boolean;
+    readonly then?: Continuation<T>;
+    readonly catch?: Continuation<C>;
+    readonly finally?: Continuation<F>;
+}
 // BatchOptions
 export interface BatchOptions extends Omit<DispatchOptions, 'unique'> {
     readonly unique?: 'bulk() and chain() queue no unique jobs — dispatch them one by one';
@@ -771,6 +846,8 @@ export type CheckJob<J extends JobClass> = unknown extends JobInput<J> ? JobClas
 export type CheckResult<J extends JobClass> = [ResultFailure<J>] extends [never] ? unknown : ResultFailure<J>;
 // CheckReturn
 type CheckReturn<J extends JobClass> = [ReturnFailure<J>] extends [never] ? unknown : ReturnFailure<J>;
+// Continuation
+type Continuation<J extends JobClass> = readonly [job: J & CheckJob<J>, payload: JobInput<J>];
 // DispatchOptions
 export interface DispatchOptions {
     readonly delay?: Duration;
@@ -783,6 +860,10 @@ export interface DispatchOptions {
 export type DispatchResult<O> = O extends {
     readonly unique: string;
 } ? string | undefined : string;
+// DispatchedBatch
+export interface DispatchedBatch extends Batch {
+    readonly jobIds: readonly string[];
+}
 // ErrorClass
 type ErrorClass = abstract new (...args: any[]) => Error;
 // FailedJob
@@ -794,6 +875,11 @@ export interface FailedJob {
     readonly payload: string;
     readonly exception: string;
     readonly failedAt: number;
+}
+// JobBatch
+export interface JobBatch {
+    readonly id: string;
+    get(): Promise<Batch | undefined>;
 }
 // JobClass
 export type JobClass = JobStatics & (new (...args: any[]) => JobInstance);
@@ -812,6 +898,7 @@ export interface JobContext {
     once(key: string, fn: () => unknown, options?: {
         readonly for?: Duration;
     }): Promise<boolean>;
+    readonly batch: JobBatch | undefined;
 }
 // JobInput
 export type JobInput<J extends JobStatics> = SchemaInput<J['schema']>;
@@ -881,6 +968,10 @@ export interface Queue {
         readonly connection?: string;
     }): Promise<number>;
     result<J extends JobClass>(job: J & CheckResult<J>, id: string, options?: JobResultOptions): Promise<JobResult<J> | undefined>;
+    batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+    findBatch(id: string, options?: {
+        readonly connection?: string;
+    }): Promise<Batch | undefined>;
 }
 export declare const Queue: import("@marmeon/core").Token<Queue>;
 // QueuedJob

@@ -1,0 +1,130 @@
+import type { Clock } from '@marmeon/core';
+import { MAX_BATCH_NAME } from './composition.ts';
+import type { NewBatch, QueuedPush, StoredBatch, StoredPush } from './driver.ts';
+import type { Batch, BatchDispatchOptions, JobClass, PendingJob } from './job.ts';
+import { prepareRecord } from './queue.ts';
+import { priorityOf, COMPOSED_RECORD_VERSION, delaySeconds } from './runner.ts';
+import { QueueError, type JobRegistry } from './registry.ts';
+import type { PayloadCipher } from './runner.ts';
+
+/** The longest name of a job a batch takes, in characters: the width of the column that names a job in the stores of batches and results. */
+export const MAX_BATCH_JOB_NAME = 255;
+
+/** The continuations of a batch, in the order they are checked. */
+const CONTINUATIONS = ['then', 'catch', 'finally'] as const;
+
+/** What a batch is prepared with: the registry, the cipher and the clock a record needs. */
+export interface BatchDependencies {
+  readonly registry: JobRegistry;
+  readonly cipher: () => Promise<PayloadCipher>;
+  readonly clock: Clock;
+}
+
+/** The pairs `[job, payload]` of the continuations that are given, by name. */
+export function continuationsOf(options: BatchDispatchOptions<any, any, any>): { readonly name: (typeof CONTINUATIONS)[number]; readonly pending: PendingJob }[] {
+  const given: { name: (typeof CONTINUATIONS)[number]; pending: PendingJob }[] = [];
+  for (const name of CONTINUATIONS) {
+    const pending = (options as Record<string, unknown>)[name];
+    if (pending === undefined) continue;
+    if (!Array.isArray(pending) || pending.length !== 2) throw new QueueError(`The ${name} of a batch is a job class and its payload: [SummaryJob, { … }].`);
+    given.push({ name, pending: pending as unknown as PendingJob });
+  }
+  return given;
+}
+
+/** Refuses a batch that is empty, has a name that is too long or is not text, or an `allowFailures` that is no boolean — before anything is prepared. */
+export function checkBatch(jobs: unknown, options: BatchDispatchOptions<any, any, any>): readonly PendingJob[] {
+  if (typeof options !== 'object' || options === null) throw new QueueError('batch() takes its options in an object.');
+  if ((options as { unique?: unknown }).unique !== undefined) throw new QueueError('batch() queues no unique jobs — dispatch them one by one.');
+  if (!Array.isArray(jobs) || jobs.length === 0) throw new QueueError('batch() needs at least one job.');
+  for (const entry of jobs) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw new QueueError('Each job of a batch is a job class and its payload: [SendMailJob, { … }].');
+  }
+  const { name, allowFailures } = options;
+  if (name !== undefined && (typeof name !== 'string' || name.length > MAX_BATCH_NAME)) throw new QueueError(`The name of a batch is text of at most ${MAX_BATCH_NAME} characters.`);
+  if (allowFailures !== undefined && typeof allowFailures !== 'boolean') throw new QueueError('allowFailures of a batch is true or false.');
+  return jobs as readonly PendingJob[];
+}
+
+/** Refuses a job whose name the stores of batches and results cannot keep. A job that is no class is left to `prepareRecord()` to refuse. */
+function checkJobName(job: unknown): void {
+  const name = typeof job === 'function' ? (job as { job?: unknown }).job : undefined;
+  if (typeof name === 'string' && name.length > MAX_BATCH_JOB_NAME) throw new QueueError(`The name of a job in a batch is at most ${MAX_BATCH_JOB_NAME} characters, but ${name.slice(0, 40)}… has ${name.length}.`);
+}
+
+/** The queue a job goes to on its own account: its `static queue`. */
+const staticQueue = (job: unknown): string | undefined => (typeof job === 'function' ? (job as Partial<JobClass>).queue : undefined);
+
+/**
+ * The batch `jobs` make, ready to hand to a store: the batch with its continuations (records that follow it, encrypted when their class says so),
+ * the pushes of its members and the members' ids. Every payload is checked, the first mistake throws and nothing is written. A member runs on
+ * the `queue` option, else its class's `static queue`, else `queue`; a continuation on its class's, else the option's, else `queue`.
+ * Members are written with `availableAt` and the delay, continuations without: the store sets it when it queues them. @internal
+ */
+export async function prepareBatch(
+  deps: BatchDependencies,
+  jobs: readonly PendingJob[],
+  options: BatchDispatchOptions<any, any, any>,
+  defaults: { readonly queue: string },
+): Promise<{ batch: NewBatch; pushes: QueuedPush[]; ids: string[] }> {
+  const continuations = continuationsOf(options);
+  for (const [job] of jobs) checkJobName(job);
+  for (const { pending } of continuations) checkJobName(pending[0]);
+  const delay = delaySeconds(options.delay);
+  const priority = priorityOf(options.priority);
+  const id = crypto.randomUUID();
+  const availableAt = deps.clock.now() + Math.round(delay * 1000);
+  const extra = { version: COMPOSED_RECORD_VERSION, priority } as const;
+
+  // Every payload is checked before anything is queued: a bad one queues none.
+  const members = await Promise.all(
+    jobs.map(([job, payload]) => {
+      const uuid = crypto.randomUUID();
+      return prepareRecord(deps, job, payload, { ...extra, uuid, batch: { id, member: uuid } });
+    }),
+  );
+  const prepared = await Promise.all(continuations.map(({ pending: [job, payload] }) => prepareRecord(deps, job, payload, { ...extra, follows: id })));
+
+  const pushes: QueuedPush[] = members.map(({ record }, index) => ({
+    queue: options.queue ?? staticQueue(jobs[index]![0]) ?? defaults.queue,
+    payload: JSON.stringify({ ...record, availableAt }),
+    delaySeconds: delay,
+    ...(priority === 0 ? {} : { priority }),
+  }));
+  const follow: { -readonly [name in (typeof CONTINUATIONS)[number]]?: StoredPush } = {};
+  for (const [index, { name, pending }] of continuations.entries()) {
+    follow[name] = { queue: staticQueue(pending[0]) ?? options.queue ?? defaults.queue, payload: prepared[index]!.serialized, ...(priority === 0 ? {} : { priority }) };
+  }
+  const batch: NewBatch = {
+    id,
+    kind: 'batch',
+    ...(options.name === undefined ? {} : { name: options.name }),
+    total: jobs.length,
+    allowFailures: options.allowFailures === true,
+    ...follow,
+  };
+  return { batch, pushes, ids: members.map(({ record }) => record.uuid) };
+}
+
+/** A batch as an app sees it: the counters and times the store holds, and what follows from them. */
+export function toBatch(stored: StoredBatch): Batch {
+  const processedJobs = stored.totalJobs - stored.pendingJobs;
+  return {
+    id: stored.id,
+    name: stored.name,
+    kind: stored.kind,
+    totalJobs: stored.totalJobs,
+    pendingJobs: stored.pendingJobs,
+    processedJobs,
+    failedJobs: stored.failedJobs,
+    failedJobIds: [...stored.failedJobIds],
+    // Rounded down: 100 means that every job is processed.
+    progress: stored.totalJobs === 0 ? 100 : Math.floor((processedJobs / stored.totalJobs) * 100),
+    allowFailures: stored.allowFailures,
+    createdAt: stored.createdAt,
+    cancelledAt: stored.cancelledAt,
+    finishedAt: stored.finishedAt,
+    finished: stored.finishedAt !== undefined,
+    cancelled: stored.cancelledAt !== undefined,
+  };
+}

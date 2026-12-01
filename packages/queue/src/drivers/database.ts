@@ -788,7 +788,7 @@ export class DatabaseQueueDriver implements QueueDriver {
     const problem = settlementProblem(settlement);
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
     const connection = await this.#use();
-    if (!(await this.#hasTables(connection.db))) throw new QueueError(`The tables ${COMPOSITION_TABLES_MISSING} The job stays claimed.`);
+    if (!(await this.#hasTables(connection.db))) throw new Error(`The tables ${COMPOSITION_TABLES_MISSING} The job stays claimed.`);
     const now = this.#clock.now();
     const checked = next.map(({ delaySeconds, priority }) => {
       availableAtOf(now, delaySeconds);
