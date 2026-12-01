@@ -5,7 +5,7 @@ import { CommandRegistry } from 'marmeon/internal';
 import { CacheServiceProvider, Cache } from '@marmeon/cache';
 import { Clock, CommandArgumentsError, createApplication, Logger, resolveConfig, type Application, type Resolver } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, DatabaseServiceProvider, type Migration } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, sql, type Migration } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,8 +14,9 @@ import { QueueConnections } from '../connections.ts';
 import { Queue, QueueConfig, QueueServiceProvider } from '../index.ts';
 import { MakeQueueTableCommand, QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION, QueueFailedCommand, QueueFlushCommand, QueueForgetCommand, QueuePruneFailedCommand, QueueRetryCommand, QueueSizeCommand } from './failed.ts';
 import { JobRegistry } from '../registry.ts';
-import { MemoryQueueDriver } from '../drivers/memory.ts';
+import { MemoryFailedJobStore, MemoryQueueDriver } from '../drivers/memory.ts';
 import { QueueClearCommand } from './clear.ts';
+import { QueuePruneBatchesCommand } from './prune-batches.ts';
 import { QueuePauseCommand, QueueResumeCommand } from './pause.ts';
 import { QueueRestartCommand } from './restart.ts';
 import { QueueWorkCommand } from './work.ts';
@@ -73,7 +74,7 @@ describe('the queue provider', () => {
     await using application = await app();
     const commands = application.container.make(CommandRegistry).all().map((command) => command.command);
     expect(commands).toEqual(
-      expect.arrayContaining(['queue:work', 'queue:restart', 'queue:clear', 'queue:pause', 'queue:resume', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:size', 'make:queue-table']),
+      expect.arrayContaining(['queue:work', 'queue:restart', 'queue:clear', 'queue:pause', 'queue:resume', 'queue:failed', 'queue:retry', 'queue:forget', 'queue:flush', 'queue:prune-failed', 'queue:prune-batches', 'queue:size', 'make:queue-table']),
     );
     expect(application.container.make(DevProcesses).all()).toEqual([{ name: 'queue', args: ['queue:work', '--stop-timeout=5'] }]);
 
@@ -1082,5 +1083,241 @@ describe('queue:clear', () => {
     expect(await driver.size('default')).toBe(0);
     // Another key is free: the lock belongs to the key, not to the emptied queue.
     expect(await queue.dispatch(PingJob, { n: 1 }, { ...options, unique: 'other' })).toBeTypeOf('string');
+  });
+});
+
+describe('queue:prune-batches', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  const HOUR = 3_600_000;
+  const memory = class {
+    static queueDrivers = { 'memory-batches': ({ clock }: { clock: Clock }) => ({ driver: new MemoryQueueDriver({ clock }), queue: 'default', retryAfterSeconds: 90 }) };
+  };
+
+  /** A finished, a cancelled and a running batch, and a result that expires an hour on; every one created now. */
+  async function seed(application: Application & { clock: TestClock }, connection: string) {
+    const driver = application.container.make(QueueConnections).driver(connection);
+    const store = (await driver.composition?.())!;
+    const batch = { kind: 'batch', total: 1, allowFailures: false } as const;
+    const ids = { finished: crypto.randomUUID(), cancelled: crypto.randomUUID(), running: crypto.randomUUID() };
+    await store.create([{ ...batch, id: ids.finished }], [{ queue: 'finished', payload: '{}', delaySeconds: 0 }]);
+    const member = crypto.randomUUID();
+    const job = (await driver.reserve(['finished']))!;
+    const result = { id: member, job: 'test.ping', value: '{}', expiresAt: application.clock.now() + HOUR };
+    await driver.ack(job, undefined, { batch: { id: ids.finished, member, outcome: 'succeeded', job: member }, result });
+    await store.create([{ ...batch, id: ids.cancelled }], []);
+    await store.cancel(ids.cancelled);
+    await store.create([{ ...batch, id: ids.running }], []);
+    return { store, ids, result: result.id };
+  }
+  const exists = async (store: Awaited<ReturnType<typeof seed>>['store'], id: string) => (await store.find(id)) !== undefined;
+  const prune = (application: Application, connection: string, options: Record<string, unknown> = {}) => {
+    const run = input(tempDir('marmeon-queue-commands-'), [], { connection, ...options });
+    return application.container.make(QueuePruneBatchesCommand).handle(run.input).then((code) => ({ code, lines: run.lines }));
+  };
+
+  describe.each([['memory-batches'], ['database']])('on the %s connection', (connection) => {
+    const open = () => app({ extra: [memory] });
+
+    it('removes the finished batches older than --hours (24 by default) and the results that expired, and keeps the others', async () => {
+      await using application = await open();
+      const { store, ids } = await seed(application, connection);
+      application.clock.travel(23 * 3600);
+      expect((await prune(application, connection)).lines).toEqual(['✓ Pruned 0 batches and 1 expired result from ' + connection + '.']);
+      expect(await exists(store, ids.finished)).toBe(true);
+      application.clock.travel(2 * 3600);
+      const { code, lines } = await prune(application, connection);
+      expect(code).toBe(0);
+      expect(lines).toEqual([`✓ Pruned 1 batch and 0 expired results from ${connection}.`]);
+      expect(await exists(store, ids.finished)).toBe(false);
+      expect(await exists(store, ids.cancelled)).toBe(true);
+      expect(await exists(store, ids.running)).toBe(true);
+    });
+
+    it('takes --hours for the age of a finished batch, and counts the results that expired', async () => {
+      await using application = await open();
+      const { store, ids, result } = await seed(application, connection);
+      application.clock.travel(2 * 3600);
+      expect(await store.result(result)).toBeUndefined();
+      expect((await prune(application, connection, { hours: '1' })).lines).toEqual([`✓ Pruned 1 batch and 1 expired result from ${connection}.`]);
+      expect(await exists(store, ids.finished)).toBe(false);
+    });
+
+    it('removes a cancelled batch with --cancelled, and keeps a running one', async () => {
+      await using application = await open();
+      const { store, ids } = await seed(application, connection);
+      application.clock.travel(48 * 3600);
+      await prune(application, connection, { cancelled: '24' });
+      expect(await exists(store, ids.finished)).toBe(false);
+      expect(await exists(store, ids.cancelled)).toBe(false);
+      expect(await exists(store, ids.running)).toBe(true);
+    });
+
+    it('keeps a running batch without --unfinished, and removes it, and a cancelled one, with it', async () => {
+      await using application = await open();
+      const { store, ids } = await seed(application, connection);
+      application.clock.travel(48 * 3600);
+      await prune(application, connection);
+      expect(await exists(store, ids.running)).toBe(true);
+      expect(await exists(store, ids.cancelled)).toBe(true);
+      await prune(application, connection, { unfinished: '72' });
+      expect(await exists(store, ids.running)).toBe(true);
+      const { code } = await prune(application, connection, { unfinished: '24' });
+      expect(code).toBe(0);
+      expect(await exists(store, ids.running)).toBe(false);
+      expect(await exists(store, ids.cancelled)).toBe(false);
+    });
+
+    it.each([['hours'], ['failed-hours'], ['cancelled'], ['unfinished']])('refuses a blank, non-numeric, negative or infinite --%s, and deletes nothing', async (name) => {
+      await using application = await open();
+      const { store, ids } = await seed(application, connection);
+      application.clock.travel(48 * 3600);
+      for (const value of ['', ' ', 'x', 'NaN', '-1', '-0.5', 'Infinity', '-Infinity', true]) {
+        await expect(prune(application, connection, { [name]: value, force: true })).rejects.toMatchObject({ message: `--${name} must be a number ≥ 0.` });
+        await expect(prune(application, connection, { [name]: value, force: true })).rejects.toThrow(CommandArgumentsError);
+      }
+      for (const id of Object.values(ids)) expect(await exists(store, id)).toBe(true);
+    });
+
+    it('accepts a value far in the past: nothing is that old', async () => {
+      await using application = await open();
+      const { store, ids } = await seed(application, connection);
+      application.clock.travel(48 * 3600);
+      expect((await prune(application, connection, { hours: '1e308', 'failed-hours': '1e308', cancelled: '1e308', unfinished: '1e308' })).code).toBe(0);
+      for (const id of Object.values(ids)) expect(await exists(store, id)).toBe(true);
+    });
+
+    it('runs in a protected environment without --force, and refuses --unfinished and --cancelled without it, deleting nothing', async () => {
+      await using application = await open();
+      const { store, ids } = await seed(application, connection);
+      application.clock.travel(48 * 3600);
+      vi.stubEnv('NODE_ENV', 'production');
+      for (const option of ['unfinished', 'cancelled']) {
+        const { code, lines } = await prune(application, connection, { [option]: '24' });
+        expect(code).toBe(1);
+        expect(lines).toEqual([expect.stringMatching(/^Environment: /), expect.stringMatching(/The application is protected \(.*\)\. Pass --force to prune cancelled or unfinished batches/)]);
+        for (const id of Object.values(ids)) expect(await exists(store, id)).toBe(true);
+      }
+      expect((await prune(application, connection)).code).toBe(0);
+      expect(await exists(store, ids.finished)).toBe(false);
+      expect(await exists(store, ids.cancelled)).toBe(true);
+      expect(await exists(store, ids.running)).toBe(true);
+      expect((await prune(application, connection, { unfinished: '24', force: true })).code).toBe(0);
+      expect(await exists(store, ids.running)).toBe(false);
+      expect(await exists(store, ids.cancelled)).toBe(false);
+    });
+
+    it('prunes a cancelled batch with --cancelled and --force in a protected environment', async () => {
+      await using application = await open();
+      const { store, ids } = await seed(application, connection);
+      application.clock.travel(48 * 3600);
+      vi.stubEnv('NODE_ENV', 'production');
+      expect((await prune(application, connection, { cancelled: '24', force: true })).code).toBe(0);
+      expect(await exists(store, ids.cancelled)).toBe(false);
+      expect(await exists(store, ids.running)).toBe(true);
+    });
+  });
+
+  it('is in the registry', async () => {
+    await using application = await app();
+    expect(application.container.make(CommandRegistry).all().map((command) => command.command)).toContain('queue:prune-batches');
+  });
+
+  it('refuses the sync connection', async () => {
+    await using application = await app();
+    const explicit = await prune(application, 'sync');
+    expect(explicit.code).toBe(1);
+    expect(explicit.lines).toEqual([expect.stringContaining('keeps no batches')]);
+    await using sync = await app({ env: { QUEUE_DRIVER: 'sync' } });
+    expect(await sync.container.make(QueuePruneBatchesCommand).handle(input(tempDir('marmeon-queue-commands-')).input)).toBe(1);
+  });
+
+  it.each([[{}], [{ composition: async () => undefined }]])('says a driver without a batch store keeps no batches, and exits 0 (%o)', async (stub) => {
+    const connections = { default: 'custom', options: () => ({ driver: 'custom', queue: 'default' }), driver: () => stub } as unknown as QueueConnections;
+    const run = input(tempDir('marmeon-queue-commands-'));
+    expect(await new QueuePruneBatchesCommand(connections, new TestClock()).handle(run.input)).toBe(0);
+    expect(run.lines).toEqual([expect.stringContaining('keeps no batches')]);
+  });
+
+  it('says the database connection keeps no batches while its tables are missing', async () => {
+    await using application = await app();
+    const connections = application.container.make(Connections);
+    await sql`drop table job_batch_members`.execute(connections.get());
+    await sql`drop table job_results`.execute(connections.get());
+    await sql`drop table job_batches`.execute(connections.get());
+    const { code, lines } = await prune(application, 'database');
+    expect(code).toBe(0);
+    expect(lines).toEqual([expect.stringContaining('keeps no batches')]);
+  });
+
+  it('refuses a wrong value before the protected-environment gate, and deletes nothing', async () => {
+    await using application = await app();
+    vi.stubEnv('NODE_ENV', 'production');
+    const run = input(tempDir('marmeon-queue-commands-'), [], { unfinished: 'x' });
+    await expect(application.container.make(QueuePruneBatchesCommand).handle(run.input)).rejects.toThrow(CommandArgumentsError);
+    expect(run.lines).toEqual([]);
+  });
+
+  describe('what it gives the driver', () => {
+    const NOW = 1_700_000_000_000;
+    async function passed(options: Record<string, unknown>, at = NOW) {
+      const prune = vi.fn(async (_options: Record<string, number>) => ({ batches: 0, results: 0 }));
+      const connections = { default: 'custom', options: () => ({ driver: 'custom', queue: 'default' }), driver: () => ({ composition: async () => ({ prune }) }) } as unknown as QueueConnections;
+      const clock = new TestClock();
+      clock.freeze(at);
+      expect(await new QueuePruneBatchesCommand(connections, clock).handle(input(tempDir('marmeon-queue-commands-'), [], { force: true, ...options }).input)).toBe(0);
+      return prune.mock.calls[0]![0];
+    }
+
+    it('prunes finished batches after 24 hours and those with a failed job after 168, and nothing else, by default', async () => {
+      expect(await passed({})).toEqual({ now: NOW, finishedBefore: NOW - 24 * 3_600_000, failedBefore: NOW - 168 * 3_600_000 });
+    });
+
+    it('maps every option to now minus its hours', async () => {
+      expect(await passed({ hours: '1', 'failed-hours': '2', cancelled: '3', unfinished: '4' })).toEqual({ now: NOW, finishedBefore: NOW - 3_600_000, failedBefore: NOW - 2 * 3_600_000, cancelledBefore: NOW - 3 * 3_600_000, unfinishedBefore: NOW - 4 * 3_600_000 });
+    });
+
+    it('clamps a time before 1970 to 0', async () => {
+      expect(await passed({ hours: '1e300', 'failed-hours': '1e300', cancelled: '1e300', unfinished: '1e300' })).toEqual({ now: NOW, finishedBefore: 0, failedBefore: 0, cancelledBefore: 0, unfinishedBefore: 0 });
+    });
+
+    it('gives whole milliseconds for a fraction of an hour', async () => {
+      const options = await passed({ hours: '1e-7', 'failed-hours': '1e-7', cancelled: '1e-7', unfinished: '1e-7' });
+      for (const key of ['finishedBefore', 'failedBefore', 'cancelledBefore', 'unfinishedBefore']) expect(Number.isInteger(options[key]), key).toBe(true);
+    });
+
+    it('gives whole milliseconds for a clock that gives a fraction', async () => {
+      expect(await passed({}, NOW + 0.5)).toEqual({ now: NOW, finishedBefore: NOW - 24 * 3_600_000, failedBefore: NOW - 168 * 3_600_000 });
+    });
+  });
+});
+
+describe('queue:prune-failed and the time it gives the store', () => {
+  const NOW = 1_700_000_000_000;
+
+  it('gives the store a whole number of milliseconds, 0 or more, also for a fraction of an hour and a far one', async () => {
+    const given: number[] = [];
+    const connections = { failed: () => ({ prune: async (before: number) => (given.push(before), 0) }) } as unknown as QueueConnections;
+    const clock = new TestClock();
+    clock.freeze(NOW);
+    for (const hours of ['1e-7', '1', '1e308', '0.5']) await new QueuePruneFailedCommand(connections, clock).handle(input(tempDir('marmeon-queue-commands-'), [], { hours }).input);
+    expect(given).toEqual([NOW - 1, NOW - 3_600_000, 0, NOW - 1_800_000]);
+    expect(given.every((time) => Number.isSafeInteger(time) && time >= 0)).toBe(true);
+  });
+
+  const memoryStore = class {
+    static failedJobDrivers = { 'failed-memory': () => new MemoryFailedJobStore() };
+  };
+
+  it.each([['failed-memory'], ['database']])('prunes a failed job older than the hours on the %s store, also for a fraction of an hour', async (driver) => {
+    await using application = await app({ env: { QUEUE_FAILED_DRIVER: driver }, extra: [memoryStore] });
+    application.clock.freeze(NOW);
+    const failed = application.container.make(QueueConnections).failed();
+    const payload = JSON.stringify({ v: 1, uuid: 'x', job: 'test.ping', data: { n: 1 }, tries: 1, backoff: [], dispatchedAt: 0 });
+    await failed.record({ uuid: 'old', connection: 'database', queue: 'default', job: 'test.ping', payload, exception: 'Error: x', failedAt: NOW - 10 });
+    await failed.record({ uuid: 'new', connection: 'database', queue: 'default', job: 'test.ping', payload, exception: 'Error: x', failedAt: NOW });
+    const run = input(tempDir('marmeon-queue-commands-'), [], { hours: '1e-7' });
+    expect(await application.container.make(QueuePruneFailedCommand).handle(run.input)).toBe(0);
+    expect((await failed.all()).map((entry) => entry.uuid)).toEqual(['new']);
   });
 });

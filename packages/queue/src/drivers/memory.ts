@@ -1,5 +1,5 @@
 import { SystemClock, type Clock } from '@marmeon/core';
-import { applyBatchEvent, isCompositionId, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, MemberStateError, type MemberState, type MemberWrite } from '../composition.ts';
+import { applyBatchEvent, batchDueForPrune, isCompositionId, newBatchProblem, readBatchState, settlementEvent, settlementProblem, startBatch, toStoredBatch, withAvailableAt, type BatchEvent, type BatchState, MemberStateError, type MemberState, type MemberWrite } from '../composition.ts';
 import type { FailedJob, FailedJobStore, NewBatch, PruneBatchesOptions, PushOptions, QueueComposition, QueueCounts, QueuedPush, QueueDriver, ReleaseOptions, ReservedJob, Settlement, StoredBatch, StoredPush, StoredResult } from '../driver.ts';
 import { availableAtOf, withReleaseFields } from '../driver.ts';
 import { QueueError } from '../registry.ts';
@@ -149,7 +149,7 @@ export class MemoryQueueDriver implements QueueDriver {
   async ack(job: ReservedJob, next: readonly QueuedPush[] = [], settlement?: Settlement): Promise<boolean> {
     // Every delay is checked, and the batch read, before the claim goes: a refused successor or an unreadable batch leaves the job claimed.
     for (const { delaySeconds } of next) availableAtOf(0, delaySeconds);
-    return this.#end(job, settlement, () => {
+    return this.#end(job, settlement, 'parentSettled', () => {
       for (const push of next) this.#enqueue(push.queue, push.payload, push.delaySeconds, push.priority);
     });
   }
@@ -166,7 +166,7 @@ export class MemoryQueueDriver implements QueueDriver {
   }
 
   async fail(job: ReservedJob, settlement?: Settlement): Promise<boolean> {
-    return this.#end(job, settlement, () => {});
+    return this.#end(job, settlement, 'parentFailed', () => {});
   }
 
   async composition(): Promise<QueueComposition> {
@@ -215,7 +215,7 @@ export class MemoryQueueDriver implements QueueDriver {
    * Ends a claim and settles in the same synchronous step, the way a transaction would: it checks and reads everything that can refuse
    * before it writes, and writes only while the claim is held.
    */
-  #end(job: ReservedJob, settlement: Settlement | undefined, queueNext: () => void): boolean {
+  #end(job: ReservedJob, settlement: Settlement | undefined, parentEvent: 'parentSettled' | 'parentFailed', queueNext: () => void): boolean {
     const problem = settlementProblem(settlement);
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
     const entry = this.#claimed(job);
@@ -223,11 +223,14 @@ export class MemoryQueueDriver implements QueueDriver {
     const batch = settlement?.batch;
     const result = settlement?.result;
     const settled = batch === undefined ? undefined : this.#apply(batch.id, settlementEvent(batch));
+    // The end or failure of a flow's parent: read with the batch part, so a flow this release cannot read refuses before anything is written.
+    const parent = settlement?.parentOf === undefined ? undefined : this.#apply(settlement.parentOf, { type: parentEvent });
     // The result of a job of a flow belongs to the flow, whether or not it says so; that is the only result that outlives its expiry.
     const resultBatch = result?.batch ?? (settled?.state.kind === 'flow' ? batch?.id : undefined);
     this.#entries.splice(this.#entries.indexOf(entry), 1);
     queueNext();
     if (settled?.changed === true) this.#write(settled.state, settled.push, settled.member);
+    if (parent?.changed === true) this.#write(parent.state, parent.push);
     if (result !== undefined) {
       this.#results.set(result.id, { id: result.id, job: result.job, value: result.value, expiresAt: result.expiresAt, ...(resultBatch === undefined ? {} : { batch: resultBatch }) });
     }
@@ -303,6 +306,14 @@ export class MemoryQueueDriver implements QueueDriver {
       return true;
     },
 
+    reopenParent: async (id: string): Promise<boolean> => {
+      if (!isCompositionId(id)) return false;
+      const applied = this.#apply(id, { type: 'parentReopened' });
+      if (applied === undefined || applied.state.kind !== 'flow') return false;
+      if (applied.changed) this.#write(applied.state, applied.push);
+      return true;
+    },
+
     add: async (id: string, jobs: readonly QueuedPush[]): Promise<boolean> => {
       if (!isCompositionId(id)) return false;
       for (const { delaySeconds } of jobs) availableAtOf(0, delaySeconds);
@@ -332,19 +343,14 @@ export class MemoryQueueDriver implements QueueDriver {
     },
 
     prune: async (options: PruneBatchesOptions): Promise<{ batches: number; results: number }> => {
-      const cutoffs = [options.finishedBefore, options.cancelledBefore, options.unfinishedBefore];
-      if (!Number.isFinite(options.now) || cutoffs.some((cutoff) => cutoff !== undefined && !Number.isFinite(cutoff))) throw new QueueError('Pruning takes finite times (epoch ms).');
+      const cutoffs = [options.finishedBefore, options.failedBefore, options.cancelledBefore, options.unfinishedBefore];
+      if (![options.now, ...cutoffs].every((time, at) => (time === undefined && at > 0) || (Number.isSafeInteger(time) && time! >= 0))) throw new QueueError('Pruning takes whole epoch milliseconds of 0 or more.');
       let batches = 0;
       for (const [id, stored] of this.#batches) {
         const read = readBatchState(JSON.parse(stored));
         // A batch this release cannot read belongs to the release that wrote it.
         if (read.state === undefined) continue;
-        const { finishedAt, cancelledAt, createdAt } = read.state;
-        const due =
-          finishedAt !== undefined
-            ? options.finishedBefore !== undefined && finishedAt < options.finishedBefore
-            : (cancelledAt !== undefined && options.cancelledBefore !== undefined && cancelledAt < options.cancelledBefore) || (options.unfinishedBefore !== undefined && createdAt < options.unfinishedBefore);
-        if (!due) continue;
+        if (!batchDueForPrune(read.state, options)) continue;
         this.#batches.delete(id);
         this.#members.delete(id);
         batches++;

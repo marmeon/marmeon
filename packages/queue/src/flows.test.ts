@@ -6,6 +6,8 @@ import * as v from 'valibot';
 import { describe, expect, it, vi } from 'vitest';
 import { queueKinds, queueUnderTest, silent, type QueueKind, type QueueUnderTest } from './__fixtures__/targets.ts';
 import { FlowFailedError } from './batches.ts';
+import { QueueRetryCommand } from './commands/failed.ts';
+import { QueuePruneBatchesCommand } from './commands/prune-batches.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJobStore, NewBatch, QueueComposition, QueueDriver, QueuedPush } from './driver.ts';
 import { JobQueued } from './events.ts';
@@ -423,7 +425,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     // The parent waits on the queue; the flow is pruned before it is claimed.
     expect(await ctx.queue.size('default')).toBe(1);
     const store = await storeOf(ctx.under.driver);
-    expect(await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
+    expect(await store.prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
     expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
     expect(await ctx.work()).toMatchObject({ failed: 0, processed: 1 });
     expect(calls).toEqual(['chart:0']);
@@ -432,6 +434,427 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     expect(await ctx.under.failed.all()).toEqual([]);
     expect(await ctx.queue.size('default')).toBe(0);
     expect(ctx.lines.filter((line) => line.level === 'warn' && line.message.includes(`The flow ${flow.id}`))).toHaveLength(1);
+  });
+
+  describe('queue:prune-batches and a flow whose parent has not run', () => {
+    const prune = async (ctx: Awaited<ReturnType<typeof setup>>, options: Record<string, unknown> = {}) => {
+      const output = { success: () => {}, error: () => {}, warn: () => {}, line: () => {} };
+      return new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: [], options: { connection: 'batch-x', ...options }, output, spawn: async () => 0 } as never);
+    };
+
+    it('keeps the flow while the parent waits, lets the parent read its children, and removes the flow after --hours from the end of the parent', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
+      expect(await ctx.work({ maxJobs: 2 })).toMatchObject({ failed: 0 });
+      expect(await ctx.queue.size('default')).toBe(1);
+      ctx.under.clock.travel(25 * 3600);
+      expect(await prune(ctx)).toBe(0);
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 1 });
+      expect(calls).toContain('report:a');
+      expect(reports[0]!.charts).toHaveLength(2);
+      ctx.under.clock.travel(23 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      ctx.under.clock.travel(2 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
+    });
+
+    it('never removes a flow whose parent waits (a paused queue) in the default run, also with --failed-hours=0, but --unfinished does', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      expect(await ctx.work({ maxJobs: 1 })).toMatchObject({ failed: 0 });
+      ctx.under.clock.travel(200 * 3600);
+      await prune(ctx);
+      await prune(ctx, { 'failed-hours': '0', hours: '0' });
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      await prune(ctx, { unfinished: '24', force: true });
+      expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
+    });
+
+    it('keeps a cancelled flow whose parent is not claimed yet in the default run, and removes it with --cancelled', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      await ctx.queue.cancelBatch(flow.id);
+      ctx.under.clock.travel(200 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      await prune(ctx, { cancelled: '24', force: true });
+      expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
+    });
+
+    it('removes a flow whose parent failed --failed-hours after the last failure, and after --hours from the end of a retried parent that then succeeded', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      await ctx.queue.cancelBatch(flow.id);
+      expect(await ctx.work()).toMatchObject({ failed: 1 });
+      ctx.under.clock.travel(167 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      ctx.under.clock.travel(2 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
+    });
+
+    it('moves the failure of a parent with each failure, and the end of a retried parent that succeeds takes over', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      expect(await ctx.work({ maxJobs: 1 })).toMatchObject({ failed: 0 });
+      actions.set('report', () => {
+        throw new Error('report failed');
+      });
+      // Three tries: the parent fails for good on its last attempt.
+      await ctx.work();
+      for (let guard = 0; guard < 5 && (await ctx.under.failed.all()).length === 0; guard++) {
+        ctx.under.clock.travel(3600);
+        await ctx.work();
+      }
+      expect((await ctx.under.failed.all()).map((entry) => entry.uuid)).toEqual([flow.jobId]);
+      ctx.under.clock.travel(100 * 3600);
+      const entry = (await ctx.under.failed.find(flow.jobId))!;
+      await ctx.under.driver.push('default', entry.payload, 0);
+      await ctx.under.failed.forget(flow.jobId);
+      for (let guard = 0; guard < 5 && (await ctx.under.failed.all()).length === 0; guard++) {
+        await ctx.work();
+        ctx.under.clock.travel(3600);
+      }
+      // The second failure moved the time: 100 hours on, the flow is not 168 hours past its last failure, though it is past the first one.
+      ctx.under.clock.travel(80 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      actions.delete('report');
+      const failed = (await ctx.under.failed.find(flow.jobId))!;
+      await ctx.under.driver.push('default', failed.payload, 0);
+      await ctx.under.failed.forget(flow.jobId);
+      await ctx.work();
+      expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
+      ctx.under.clock.travel(25 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
+    });
+  });
+
+  describe('a store that refuses the note of a parent', () => {
+    const refuses = (settlement: { parentOf?: string; batch?: { id: string } } | undefined, unreadable: { id?: string; batch?: string }) =>
+      (settlement?.parentOf !== undefined && settlement.parentOf === unreadable.id) || (settlement?.batch !== undefined && settlement.batch.id === unreadable.batch);
+    /** The driver of `queue` with a store that refuses the end of a flow's parent (a flow it cannot read), and counts everything else. */
+    const refusingParents = (queue: QueueUnderTest, unreadable: { id?: string; batch?: string }): QueueDriver => ({
+      ...withoutStore(queue),
+      composition: () => queue.driver.composition!(),
+      ack: (job, next, settlement) => (!refuses(settlement, unreadable) ? queue.driver.ack(job, next, settlement) : Promise.reject(new QueueError('The stored flow cannot be read. Nothing was changed.'))),
+      fail: (job, settlement) => (!refuses(settlement, unreadable) ? queue.driver.fail(job, settlement) : Promise.reject(new QueueError('The stored flow cannot be read. Nothing was changed.'))),
+    });
+
+    it('acknowledges a parent that is a member of an outer flow once, counts it for the outer flow, and warns once, naming the inner flow', async () => {
+      const unreadable: { id?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      unreadable.id = inner.id;
+      await ctx.work({ maxJobs: 1 });
+      // Its parent is taken off the queue: the job below stands in for it.
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      calls.length = 0;
+      reports.length = 0;
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 2 });
+      expect(calls).toEqual(['report:mid', 'report:outer']);
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ pendingJobs: 0, finished: true });
+      expect(await ctx.queue.size('default')).toBe(0);
+      const warnings = ctx.lines.filter((line) => line.level === 'warn');
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain(`the flow ${inner.id}`);
+      expect(warnings[0]!.message).toContain('kept as if its parent had not ended');
+    });
+
+    it('fails a parent that is a member of an outer flow once the same way: the failure is recorded and counted, with one warning naming the inner flow', async () => {
+      const unreadable: { id?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      unreadable.id = inner.id;
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]], { onChildFailure: 'continue' });
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), tries: 1, parentOf: inner.id }), 0);
+      actions.set('report', () => {
+        throw new Error('report failed');
+      });
+      expect(await ctx.work({ maxJobs: 1 })).toMatchObject({ failed: 1 });
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ failedJobs: 1 });
+      expect(await ctx.under.failed.find(JSON.parse(mid.payload).uuid)).toBeDefined();
+      const warnings = ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain(`the flow ${inner.id}`);
+      expect(warnings[0]!.message).toContain('kept as if its parent had not ended');
+    });
+
+    it('rethrows an error that is no QueueError from the write without the flow, and blames no part', async () => {
+      const unreadable: { id?: string; batch?: string } = {};
+      const base = (queue: QueueUnderTest): QueueDriver => ({
+        ...refusingParents(queue, unreadable),
+        ack: (job, next, settlement) => {
+          if (settlement?.parentOf !== undefined && settlement.parentOf === unreadable.id) return Promise.reject(new QueueError('The stored flow cannot be read. Nothing was changed.'));
+          if (settlement?.batch !== undefined && settlement.parentOf === undefined && settlement.batch.id === unreadable.batch) return Promise.reject(new Error('disk full'));
+          return queue.driver.ack(job, next, settlement);
+        },
+      });
+      await using ctx = await setup({ driver: (queue) => base(queue) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      Object.assign(unreadable, { id: inner.id, batch: outer.id });
+      await expect(ctx.work()).rejects.toThrow('disk full');
+      expect(ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'))).toEqual([]);
+    });
+
+    it('blames no flow and no batch for a result the store can never write', async () => {
+      const refuseAll = (queue: QueueUnderTest): QueueDriver => ({
+        ...withoutStore(queue),
+        composition: () => queue.driver.composition!(),
+        ack: (job, next, settlement) => (settlement === undefined ? queue.driver.ack(job, next) : Promise.reject(new QueueError('The store keeps no results. Nothing was changed.'))),
+      });
+      await using ctx = await setup({ driver: (queue) => refuseAll(queue) });
+      await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      await expect(ctx.work()).rejects.toThrow('keeps no results');
+      expect(ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'))).toEqual([]);
+    });
+
+    it('warns once for each id when the store refuses the flow and the outer batch, and the job still ends', async () => {
+      const unreadable: { id?: string; batch?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      Object.assign(unreadable, { id: inner.id, batch: outer.id });
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 1 });
+      expect(await ctx.queue.size('default')).toBe(0);
+      const warnings = ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'));
+      expect(warnings).toHaveLength(2);
+      expect(warnings.filter((line) => line.message.includes(`the batch ${outer.id}`))).toHaveLength(1);
+      const flowWarnings = warnings.filter((line) => line.message.includes(`the flow ${inner.id}`));
+      expect(flowWarnings).toHaveLength(1);
+      expect(flowWarnings[0]!.message).toContain('kept as if its parent had not ended');
+      expect(await ctx.queue.findBatch(outer.id)).toMatchObject({ pendingJobs: 1 });
+    });
+
+    it('still notes the end of a readable flow when the store refuses only the outer batch, and the warning names the batch', async () => {
+      const unreadable: { id?: string; batch?: string } = {};
+      await using ctx = await setup({ driver: (queue) => refusingParents(queue, unreadable) });
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      unreadable.batch = outer.id;
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 1 });
+      const warnings = ctx.lines.filter((line) => line.level === 'warn' && line.message.includes('refused'));
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]!.message).toContain(`the batch ${outer.id}`);
+      ctx.under.clock.travel(25 * 3600);
+      const output = { success: () => {}, error: () => {}, warn: () => {}, line: () => {} };
+      await new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: [], options: { connection: 'batch-x' }, output, spawn: async () => 0 } as never);
+      expect(await ctx.queue.findBatch(inner.id)).toBeUndefined();
+    });
+  });
+
+  describe('queue:retry and the failure mark of a flow', () => {
+    const retry = async (ctx: Awaited<ReturnType<typeof setup>>, ids: string[]) => {
+      const lines: string[] = [];
+      const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(line), warn: (line: string) => lines.push(line), line: (line = '') => lines.push(line) };
+      const code = await new QueueRetryCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: ids, options: {}, output, spawn: async () => 0 } as never);
+      return { code, lines };
+    };
+    const prune = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+      const output = { success: () => {}, error: () => {}, warn: () => {}, line: () => {} };
+      return new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: [], options: { connection: 'batch-x' }, output, spawn: async () => 0 } as never);
+    };
+
+    it('keeps a flow whose failed parent was retried and waits again (a paused queue) for as long as it waits, and the parent then runs', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      expect(await ctx.work({ maxJobs: 1 })).toMatchObject({ failed: 0 });
+      actions.set('report', () => {
+        throw new Error('report failed');
+      });
+      for (let guard = 0; guard < 6 && (await ctx.under.failed.all()).length === 0; guard++) {
+        await ctx.work();
+        ctx.under.clock.travel(3600);
+      }
+      expect((await ctx.under.failed.all()).map((entry) => entry.uuid)).toEqual([flow.jobId]);
+      actions.delete('report');
+      ctx.under.clock.travel(100 * 3600);
+      expect((await retry(ctx, [flow.jobId])).code).toBe(0);
+      // The queue is paused: the parent waits.
+      for (const hours of [69, 231]) {
+        ctx.under.clock.travel(hours * 3600);
+        await prune(ctx);
+        expect(await ctx.queue.findBatch(flow.id), `after ${hours} more hours`).toBeDefined();
+      }
+      calls.length = 0;
+      expect(await ctx.work()).toMatchObject({ failed: 0, processed: 1 });
+      expect(calls).toEqual(['report:a']);
+    });
+
+    it('keeps the entry and queues nothing when the flow cannot be reopened', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      const claimed = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(claimed);
+      const entry = { uuid: flow.jobId, connection: 'batch-x', queue: 'default', job: 'test.report', payload: claimed.payload, exception: 'Error: boom', failedAt: ctx.under.clock.now() };
+      await ctx.under.failed.record(entry);
+      const store = await storeOf(ctx.under.driver);
+      const cases = [
+        [async () => false, 'could not be marked as waiting again.'],
+        [async () => Promise.reject(new QueueError('unreadable')), 'could not be marked as waiting again: unreadable.'],
+      ] as const;
+      for (const [reopen, reason] of cases) {
+        const spy = vi.spyOn(store, 'reopenParent').mockImplementationOnce(reopen);
+        const { code, lines } = await retry(ctx, [entry.uuid]);
+        spy.mockRestore();
+        expect(code).toBe(1);
+        expect(lines).toEqual([`The failed job ${entry.uuid} is not retried and stays failed: the flow ${reason}`]);
+        expect(await ctx.under.failed.find(entry.uuid)).toBeDefined();
+        expect(await ctx.queue.size('default')).toBe(0);
+      }
+    });
+
+    it('keeps the entry and says the flow stays when the push fails after the flow was reopened', async () => {
+      await using ctx = await setup();
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      const claimed = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(claimed);
+      const entry = { uuid: flow.jobId, connection: 'batch-x', queue: 'default', job: 'test.report', payload: claimed.payload, exception: 'Error: boom', failedAt: ctx.under.clock.now() };
+      await ctx.under.failed.record(entry);
+      const spy = vi.spyOn(ctx.under.driver, 'push').mockRejectedValueOnce(new Error('queue down'));
+      const { code, lines } = await retry(ctx, [entry.uuid]);
+      spy.mockRestore();
+      expect(code).toBe(1);
+      expect(lines).toEqual([expect.stringContaining('queue down')]);
+      expect(lines[0]).toContain(`Its flow ${flow.id} stays until the parent is retried again or queue:prune-batches --unfinished removes it`);
+      expect(await ctx.under.failed.find(entry.uuid)).toBeDefined();
+    });
+  });
+
+  describe('a parent that is a member of an outer flow and ends without running', () => {
+    /** An inner flow whose children ran, and an outer flow whose one member is a report job that is also the parent of the inner flow. */
+    async function nested(ctx: Awaited<ReturnType<typeof setup>>) {
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      return { inner, outer };
+    }
+    const prune = async (ctx: Awaited<ReturnType<typeof setup>>, options: Record<string, unknown> = {}) => {
+      const output = { success: () => {}, error: () => {}, warn: () => {}, line: () => {} };
+      return new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: [], options: { connection: 'batch-x', ...options }, output, spawn: async () => 0 } as never);
+    };
+
+    it('tells its own flow that it ended when its outer flow was cancelled and the job is skipped', async () => {
+      await using ctx = await setup();
+      const { inner, outer } = await nested(ctx);
+      expect(await ctx.queue.cancelBatch(outer.id)).toBe(true);
+      await ctx.work();
+      expect(calls).not.toContain('report:mid');
+      ctx.under.clock.travel(25 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(inner.id)).toBeUndefined();
+      expect(await ctx.queue.findBatch(outer.id)).toBeDefined();
+    });
+
+    it('tells its own flow that it ended when its outer flow is gone and the job is dropped', async () => {
+      await using ctx = await setup();
+      // The outer flow is the older one, so that a prune of unfinished flows can take it alone.
+      const outer = await ctx.queue.flow(ReportJob, { tag: 'outer' }, [[ReportJob, { tag: 'mid' }]]);
+      const cutoff = ctx.under.clock.now() + 1;
+      const mid = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(mid);
+      ctx.under.clock.travel(10);
+      const inner = await ctx.queue.flow(ReportJob, { tag: 'inner' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      await ctx.under.driver.ack((await ctx.under.driver.reserve(['default']))!);
+      await ctx.under.driver.push('default', JSON.stringify({ ...JSON.parse(mid.payload), parentOf: inner.id }), 0);
+      await (await storeOf(ctx.under.driver)).prune({ now: ctx.under.clock.now(), unfinishedBefore: cutoff });
+      expect(await ctx.queue.findBatch(outer.id)).toBeUndefined();
+      expect(await ctx.queue.findBatch(inner.id)).toBeDefined();
+      await ctx.work();
+      expect(calls).not.toContain('report:mid');
+      ctx.under.clock.travel(25 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(inner.id)).toBeUndefined();
+    });
+  });
+
+  describe('queue:retry and a failed parent of a flow', () => {
+    /** A flow whose children ran, and its parent as a failed job (its record taken off the queue). */
+    async function failedParent(ctx: Awaited<ReturnType<typeof setup>>) {
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
+      await ctx.work({ maxJobs: 1 });
+      const claimed = (await ctx.under.driver.reserve(['default']))!;
+      await ctx.under.driver.ack(claimed);
+      const entry = { uuid: flow.jobId, connection: 'batch-x', queue: 'default', job: 'test.report', payload: claimed.payload, exception: 'Error: boom', failedAt: ctx.under.clock.now() };
+      await ctx.under.failed.record(entry);
+      return { flow, entry };
+    }
+    const retry = async (ctx: Awaited<ReturnType<typeof setup>>, ids: string[]) => {
+      const lines: string[] = [];
+      const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(line), warn: (line: string) => lines.push(line), line: (line = '') => lines.push(line) };
+      const code = await new QueueRetryCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: ids, options: {}, output, spawn: async () => 0 } as never);
+      return { code, lines };
+    };
+
+    it('retries the parent while its flow is stored, and refuses it, keeping the entry, once the flow is gone', async () => {
+      await using ctx = await setup();
+      const { flow, entry } = await failedParent(ctx);
+      expect((await retry(ctx, [entry.uuid])).code).toBe(0);
+      expect(await ctx.queue.size('default')).toBe(1);
+      await ctx.under.driver.clear?.('default');
+      await ctx.under.failed.record(entry);
+      await (await storeOf(ctx.under.driver)).prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 });
+      expect(await ctx.queue.findBatch(flow.id)).toBeUndefined();
+      const refused = await retry(ctx, [entry.uuid]);
+      expect(refused.code).toBe(1);
+      expect(refused.lines).toEqual([expect.stringContaining(`is the parent of the flow ${flow.id}, which is gone`)]);
+      expect(await ctx.under.failed.find(entry.uuid)).toBeDefined();
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('refuses a parent whose flow id names a plain batch, and one of a newer release by its plain parentOf', async () => {
+      await using ctx = await setup();
+      const { flow, entry } = await failedParent(ctx);
+      const batch = await ctx.queue.batch([[ChartJob, { n: 1 }]]);
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify({ ...JSON.parse(entry.payload), parentOf: batch.id }) });
+      const plain = await retry(ctx, [entry.uuid]);
+      expect(plain.code).toBe(1);
+      expect(plain.lines).toEqual([expect.stringContaining('is no flow')]);
+      const before = await ctx.queue.size('default');
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify({ ...JSON.parse(entry.payload), v: 99, parentOf: crypto.randomUUID() }) });
+      expect((await retry(ctx, [entry.uuid])).lines).toEqual([expect.stringContaining('which is gone')]);
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify({ ...JSON.parse(entry.payload), v: 99, parentOf: 'x' }) });
+      expect((await retry(ctx, [entry.uuid])).lines).toEqual([expect.stringContaining('does not read as a flow id')]);
+      expect(await ctx.queue.size('default')).toBe(before);
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify({ ...JSON.parse(entry.payload), v: 99, parentOf: flow.id }) });
+      expect((await retry(ctx, [entry.uuid])).code).toBe(0);
+    });
   });
 
   it('holds the parent, naming the connection, while its connection keeps no flows, and fails it without a run after the hold', async () => {
@@ -535,7 +958,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     actions.set('report', async (job) => {
       await job.childResults(PlainJob as never).catch((error: unknown) => void thrown.push(error));
       const store = await storeOf(ctx.under.driver);
-      await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 });
+      await store.prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 });
       await job.children().catch((error: unknown) => void thrown.push(error));
       await job.childResults(ChartJob).catch((error: unknown) => void thrown.push(error));
     });
@@ -719,7 +1142,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     const store = await storeOf(ctx.under.driver);
     const results = store.results.bind(store);
     vi.spyOn(store, 'results').mockImplementation(async (batch) => {
-      await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 });
+      await store.prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 });
       return results(batch);
     });
     await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
@@ -773,6 +1196,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
           return store.find(id);
         },
         cancel: (id) => store.cancel(id),
+        reopenParent: (id) => store.reopenParent(id),
         add: (id, jobs) => store.add(id, jobs),
         result: (id) => store.result(id),
         results: (id) => store.results(id),
@@ -821,7 +1245,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       await using ctx = await setup();
       const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));
       await ctx.work({ maxJobs: 1 });
-      await (await storeOf(ctx.under.driver)).prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 });
+      await (await storeOf(ctx.under.driver)).prune({ now: ctx.under.clock.now(), unfinishedBefore: ctx.under.clock.now() + 1 });
       const late = await lost(ctx);
       await late.run();
       expect(reports).toEqual([]);
@@ -892,7 +1316,7 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
     expect(await retry()).toMatchObject({ failed: 1 });
     expect(failures).toHaveLength(2);
     expect(reports).toEqual([]);
-    await (await storeOf(ctx.under.driver)).prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1, cancelledBefore: ctx.under.clock.now() + 1 });
+    await (await storeOf(ctx.under.driver)).prune({ now: ctx.under.clock.now(), failedBefore: ctx.under.clock.now() + 1 });
     expect(await retry()).toMatchObject({ failed: 0 });
     expect(failures).toHaveLength(2);
     expect(reports).toEqual([]);
@@ -1271,10 +1695,10 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node] });
       const inner = flow.flows[0]!;
       expect(await ctx.work({ maxJobs: 2 })).toMatchObject({ failed: 0 });
-      // The inner parent waits on the queue; the finished inner flow is pruned before it is claimed. The outer flow has not finished.
+      // The inner parent waits on the queue; the inner flow vanishes before it is claimed. The outer flow has not finished. The flow is removed directly:
+      // the default prune never takes a flow whose parent waits, and `unfinishedBefore` would take the outer flow with it. The gate must still handle a flow that vanished.
       expect(await ctx.queue.size('default')).toBe(1);
-      const store = await storeOf(ctx.under.driver);
-      expect(await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
+      await ctx.under.removeBatch(inner.id);
       expect(await ctx.queue.findBatch(inner.id)).toBeUndefined();
       expect(await ctx.queue.findBatch(flow.id)).toBeDefined();
       expect(await ctx.work()).toMatchObject({ failed: 1 });
@@ -1295,8 +1719,8 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       const flow = await ctx.queue.flow(SummaryJob, { tag: 'top' }, charts(1), { flows: [node], onChildFailure: 'continue' });
       const inner = flow.flows[0]!;
       await ctx.work({ maxJobs: 2 });
-      const store = await storeOf(ctx.under.driver);
-      expect(await store.prune({ now: ctx.under.clock.now(), finishedBefore: ctx.under.clock.now() + 1 })).toMatchObject({ batches: 1 });
+      // Removed directly: the default prune never takes a flow whose parent waits, and `unfinishedBefore` would take the outer flow with it.
+      await ctx.under.removeBatch(inner.id);
       expect(await ctx.work()).toMatchObject({ failed: 0 });
       expect(calls).toEqual(['chart:0', 'chart:0', 'summary:top']);
       expect(summaries[0]!.children).toEqual([

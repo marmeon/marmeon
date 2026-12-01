@@ -136,6 +136,8 @@ export interface QueueUnderTest {
   markMemberState(id: string, member: string, state: string): Promise<void>;
   /** Writes the stored result of `member` of the flow `batch` again with `value` as its text — what a stray write or another release leaves behind. For redis the stored outer record is replaced, so `value` is the raw entry. */
   markResult(batch: string, member: string, value: string): Promise<void>;
+  /** Deletes the stored batch `id` with its members, as a prune that removed only this one would (the default prune never removes a flow whose parent has not ended). */
+  removeBatch(id: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -178,6 +180,10 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
       async markResult(_batch, member, value) {
         const results = memoryResults(driver);
         results.set(member, { ...results.get(member)!, value });
+      },
+      async removeBatch(id) {
+        batches.delete(id);
+        memoryMembers(driver).delete(id);
       },
       close: drop,
     };
@@ -250,6 +256,16 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
         return;
       }
       await sql`update job_results set result = ${value} where uuid = ${member}`.execute(connections.get());
+    },
+    async removeBatch(id) {
+      if (target.kind === 'redis') {
+        const hash = redis!.get().key(`queues-batch:${id}`);
+        await redis!.get().command(['DEL', hash, `${hash}:failed`, `${hash}:results`, `${hash}:order`, redis!.get().key(`queues-batch-members:${id}`)]);
+        await redis!.get().command(['ZREM', redis!.get().key('queues-batches'), id]);
+        return;
+      }
+      await sql`delete from job_batch_members where batch_id = ${id}`.execute(connections.get());
+      await sql`delete from job_batches where id = ${id}`.execute(connections.get());
     },
     close: async () => {
       await redis?.close();

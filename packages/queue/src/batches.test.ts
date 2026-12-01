@@ -8,6 +8,8 @@ import * as v from 'valibot';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { databaseKinds, freshTarget, queueKinds, queueUnderTest, silent, targetEnv, type QueueKind, type QueueUnderTest, type SharedTarget } from './__fixtures__/targets.ts';
 import { toBatch } from './batches.ts';
+import { QueueRetryCommand } from './commands/failed.ts';
+import { QueuePruneBatchesCommand } from './commands/prune-batches.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJobStore, NewBatch, QueueComposition, QueueDriver, QueuedPush } from './driver.ts';
 import { JobQueued } from './events.ts';
@@ -383,6 +385,184 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     expect(calls).toEqual(['member:1', 'then:a']);
     expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ pendingJobs: 0, failedJobs: 0, failedJobIds: [], progress: 100 });
     expect(await ctx.queue.size('default')).toBe(0);
+  });
+
+  describe('queue:prune-batches and a batch with a failed job', () => {
+    const prune = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+      const lines: string[] = [];
+      const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(line), warn: (line: string) => lines.push(line), line: (line = '') => lines.push(line) };
+      const code = await new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-batches-'), args: [], options: { connection: 'batch-x' }, output, spawn: async () => 0 } as never);
+      return { code, lines };
+    };
+
+    it('keeps it past --hours, so a queue:retry within the failed jobs\' window still finds the batch and then runs', async () => {
+      await using ctx = await setup();
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true, then: [ThenJob, { tag: 'a' }], finally: [FinallyJob, { tag: 'a' }] });
+      await ctx.work();
+      ctx.under.clock.travel(25 * 3600);
+      expect((await prune(ctx)).code).toBe(0);
+      expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ pendingJobs: 1, failedJobs: 1, finished: true });
+      // What `queue:retry` does: the stored record goes back on the queue and the failed entry goes.
+      failing.clear();
+      const failed = (await ctx.under.failed.find(dispatched.jobIds[1]!))!;
+      await ctx.under.driver.push('default', failed.payload, 0);
+      await ctx.under.failed.forget(failed.uuid);
+      calls.length = 0;
+      await ctx.work();
+      expect(calls).toEqual(['member:1', 'then:a']);
+      expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
+    });
+
+    const retry = async (connections: QueueConnections, ids: string[], clock: QueueUnderTest['clock']) => {
+      const lines: string[] = [];
+      const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(line), warn: (line: string) => lines.push(line), line: (line = '') => lines.push(line) };
+      const code = await new QueueRetryCommand(connections, clock).handle({ root: tempDir('marmeon-queue-batches-'), args: ids, options: {}, output, spawn: async () => 0 } as never);
+      return { code, lines };
+    };
+    const failOnce = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true, then: [ThenJob, { tag: 'a' }] });
+      await ctx.work();
+      return dispatched.jobIds[1]!;
+    };
+
+    it('refuses queue:retry for a job whose batch the prune removed after a renewed failure kept its entry, and keeps the entry', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const hour = 3600;
+      ctx.under.clock.travel(100 * hour);
+      expect((await retry(ctx.connections, [job], ctx.under.clock)).code).toBe(0);
+      await ctx.work();
+      expect(await ctx.under.failed.find(job)).toBeDefined();
+      ctx.under.clock.travel(69 * hour);
+      expect(await ctx.under.failed.prune(ctx.under.clock.now() - 168 * hour * 1000)).toBe(0);
+      expect((await prune(ctx)).code).toBe(0);
+      expect(await ctx.queue.findBatch((await ctx.under.failed.find(job).then((found) => JSON.parse(found!.payload) as { batch: { id: string } })).batch.id)).toBeUndefined();
+      calls.length = 0;
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+      expect(code).toBe(1);
+      expect(lines).toEqual([expect.stringContaining(`${job} belongs to the batch`)]);
+      expect(lines[0]).toContain('is gone');
+      expect(await ctx.under.failed.find(job)).toBeDefined();
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('retries the other ids when one belongs to a batch that is gone, and exits 1', async () => {
+      await using ctx = await setup();
+      const gone = await failOnce(ctx);
+      failing.add(7);
+      await ctx.queue.dispatch(MemberJob, { n: 7 });
+      await ctx.work();
+      const plain = (await ctx.under.failed.all()).find((entry) => entry.uuid !== gone)!;
+      ctx.under.clock.travel(200 * 3600);
+      await prune(ctx);
+      for (const ids of [[gone, plain.uuid], ['all']]) {
+        const { code, lines } = await retry(ctx.connections, ids, ctx.under.clock);
+        expect(code).toBe(1);
+        expect(lines.some((line) => line.includes(`${gone} belongs to the batch`))).toBe(true);
+        expect(await ctx.under.failed.find(gone)).toBeDefined();
+        expect(await ctx.under.failed.find(plain.uuid)).toBeUndefined();
+        expect(await ctx.queue.size('default')).toBe(1);
+        await ctx.under.driver.clear?.('default');
+        await ctx.under.failed.record(plain);
+      }
+    });
+
+    it('refuses a job of a batch when the connection keeps no batches, or its batch cannot be read, and keeps the entry', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const pushed: string[] = [];
+      const cases = [
+        [undefined, 'keeps no batches'],
+        [async () => undefined, 'keeps no batches'],
+        [async () => ({ find: async () => Promise.reject(new QueueError('unreadable')) }), 'could not be read (unreadable)'],
+        [async () => ({ find: async () => Promise.reject(new Error('down')) }), 'could not be read (down)'],
+      ] as const;
+      for (const [composition, line] of cases) {
+        const stub = { push: async (_queue: string, payload: string) => void pushed.push(payload), composition };
+        const connections = { default: 'batch-x', find: () => ({ driver: 'custom' }), names: () => ['batch-x'], options: () => ({ driver: 'custom', queue: 'default' }), driver: () => stub, failed: () => ctx.under.failed } as unknown as QueueConnections;
+        const { code, lines } = await retry(connections, [job], ctx.under.clock);
+        expect(code).toBe(1);
+        expect(lines).toEqual([expect.stringContaining(line)]);
+        expect(lines[0]).toContain('stays failed');
+        expect(await ctx.under.failed.find(job)).toBeDefined();
+      }
+      expect(pushed).toEqual([]);
+    });
+
+    it('refuses a record whose batch field does not read as a batch id', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const entry = (await ctx.under.failed.find(job))!;
+      const broken = { ...JSON.parse(entry.payload), v: 99, batch: { id: 'x', member: job } };
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify(broken) });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+      expect(code).toBe(1);
+      expect(lines).toEqual([expect.stringContaining('does not read as a batch id')]);
+      expect(await ctx.under.failed.find(job)).toBeDefined();
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('guards a record of a newer release by its plain batch field: retried while the batch is stored, refused once it is gone', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const entry = (await ctx.under.failed.find(job))!;
+      const original = JSON.parse(entry.payload) as { batch: { id: string } };
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify({ ...original, v: 99 }) });
+      const retried = await retry(ctx.connections, [job], ctx.under.clock);
+      expect(retried.code).toBe(0);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+      expect(await ctx.queue.size('default')).toBe(1);
+      await ctx.under.driver.clear?.('default');
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify({ ...original, v: 99 }) });
+      ctx.under.clock.travel(200 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(original.batch.id)).toBeUndefined();
+      const refused = await retry(ctx.connections, [job], ctx.under.clock);
+      expect(refused.code).toBe(1);
+      expect(refused.lines).toEqual([expect.stringContaining('is gone')]);
+      expect(await ctx.under.failed.find(job)).toBeDefined();
+      expect(await ctx.queue.size('default')).toBe(0);
+    });
+
+    it('retries a record of a newer release that names neither a batch nor a flow', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const entry = (await ctx.under.failed.find(job))!;
+      const { batch: _batch, ...plain } = JSON.parse(entry.payload) as Record<string, unknown>;
+      await ctx.under.failed.record({ ...entry, payload: JSON.stringify({ ...plain, v: 99 }) });
+      const { code } = await retry(ctx.connections, [job], ctx.under.clock);
+      expect(code).toBe(0);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+      expect(await ctx.queue.size('default')).toBe(1);
+    });
+
+    it('retries a job of a batch that is still stored, and then runs', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      ctx.under.clock.travel(25 * 3600);
+      await prune(ctx);
+      failing.clear();
+      calls.length = 0;
+      expect((await retry(ctx.connections, [job], ctx.under.clock)).code).toBe(0);
+      await ctx.work();
+      expect(calls).toEqual(['member:1', 'then:a']);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+    });
+
+    it('removes it once --failed-hours (168 by default) has passed', async () => {
+      await using ctx = await setup();
+      failing.add(1);
+      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true, then: [ThenJob, { tag: 'a' }] });
+      await ctx.work();
+      ctx.under.clock.travel(167 * 3600);
+      await prune(ctx);
+      expect(await ctx.queue.findBatch(dispatched.id)).toBeDefined();
+      ctx.under.clock.travel(2 * 3600);
+      expect((await prune(ctx)).lines).toEqual([expect.stringMatching(/^Pruned 1 batch /)]);
+      expect(await ctx.queue.findBatch(dispatched.id)).toBeUndefined();
+    });
   });
 
   it('shows a continuation and a member the batch they belong to, and any other job none', async () => {

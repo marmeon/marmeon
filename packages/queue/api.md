@@ -348,6 +348,7 @@ export type PendingJobs<J extends readonly JobClass[]> = {
 export interface PruneBatchesOptions {
     readonly now: number;
     readonly finishedBefore?: number;
+    readonly failedBefore?: number;
     readonly cancelledBefore?: number;
     readonly unfinishedBefore?: number;
 }
@@ -381,6 +382,7 @@ export interface QueueComposition {
     create(batches: readonly NewBatch[], jobs: readonly QueuedPush[]): Promise<void>;
     find(id: string): Promise<StoredBatch | undefined>;
     cancel(id: string): Promise<boolean>;
+    reopenParent(flow: string): Promise<boolean>;
     add(id: string, jobs: readonly QueuedPush[]): Promise<boolean>;
     result(id: string): Promise<StoredResult | undefined>;
     results(batch: string): Promise<StoredResult[]>;
@@ -550,6 +552,7 @@ export interface ResultWrite {
 export interface Settlement {
     readonly batch?: BatchSettlement;
     readonly result?: ResultWrite;
+    readonly parentOf?: string;
 }
 // StoredBatch
 export interface StoredBatch {
@@ -1238,6 +1241,14 @@ marmeon queue:forget <id>
 // queue:pause
 marmeon queue:pause <queue…> [--connection=database|redis]
 --connection (string)
+// queue:prune-batches
+marmeon queue:prune-batches [--hours=24] [--failed-hours=168] [--cancelled=<hours>] [--unfinished=<hours>] [--connection=database|redis] [--force]
+--cancelled (string)
+--connection (string)
+--failed-hours (string)
+--force (boolean)
+--hours (string)
+--unfinished (string)
 // queue:prune-failed
 marmeon queue:prune-failed [--hours=168]
 --hours (string)

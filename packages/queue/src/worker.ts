@@ -1423,7 +1423,8 @@ export class Worker {
     const batch = settles ? this.#batchSettlement(record, 'succeeded') : undefined;
     const kept = requested === undefined && settled.result !== undefined && (await this.#storeKeepsResults(record.job, settled.result.id)) ? settled.result : undefined;
     const pushes = next ? [{ queue: reserved.queue, payload: next, delaySeconds: 0, ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}) }] : [];
-    const acknowledged = await this.#settled(record, batch, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept);
+    // The parent of a flow that ran (or discarded itself) tells the flow so with its acknowledgement: the flow is needed no longer. Its gate found the store.
+    const acknowledged = await this.#settled(record, batch, (given) => (given ? this.#deps.driver.ack(reserved, pushes, given) : this.#deps.driver.ack(reserved, pushes)), kept, record.parentOf);
     if (!acknowledged) {
       // Another worker holds the job now: it acknowledges, frees the unique lock and hands the chain on.
       logger.warn(`${record.job} finished after its claim expired (retryAfterSeconds) — another worker may have run it as well`, context);
@@ -1522,7 +1523,8 @@ export class Worker {
   async #endUnrun(reserved: ReservedJob, record: JobRecord, settlement: BatchSettlement | undefined, message: string, claim: Claim, warnKey: string): Promise<{ readonly outcome: Outcome }> {
     if (!(await this.#holds(claim))) return { outcome: this.#lost(reserved, record.job, claim) };
     const logger = this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: reserved.attempts });
-    const acknowledged = await this.#settled(record, settlement, (given) => this.#deps.driver.ack(reserved, [], given));
+    // A parent that is a member of an outer flow ends here too (skipped or dropped): its own flow is told so, and its children's results are no longer waited for.
+    const acknowledged = await this.#settled(record, settlement, (given) => this.#deps.driver.ack(reserved, [], given), undefined, record.parentOf);
     if (acknowledged) await this.#releaseUnique(record, 'done');
     else guardedLog(() => logger.warn(`${record.job} was dropped after its claim expired (retryAfterSeconds) — another worker may have run it as well`, { queue: reserved.queue }));
     // Without a settlement, or with a failure, the batch or flow is gone: one warning for it. A skipped job is the batch's own doing.
@@ -1538,14 +1540,53 @@ export class Worker {
    * the claim, so the same call goes again without the batch part, with one warning per batch: otherwise the job would be claimed, refused and claimed
    * again for ever. Anything but a `QueueError` is the caller's. `result` keeps a result that rides along.
    */
-  async #settled(record: JobRecord | undefined, batch: BatchSettlement | undefined, write: (settlement: Settlement | undefined) => Promise<boolean>, result?: Settlement['result']): Promise<boolean> {
-    const given: Settlement | undefined = batch === undefined && result === undefined ? undefined : { ...(batch === undefined ? {} : { batch }), ...(result === undefined ? {} : { result }) };
+  async #settled(record: JobRecord | undefined, batch: BatchSettlement | undefined, write: (settlement: Settlement | undefined) => Promise<boolean>, result?: Settlement['result'], parentOf?: string): Promise<boolean> {
+    const given: Settlement | undefined = batch === undefined && result === undefined && parentOf === undefined ? undefined : { ...(batch === undefined ? {} : { batch }), ...(result === undefined ? {} : { result }), ...(parentOf === undefined ? {} : { parentOf }) };
+    const part = (kept: { batch?: BatchSettlement; flow?: string }): Settlement | undefined => (kept.batch === undefined && result === undefined && kept.flow === undefined ? undefined : { ...(kept.batch === undefined ? {} : { batch: kept.batch }), ...(result === undefined ? {} : { result }), ...(kept.flow === undefined ? {} : { parentOf: kept.flow }) });
+    const warn = (id: string, error: QueueError, flow: boolean) => {
+      const what = flow ? `to note the end of ${record?.job ?? 'a parent job'} on the flow ${id}` : `to count ${record?.job ?? 'a job'} for the batch ${id}`;
+      const then = flow ? 'the job ends, and the flow is kept as if its parent had not ended' : 'the job ends without being counted';
+      if (!this.#warnedAbout(`settlement:${id}`)) guardedLog(() => this.#deps.logger.child({ job: record?.job, jobId: record?.uuid }).warn(`The store refused ${what} (${this.#message(error)}) — ${then}.`));
+    };
     try {
       return await write(given);
-    } catch (error) {
-      if (!(error instanceof QueueError) || batch === undefined) throw error;
-      if (!this.#warnedAbout(`settlement:${batch.id}`)) guardedLog(() => this.#deps.logger.child({ job: record?.job, jobId: record?.uuid }).warn(`The store refused to count ${record?.job ?? 'a job'} for the batch ${batch.id} (${this.#message(error)}) — the job ends without being counted.`));
-      return write(result === undefined ? undefined : { result });
+    } catch (first) {
+      if (!(first instanceof QueueError)) throw first;
+      // The worker cannot tell which part a refusal came from: a part is blamed only once the write without it has gone through.
+      if (parentOf === undefined) {
+        if (batch === undefined) throw first;
+        const written = await write(part({}));
+        warn(batch.id, first, false);
+        return written;
+      }
+      if (batch === undefined) {
+        const written = await write(part({}));
+        warn(parentOf, first, true);
+        return written;
+      }
+      // The batch is the greater part, so the flow is tried without first.
+      let second: QueueError;
+      try {
+        const written = await write(part({ batch }));
+        warn(parentOf, first, true);
+        return written;
+      } catch (error) {
+        if (!(error instanceof QueueError)) throw error;
+        second = error;
+      }
+      let third: QueueError;
+      try {
+        const written = await write(part({ flow: parentOf }));
+        warn(batch.id, second, false);
+        return written;
+      } catch (error) {
+        if (!(error instanceof QueueError)) throw error;
+        third = error;
+      }
+      const written = await write(part({}));
+      warn(batch.id, second, false);
+      warn(parentOf, third, true);
+      return written;
     }
   }
 
@@ -1962,8 +2003,10 @@ export class Worker {
     });
     // A member that fails for good ends for its batch in the same step; only a connection that keeps batches takes the settlement.
     const batch = this.#batchSettlement(record, 'failed');
-    const counted = batch !== undefined && (await this.#deps.driver.composition?.()) !== undefined ? batch : undefined;
-    const removed = await this.#settled(record, counted, (given) => (given ? this.#deps.driver.fail(reserved, given) : this.#deps.driver.fail(reserved)));
+    // The failure of a flow's parent is noted on the flow with it, so the flow stays until `--failed-hours` after the failure.
+    const stores = batch !== undefined || record?.parentOf !== undefined ? (await this.#deps.driver.composition?.()) !== undefined : false;
+    const counted = stores ? batch : undefined;
+    const removed = await this.#settled(record, counted, (given) => (given ? this.#deps.driver.fail(reserved, given) : this.#deps.driver.fail(reserved)), undefined, stores ? record?.parentOf : undefined);
     const dropped = record?.chain?.length ? ` — the ${record.chain.length} job(s) chained after it will not run` : '';
     const bindings = { job: name, ...(record || identity?.uuid ? { jobId: uuid } : {}), attempt: reserved.attempts };
     const fields = { queue: reserved.queue, ...(ms === undefined ? {} : { ms }) };
