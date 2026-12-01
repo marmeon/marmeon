@@ -675,16 +675,16 @@ for _, n in ipairs(jobs) do
 end
 return 1`,
     ),
-    // KEYS: batch hash, its results hash. Returns the results (member, "<expiry> <JSON>", ...) of a flow, 0 for no flow or no batch, -1 for a
-    // batch this release cannot read.
+    // KEYS: batch hash, its results hash, its order list. Returns { the members in order, the results (member, "<expiry> <JSON>", ...) } of a
+    // flow, read in one step so that a prune of the flow cannot come between them; 0 for no flow or no batch, -1 for a batch this release cannot read.
     batchResults: defineRedisScript(
       'queue.batch-results',
-      `${PUSH_ONE}${BATCH}refuse(KEYS[1], 'hash', KEYS[2], 'hash')
+      `${PUSH_ONE}${BATCH}refuse(KEYS[1], 'hash', KEYS[2], 'hash', KEYS[3], 'list')
 local b = readBatch(KEYS[1])
 if b == nil then return 0 end
 if b == false then return -1 end
 if b.kind ~= 'flow' then return 0 end
-return redis.call('hgetall', KEYS[2])`,
+return { redis.call('lrange', KEYS[3], 0, -1), redis.call('hgetall', KEYS[2]) }`,
     ),
     // Removes one batch if it is due, with everything it keeps, in one step. KEYS: batch index, batch hash, failed hash, members hash,
     // results hash, order list, then the result key of each result id of the flow. ARGV: batch id, now (ms), finished-before, cancelled-before,
@@ -1342,16 +1342,17 @@ export class RedisQueueDriver implements QueueDriver {
       if (!isCompositionId(batch)) return [];
       const [redis, { batchResults }] = await Promise.all([this.#connection(), loadScripts()]);
       const keys = this.#batchKeys(redis, batch);
-      const found = await redis.run<string[] | number>(batchResults, [keys.hash, keys.results]);
+      const found = await redis.run<[string[], string[]] | number>(batchResults, [keys.hash, keys.results, keys.order]);
       if (Array.isArray(found)) {
+        const [members, flat] = found;
+        // A hash keeps no order: the flow's member list, read in the same script, does — and only its members' results count.
+        const order = new Map(members.map((entry, index) => [entry.slice(0, 36), index] as const));
         const results: StoredResult[] = [];
-        for (let index = 0; index + 1 < found.length; index += 2) {
-          const stored = parseStoredResult(found[index + 1]!.slice(found[index + 1]!.indexOf(' ') + 1));
-          if (stored !== undefined && stored.id === found[index] && stored.batch === batch) results.push(stored);
+        for (let index = 0; index + 1 < flat.length; index += 2) {
+          const stored = parseStoredResult(flat[index + 1]!.slice(flat[index + 1]!.indexOf(' ') + 1));
+          if (stored !== undefined && stored.id === flat[index] && stored.batch === batch && order.has(stored.id)) results.push(stored);
         }
-        // A hash keeps no order: the flow's member list does.
-        const order = new Map((await redis.command<string[]>(['LRANGE', keys.order, 0, -1])).map((entry, index) => [entry.slice(0, 36), index] as const));
-        return results.toSorted((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+        return results.toSorted((a, b) => order.get(a.id)! - order.get(b.id)!);
       }
       if (Number(found) < 0) throw refusal(Number(found), batch);
       return [];

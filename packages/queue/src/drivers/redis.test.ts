@@ -1664,6 +1664,47 @@ describe('the batches and results of a redis queue', () => {
   }
   const labels = (payloads: readonly string[]) => payloads.map((payload) => (JSON.parse(payload) as { label: string }).label);
 
+  it.skipIf(!REDIS_URL)('returns the results of a flow in the order of its members although another worker prunes the flow right after they were read', async () => {
+    await withBatches(async (context) => {
+      const { id, members } = await createBatch(context, { kind: 'flow', total: 8 });
+      const expiresAt = context.queue.clock.now() + 60_000;
+      // A fixed shuffle: a hash that was written in this order returns it, and the member list is the only thing that says better.
+      for (const index of [5, 2, 7, 0, 3, 6, 1, 4]) {
+        const member = members[index]!;
+        const result = { id: member, job: 'test.child', value: JSON.stringify({ v: 1, data: member }), expiresAt, batch: id };
+        expect(await context.driver.ack(await claim(context, member), [], { ...settle(id, member, 'succeeded'), result })).toBe(true);
+      }
+      // The same queue through a connection that prunes the finished flow as soon as the script that reads its results has answered.
+      const raw = redisConnections(REDIS_URL!, context.prefix);
+      try {
+        const real = raw.get();
+        let pruned = 0;
+        const connection = new Proxy(real, {
+          get(target, property) {
+            if (property === 'run') {
+              return async (script: { name: string }, keys: readonly string[], args?: readonly (string | number)[]) => {
+                const answer = await (target.run as (...given: unknown[]) => Promise<unknown>)(script, keys, args);
+                if (script.name === 'queue.batch-results') {
+                  pruned += (await context.composition.prune({ now: context.queue.clock.now(), finishedBefore: context.queue.clock.now() + 1 })).batches;
+                }
+                return answer;
+              };
+            }
+            const value = Reflect.get(target, property, target) as unknown;
+            return typeof value === 'function' ? (value as (...given: unknown[]) => unknown).bind(target) : value;
+          },
+        });
+        const store = (await new RedisQueueDriver(connection, { retryAfterSeconds: 90, clock: context.queue.clock }).composition())!;
+        expect((await store.results(id)).map((result) => result.id)).toEqual(members);
+        // The flow was gone by the time the call returned: the pruning did happen between the reading and the end of the call.
+        expect(pruned).toBe(1);
+        expect(await context.composition.find(id)).toBeUndefined();
+      } finally {
+        await raw.close();
+      }
+    });
+  });
+
   /** Every key of the prefix with its type and content: what a refused script must leave as it was. */
   async function snapshot({ command, prefix }: Context): Promise<unknown[]> {
     const keys = (await command<string[]>('KEYS', `${prefix}*`)).toSorted();
