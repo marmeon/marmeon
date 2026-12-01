@@ -383,6 +383,26 @@ export function toBatch(stored: StoredBatch): Batch {
   };
 }
 
+/** The list `job.batch.add()` takes: at least one `[job, payload]` pair, else a `QueueError`. Checks nothing about the jobs themselves. @internal */
+export function checkAddedShape(jobs: unknown): readonly PendingJob[] {
+  if (!Array.isArray(jobs) || jobs.length === 0) throw new QueueError('add() needs at least one job.');
+  for (const entry of jobs) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw new QueueError('Each job to add is a job class and its payload: [SendMailJob, { … }].');
+  }
+  return jobs as readonly PendingJob[];
+}
+
+/** Refuses a job to add whose name the stores cannot keep, or whose class names another connection than the one the batch lives on. @internal */
+export function checkAddedConnection(pending: readonly PendingJob[], batchConnection: string): void {
+  for (const [job] of pending) {
+    checkJobName(job);
+    const connection = typeof job === 'function' ? (job as Partial<JobClass>).connection : undefined;
+    if (connection !== undefined && connection !== batchConnection) {
+      throw new QueueError(`${(job as JobClass).job} runs on the queue connection "${connection}", but the batch lives on "${batchConnection}": a batch keeps its jobs on one connection.`);
+    }
+  }
+}
+
 /**
  * The jobs a running member of `batch` adds, ready to hand to a store: records of version 2 that count to the batch, each on its class's `static queue`, else on
  * `from.queue`, and on `from.connection` only — a class that names another connection is refused, since one store holds the batch. Every payload is checked, the first mistake
@@ -394,18 +414,8 @@ export async function prepareAdded(
   jobs: unknown,
   from: { readonly queue: string; readonly connection: string; readonly priority?: number },
 ): Promise<{ pushes: QueuedPush[]; ids: string[]; names: string[] }> {
-  if (!Array.isArray(jobs) || jobs.length === 0) throw new QueueError('add() needs at least one job.');
-  for (const entry of jobs) {
-    if (!Array.isArray(entry) || entry.length !== 2) throw new QueueError('Each job to add is a job class and its payload: [SendMailJob, { … }].');
-  }
-  const pending = jobs as readonly PendingJob[];
-  for (const [job] of pending) {
-    checkJobName(job);
-    const connection = typeof job === 'function' ? (job as Partial<JobClass>).connection : undefined;
-    if (connection !== undefined && connection !== from.connection) {
-      throw new QueueError(`${(job as JobClass).job} runs on the queue connection "${connection}", but the batch lives on "${from.connection}": a batch keeps its jobs on one connection.`);
-    }
-  }
+  const pending = checkAddedShape(jobs);
+  checkAddedConnection(pending, from.connection);
   const availableAt = deps.clock.now();
   const priority = priorityOf(from.priority);
   const members = await Promise.all(

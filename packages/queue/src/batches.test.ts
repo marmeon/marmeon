@@ -1,4 +1,5 @@
 /* oxlint-disable unicorn/no-thenable -- `then` names the job a batch queues when it succeeded */
+import { AssertionError } from 'node:assert';
 import { join } from 'node:path';
 import { Clock, createApplication, listen, Logger, type ServiceProviderClass } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
@@ -10,10 +11,11 @@ import { toBatch } from './batches.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJobStore, NewBatch, QueueComposition, QueueDriver, QueuedPush } from './driver.ts';
 import { JobQueued } from './events.ts';
-import { QueueFake } from './fake.ts';
+import { QueueFake, type DispatchedJob } from './fake.ts';
 import { fakeJobContext } from './fake-context.ts';
 import { JobPayloadError, Queue, QueueError, QueueServiceProvider, type JobContext, type JobPayload } from './index.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
+import type { JobClass } from './job.ts';
 import { cipherContext } from './runner.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -31,12 +33,15 @@ const calls: string[] = [];
 const failing = new Set<number>();
 /** What a continuation or a member saw in `job.batch`, by the label of its call. */
 const seen = new Map<string, { id: string | undefined; found: unknown }>();
+/** The id each member or continuation ran with, by the label of its call. */
+const ranWith = new Map<string, string>();
 
 class MemberJob {
   static readonly job = 'test.member';
   static readonly schema = v.object({ n: v.number() });
   async handle(payload: JobPayload<typeof MemberJob>, job: JobContext): Promise<void> {
     calls.push(`member:${payload.n}`);
+    ranWith.set(`member:${payload.n}`, job.id);
     seen.set(`member:${payload.n}`, { id: job.batch?.id, found: await job.batch?.get() });
     if (failing.has(payload.n)) throw new Error(`member ${payload.n} failed`);
   }
@@ -47,6 +52,7 @@ class ThenJob {
   static readonly schema = v.object({ tag: v.string() });
   async handle(payload: JobPayload<typeof ThenJob>, job: JobContext): Promise<void> {
     calls.push(`then:${payload.tag}`);
+    ranWith.set(`then:${payload.tag}`, job.id);
     seen.set(`then:${payload.tag}`, { id: job.batch?.id, found: await job.batch?.get() });
   }
 }
@@ -54,16 +60,18 @@ class ThenJob {
 class CatchJob {
   static readonly job = 'test.catch';
   static readonly schema = v.object({ tag: v.string() });
-  handle(payload: JobPayload<typeof CatchJob>): void {
+  handle(payload: JobPayload<typeof CatchJob>, job: JobContext): void {
     calls.push(`catch:${payload.tag}`);
+    ranWith.set(`catch:${payload.tag}`, job.id);
   }
 }
 
 class FinallyJob {
   static readonly job = 'test.finally';
   static readonly schema = v.object({ tag: v.string() });
-  handle(payload: JobPayload<typeof FinallyJob>): void {
+  handle(payload: JobPayload<typeof FinallyJob>, job: JobContext): void {
     calls.push(`finally:${payload.tag}`);
+    ranWith.set(`finally:${payload.tag}`, job.id);
   }
 }
 
@@ -317,6 +325,7 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     queuedEvents.length = 0;
     failing.clear();
     seen.clear();
+    ranWith.clear();
     actions.clear();
     thrown.length = 0;
     const queue = await queueUnderTest(kind);
@@ -1326,12 +1335,25 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       expect(await fake.findBatch(dispatched.id)).toMatchObject({ totalJobs: 2, pendingJobs: 0, finished: true });
     });
 
-    it('refuses the sync connection, which the real queue runs itself, until the fake takes it', async () => {
+    it('takes a batch on the sync connection, records it and runs it in work(), and keeps it out of findBatch() as the real queue does', async () => {
       await using ctx = await setup({ env: { QUEUE_DRIVER: 'sync' } });
       const fake = new QueueFake(ctx.application.container);
-      await expect(fake.batch(members(1))).rejects.toThrow('batch() runs on a worker\'s connection; the sync connection follows.');
-      expect(await fake.findBatch(crypto.randomUUID())).toBeUndefined();
-      expect(fake.dispatchedBatches()).toEqual([]);
+      calls.length = 0;
+      const dispatched = await fake.batch(members(2), { then: [ThenJob, { tag: 's' }] });
+      expect(calls).toEqual([]);
+      fake.assertBatched((batch) => batch.id === dispatched.id && batch.connection === 'sync' && batch.jobs.length === 2).assertBatchCount(1);
+      await fake.work();
+      expect(calls).toEqual(['member:0', 'member:1', 'then:s']);
+      expect(await fake.findBatch(dispatched.id)).toBeUndefined();
+      expect(await fake.cancelBatch(dispatched.id)).toBe(false);
+    });
+
+    it('refuses a batch on the sync connection for a transaction you began yourself, as the real queue does', async () => {
+      await using ctx = await setup({ database: true, env: { QUEUE_DRIVER: 'sync' } });
+      const fake = new QueueFake(ctx.application.container);
+      const connections = ctx.application.container.make(Connections);
+      await expect(connections.get().transaction().execute((trx) => (fake.using(trx) as QueueFake).batch(members(1)))).rejects.toThrow(/cannot run a batch or flow for a transaction you began yourself/);
+      fake.assertNothingBatched();
     });
 
     it('creates the batch inside a transaction only with the commit', async () => {
@@ -1350,6 +1372,347 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       await connections.transaction(() => fake.batch(members(1)));
       expect(fake.dispatchedBatches()).toHaveLength(1);
       expect(fake.pending()).toHaveLength(1);
+    });
+
+    it('lists a batch with its jobs, options and continuations as dispatched, and not among dispatched()', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      expect(fake.batches()).toEqual([]);
+      const dispatched = await fake.batch(members(2), { name: 'import', delay: 30, priority: 0, queue: 'imports', allowFailures: true, then: [ThenJob, { tag: 'a' }], finally: [FinallyJob, { tag: 'c' }] });
+      const [listed, ...others] = fake.batches();
+      expect(others).toEqual([]);
+      expect(listed).toMatchObject({ id: dispatched.id, name: 'import', allowFailures: true, queue: 'imports', connection: ctx.application.container.make(QueueConnections).default, catch: undefined });
+      expect(listed!.jobs.map(({ job, payload, id, queue, delaySeconds }) => ({ job, payload, id, queue, delaySeconds }))).toEqual([
+        { job: MemberJob, payload: { n: 0 }, id: dispatched.jobIds[0], queue: 'imports', delaySeconds: 30 },
+        { job: MemberJob, payload: { n: 1 }, id: dispatched.jobIds[1], queue: 'imports', delaySeconds: 30 },
+      ]);
+      expect(listed!.then).toMatchObject({ job: ThenJob, payload: { tag: 'a' }, delaySeconds: 0, chain: [], unique: undefined });
+      expect(listed!.finally).toMatchObject({ job: FinallyJob, payload: { tag: 'c' } });
+      expect(listed!.then!.id).not.toBe(listed!.finally!.id);
+      expect(fake.dispatched(MemberJob)).toEqual([]);
+      expect(fake.dispatched(ThenJob)).toEqual([]);
+    });
+
+    it('gives a batch the defaults: no name, a failure cancels it, the queue of its connection, no continuation', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      await fake.batch(members(1));
+      expect(fake.batches()[0]).toMatchObject({ name: undefined, allowFailures: false, then: undefined, catch: undefined, finally: undefined, queue: 'default' });
+    });
+
+    it('asserts a batch was dispatched, and names what was batched when it was not', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      expect(() => fake.assertBatched()).toThrow(AssertionError);
+      expect(() => fake.assertBatched()).toThrow('Expected a batch to be dispatched. Batched: nothing.');
+      await fake.batch(members(2), { name: 'first' });
+      await fake.batch([[ThenJob, { tag: 'x' }]]);
+      expect(fake.assertBatched()).toBe(fake);
+      fake.assertBatched((batch) => batch.name === 'first').assertBatched((batch) => batch.jobs.length === 1 && batch.jobs[0]!.job === ThenJob);
+      expect(() => fake.assertBatched((batch) => batch.name === 'second')).toThrow(
+        'Expected a batch matching the given test to be dispatched. Batched: "first" [MemberJob {"n":0}, MemberJob {"n":1}]; [ThenJob {"tag":"x"}].',
+      );
+    });
+
+    it('asserts how many batches were dispatched, and that none was', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      fake.assertNothingBatched().assertBatchCount(0);
+      expect(() => fake.assertBatchCount(1)).toThrow('Expected 1 batch to be dispatched, dispatched 0. Batched: nothing.');
+      await fake.batch(members(1), { name: 'one' });
+      fake.assertBatchCount(1);
+      expect(() => fake.assertNothingBatched()).toThrow('Expected no batch to be dispatched. Batched: "one" [MemberJob {"n":0}].');
+      expect(() => fake.assertBatchCount(2)).toThrow('Expected 2 batches to be dispatched, dispatched 1. Batched: "one" [MemberJob {"n":0}].');
+      await fake.batch(members(1));
+      fake.assertBatchCount(2);
+      expect(() => fake.assertBatchCount(1)).toThrow(/^Expected 1 batch to be dispatched, dispatched 2\./);
+    });
+
+    it('lists a flow with its parent, children and nested flows as dispatched, and not among dispatched()', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      const node = fake.flowNode(ThenJob, { tag: 'inner' }, members(1), { name: 'inner', onChildFailure: 'continue' });
+      const sent = await fake.flow(ThenJob, { tag: 'outer' }, members(2), { name: 'outer', delay: 10, flows: [node] });
+      const [listed, ...others] = fake.flows();
+      expect(others).toEqual([]);
+      expect(listed).toMatchObject({ id: sent.id, name: 'outer', onChildFailure: 'fail', parent: { job: ThenJob, payload: { tag: 'outer' }, id: sent.jobId, delaySeconds: 0 } });
+      expect(listed!.children.map(({ job, payload, id, delaySeconds }) => ({ job, payload, id, delaySeconds }))).toEqual([
+        { job: MemberJob, payload: { n: 0 }, id: sent.childIds[0], delaySeconds: 10 },
+        { job: MemberJob, payload: { n: 1 }, id: sent.childIds[1], delaySeconds: 10 },
+      ]);
+      expect(listed!.flows).toHaveLength(1);
+      expect(listed!.flows[0]).toMatchObject({ id: sent.flows[0]!.id, name: 'inner', onChildFailure: 'continue', parent: { payload: { tag: 'inner' }, id: sent.flows[0]!.jobId }, flows: [] });
+      expect(listed!.flows[0]!.children.map(({ id }) => id)).toEqual(sent.flows[0]!.childIds);
+      expect(fake.dispatched(ThenJob)).toEqual([]);
+      expect(fake.dispatched(MemberJob)).toEqual([]);
+    });
+
+    it('asserts a flow with a parent was dispatched, also a nested one, and names the parents of the flows when it was not', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      expect(() => fake.assertFlowDispatched(ThenJob)).toThrow('Expected a flow with the parent ThenJob (test.then) to be dispatched. Flows: nothing.');
+      const node = fake.flowNode(CatchJob, { tag: 'inner' }, members(1));
+      await fake.flow(ThenJob, { tag: 'outer' }, members(2), { flows: [node] });
+      expect(fake.assertFlowDispatched(ThenJob)).toBe(fake);
+      fake.assertFlowDispatched(ThenJob, (flow) => flow.children.length === 2).assertFlowDispatched(CatchJob).assertFlowDispatched(CatchJob, (flow) => flow.children.length === 1);
+      expect(() => fake.assertFlowDispatched(FinallyJob)).toThrow('Expected a flow with the parent FinallyJob (test.finally) to be dispatched. Flows: ThenJob {"tag":"outer"}; CatchJob {"tag":"inner"}.');
+      expect(() => fake.assertFlowDispatched(ThenJob, (flow) => flow.children.length === 5)).toThrow(
+        'Expected a flow with the parent ThenJob (test.then) matching the given test to be dispatched. Flows: ThenJob {"tag":"outer"}; CatchJob {"tag":"inner"}.',
+      );
+      // A child is no parent.
+      expect(() => fake.assertFlowDispatched(MemberJob)).toThrow(/^Expected a flow with the parent MemberJob/);
+    });
+
+    it('records a batch and a flow inside a transaction with the commit, and none after a rollback', async () => {
+      await using ctx = await setup({ database: true });
+      const fake = new QueueFake(ctx.application.container);
+      const connections = ctx.application.container.make(Connections);
+      class Rollback extends Error {}
+      await expect(
+        connections.transaction(async () => {
+          await fake.batch(members(1));
+          await fake.flow(ThenJob, { tag: 'a' }, members(1));
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      fake.assertNothingBatched();
+      expect(fake.flows()).toEqual([]);
+      await connections.transaction(async () => {
+        await fake.batch(members(1));
+        await fake.flow(ThenJob, { tag: 'a' }, members(1));
+        // Nothing is recorded before the commit.
+        fake.assertNothingBatched();
+        expect(fake.flows()).toEqual([]);
+      });
+      fake.assertBatchCount(1).assertFlowDispatched(ThenJob);
+      expect(fake.batches()[0]!.jobs[0]!.inTransaction).toBe(true);
+      expect(fake.flows()[0]!.children[0]!.inTransaction).toBe(true);
+    });
+
+    it('records the queue, connection, priority and delay of each job of a batch as the queue gives them', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      await fake.batch([[OtherQueueMemberJob, {}], [DefaultNamedJob, {}]], {
+        priority: 3, delay: 5, then: [OtherQueueMemberJob, {}], catch: [MemberJob, { n: 1 }], finally: [DefaultNamedJob, {}],
+      });
+      const [plain] = fake.batches();
+      const view = (entry: DispatchedJob | undefined) => entry && { queue: entry.queue, connection: entry.connection, priority: entry.priority, delaySeconds: entry.delaySeconds };
+      // A member runs on its class's queue, a job without one on the connection's; the connection is the one a class names.
+      expect(plain!.jobs.map(view)).toEqual([
+        { queue: 'own', connection: 'batch-x', priority: 3, delaySeconds: 5 },
+        { queue: undefined, connection: 'batch-x', priority: 3, delaySeconds: 5 },
+      ]);
+      // A continuation waits for the batch: no delay of its own.
+      expect([plain!.then, plain!.catch, plain!.finally].map(view)).toEqual([
+        { queue: 'own', connection: 'batch-x', priority: 3, delaySeconds: 0 },
+        { queue: undefined, connection: 'batch-x', priority: 3, delaySeconds: 0 },
+        { queue: undefined, connection: 'batch-x', priority: 3, delaySeconds: 0 },
+      ]);
+      expect(plain).toMatchObject({ connection: 'batch-x', queue: 'default' });
+
+      await fake.batch([[OtherQueueMemberJob, {}], [MemberJob, { n: 1 }]], { queue: 'bulk', then: [OtherQueueMemberJob, {}], catch: [MemberJob, { n: 2 }] });
+      const [, named] = fake.batches();
+      // The queue option wins for a member; a continuation keeps its class's queue before the option.
+      expect(named!.jobs.map(view)).toMatchObject([{ queue: 'bulk' }, { queue: 'bulk' }]);
+      expect([named!.then, named!.catch].map(view)).toMatchObject([{ queue: 'own' }, { queue: 'bulk' }]);
+      expect(named).toMatchObject({ queue: 'bulk' });
+    });
+
+    it('records the same for a flow: its parent on its class\'s queue before the option, its children on the option first', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      const node = fake.flowNode(OtherQueueMemberJob, {}, [[MemberJob, { n: 5 }], [OtherQueueMemberJob, {}]], { name: 'inner' });
+      await fake.flow(OtherQueueMemberJob, {}, [[MemberJob, { n: 1 }], [OtherQueueMemberJob, {}], [DefaultNamedJob, {}]], { priority: 2, delay: 7, queue: 'bulk', flows: [node] });
+      const [flow] = fake.flows();
+      const view = (entry: DispatchedJob) => ({ queue: entry.queue, connection: entry.connection, priority: entry.priority, delaySeconds: entry.delaySeconds });
+      expect(view(flow!.parent)).toEqual({ queue: 'own', connection: 'batch-x', priority: 2, delaySeconds: 0 });
+      expect(flow!.children.map(view)).toEqual([
+        { queue: 'bulk', connection: 'batch-x', priority: 2, delaySeconds: 7 },
+        { queue: 'bulk', connection: 'batch-x', priority: 2, delaySeconds: 7 },
+        { queue: 'bulk', connection: 'batch-x', priority: 2, delaySeconds: 7 },
+      ]);
+      expect(flow).toMatchObject({ connection: 'batch-x', queue: 'bulk' });
+      const inner = flow!.flows[0]!;
+      expect(view(inner.parent)).toEqual({ queue: 'own', connection: 'batch-x', priority: 2, delaySeconds: 0 });
+      expect(inner.children.map(view)).toEqual([
+        { queue: 'bulk', connection: 'batch-x', priority: 2, delaySeconds: 7 },
+        { queue: 'bulk', connection: 'batch-x', priority: 2, delaySeconds: 7 },
+      ]);
+      expect(inner).toMatchObject({ connection: 'batch-x', queue: 'bulk' });
+
+      await fake.flow(ThenJob, { tag: 'p' }, [[MemberJob, { n: 2 }]]);
+      expect(fake.flows()[1]).toMatchObject({ queue: 'default', parent: { queue: undefined, priority: 0 }, children: [{ queue: undefined, priority: 0, delaySeconds: 0 }] });
+    });
+
+    it('records the ids the jobs of a batch and of a flow run with, continuations and parents included', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      failing.add(1);
+      await fake.batch(members(2), { allowFailures: true, then: [ThenJob, { tag: 'a' }], catch: [CatchJob, { tag: 'a' }], finally: [FinallyJob, { tag: 'a' }] });
+      await fake.work();
+      const [batch] = fake.batches();
+      expect(batch!.jobs.map(({ id }) => id)).toEqual([ranWith.get('member:0'), ranWith.get('member:1')]);
+      expect(batch!.catch!.id).toBe(ranWith.get('catch:a'));
+      expect(batch!.finally!.id).toBe(ranWith.get('finally:a'));
+      expect(batch!.then!.id).not.toBe(batch!.catch!.id);
+      // `then` waits for a batch without a failure: run one more that has none.
+      ranWith.clear();
+      failing.clear();
+      await fake.batch(members(1), { then: [ThenJob, { tag: 'b' }] });
+      await fake.work();
+      expect(fake.batches()[1]!.then!.id).toBe(ranWith.get('then:b'));
+
+      ranWith.clear();
+      const node = fake.flowNode(ThenJob, { tag: 'inner' }, [[MemberJob, { n: 7 }]]);
+      await fake.flow(ThenJob, { tag: 'outer' }, [[MemberJob, { n: 6 }]], { flows: [node] });
+      await fake.work();
+      const [flow] = fake.flows();
+      expect(flow!.parent.id).toBe(ranWith.get('then:outer'));
+      expect(flow!.children[0]!.id).toBe(ranWith.get('member:6'));
+      expect(flow!.flows[0]!.parent.id).toBe(ranWith.get('then:inner'));
+      expect(flow!.flows[0]!.children[0]!.id).toBe(ranWith.get('member:7'));
+    });
+
+    it('finds a flow by the parent of a nested flow two levels down', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      const deep = fake.flowNode(FinallyJob, { tag: 'deep' }, members(1));
+      const middle = fake.flowNode(CatchJob, { tag: 'middle' }, members(1), { flows: [deep] });
+      await fake.flow(ThenJob, { tag: 'top' }, members(1), { flows: [middle] });
+      expect(fake.flows()).toHaveLength(1);
+      fake.assertFlowDispatched(FinallyJob).assertFlowDispatched(FinallyJob, (flow) => flow.flows.length === 0 && flow.parent.payload !== undefined);
+      expect(() => fake.assertFlowDispatched(FinallyJob, (flow) => flow.flows.length === 1)).toThrow(
+        'Expected a flow with the parent FinallyJob (test.finally) matching the given test to be dispatched. Flows: ThenJob {"tag":"top"}; CatchJob {"tag":"middle"}; FinallyJob {"tag":"deep"}.',
+      );
+    });
+
+    it('records through queue.using(trx) of connections.transaction() with the commit, as in-transaction jobs, and none after a rollback', async () => {
+      await using ctx = await setup({ database: true });
+      const fake = new QueueFake(ctx.application.container);
+      const connections = ctx.application.container.make(Connections);
+      class Rollback extends Error {}
+      await expect(
+        connections.transaction(async (trx) => {
+          await (fake.using(trx) as QueueFake).batch(members(1));
+          await (fake.using(trx) as QueueFake).flow(ThenJob, { tag: 'a' }, members(1));
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      fake.assertNothingBatched();
+      expect(fake.flows()).toEqual([]);
+      await connections.transaction(async (trx) => {
+        await (fake.using(trx) as QueueFake).batch(members(1), { then: [ThenJob, { tag: 'a' }] });
+        await (fake.using(trx) as QueueFake).flow(ThenJob, { tag: 'a' }, members(1));
+        fake.assertNothingBatched();
+        expect(fake.flows()).toEqual([]);
+      });
+      fake.assertBatchCount(1).assertFlowDispatched(ThenJob);
+      const [batch] = fake.batches();
+      expect([...batch!.jobs, batch!.then!, fake.flows()[0]!.parent, ...fake.flows()[0]!.children].map((entry) => entry.inTransaction)).toEqual([true, true, true, true]);
+    });
+
+    it('refuses job.batch.add() inside connections.transaction() in the context of a job tested on its own', async () => {
+      await using ctx = await setup({ database: true });
+      const connections = ctx.application.container.make(Connections);
+      const job = fakeJobContext({ batch: { id: crypto.randomUUID() } });
+      await expect(connections.transaction(() => job.batch!.add(members(1)))).rejects.toThrow('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction()');
+      expect(job.added).toEqual([]);
+    });
+
+    describe('the negative assertions see what batches and flows queued', () => {
+      /** Each way a batch or flow queues a job: what it queues, and how the message says so. */
+      const ways: readonly (readonly [string, (fake: QueueFake) => Promise<unknown>, JobClass, string])[] = [
+        ['a member of a batch', (fake) => fake.batch([[ThenJob, { tag: 'm' }]]), ThenJob, 'as a member of batch '],
+        ['the then of a batch', (fake) => fake.batch(members(1), { then: [ThenJob, { tag: 'm' }] }), ThenJob, 'as the then of batch '],
+        ['the catch of a batch', (fake) => fake.batch(members(1), { catch: [ThenJob, { tag: 'm' }] }), ThenJob, 'as the catch of batch '],
+        ['the finally of a batch', (fake) => fake.batch(members(1), { finally: [ThenJob, { tag: 'm' }] }), ThenJob, 'as the finally of batch '],
+        ['the parent of a flow', (fake) => fake.flow(ThenJob, { tag: 'm' }, members(1)), ThenJob, 'as the parent of flow '],
+        ['a child of a flow', (fake) => fake.flow(FinallyJob, { tag: 'p' }, [[ThenJob, { tag: 'm' }]]), ThenJob, 'as a child of flow '],
+        ['a child of a nested flow', (fake) => fake.flow(FinallyJob, { tag: 'p' }, members(1), { flows: [fake.flowNode(CatchJob, { tag: 'n' }, [[ThenJob, { tag: 'm' }]])] }), ThenJob, 'as a child of flow '],
+        ['a child of a flow nested two levels down', (fake) => fake.flow(FinallyJob, { tag: 'p' }, members(1), { flows: [fake.flowNode(CatchJob, { tag: 'n' }, members(1), { flows: [fake.flowNode(FinallyJob, { tag: 'd' }, [[ThenJob, { tag: 'm' }]])] })] }), ThenJob, 'as a child of flow '],
+        ['the parent of a flow nested two levels down', (fake) => fake.flow(FinallyJob, { tag: 'p' }, members(1), { flows: [fake.flowNode(CatchJob, { tag: 'n' }, members(1), { flows: [fake.flowNode(ThenJob, { tag: 'm' }, members(1))] })] }), ThenJob, 'as the parent of flow '],
+        ['the parent of a nested flow', (fake) => fake.flow(FinallyJob, { tag: 'p' }, members(1), { flows: [fake.flowNode(ThenJob, { tag: 'm' }, members(1))] }), ThenJob, 'as the parent of flow '],
+      ];
+
+      it.each(ways)('fails assertNothingDispatched(), assertNotDispatched() and assertDispatchedTimes(Job, 0) for %s, and names how', async (_name, queue, job, how) => {
+        await using ctx = await setup();
+        const fake = new QueueFake(ctx.application.container);
+        fake.assertNothingDispatched().assertNotDispatched(job).assertDispatchedTimes(job, 0);
+        await queue(fake);
+        const message = (check: () => unknown) => {
+          try {
+            check();
+          } catch (error) {
+            expect(error).toBeInstanceOf(AssertionError);
+            return (error as Error).message;
+          }
+          throw new Error('the assertion passed');
+        };
+        expect(message(() => fake.assertNothingDispatched())).toMatch(new RegExp(`^Expected no job to be dispatched\\. Dispatched: .*ThenJob \\{"tag":"m"\\} \\(queued ${how}[0-9a-f-]{36}\\)`));
+        expect(message(() => fake.assertNotDispatched(job))).toMatch(new RegExp(`^Expected no ThenJob \\(test\\.then\\) to be dispatched, found 1: \\{"tag":"m"\\} \\(queued ${how}[0-9a-f-]{36}\\)\\.$`));
+        expect(message(() => fake.assertDispatchedTimes(job, 0))).toMatch(new RegExp(`^Expected 0 × ThenJob \\(test\\.then\\), dispatched 0, but 1 queued in a batch or flow: \\{"tag":"m"\\} \\(queued ${how}[0-9a-f-]{36}\\)\\.$`));
+        // The positive ones still see single dispatches only.
+        expect(fake.dispatched(job)).toEqual([]);
+        expect(() => fake.assertDispatched(job)).toThrow(AssertionError);
+        expect(() => fake.assertDispatchedTimes(job, 1)).toThrow(AssertionError);
+      });
+
+      it('counts a single dispatch for assertDispatchedTimes(Job, 1) and not a job a batch queued, while 0 names the batch', async () => {
+        await using ctx = await setup();
+        const fake = new QueueFake(ctx.application.container);
+        await fake.dispatch(ThenJob, { tag: 'solo' });
+        await fake.batch([[ThenJob, { tag: 'm' }]]);
+        fake.assertDispatchedTimes(ThenJob, 1);
+        expect(() => fake.assertDispatchedTimes(ThenJob, 2)).toThrow(/^Expected 2 × ThenJob \(test\.then\), dispatched 1\./);
+        expect(() => fake.assertDispatchedTimes(ThenJob, 0)).toThrow(/^Expected 0 × ThenJob \(test\.then\), dispatched 1\./);
+        expect(() => fake.assertNotDispatched(ThenJob, { tag: 'm' })).toThrow(/found 1: \{"tag":"m"\} \(queued as a member of batch [0-9a-f-]{36}\)\.$/);
+        fake.assertNotDispatched(ThenJob, { tag: 'zzz' });
+        const batched = new QueueFake(ctx.application.container);
+        await batched.batch([[ThenJob, { tag: 'm' }]]);
+        expect(() => batched.assertDispatchedTimes(ThenJob, 0)).toThrow(/^Expected 0 × ThenJob \(test\.then\), dispatched 0, but 1 queued in a batch or flow: \{"tag":"m"\} \(queued as a member of batch [0-9a-f-]{36}\)\.$/);
+        expect(() => batched.assertDispatchedTimes(ThenJob, 1)).toThrow(/^Expected 1 × ThenJob \(test\.then\), dispatched 0\./);
+      });
+
+      it('applies the payload part, a match function and the queue filter of assertNotDispatched() to what batches queued', async () => {
+        await using ctx = await setup();
+        const fake = new QueueFake(ctx.application.container);
+        await fake.batch([[OtherQueueMemberJob, {}]], { delay: 30 });
+        await fake.batch(members(2));
+        fake.assertNotDispatched(MemberJob, { n: 5 }).assertNotDispatched(MemberJob, (payload) => payload.n > 5).assertNotDispatched(MemberJob, undefined, { queue: 'own' }).assertNotDispatched(OtherQueueMemberJob, undefined, { queue: 'default' });
+        expect(() => fake.assertNotDispatched(MemberJob, { n: 1 })).toThrow('Expected no MemberJob (test.member) matching the given payload to be dispatched, found 1: {"n":1} (queued as a member of batch ');
+        expect(() => fake.assertNotDispatched(MemberJob, (payload) => payload.n === 0)).toThrow(/found 1: \{"n":0\} \(queued as a member of batch/);
+        expect(() => fake.assertNotDispatched(OtherQueueMemberJob, undefined, { queue: 'own', delay: 30 })).toThrow(/^Expected no OtherQueueMemberJob \(test\.other-queue-member\) on the queue "own" and with a delay of 30 s to be dispatched, found 1: \{\} \(queued as a member of batch /);
+        expect(() => fake.assertDispatchedTimes(MemberJob, 0, { n: 0 })).toThrow(/^Expected 0 × MemberJob \(test\.member\), dispatched 0, but 1 queued in a batch or flow: \{"n":0\} \(queued as a member of batch /);
+        fake.assertDispatchedTimes(MemberJob, 0, { n: 9 });
+      });
+
+      it('fails assertNothingDispatched() for a handler that queues a batch where a single job was expected', async () => {
+        await using ctx = await setup();
+        const fake = new QueueFake(ctx.application.container);
+        // The refusal path of the webhook recipe: nothing queued. A handler that batches its work instead of dispatching one job is not nothing.
+        fake.assertNothingDispatched();
+        await fake.batch([[MemberJob, { n: 1 }]], { name: 'receipts' });
+        expect(() => fake.assertNothingDispatched()).toThrow(/^Expected no job to be dispatched\. Dispatched: MemberJob \{"n":1\} \(queued as a member of batch [0-9a-f-]{36}\)\.$/);
+        fake.assertBatched((batch) => batch.name === 'receipts');
+      });
+
+      it('lists dispatches and queued jobs together in assertNothingDispatched()', async () => {
+        await using ctx = await setup();
+        const fake = new QueueFake(ctx.application.container);
+        await fake.dispatch(FinallyJob, { tag: 'solo' });
+        await fake.batch(members(1));
+        expect(() => fake.assertNothingDispatched()).toThrow(/^Expected no job to be dispatched\. Dispatched: FinallyJob \{"tag":"solo"\}; MemberJob \{"n":0\} \(queued as a member of batch [0-9a-f-]{36}\)\.$/);
+      });
+    });
+
+    it('keeps no record of a batch or flow the real checks refuse', async () => {
+      await using ctx = await setup();
+      const fake = new QueueFake(ctx.application.container);
+      await expect(fake.batch([] as never)).rejects.toThrow(QueueError);
+      await expect(fake.batch(members(1), { catch: [ElsewhereJob, {}] })).rejects.toThrow(/one connection/);
+      await expect(fake.flow(ThenJob, { tag: 1 } as never, members(1))).rejects.toThrow('The payload of test.then does not match its schema: ');
+      fake.assertNothingBatched();
+      expect(fake.flows()).toEqual([]);
     });
   });
 

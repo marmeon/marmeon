@@ -737,6 +737,12 @@ Types from other packages: none
 ### Stable
 
 ```ts
+// AddedJob
+export interface AddedJob {
+    readonly job: JobClass;
+    readonly payload: unknown;
+    readonly id: string;
+}
 // ChainMatch
 export type ChainMatch = JobClass | readonly [job: JobClass, payload: Record<string, unknown>];
 // DispatchFilter
@@ -747,6 +753,29 @@ export interface DispatchFilter {
 }
 // DispatchMatch
 export type DispatchMatch<J extends JobClass> = Partial<JobInput<J>> | ((payload: JobInput<J>, dispatched: DispatchedJob<J>) => boolean);
+// DispatchedBatchRecord
+export interface DispatchedBatchRecord {
+    readonly id: string;
+    readonly name: string | undefined;
+    readonly jobs: readonly DispatchedJob[];
+    readonly allowFailures: boolean;
+    readonly then: DispatchedJob | undefined;
+    readonly catch: DispatchedJob | undefined;
+    readonly finally: DispatchedJob | undefined;
+    readonly connection: string;
+    readonly queue: string;
+}
+// DispatchedFlowRecord
+export interface DispatchedFlowRecord {
+    readonly id: string;
+    readonly name: string | undefined;
+    readonly parent: DispatchedJob;
+    readonly children: readonly DispatchedJob[];
+    readonly flows: readonly DispatchedFlowRecord[];
+    readonly onChildFailure: 'fail' | 'continue';
+    readonly connection: string;
+    readonly queue: string;
+}
 // DispatchedJob
 export interface DispatchedJob<J extends JobClass = JobClass> {
     readonly job: J;
@@ -780,6 +809,7 @@ export declare class FakeJobContext implements JobContext {
     readonly queue: string;
     readonly connection: string;
     readonly batch: JobContext['batch'];
+    get added(): readonly AddedJob[];
     get signal(): AbortSignal;
     get released(): {
         readonly delaySeconds: number;
@@ -804,6 +834,7 @@ export declare class FakeJobContext implements JobContext {
     assertFailed(reason?: string | RegExp | ErrorClass): this;
     assertNotFailed(): this;
     assertDiscarded(): this;
+    assertAdded(job: JobClass, count?: number): this;
 }
 // FakeJobContextOptions
 export interface FakeJobContextOptions {
@@ -813,6 +844,11 @@ export interface FakeJobContextOptions {
     readonly tries?: number;
     readonly queue?: string;
     readonly connection?: string;
+    readonly batch?: Partial<Omit<Batch, 'id' | 'finished' | 'cancelled' | 'processedJobs' | 'progress'>> & {
+        readonly id: string;
+    };
+    readonly children?: readonly ChildOutcome[];
+    readonly results?: readonly (readonly [job: JobClass, result: unknown])[];
 }
 // QueueFake
 export declare class QueueFake implements Queue {
@@ -834,6 +870,8 @@ export declare class QueueFake implements Queue {
     cancelBatch(id: string, options?: {
         readonly connection?: string;
     }): Promise<boolean>;
+    batches(): readonly DispatchedBatchRecord[];
+    flows(): readonly DispatchedFlowRecord[];
     dispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): DispatchedJob<J>[];
     assertDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: DispatchFilter & {
         readonly unique?: string;
@@ -844,6 +882,10 @@ export declare class QueueFake implements Queue {
     assertDispatchedTimes<J extends JobClass>(job: J, times: number, match?: DispatchMatch<J>, options?: DispatchFilter): this;
     assertNotDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options?: DispatchFilter): this;
     assertNothingDispatched(): this;
+    assertBatched(match?: (batch: DispatchedBatchRecord) => boolean): this;
+    assertBatchCount(times: number): this;
+    assertNothingBatched(): this;
+    assertFlowDispatched(parent: JobClass, match?: (flow: DispatchedFlowRecord) => boolean): this;
     work(options?: Partial<Pick<WorkOptions, 'queues' | 'maxJobs' | 'stopTimeout'>>): Promise<WorkResult>;
     failed(): Promise<FailedJob[]>;
     pending(): readonly {

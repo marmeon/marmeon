@@ -34,3 +34,53 @@ export function DispatchFilters(queue: QueueFake) {
   // @ts-expect-error — and assertNotDispatched takes none
   queue.assertNotDispatched(Mailing, undefined, { unique: 'k' });
 }
+
+export function BatchAndFlowFakes(queue: QueueFake) {
+  const batch = queue.batches()[0]!;
+  const first: string | undefined = batch.jobs[0]?.job.job;
+  const after: string | undefined = batch.then?.id;
+  void [first, after];
+  queue.assertBatched().assertBatched((entry) => entry.allowFailures && entry.jobs.length > 1).assertBatchCount(2).assertNothingBatched();
+  queue.assertFlowDispatched(Mailing).assertFlowDispatched(Mailing, (flow) => flow.onChildFailure === 'continue' && flow.flows.length === 0);
+  // @ts-expect-error — a count is a number
+  queue.assertBatchCount('2');
+  // @ts-expect-error — the match tests a batch, not a payload
+  queue.assertBatched({ name: 'x' });
+  // @ts-expect-error — the parent is a job class
+  queue.assertFlowDispatched('test.mailing');
+  // @ts-expect-error — the match tests a flow whose onChildFailure is `fail` or `continue`
+  queue.assertFlowDispatched(Mailing, (flow) => flow.onChildFailure === 'stop');
+  // @ts-expect-error — a record is read, not changed
+  batch.jobs.push(batch.jobs[0]!);
+}
+
+export function JobContextBatchAndFlow() {
+  const job = fakeJobContext({
+    batch: { id: 'b', name: 'import', totalJobs: 3 },
+    children: [{ id: 'c', job: 'test.mailing', status: 'processed' }],
+    results: [[Mailing, { id: 1 }]],
+  });
+  job.assertAdded(Mailing).assertAdded(Mailing, 2);
+  const added: readonly { readonly job: unknown; readonly payload: unknown; readonly id: string }[] = job.added;
+  void added;
+  // @ts-expect-error — a batch needs its id
+  fakeJobContext({ batch: { name: 'import' } });
+  // @ts-expect-error — a counter is a number
+  fakeJobContext({ batch: { id: 'b', totalJobs: '3' } });
+  // @ts-expect-error — finished follows from finishedAt
+  fakeJobContext({ batch: { id: 'b', finished: true } });
+  // @ts-expect-error — cancelled follows from cancelledAt
+  fakeJobContext({ batch: { id: 'b', cancelled: true } });
+  // @ts-expect-error — processedJobs follows from totalJobs and pendingJobs
+  fakeJobContext({ batch: { id: 'b', processedJobs: 1 } });
+  // @ts-expect-error — progress follows from totalJobs and pendingJobs
+  fakeJobContext({ batch: { id: 'b', progress: 50 } });
+  // @ts-expect-error — a child's status is processed, failed or pending
+  fakeJobContext({ children: [{ id: 'c', job: 'test.mailing', status: 'done' }] });
+  // @ts-expect-error — a result names the class that ran: a string is no job class
+  fakeJobContext({ results: [['test.mailing', { id: 1 }]] });
+  // @ts-expect-error — assertAdded takes a job class
+  job.assertAdded('test.mailing');
+  // @ts-expect-error — and a count that is a number
+  job.assertAdded(Mailing, '2');
+}

@@ -9,7 +9,7 @@ import { QueueConfig } from './config.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJob, JobRecord } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
-import { checkBatch, checkFlowTree, continuationsOf, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, toBatch } from './batches.ts';
+import { checkBatch, checkFlowTree, continuationsOf, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, toBatch, type FlowTree } from './batches.ts';
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
@@ -70,6 +70,44 @@ export interface DispatchFilter {
 /** One job of an expected chain: its class, or its class and a part of its payload. */
 export type ChainMatch = JobClass | readonly [job: JobClass, payload: Record<string, unknown>];
 
+/** A batch the fake recorded: its jobs as dispatched, its options and where it was to go. See `docs/fakes.md#queue`. */
+export interface DispatchedBatchRecord {
+  /** The batch's id — what `queue.findBatch()` takes. */
+  readonly id: string;
+  readonly name: string | undefined;
+  /** The jobs of the batch, in the order given. They are not listed in `dispatched()`. */
+  readonly jobs: readonly DispatchedJob[];
+  readonly allowFailures: boolean;
+  /** The `then` job, or `undefined` when none was given. */
+  readonly then: DispatchedJob | undefined;
+  /** The `catch` job, or `undefined` when none was given. */
+  readonly catch: DispatchedJob | undefined;
+  /** The `finally` job, or `undefined` when none was given. */
+  readonly finally: DispatchedJob | undefined;
+  /** The connection the batch went to. */
+  readonly connection: string;
+  /** The queue of the batch: its `queue` option, else the queue of its connection. A job class's `static queue` shows on the job. */
+  readonly queue: string;
+}
+
+/** A flow the fake recorded: its parent and children as dispatched, and the flows nested in it. See `docs/fakes.md#queue`. */
+export interface DispatchedFlowRecord {
+  /** The flow's id — what `queue.findBatch()` takes. */
+  readonly id: string;
+  readonly name: string | undefined;
+  /** The parent job. It is not listed in `dispatched()`. */
+  readonly parent: DispatchedJob;
+  /** The children given as jobs, in the order given; the parent of a nested flow is not among them but of `flows`. */
+  readonly children: readonly DispatchedJob[];
+  /** The flows nested in this one, in the order of the `flows` option. */
+  readonly flows: readonly DispatchedFlowRecord[];
+  readonly onChildFailure: 'fail' | 'continue';
+  /** The connection the flow went to. */
+  readonly connection: string;
+  /** The queue of the flow: its `queue` option, else the queue of its connection. A job class's `static queue` shows on the job. */
+  readonly queue: string;
+}
+
 const FAKE_CONNECTION = 'fake';
 
 const dispatches = channels.tracing('queue.dispatch');
@@ -89,6 +127,8 @@ export class QueueFake implements Queue {
   readonly #dispatched: DispatchedJob[] = [];
   readonly #batches: DispatchedBatch[] = [];
   readonly #flows: DispatchedFlow[] = [];
+  readonly #batchRecords: DispatchedBatchRecord[] = [];
+  readonly #flowRecords: DispatchedFlowRecord[] = [];
   /** The connection each batch was dispatched on, by id: a job added to it may name only that one. */
   readonly #batchConnections = new Map<string, string>();
   #driver: MemoryQueueDriver | undefined;
@@ -196,24 +236,47 @@ export class QueueFake implements Queue {
   }
 
   /**
-   * Queues the batch into the fake's memory for any configured connection but `sync`, checked as the real queue checks it; `work()` runs it and counts it with the real rules. See `docs/fakes.md#queue`. Like the real queue, it
-   * refuses the `sync` connection for now, and inside a transaction it exists once the transaction commits.
+   * Queues the batch into the fake's memory for any configured connection, `sync` included, checked as the real queue checks it; `work()` runs it and counts it with the real rules. See `docs/fakes.md#queue`.
+   * Inside a transaction it exists once the transaction commits.
    */
   async batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
     const pending = checkBatch(jobs, options);
     const following = continuationsOf(options).map(({ pending: entry }) => entry);
     const shared = withSharedConnection('batch', [...pending, ...following], options as DispatchOptions, this.#defaultConnection());
+    // Before the general check, whose message speaks of a single job.
+    this.#acceptsSyncComposition(shared.connection ?? this.#defaultConnection());
     this.#acceptsConnection(shared);
     const name = shared.connection ?? this.#defaultConnection();
-    if (this.#configured(name)?.driver === 'sync') throw new QueueError('batch() runs on a worker\'s connection; the sync connection follows.');
     await this.#acceptsPriority(shared);
     const owner = this.#owner;
     const store = (await owner.#memory().composition())!;
     const { batch, pushes, ids } = await prepareBatch(this.#deps(), pending, options, { queue: this.#defaultQueue(name) });
+    const ambient = !this.#inTransaction && inTransaction();
     const dispatched: DispatchedBatch = { ...toBatch({ v: 1, id: batch.id, kind: 'batch', ...(batch.name === undefined ? {} : { name: batch.name }), totalJobs: batch.total, pendingJobs: batch.total, failedJobs: 0, failedJobIds: [], allowFailures: batch.allowFailures, createdAt: this.#container.make(Clock).now() }), jobIds: ids };
+    const delay = delaySeconds(options.delay);
+    const priority = priorityOf(options.priority);
+    const asJob = (job: JobClass, payload: unknown, id: string, queue: string | undefined, delaySeconds: number): DispatchedJob => ({ job, payload, id, queue, connection: shared.connection, delaySeconds, priority, inTransaction: this.#inTransaction || ambient, unique: undefined, chain: [] });
+    const followed = (key: 'then' | 'catch' | 'finally'): DispatchedJob | undefined => {
+      const stored = batch[key];
+      const entry = options[key] as readonly [JobClass, unknown] | undefined;
+      return stored === undefined || entry === undefined ? undefined : asJob(entry[0], entry[1], (JSON.parse(stored.payload) as { uuid: string }).uuid, entry[0].queue ?? shared.queue, 0);
+    };
+    const described: DispatchedBatchRecord = {
+      id: batch.id,
+      name: batch.name,
+      jobs: pending.map(([job, payload], index) => asJob(job, payload, ids[index]!, shared.queue ?? job.queue, delay)),
+      allowFailures: batch.allowFailures,
+      // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded, as in the batch options
+      then: followed('then'),
+      catch: followed('catch'),
+      finally: followed('finally'),
+      connection: name,
+      queue: shared.queue ?? this.#defaultQueue(name),
+    };
     const record = async () => {
       await store.create([batch], pushes);
       owner.#batches.push(dispatched);
+      owner.#batchRecords.push(described);
       owner.#batchConnections.set(dispatched.id, name);
     };
     // Like `#store`: a batch dispatched inside a transaction exists once it commits, never after a rollback.
@@ -223,22 +286,39 @@ export class QueueFake implements Queue {
   }
 
   /**
-   * Queues the flow into the fake's memory for any configured connection but `sync`, checked as the real queue checks it; `work()` runs the children and then the parent with the real rules. See `docs/fakes.md#queue`. Like the real queue, it
-   * refuses the `sync` connection for now, and inside a transaction it exists once the transaction commits.
+   * Queues the flow into the fake's memory for any configured connection, `sync` included, checked as the real queue checks it; `work()` runs the children and then the parent with the real rules. See `docs/fakes.md#queue`.
+   * Inside a transaction it exists once the transaction commits.
    */
   async flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options: FlowOptions = {}): Promise<DispatchedFlow> {
     const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
     const shared = withSharedConnection('flow', jobsOfTree(tree), options as DispatchOptions, this.#defaultConnection());
+    // Before the general check, whose message speaks of a single job.
+    this.#acceptsSyncComposition(shared.connection ?? this.#defaultConnection());
     this.#acceptsConnection(shared);
     const name = shared.connection ?? this.#defaultConnection();
-    if (this.#configured(name)?.driver === 'sync') throw new QueueError('flow() runs on a worker\'s connection; the sync connection follows.');
     await this.#acceptsPriority(shared);
     const owner = this.#owner;
     const store = (await owner.#memory().composition())!;
     const { batches, pushes, dispatched } = await prepareFlow(this.#deps(), tree, { queue: this.#defaultQueue(name) });
+    const ambient = !this.#inTransaction && inTransaction();
+    const delay = delaySeconds(options.delay);
+    const priority = priorityOf(options.priority);
+    const asJob = (job: JobClass, payload: unknown, id: string, queue: string | undefined, delaySeconds: number): DispatchedJob => ({ job, payload, id, queue, connection: shared.connection, delaySeconds, priority, inTransaction: this.#inTransaction || ambient, unique: undefined, chain: [] });
+    const describe = (node: FlowTree, sent: DispatchedFlow): DispatchedFlowRecord => ({
+      id: sent.id,
+      name: node.options.name,
+      parent: asJob(node.parent[0], node.parent[1], sent.jobId, node.parent[0].queue ?? shared.queue, 0),
+      children: node.children.map(([job, payload], index) => asJob(job, payload, sent.childIds[index]!, shared.queue ?? job.queue, delay)),
+      flows: node.flows.map((inner, index) => describe(inner, sent.flows[index]!)),
+      onChildFailure: node.options.onChildFailure ?? 'fail',
+      connection: name,
+      queue: shared.queue ?? this.#defaultQueue(name),
+    });
+    const described = describe(tree, dispatched);
     const record = async () => {
       await store.create(batches, pushes);
       owner.#flows.push(dispatched);
+      owner.#flowRecords.push(described);
       owner.#batchConnections.set(dispatched.id, name);
     };
     // Like `batch()`: a flow dispatched inside a transaction exists once it commits, never after a rollback.
@@ -284,6 +364,16 @@ export class QueueFake implements Queue {
   }
 
   // --- Inspection and assertions -------------------------------------------
+
+  /** The batches dispatched, oldest first, with their jobs as dispatched. Their jobs are not in `dispatched()`. See `docs/fakes.md#queue`. */
+  batches(): readonly DispatchedBatchRecord[] {
+    return [...this.#owner.#batchRecords];
+  }
+
+  /** The flows dispatched, oldest first, with their parent and children as dispatched; a flow nested in another is in `flows` of the outer one. See `docs/fakes.md#queue`. */
+  flows(): readonly DispatchedFlowRecord[] {
+    return [...this.#owner.#flowRecords];
+  }
 
   /** The dispatches of a job class (optionally only the matching ones), oldest first. */
   dispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>): DispatchedJob<J>[] {
@@ -362,6 +452,7 @@ export class QueueFake implements Queue {
   /**
    * Exactly `times` dispatches of `job`, matching the payload part and the `{ queue, connection, delay }` options when given
    * (see `docs/fakes.md#queue`). An unknown option key, an unknown connection or an invalid delay throws, not an `AssertionError`.
+   * With `times` 0 it also fails for a job a batch or flow queued; for 1 and more only single dispatches count.
    */
   assertDispatchedTimes<J extends JobClass>(job: J, times: number, match?: DispatchMatch<J>, options: DispatchFilter = {}): this {
     const candidates = this.dispatched(job, match);
@@ -370,24 +461,71 @@ export class QueueFake implements Queue {
       const what = this.#describeFilter(options);
       throw new AssertionError({ message: `Expected ${times} × ${job.name} (${job.job})${what ? ` ${what}` : ''}, dispatched ${actual}.${this.#describeActual(candidates, options)}`, actual, expected: times });
     }
+    // None means none in any way: a job queued as a member of a batch or a flow counts too.
+    const queued = times === 0 ? this.#queuedAs(job, match, options) : [];
+    if (queued.length > 0) {
+      const what = this.#describeFilter(options);
+      throw new AssertionError({ message: `Expected 0 × ${job.name} (${job.job})${what ? ` ${what}` : ''}, dispatched 0, but ${queued.length} queued in a batch or flow: ${this.#describeQueued(queued)}.`, actual: queued.length, expected: 0 });
+    }
     return this;
   }
 
   /**
    * No dispatch of `job` matching the payload part and the `{ queue, connection, delay }` options when given (see
    * `docs/fakes.md#queue`). An unknown option key, an unknown connection or an invalid delay throws, not an `AssertionError`.
+   * A job that a batch or flow queued (a member, `then`, `catch`, `finally`, a parent or a child) counts as dispatched here.
    */
   assertNotDispatched<J extends JobClass>(job: J, match?: DispatchMatch<J>, options: DispatchFilter = {}): this {
     const found = this.#filtered(this.dispatched(job, match), options);
-    if (found.length > 0) {
+    // None means none in any way: a job queued as a member of a batch or a flow counts too.
+    const queued = this.#queuedAs(job, match, options);
+    if (found.length > 0 || queued.length > 0) {
       const what = [match ? 'matching the given payload' : '', this.#describeFilter(options)].filter(Boolean).join(' and ');
-      throw new AssertionError({ message: `Expected no ${job.name} (${job.job})${what ? ` ${what}` : ''} to be dispatched, found ${found.length}: ${found.map((entry) => JSON.stringify(entry.payload)).join(', ')}.` });
+      const listed = [...found.map((entry) => JSON.stringify(entry.payload)), ...queued.map(({ entry, where }) => `${JSON.stringify(entry.payload)} (queued ${where})`)];
+      throw new AssertionError({ message: `Expected no ${job.name} (${job.job})${what ? ` ${what}` : ''} to be dispatched, found ${listed.length}: ${listed.join(', ')}.` });
     }
     return this;
   }
 
+  /** Passes when no job was dispatched, and no batch or flow queued one. See `docs/fakes.md#queue`. */
   assertNothingDispatched(): this {
-    if (this.#owner.#dispatched.length > 0) throw new AssertionError({ message: `Expected no job to be dispatched. Dispatched: ${this.#summary()}.` });
+    // Nothing means nothing in any way: the jobs of batches and flows count too.
+    if (this.#owner.#dispatched.length > 0 || this.#allQueued().length > 0) throw new AssertionError({ message: `Expected no job to be dispatched. Dispatched: ${this.#summary()}.` });
+    return this;
+  }
+
+  /** Passes when a batch was dispatched — one for which `match` returns true when given. */
+  assertBatched(match?: (batch: DispatchedBatchRecord) => boolean): this {
+    const batches = this.batches();
+    if (!batches.some((batch) => match === undefined || match(batch))) {
+      throw new AssertionError({ message: `Expected a batch${match ? ' matching the given test' : ''} to be dispatched. Batched: ${this.#describeBatches()}.` });
+    }
+    return this;
+  }
+
+  /** Passes when exactly `times` batches were dispatched. */
+  assertBatchCount(times: number): this {
+    const actual = this.batches().length;
+    if (actual !== times) {
+      throw new AssertionError({ message: `Expected ${times} ${times === 1 ? 'batch' : 'batches'} to be dispatched, dispatched ${actual}. Batched: ${this.#describeBatches()}.`, actual, expected: times });
+    }
+    return this;
+  }
+
+  /** Passes when no batch was dispatched. */
+  assertNothingBatched(): this {
+    if (this.batches().length > 0) throw new AssertionError({ message: `Expected no batch to be dispatched. Batched: ${this.#describeBatches()}.` });
+    return this;
+  }
+
+  /** Passes when a flow with the parent `parent` was dispatched — also one nested in another flow — and `match` returns true for it when given. */
+  assertFlowDispatched(parent: JobClass, match?: (flow: DispatchedFlowRecord) => boolean): this {
+    const all = (flows: readonly DispatchedFlowRecord[]): DispatchedFlowRecord[] => flows.flatMap((flow) => [flow, ...all(flow.flows)]);
+    const flows = all(this.flows());
+    if (!flows.some((flow) => flow.parent.job === parent && (match === undefined || match(flow)))) {
+      const parents = flows.map((flow) => `${flow.parent.job.name} ${JSON.stringify(flow.parent.payload)}`);
+      throw new AssertionError({ message: `Expected a flow with the parent ${parent.name} (${parent.job})${match ? ' matching the given test' : ''} to be dispatched. Flows: ${parents.length === 0 ? 'nothing' : parents.join('; ')}.` });
+    }
     return this;
   }
 
@@ -523,6 +661,13 @@ export class QueueFake implements Queue {
     }
   }
 
+  /** Like the real queue: `sync` takes a batch or flow, but not for a transaction nothing reports on, as it could not tell when to run it. */
+  #acceptsSyncComposition(name: string): void {
+    if (this.#configured(name)?.driver === 'sync' && this.#transaction !== undefined && !followsTransaction(this.#transaction)) {
+      throw new QueueError('The sync queue cannot run a batch or flow for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
+    }
+  }
+
   /** Like the real queue: a priority other than 0 needs a connection that orders by it — checked only then, so no driver is built otherwise. */
   async #acceptsPriority(options: DispatchOptions | UniqueDispatchOptions): Promise<void> {
     const priority = priorityOf(options.priority);
@@ -612,9 +757,45 @@ export class QueueFake implements Queue {
     return ` Found: ${parts.join('; ')}.`;
   }
 
+  #describeBatches(): string {
+    const batches = this.batches();
+    if (batches.length === 0) return 'nothing';
+    return batches.map((batch) => `${batch.name === undefined ? '' : `"${batch.name}" `}[${batch.jobs.map((entry) => `${entry.job.name} ${JSON.stringify(entry.payload)}`).join(', ')}]`).join('; ');
+  }
+
   #summary(): string {
-    const list = this.#owner.#dispatched;
-    return list.length === 0 ? 'nothing' : list.map((entry) => `${entry.job.name} ${JSON.stringify(entry.payload)}`).join('; ');
+    const list = [...this.#owner.#dispatched.map((entry) => `${entry.job.name} ${JSON.stringify(entry.payload)}`), ...this.#allQueued().map(({ entry, where }) => `${entry.job.name} ${JSON.stringify(entry.payload)} (queued ${where})`)];
+    return list.length === 0 ? 'nothing' : list.join('; ');
+  }
+
+  /** Every job a batch or flow of the fake queued, with how: its members, continuations, flow parents and children, nested flows included. */
+  #allQueued(): { readonly entry: DispatchedJob; readonly where: string }[] {
+    const queued: { entry: DispatchedJob; where: string }[] = [];
+    for (const batch of this.#owner.#batchRecords) {
+      for (const entry of batch.jobs) queued.push({ entry, where: `as a member of batch ${batch.id}` });
+      for (const key of ['then', 'catch', 'finally'] as const) {
+        const entry = batch[key];
+        if (entry !== undefined) queued.push({ entry, where: `as the ${key} of batch ${batch.id}` });
+      }
+    }
+    const walk = (flow: DispatchedFlowRecord): void => {
+      queued.push({ entry: flow.parent, where: `as the parent of flow ${flow.id}` });
+      for (const entry of flow.children) queued.push({ entry, where: `as a child of flow ${flow.id}` });
+      flow.flows.forEach(walk);
+    };
+    this.#owner.#flowRecords.forEach(walk);
+    return queued;
+  }
+
+  /** The queued jobs of `job` that match the payload part and the filter, as `assertNotDispatched()` reads dispatches. */
+  #queuedAs<J extends JobClass>(job: J, match: DispatchMatch<J> | undefined, options: DispatchFilter): { readonly entry: DispatchedJob<J>; readonly where: string }[] {
+    const own = this.#allQueued().filter(({ entry }) => entry.job === job && matches(entry as DispatchedJob<J>, match));
+    const kept = new Set(this.#filtered(own.map(({ entry }) => entry as DispatchedJob<J>), options));
+    return own.filter(({ entry }) => kept.has(entry as DispatchedJob<J>)) as { entry: DispatchedJob<J>; where: string }[];
+  }
+
+  #describeQueued(queued: readonly { readonly entry: DispatchedJob; readonly where: string }[]): string {
+    return queued.map(({ entry, where }) => `${JSON.stringify(entry.payload)} (queued ${where})`).join(', ');
   }
 }
 

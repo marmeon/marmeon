@@ -52,9 +52,9 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 
 /**
  * The check a result passes before it is written and after it is read: the job's `static result`. `encrypted` is whether the value was
- * encrypted — as stored, or as the class declares it.
+ * encrypted — as stored, or as the class declares it. @internal
  */
-async function validateResult(job: JobClass, json: unknown, encrypted: boolean = isEncryptedJob(job)): Promise<unknown> {
+export async function validateResult(job: JobClass, json: unknown, encrypted: boolean = isEncryptedJob(job)): Promise<unknown> {
   const outcome = await job.result!['~standard'].validate(json);
   if (outcome.issues) {
     // The issues quote the values: for a result that is encrypted — as stored, or as the class declares it — the message names the fields only.
@@ -67,6 +67,30 @@ async function validateResult(job: JobClass, json: unknown, encrypted: boolean =
   return outcome.value;
 }
 
+/** The JSON a result is stored as: a {@link JobResultError} for a value that has none (a cycle, a BigInt, `undefined`). `quiet` keeps the engine's message, which quotes property paths, out of the error. @internal */
+export function resultToJson(job: JobClass, returned: unknown, quiet: boolean): string {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(returned);
+  } catch (error) {
+    // The engine's message quotes property paths, which are data; an encrypted job keeps them out of errors and logs.
+    throw new JobResultError(`The result of ${job.job} cannot be stored as JSON${quiet ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${(error as Error).message}`}.`);
+  }
+  if (json === undefined) throw new JobResultError(`The result of ${job.job} cannot be stored as JSON (handle() returned ${typeof returned}).`);
+  return json;
+}
+
+/** Refuses a stored text of more than {@link MAX_RESULT_BYTES} UTF-8 bytes with a {@link JobResultError}. @internal */
+/** @internal The stored envelope of a result that is not encrypted, around its JSON. */
+export function plainEnvelope(json: string): string {
+  return `{"v":${RESULT_VERSION},"data":${json}}`;
+}
+
+export function checkResultSize(job: JobClass, text: string): void {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > MAX_RESULT_BYTES) throw new JobResultError(`The result of ${job.job} takes ${bytes} bytes; a result may take at most ${MAX_RESULT_BYTES}. Keep an id or a link and store the rest elsewhere.`);
+}
+
 /**
  * What `handle()` returned, as the store keeps it: checked against the job's `static result`, as JSON, within {@link MAX_RESULT_BYTES}, wrapped in a
  * versioned envelope (encrypted with `static encrypted`). Throws a {@link JobResultError} for what a retry would not change. The class must have a `static result`.
@@ -77,18 +101,9 @@ export async function writeResult(prepared: Pick<Extract<Prepared, { kind: 'read
   // Errors name no values when the job was queued encrypted or its class is: a deploy may have dropped `static encrypted` while it waited.
   // Whether the result is stored encrypted follows the class alone.
   const quiet = isEncryptedJob(job) || record.encrypted === true;
-  let json: string | undefined;
-  try {
-    json = JSON.stringify(returned);
-  } catch (error) {
-    // The engine's message quotes property paths, which are data; an encrypted job keeps them out of errors and logs.
-    throw new JobResultError(`The result of ${job.job} cannot be stored as JSON${quiet ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${(error as Error).message}`}.`);
-  }
-  if (json === undefined) throw new JobResultError(`The result of ${job.job} cannot be stored as JSON (handle() returned ${typeof returned}).`);
+  const json = resultToJson(job, returned, quiet);
   // A value that is too big is refused before it is checked or encrypted.
-  const size = (text: string) => Buffer.byteLength(text, 'utf8');
-  const tooBig = (bytes: number) => new JobResultError(`The result of ${job.job} takes ${bytes} bytes; a result may take at most ${MAX_RESULT_BYTES}. Keep an id or a link and store the rest elsewhere.`);
-  if (size(json) > MAX_RESULT_BYTES) throw tooBig(size(json));
+  checkResultSize(job, json);
   // What a reader will see: the JSON, not the value as it was returned.
   await validateResult(job, JSON.parse(json), quiet);
   let value: string;
@@ -101,9 +116,9 @@ export async function writeResult(prepared: Pick<Extract<Prepared, { kind: 'read
     }
     value = JSON.stringify({ v: RESULT_VERSION, encrypted: true, data: ciphertext });
   } else {
-    value = `{"v":${RESULT_VERSION},"data":${json}}`;
+    value = plainEnvelope(json);
   }
-  if (size(value) > MAX_RESULT_BYTES) throw tooBig(size(value));
+  checkResultSize(job, value);
   const seconds = job.resultFor === undefined ? DEFAULT_RESULT_SECONDS : (spanSeconds(job.resultFor) ?? DEFAULT_RESULT_SECONDS);
   return { id: record.uuid, job: job.job, value, expiresAt: now + Math.round(seconds * 1000) };
 }
