@@ -50,13 +50,17 @@ export const RESULT_READERS: Record<number, (envelope: Record<string, unknown>, 
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The check a result passes before it is written and after it is read: the job's `static result`. */
-async function validateResult(job: JobClass, json: unknown): Promise<unknown> {
+/**
+ * The check a result passes before it is written and after it is read: the job's `static result`. `encrypted` is whether the value was
+ * encrypted — as stored, or as the class declares it.
+ */
+async function validateResult(job: JobClass, json: unknown, encrypted: boolean = isEncryptedJob(job)): Promise<unknown> {
   const outcome = await job.result!['~standard'].validate(json);
   if (outcome.issues) {
-    // The issues quote the values: for an encrypted class the message names the fields only.
+    // The issues quote the values: for a result that is encrypted — as stored, or as the class declares it — the message names the fields only.
+    // A class may have dropped `static encrypted` since the result was written.
     throw new JobResultError(
-      isEncryptedJob(job) ? schemaMismatch(job.job, outcome.issues, 'result').message : `The result of ${job.job} does not match its static result: ${describeIssues(outcome.issues)}`,
+      encrypted ? schemaMismatch(job.job, outcome.issues, 'result').message : `The result of ${job.job} does not match its static result: ${describeIssues(outcome.issues)}`,
       outcome.issues,
     );
   }
@@ -70,12 +74,15 @@ async function validateResult(job: JobClass, json: unknown): Promise<unknown> {
  */
 export async function writeResult(prepared: Pick<Extract<Prepared, { kind: 'ready' }>, 'record' | 'job'>, returned: unknown, cipher: () => Promise<PayloadCipher>, now: number): Promise<ResultWrite> {
   const { record, job } = prepared;
+  // Errors name no values when the job was queued encrypted or its class is: a deploy may have dropped `static encrypted` while it waited.
+  // Whether the result is stored encrypted follows the class alone.
+  const quiet = isEncryptedJob(job) || record.encrypted === true;
   let json: string | undefined;
   try {
     json = JSON.stringify(returned);
   } catch (error) {
-    // The engine's message quotes property paths, which are data; an encrypted class keeps them out of errors and logs.
-    throw new JobResultError(`The result of ${job.job} cannot be stored as JSON${isEncryptedJob(job) ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${(error as Error).message}`}.`);
+    // The engine's message quotes property paths, which are data; an encrypted job keeps them out of errors and logs.
+    throw new JobResultError(`The result of ${job.job} cannot be stored as JSON${quiet ? ' (a cycle, a BigInt or a throwing toJSON())' : `: ${(error as Error).message}`}.`);
   }
   if (json === undefined) throw new JobResultError(`The result of ${job.job} cannot be stored as JSON (handle() returned ${typeof returned}).`);
   // A value that is too big is refused before it is checked or encrypted.
@@ -83,7 +90,7 @@ export async function writeResult(prepared: Pick<Extract<Prepared, { kind: 'read
   const tooBig = (bytes: number) => new JobResultError(`The result of ${job.job} takes ${bytes} bytes; a result may take at most ${MAX_RESULT_BYTES}. Keep an id or a link and store the rest elsewhere.`);
   if (size(json) > MAX_RESULT_BYTES) throw tooBig(size(json));
   // What a reader will see: the JSON, not the value as it was returned.
-  await validateResult(job, JSON.parse(json));
+  await validateResult(job, JSON.parse(json), quiet);
   let value: string;
   if (isEncryptedJob(job)) {
     let ciphertext: string;
@@ -124,7 +131,7 @@ async function readV1(envelope: Record<string, unknown>, job: JobClass, id: stri
     warn(`The stored result of ${job.job} is not encrypted, but the class is (static encrypted): it is not returned.`);
     return undefined;
   }
-  return { value: await validateResult(job, data) };
+  return { value: await validateResult(job, data, envelope.encrypted === true || isEncryptedJob(job)) };
 }
 
 /**

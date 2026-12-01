@@ -124,6 +124,20 @@ class SecretWrongJob {
   }
 }
 
+/** Encrypted when its jobs were queued; a test removes `static encrypted` before they run, as a deploy could. */
+class UnsealedJob {
+  static readonly job = 'test.unsealed';
+  static readonly schema = v.object({ secret: v.string(), cycle: v.boolean() });
+  static readonly result = v.object({ n: v.number() });
+  static encrypted = true;
+  handle(payload: JobPayload<typeof UnsealedJob>): { n: number } {
+    if (!payload.cycle) return { n: payload.secret } as never;
+    const looped: Record<string, unknown> = {};
+    looped[payload.secret] = { back: looped };
+    return looped as never;
+  }
+}
+
 class DiscardingJob {
   static readonly job = 'test.discarding';
   static readonly schema = v.object({});
@@ -265,7 +279,7 @@ class DiscardedLateRefusedJob {
   }
 }
 
-const JOBS = [DiscardedLateRefusedJob, DiscardedLateJob, SlowCheckJob, CycleJob, SwallowedJob, DateResultJob, FlakyJob, RoutedJob, ReportJob, ShortJob, LooseJob, SecretJob, PlainJob, ForgetfulJob, BigJob, WrongJob, SecretWrongJob, DiscardingJob, ThrowingJob, NoJsonJob];
+const JOBS = [UnsealedJob, DiscardedLateRefusedJob, DiscardedLateJob, SlowCheckJob, CycleJob, SwallowedJob, DateResultJob, FlakyJob, RoutedJob, ReportJob, ShortJob, LooseJob, SecretJob, PlainJob, ForgetfulJob, BigJob, WrongJob, SecretWrongJob, DiscardingJob, ThrowingJob, NoJsonJob];
 
 interface Line {
   readonly level: 'warn' | 'error';
@@ -480,6 +494,23 @@ describe.each(kinds)('job results on the %s queue', (kind) => {
       expect(entry!.exception).toContain('The result of test.secret-wrong does not match its schema (fields: token).');
       expect(entry!.exception).not.toContain('12345678');
       expect(ctx.lines.map((line) => line.message).join('\n')).not.toContain('12345678');
+    });
+
+    it('names the fields only for a job queued encrypted whose class is no longer encrypted', async () => {
+      await using ctx = await setup();
+      await ctx.queue.dispatch(UnsealedJob, { secret: SECRET, cycle: false });
+      await ctx.queue.dispatch(UnsealedJob, { secret: SECRET, cycle: true });
+      UnsealedJob.encrypted = false;
+      try {
+        expect(await ctx.work()).toMatchObject({ failed: 2 });
+      } finally {
+        UnsealedJob.encrypted = true;
+      }
+      const exceptions = (await ctx.under.failed.all()).map((entry) => entry.exception);
+      expect(exceptions.some((exception) => exception.includes('The result of test.unsealed does not match its schema (fields: n).'))).toBe(true);
+      expect(exceptions.some((exception) => exception.includes('The result of test.unsealed cannot be stored as JSON (a cycle, a BigInt or a throwing toJSON())'))).toBe(true);
+      expect(exceptions.join('\n')).not.toContain(SECRET);
+      expect(ctx.lines.map((line) => line.message).join('\n')).not.toContain(SECRET);
     });
   });
 
@@ -873,6 +904,30 @@ describe.each(kinds)('job results on the %s queue', (kind) => {
     const id = crypto.randomUUID();
     await plant(ctx.under.driver, { id, job: 'test.report', value: JSON.stringify({ v: 1, data: { url: 5 } }), expiresAt: ctx.under.clock.now() + 60_000 });
     await expect(ctx.queue.result(ReportJob, id)).rejects.toBeInstanceOf(JobResultError);
+  });
+
+  it('names the fields only when an encrypted result of a class that is no longer encrypted does not match the schema', async () => {
+    await using ctx = await setup();
+    const cipher = await ctx.connections.cipher();
+    const id = crypto.randomUUID();
+    // Written while the class was encrypted; the deploy since removed static encrypted from it.
+    const data = await cipher.encrypt(JSON.stringify({ n: SECRET }), resultContext('test.wrong', id));
+    await plant(ctx.under.driver, { id, job: 'test.wrong', value: JSON.stringify({ v: 1, encrypted: true, data }), expiresAt: ctx.under.clock.now() + 60_000 });
+    const error = await ctx.queue.result(WrongJob, id).then(() => undefined, (thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(JobResultError);
+    expect((error as Error).message).toBe('The result of test.wrong does not match its schema (fields: n).');
+    expect(JSON.stringify(ctx.lines)).not.toContain(SECRET);
+    // The fake reads through the same reader.
+    const fake = new QueueFake(ctx.application.container);
+    const stored = (await (await storeOf(ctx.under.driver)).result(id))!;
+    const spy = vi.spyOn(MemoryQueueDriver.prototype, 'composition').mockImplementation(async function (this: MemoryQueueDriver) {
+      return { result: async () => stored } as unknown as QueueComposition;
+    });
+    try {
+      await expect(fake.result(WrongJob, id)).rejects.toThrow('The result of test.wrong does not match its schema (fields: n).');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('reads the result through the fake after work()', async () => {
