@@ -19,9 +19,9 @@ import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import { parseMember } from './drivers/redis.ts';
 import { QueueFake } from './fake.ts';
 import type { JobEvent } from './events.ts';
-import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, Queue, QueueServiceProvider, type JobContext, type JobMiddlewareContext, type JobPayload } from './index.ts';
+import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, Queue, QueueServiceProvider, type JobClass, type JobContext, type JobMiddlewareContext, type JobPayload } from './index.ts';
 import { prepareRecord, QueueManager, RECORD_OPTIONS } from './queue.ts';
-import { JobKeyLockError, JobRegistry, QueueError, QueueSetupError } from './registry.ts';
+import { addFromProvider, JobKeyLockError, JobRegistry, QueueError, QueueSetupError } from './registry.ts';
 import { JOB_REGISTRY, JobOnceBusyError, withoutOverlapping } from './locks.ts';
 import { cipherContext, isQueueId, JobPayloadError, JobRunner, nextInChain, parseRecord, RECORD_READERS } from './runner.ts';
 import { JobStuckError, JobTimeoutError, Worker } from './worker.ts';
@@ -401,6 +401,31 @@ describe('the job registry', () => {
     expect(() => registry.add([NoSchema as never], 'module x')).toThrow(/needs static schema/);
     expect(() => registry.add([NoHandle as never], 'module x')).toThrow(/needs a handle\(payload, job\) method/);
     expect(() => registry.add([Framework], 'module x')).toThrow(/names under "marmeon\." belong to the framework/);
+  });
+
+  // The column of failed jobs and the stores of batches and results keep 255 characters of a job's name; a name has only ASCII letters, digits and . - _ :, so a character, a UTF-16 unit and a byte are one.
+  it('refuses a job name of more than 255 characters at the start, for a module and for a provider, and takes one of 255', () => {
+    const named = (job: string) =>
+      class Named {
+        static readonly job = job;
+        static readonly schema = v.object({});
+        handle() {}
+      };
+    const longest = 'a'.repeat(255);
+    expect(new JobRegistry().add([named(longest)], 'module x').get(longest)).toBeDefined();
+    expect(addFromProvider(new JobRegistry(), [named(longest)], 'provider X').get(longest)).toBeDefined();
+    for (const register of [(registry: JobRegistry, job: JobClass) => registry.add([job], 'module x'), (registry: JobRegistry, job: JobClass) => addFromProvider(registry, [job], 'provider X')]) {
+      let thrown: unknown;
+      try {
+        register(new JobRegistry(), named('b'.repeat(256)));
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(QueueSetupError);
+      expect((thrown as Error).message).toMatch(/\[marmeon:Q4\].*static job is at most 255 characters, but this one has 256/);
+      // The whole name is not echoed.
+      expect((thrown as Error).message).not.toContain('b'.repeat(100));
+    }
   });
 });
 

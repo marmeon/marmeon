@@ -587,6 +587,36 @@ describe.each(kinds)('job results on the %s queue', (kind) => {
     expect(ctx.lines.filter((line) => line.message.includes('no lowercase UUID'))).toHaveLength(1);
   });
 
+  it('writes no result for a job whose name is longer than the stores keep, warns once, and acknowledges it: the job runs once', async () => {
+    await using ctx = await setup();
+    // A registry of an app's own cannot be told apart from the real one, so the worker does not rely on the start check alone.
+    class LongNamedJob {
+      static readonly job = 'a'.repeat(256);
+      static readonly schema = v.object({});
+      static readonly result = v.object({ ok: v.boolean() });
+      static readonly tries = 3;
+      handle(): { ok: boolean } {
+        calls.push('long-named');
+        return { ok: true };
+      }
+    }
+    calls.length = 0;
+    const standIn = { get: (name: string) => (name === LongNamedJob.job ? LongNamedJob : undefined), has: (job: unknown) => job === LongNamedJob, all: () => [LongNamedJob] } as unknown as JobRegistry;
+    const container = ctx.application.container;
+    const runner = new JobRunner(container, standIn, () => ctx.connections.cipher());
+    const worker = new Worker({ driver: ctx.under.driver, connection: 'result-x', runner, failed: ctx.under.failed, clock: ctx.under.clock, logger: container.make(Logger) });
+    const record = (uuid: string) => JSON.stringify({ v: 1, uuid, job: LongNamedJob.job, data: {}, tries: 3, backoff: [], dispatchedAt: ctx.under.clock.now() });
+    await ctx.under.driver.push('default', record(crypto.randomUUID()), 0);
+    await ctx.under.driver.push('default', record(crypto.randomUUID()), 0);
+    expect(await worker.run({ queues: ['default'], stopWhenEmpty: true })).toMatchObject({ processed: 2, failed: 0 });
+    expect(calls).toEqual(['long-named', 'long-named']);
+    expect(await ctx.under.driver.size('default')).toBe(0);
+    expect(await ctx.under.failed.all()).toEqual([]);
+    expect(ctx.lines.filter((line) => line.message.includes('longer than 255 characters'))).toHaveLength(1);
+    // The name is never echoed whole: a name that long is shortened in the message.
+    expect(ctx.lines.some((line) => line.message.includes('a'.repeat(100)))).toBe(false);
+  });
+
   it('checks the result inside the attempt: its timeout reaches a schema that waits for the signal', async () => {
     await using ctx = await setup();
     const id = await ctx.queue.dispatch(SlowCheckJob, {});

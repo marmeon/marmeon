@@ -5,11 +5,11 @@ import type { Batch, BatchDispatchOptions, ChildOutcome, DispatchedFlow, FlowNod
 import { JobResultError, readResult } from './results.ts';
 import { prepareRecord } from './queue.ts';
 import { priorityOf, COMPOSED_RECORD_VERSION, delaySeconds } from './runner.ts';
-import { QueueError, type JobRegistry } from './registry.ts';
+import { MAX_JOB_NAME_LENGTH, QueueError, type JobRegistry } from './registry.ts';
 import type { PayloadCipher } from './runner.ts';
 
 /** The longest name of a job a batch takes, in characters: the width of the column that names a job in the stores of batches and results. */
-export const MAX_BATCH_JOB_NAME = 255;
+export const MAX_BATCH_JOB_NAME = MAX_JOB_NAME_LENGTH;
 
 /** The continuations of a batch, in the order they are checked. */
 const CONTINUATIONS = ['then', 'catch', 'finally'] as const;

@@ -173,7 +173,7 @@ belongs to the framework, stop the app at the start.
 
 | Static | Default | What it does |
 | --- | --- | --- |
-| `job` | required | The stable name the queue stores. Never derived from the class name, so renaming the class breaks no waiting job. |
+| `job` | required | The stable name the queue stores, at most 255 characters (a longer name stops the start with a `Q4` error). Never derived from the class name, so renaming the class breaks no waiting job. |
 | `schema` | required | The payload's schema. Checked at the dispatch and again before `handle()` runs. |
 | `tries` | `1` | Attempts in all. `1` means no retry. |
 | `backoff` | `0` | The wait before the next attempt: one value, or one per retry, such as `[10, { minutes: 1 }, 300]`. A number is seconds, at most 2,147,483,647. The last repeats. |
@@ -1049,7 +1049,7 @@ export class DigestService {
 | `unique` | Not accepted: a batch queues no unique jobs. |
 | `flows`, `onChildFailure` | Not accepted: they belong to [`flow()`](#nested-flows), and a batch takes `allowFailures` where a flow takes `onChildFailure`. |
 
-A job name of more than 255 characters, in a job or in a continuation, is refused when you dispatch the batch.
+A job name of more than 255 characters stops the start (`Q4`), so no registered job has one.
 
 ### When `then`, `catch` and `finally` run
 
@@ -1220,7 +1220,7 @@ The id of the flow is what [`findBatch()`](#reading-a-batch) and [`cancelBatch()
 | `flows` | Flows nested in this one, made with `queue.flowNode()`. See [Nested flows](#nested-flows). |
 | `unique` | Not accepted: a flow queues no unique jobs. |
 
-A job name of more than 255 characters, in a child or in the parent, is refused when you dispatch the flow.
+A job name of more than 255 characters stops the start (`Q4`), so no registered job has one.
 
 ### When the parent runs, and when it fails
 

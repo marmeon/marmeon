@@ -127,6 +127,12 @@ function notSpan(value: unknown): string {
   return `a value of type ${kindOf(value)}`;
 }
 
+/**
+ * The longest job name the queue accepts, in characters (`failed_jobs.job`, `job_results.job` and the member rows of batches hold 255). A name has only ASCII letters, digits and `. - _ :`,
+ * so a character, a UTF-16 unit and a byte are the same, and the count is exact for each column. @internal
+ */
+export const MAX_JOB_NAME_LENGTH = 255;
+
 /** The job's name, after checking the class has what a job needs. */
 export function checkJobClass(job: JobClass, source: string, provider = false): string {
   // Safe names and the source go to a provider's job only: any other job's messages have their own wording.
@@ -143,6 +149,9 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
           (typeof job.job === 'string' ? ` "${job.job}" is not one.` : ''),
       ),
     );
+  }
+  if (job.job.length > MAX_JOB_NAME_LENGTH) {
+    throw new QueueSetupError(withCode('Q4', `${label} (${source}) has a name that is too long: static job is at most ${MAX_JOB_NAME_LENGTH} characters, but this one has ${job.job.length} (the failed jobs and the results of a job keep its name in ${MAX_JOB_NAME_LENGTH}). Shorten it.`));
   }
   if (typeof job.schema?.['~standard']?.validate !== 'function') {
     throw new QueueSetupError(withCode('Q4', `${label} (${job.job}, ${source}) needs static schema — a Standard Schema of its payload, e.g. v.object({ userId: v.number() }).`));

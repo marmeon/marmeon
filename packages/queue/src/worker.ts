@@ -10,7 +10,7 @@ import type { Batch, ChildOutcome, JobClass, PendingJob } from './job.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
-import { MAX_DELAY_SECONDS, QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
+import { MAX_DELAY_SECONDS, MAX_JOB_NAME_LENGTH, QueueError, QueueSetupError, retryForOf, timeoutOf } from './registry.ts';
 import { CLOCK_SKEW_MS, envelopeOf, FOREIGN_LIMIT_SECONDS, nextInChain, parseRecord, schemaMismatch, type JobRunner, type Prepared, type RecordIdentity, type Attempted, type Requested } from './runner.ts';
 import { bounded, longTimeout, pause, sleep } from './timers.ts';
 
@@ -1721,16 +1721,16 @@ export class Worker {
   }
 
   /**
-   * Whether the driver keeps this job's result: a driver without a store, or a job id that is no lowercase UUID (a driver would refuse the
+   * Whether the driver keeps this job's result: a driver without a store, a job name longer than a store keeps, or a job id that is no lowercase UUID (a driver would refuse the
    * settlement and leave the finished job claimed), is said once per job name and process, and the job is acknowledged without a result.
    */
   async #storeKeepsResults(job: string, id: string): Promise<boolean> {
-    const why = !isCompositionId(id) ? 'its id is no lowercase UUID' : (await this.#deps.driver.composition?.()) === undefined ? `the ${this.#deps.connection} queue connection cannot keep job results` : undefined;
+    const why = !isCompositionId(id) ? 'its id is no lowercase UUID' : job.length > MAX_JOB_NAME_LENGTH ? `its name is longer than ${MAX_JOB_NAME_LENGTH} characters, the most a store keeps` : (await this.#deps.driver.composition?.()) === undefined ? `the ${this.#deps.connection} queue connection cannot keep job results` : undefined;
     if (why === undefined) return true;
     const key = `${job}\0${why}`;
     if (!this.#warnedNoStore.has(key)) {
       this.#warnedNoStore.add(key);
-      guardedLog(() => this.#deps.logger.child({ job }).warn(`The result of ${job} is not stored: ${why} (see docs/queues.md#job-results).`));
+      guardedLog(() => this.#deps.logger.child({ job }).warn(`The result of ${job.length > MAX_JOB_NAME_LENGTH ? `${job.slice(0, 40)}…` : job} is not stored: ${why} (see docs/queues.md#job-results).`));
     }
     return false;
   }
