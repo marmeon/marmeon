@@ -311,6 +311,29 @@ export const COMPARISONS: readonly Comparison[] = [
       testing: { status: 'partly', source: 'https://supabase.com/docs/guides/functions/unit-test', note: 'Deno tests for Edge Functions' },
     },
   },
+  {
+    slug: 'firebase',
+    name: 'Firebase',
+    kind: 'Backend as a service',
+    summary: "Google's hosted platform with a document database, sign-in, files and functions, next to a backend you write in TypeScript with SQL.",
+    description: 'Marmeon and Firebase compared: a backend you write and run in TypeScript with SQL, or hosted Firestore, Auth and Functions. When each fits.',
+    asOf: { month: 'December 2026', version: 'the hosted platform and Firebase CLI 15.37' },
+    group: 'Backend platforms',
+    features: {
+      routing: { status: 'partly', source: 'https://firebase.google.com/docs/functions/http-events', note: 'Each function answers at its own URL; routes inside one come from Express or Flask' },
+      pages: { status: 'bring-your-own', source: 'https://firebase.google.com/docs/app-hosting', note: 'Pages come from the framework you deploy, such as Next.js or Angular on App Hosting' },
+      validation: { status: 'partly', source: 'https://firebase.google.com/docs/firestore/security/rules-conditions', note: "Security Rules can check the data of a client's write before it is stored" },
+      authentication: { status: 'hosted', source: 'https://firebase.google.com/docs/auth', note: 'Firebase Authentication: passwords, phone, social providers and anonymous sign-in, as a service' },
+      authorization: { status: 'hosted', source: 'https://firebase.google.com/docs/rules', note: 'Security Rules for Firestore, Realtime Database and Cloud Storage, deployed apart from your app' },
+      database: { status: 'hosted', source: 'https://firebase.google.com/docs/firestore', note: 'Firestore stores schemaless documents; SQL Connect adds a managed Postgres with migrations' },
+      queues: { status: 'hosted', source: 'https://firebase.google.com/docs/functions/task-functions', note: 'Task queue functions on Google Cloud Tasks, with retry and rate limits set in code' },
+      scheduling: { status: 'hosted', source: 'https://firebase.google.com/docs/functions/schedule-functions', note: 'Scheduled functions, run by Cloud Scheduler' },
+      mail: { status: 'partly', source: 'https://firebase.google.com/docs/extensions/official/firestore-send-email', note: 'Auth sends its own emails; the Trigger Email extension sends others until March 2027' },
+      realtime: { status: 'hosted', source: 'https://firebase.google.com/docs/firestore', note: 'Firestore listeners push changed documents to clients, with an offline cache on mobile and web' },
+      storage: { status: 'hosted', source: 'https://firebase.google.com/docs/storage', note: 'Cloud Storage for Firebase: files in a Google Cloud Storage bucket, guarded by Security Rules' },
+      testing: { status: 'partly', source: 'https://firebase.google.com/docs/functions/unit-testing', note: 'Local emulators; in offline mode the functions test SDK needs stubs for Firebase calls' },
+    },
+  },
 ];
 
 export const comparisonPath = (slug: string) => `${COMPARE_URL}/${slug}`;
