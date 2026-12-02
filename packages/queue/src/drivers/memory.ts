@@ -408,6 +408,13 @@ export class MemoryFailedJobStore implements FailedJobStore {
     return this.#jobs.delete(uuid);
   }
 
+  /** Removes the entry of `job.uuid` only while it is still `job`: same `failedAt`, `payload` and `exception`. Not on `FailedJobStore`: `queue:retry` uses it for the built-in stores. */
+  async forgetIfUnchanged(job: FailedJob): Promise<boolean> {
+    const stored = this.#jobs.get(job.uuid);
+    if (stored === undefined || stored.failedAt !== job.failedAt || stored.payload !== job.payload || stored.exception !== job.exception) return false;
+    return this.#jobs.delete(job.uuid);
+  }
+
   async flush(): Promise<number> {
     const count = this.#jobs.size;
     this.#jobs.clear();

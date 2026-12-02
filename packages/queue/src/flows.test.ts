@@ -811,6 +811,29 @@ describe.each(kinds)('flows on the %s queue', (kind) => {
       return new QueuePruneBatchesCommand(ctx.connections, ctx.under.clock).handle({ root: tempDir('marmeon-queue-flows-'), args: [], options: { connection: 'batch-x' }, output, spawn: async () => 0 } as never);
     };
 
+    it('keeps a failure that a worker records after the parent was queued again, and the flow is marked as waiting again', async () => {
+      await using ctx = await setup();
+      failing.add(0);
+      const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(2));
+      await ctx.work();
+      const read = (await ctx.under.failed.find(flow.jobId))!;
+      const reopen = vi.spyOn(await storeOf(ctx.under.driver), 'reopenParent');
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+      vi.spyOn(ctx.under.driver, 'push').mockImplementation(async (queue, payload, delay, options) => {
+        const id = await push(queue, payload, delay, options);
+        await ctx.under.failed.record({ ...read, payload, failedAt: read.failedAt + 1000, exception: 'Error: failed again' });
+        return id;
+      });
+      const before = await ctx.queue.size('default');
+      const { code, lines } = await retry(ctx, [flow.jobId]);
+      expect(code).toBe(0);
+      expect(lines).toEqual([expect.stringContaining(`(${flow.jobId}) again`), expect.stringContaining('newer failure')]);
+      expect(await ctx.under.failed.find(flow.jobId)).toMatchObject({ exception: 'Error: failed again' });
+      expect(await ctx.queue.size('default')).toBe(before + 1);
+      expect(reopen.mock.calls).toEqual([[flow.id]]);
+      await expect(reopen.mock.results[0]!.value).resolves.toBe(true);
+    });
+
     it('keeps a flow whose failed parent was retried and waits again (a paused queue) for as long as it waits, and the parent then runs', async () => {
       await using ctx = await setup();
       const flow = await ctx.queue.flow(ReportJob, { tag: 'a' }, charts(1));

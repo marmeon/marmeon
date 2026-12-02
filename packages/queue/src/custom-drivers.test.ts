@@ -2,10 +2,10 @@ import { createApplication, Logger, type Application, type ModuleDefinition, typ
 import { Connections, DatabaseServiceProvider } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { silent } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
-import type { FailedJobStoreFactory, QueueDriver, QueueDriverFactory, QueuedPush, ReservedJob } from './driver.ts';
+import type { FailedJob, FailedJobStore, FailedJobStoreFactory, QueueDriver, QueueDriverFactory, QueuedPush, ReservedJob } from './driver.ts';
 import { MemoryFailedJobStore, MemoryQueueDriver } from './drivers/memory.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
 import { Queue, QueueConfig, QueueServiceProvider, QueueSetupError, type JobPayload } from './index.ts';
@@ -258,6 +258,28 @@ describe('fail closed', () => {
     expect(code).toBe(1);
     expect(lines[0]).toMatch(/connection "gone", which is not configured\. Known: sync, database, redis, memory-x/);
     expect(await app.container.make(Queue).size()).toBe(0);
+  });
+
+  it('queue:retry removes the entry of a store from failedJobDrivers by id, once', async () => {
+    const entries = new Map<string, FailedJob>();
+    const store: FailedJobStore = {
+      record: async (job) => void entries.set(job.uuid, job),
+      all: async () => [...entries.values()],
+      find: async (uuid) => entries.get(uuid),
+      forget: async (uuid) => entries.delete(uuid),
+      flush: async () => 0,
+      prune: async () => 0,
+    };
+    const forget = vi.spyOn(store, 'forget');
+    const payload = JSON.stringify({ v: 1, uuid: 'kept', job: 'test.note', data: { text: 'a' }, tries: 1, backoff: [], dispatchedAt: 0 });
+    await store.record({ uuid: 'kept', connection: 'memory-x', queue: 'default', job: 'test.note', payload, exception: 'x', failedAt: 1 });
+    await using app = await boot([pluginProvider('MemoryPackage', { queueDrivers: { 'memory-x': memoryX }, failedJobDrivers: { 'failed-x': () => store } })], { QUEUE_DRIVER: 'memory-x', QUEUE_FAILED_DRIVER: 'failed-x' });
+    const lines: string[] = [];
+    const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(`error: ${line}`), warn: (line: string) => lines.push(`warn: ${line}`), line: (line = '') => lines.push(line) };
+    const code = await app.container.make(QueueRetryCommand).handle({ root: tempDir('marmeon-queue-custom-drivers-'), args: ['kept'], options: {}, output } as never);
+    expect([code, lines]).toEqual([0, ['Queued test.note (kept) again on memory-x/default']]);
+    expect(forget.mock.calls).toEqual([['kept']]);
+    expect(await store.find('kept')).toBeUndefined();
   });
 
   it('stops the start for a driver that returns no driver', async () => {
