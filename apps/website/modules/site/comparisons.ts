@@ -358,6 +358,29 @@ export const COMPARISONS: readonly Comparison[] = [
       testing: { status: 'built-in', source: 'https://guides.rubyonrails.org/testing.html' },
     },
   },
+  {
+    slug: 'django',
+    name: 'Django',
+    kind: 'Python framework',
+    summary: 'The Python framework with an ORM, migrations, the admin, auth with permissions, forms and templates, next to TypeScript with React pages typed from the controller.',
+    description: 'Marmeon and Django compared: Python with templates against TypeScript with React pages, sign-in, jobs, real-time, and when Django is the better choice.',
+    asOf: { month: 'December 2026', version: 'Django 6.1.4' },
+    group: 'Other languages',
+    features: {
+      routing: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/http/urls/' },
+      pages: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/templates/' },
+      validation: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/forms/' },
+      authentication: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/auth/' },
+      authorization: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/auth/default/' },
+      database: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/migrations/' },
+      queues: { status: 'partly', source: 'https://docs.djangoproject.com/en/6.1/topics/tasks/', note: 'Defines and queues tasks; a worker and a production backend come from a third-party package' },
+      scheduling: { status: 'bring-your-own', scope: true, note: 'Not covered by the Django documentation' },
+      mail: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/email/' },
+      realtime: { status: 'partly', source: 'https://docs.djangoproject.com/en/6.1/ref/request-response/', note: 'Streams server-sent events from a view under ASGI; WebSockets come from Channels, a separate package' },
+      storage: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/files/' },
+      testing: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/testing/tools/' },
+    },
+  },
 ];
 
 export const comparisonPath = (slug: string) => `${COMPARE_URL}/${slug}`;
