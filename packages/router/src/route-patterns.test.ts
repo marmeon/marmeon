@@ -158,6 +158,6 @@ describe('a pattern the router cannot read the same way everywhere', () => {
   });
 
   it('lets a parameter end a segment and an optional one end the path', () => {
-    for (const pattern of ['/a/:x/', '/a/:x/b', '/a/:x/:y?', '/a/:x{[a-z]+\\.json}', '/a/:x{(?:a|b)}', '/a/:x{(?<=a)b}']) expect(patternProblem(pattern)).toBeUndefined();
+    for (const pattern of ['/a/:x/', '/a/:x/b', '/a/:x/:y?', '/a/:x{[a-z]+\\.json}', '/a/:x{(?:a|b)}', '/a/:x{(?<=a)b}', '/b/:id{\\\\k}']) expect(patternProblem(pattern)).toBeUndefined();
   });
 });
