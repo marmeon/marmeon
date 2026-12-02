@@ -1,9 +1,19 @@
-/* The comparison pages (the overview and one page per tool): the docs' prose in the site layout, in the footer's width. */
+/* The comparison pages (the overview and one page per tool): a product comparison in cards and one wide table, in the footer's width. */
 .compare-page {
   box-sizing: border-box;
   max-width: 1280px;
   margin: 0 auto;
   padding: var(--space-7) clamp(20px, 4vw, 48px) 5rem;
+  overflow-wrap: anywhere;
+}
+
+.compare-article {
+  min-width: 0;
+}
+
+.compare-head {
+  max-width: 52rem;
+  margin-bottom: var(--space-8);
 }
 
 /* The label above the title, in the label voice of the docs' eyebrow; its link keeps the accent. */
@@ -20,46 +30,316 @@
   color: var(--accent);
 }
 
-.compare-page .doc h1 {
-  margin-top: var(--space-3);
-  margin-bottom: var(--space-3);
+.compare-head h1 {
+  margin: var(--space-3) 0 var(--space-4);
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: var(--text-h1);
+  font-weight: 600;
+  letter-spacing: var(--tracking-display);
+  line-height: 1;
+}
+
+@media (max-width: 900px) {
+  .compare-head h1 {
+    font-size: 2.625rem;
+  }
+}
+
+/* The lead: the Markdown before the first H2, larger than the body. */
+.compare-lead,
+.compare-lead.doc {
+  max-width: none;
+  color: var(--fg-2);
+  font-size: 1.25rem;
+  line-height: 1.6;
+}
+
+.compare-lead > p:last-child,
+p.compare-lead {
+  margin-bottom: 0;
 }
 
 .compare-asof {
-  margin: 0 0 var(--space-6);
+  margin: var(--space-4) 0 0;
   color: var(--muted);
+  font-size: var(--text-sm);
 }
 
+/* One block of the page under an H2. */
+.compare-section {
+  min-width: 0;
+  margin-top: var(--space-8);
+}
+
+.compare-article > .compare-section:first-of-type,
+.compare-head + .compare-section {
+  margin-top: 0;
+}
+
+.compare-section > h2,
+.compare-more h2 {
+  margin: 0 0 var(--space-5);
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: var(--text-h2);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+/* Prose inside a card or a column: the docs' typography, in the width the block gives it. */
 .compare-page .doc {
-  overflow-wrap: anywhere;
+  max-width: none;
+  font-size: var(--text-sm);
+  line-height: 1.7;
 }
 
-/* The overview: one card per tool. */
-.compare-list {
+.compare-page .doc > :last-child {
+  margin-bottom: 0;
+}
+
+/* Cards: the surface of the landing page — a raised ground, a hairline, a radius. */
+.compare-card {
+  min-width: 0;
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+}
+
+.compare-card h3 {
+  margin: 0 0 var(--space-3);
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: var(--text-h3);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.compare-card-marmeon {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.compare-cards {
   display: grid;
   gap: var(--space-4);
-  margin: var(--space-6) 0 0;
+}
+
+.compare-cards-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.compare-cards-topics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 1100px) {
+  .compare-cards-topics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .compare-cards-pair,
+  .compare-cards-topics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The table at the page's full width. Wide screens: the header row sticks to the top while the page scrolls. Narrow screens: the table scrolls inside its own box. */
+.compare-table .table {
+  margin: 0;
+  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+}
+
+.compare-table table {
+  width: 100%;
+  min-width: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--text-sm);
+}
+
+.compare-table th,
+.compare-table td {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.compare-table :is(th, td):first-child,
+.compare-table :is(th, td):last-child {
+  padding-inline: var(--space-4);
+}
+
+.compare-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-sunken);
+  color: var(--fg-2);
+}
+
+.compare-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* The box keeps its overflow visible for the sticky header, so the corner cells take the box's inner radius themselves — otherwise their ground paints square corners over the rounded border. */
+.compare-table thead th:first-child {
+  border-start-start-radius: calc(var(--radius-lg) - 1px);
+}
+
+.compare-table thead th:last-child {
+  border-start-end-radius: calc(var(--radius-lg) - 1px);
+}
+
+.compare-table tbody tr:last-child td:first-child {
+  border-end-start-radius: calc(var(--radius-lg) - 1px);
+}
+
+.compare-table tbody tr:last-child td:last-child {
+  border-end-end-radius: calc(var(--radius-lg) - 1px);
+}
+
+/* The row label. */
+.compare-table td:first-child {
+  width: 16%;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* The Marmeon column. */
+.compare-table :is(th, td):nth-child(2) {
+  border-inline: 1px solid var(--accent);
+  background: var(--accent-tint);
+}
+
+.compare-table th:nth-child(2) {
+  color: var(--accent-strong);
+}
+
+@media (max-width: 760px) {
+  .compare-table .table {
+    overflow-x: auto;
+  }
+
+  .compare-table table {
+    min-width: 640px;
+  }
+
+  .compare-table th {
+    position: static;
+  }
+}
+
+/* When the other tool is the better choice, and the way over: side by side. */
+.compare-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-7);
+  margin-top: var(--space-8);
+}
+
+.compare-columns > .compare-section {
+  margin-top: 0;
+}
+
+@media (max-width: 900px) {
+  .compare-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-8);
+  }
+}
+
+/* The overview: one card per tool, the whole card the link. */
+.compare-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: var(--space-4);
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.compare-list li {
-  padding: var(--space-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+.compare-list .compare-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  transition: border-color var(--duration-fast);
+}
+
+.compare-list .compare-card:hover,
+.compare-list .compare-card:focus-within {
+  border-color: var(--accent);
+}
+
+.compare-card-link {
+  order: 1;
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: var(--text-h3);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  text-decoration: none;
+}
+
+/* The link's box covers the card. */
+.compare-card-link::after {
+  position: absolute;
+  inset: 0;
+  content: '';
 }
 
 .compare-list p {
-  margin: var(--space-2) 0 0;
+  order: 2;
+  margin: 0;
+  color: var(--fg-body);
+  font-size: var(--text-sm);
+  line-height: 1.6;
 }
 
 .compare-kind {
-  display: block;
-  margin-top: var(--space-1);
-  color: var(--muted);
+  order: 0;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--text-label);
+  letter-spacing: var(--tracking-label);
+  text-transform: uppercase;
 }
 
-/* The other comparisons, below the text. */
+/* The other comparisons, below the text: small cards. */
 .compare-more {
-  margin-top: var(--space-7);
+  margin-top: var(--space-9);
+}
+
+.compare-more-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.compare-more-list a {
+  display: block;
+  padding: var(--space-3) var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  color: var(--fg);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.compare-more-list a:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
 }

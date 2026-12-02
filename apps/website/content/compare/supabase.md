@@ -1,6 +1,6 @@
 # Marmeon vs Supabase
 
-Marmeon is a TypeScript framework: you write the backend, and it runs as your own Node process. Supabase is a hosted platform around Postgres, with sign-in, file storage and a generated data API. The two can meet, because Marmeon [runs on Postgres](../../../../docs/database.md#postgres) and a Supabase database is a Postgres database with a standard connection string.
+Marmeon is a TypeScript framework that brings the pieces of a backend as one set: [routes and controllers](../../../../docs/controllers.md#introduction), [policies](../../../../docs/authorization.md#introduction), [jobs](../../../../docs/queues.md#introduction), [a scheduler](../../../../docs/scheduling.md#introduction), [mail](../../../../docs/mail.md#introduction) and [sign-in](../../../../docs/authentication.md#introduction), in one codebase you write and run as your own Node process. Supabase is a hosted platform around Postgres, with sign-in, file storage and a generated data API that a front end can call directly. The difference that matters most is where your backend logic lives. The two can meet, because Marmeon [runs on Postgres](../../../../docs/database.md#postgres) and a Supabase database is a Postgres database with a standard connection string.
 
 ## What each is
 
@@ -12,6 +12,7 @@ Supabase gives every project [a full Postgres database](https://supabase.com/doc
 
 | | Marmeon | Supabase |
 | --- | --- | --- |
+| Where the logic lives | [One TypeScript codebase](../../../../docs/why-marmeon.md#what-it-stands-for) | Database functions, triggers, RLS policies, Edge Functions and client code |
 | What you run | Your own app as a [Node process](../../../../docs/deployment.md#roles-and-processes) | A hosted project, or a self-hosted single project |
 | Database | [SQLite by default, Postgres with the pg driver](../../../../docs/database.md#configuration) | Postgres in every project |
 | Data access | Your routes and controllers, with [typed queries](../../../../docs/database.md#introduction) | A REST API from PostgREST, and GraphQL through pg_graphql |
@@ -26,9 +27,15 @@ Supabase gives every project [a full Postgres database](https://supabase.com/doc
 
 ## How they differ
 
+### Where the business logic lives
+
+In a Supabase app, the logic of the backend spreads across several places, each with its own language, deployment and way to test. [Database functions](https://supabase.com/docs/guides/database/functions) live inside the database, are written in SQL or a procedural language such as plpgsql, and are called from the app as remote procedure calls. [Triggers](https://supabase.com/docs/guides/database/postgres/triggers) run such a function automatically on table events. [Row Level Security policies](https://supabase.com/docs/guides/database/postgres/row-level-security) are rules written in SQL and attached to tables. [Edge Functions](https://supabase.com/docs/guides/functions) are TypeScript on Deno, deployed through the dashboard, the CLI or MCP. The client code calls [the data API](https://supabase.com/docs/guides/api) directly from the browser. The database code is [tested in SQL with pgTAP](https://supabase.com/docs/guides/database/testing), and Edge Functions [with Deno's test runner](https://supabase.com/docs/guides/functions/unit-test).
+
+In Marmeon, the logic lives in one TypeScript codebase: [controllers](../../../../docs/controllers.md#introduction), [validation](../../../../docs/validation.md#introduction), [policies](../../../../docs/authorization.md#writing-policies), [jobs](../../../../docs/queues.md#writing-jobs) and [mail](../../../../docs/mail.md#writing-mails). [Types run from the database column to the form error](../../../../docs/why-marmeon.md#what-it-stands-for), and you test it all with [one test runner](../../../../docs/testing.md#introduction), with [fakes for mail, the queue, storage and the schedule](../../../../docs/fakes.md#introduction).
+
 ### Who writes the backend
 
-With Marmeon, you write the backend. A request reaches a route, a controller and a [policy](../../../../docs/authorization.md#introduction), and your code decides what the response holds. With Supabase, the data API sits on your tables, and a front end or a mobile app can call it without a server of your own. Supabase also lets you run a server of your own next to the API.
+With Marmeon, you write the backend. A request reaches [a route](../../../../docs/routing.md#route-files), [a controller](../../../../docs/controllers.md#introduction) and a [policy](../../../../docs/authorization.md#introduction), and your code decides what the response holds. With Supabase, the data API sits on your tables, and a front end or a mobile app can call it without a server of your own. Supabase also lets you run a server of your own next to the API.
 
 ### Where authorization lives
 
@@ -48,12 +55,9 @@ Marmeon runs [jobs on a queue](../../../../docs/queues.md#introduction) and [tas
 
 ## When Supabase is the better choice
 
-- You want no server of your own, and your front end or mobile app talks to the hosted API directly.
-- You need one data API for several clients, and you want official client libraries in JavaScript, Dart, Swift, Python, C# and Kotlin.
-- You want managed backups, point-in-time recovery or database branching from the platform. Backups and point-in-time recovery are features of paid plans.
-- You need SAML single sign-on, phone sign-in, or a social provider beyond the five that Marmeon brings.
-- You keep vector embeddings next to your data and want pgvector in the same database.
-- Your team prefers to write authorization as SQL policies in the database.
+- You want no server of your own: your front end talks to the hosted API directly, through official client libraries.
+- You want managed backups, point-in-time recovery or database branching from the platform, on paid plans.
+- You need SAML single sign-on for a company's identity provider.
 
 ## Moving from Supabase
 
@@ -71,6 +75,9 @@ Marmeon runs [jobs on a queue](../../../../docs/queues.md#introduction) and [tas
 - [Database overview](https://supabase.com/docs/guides/database/overview)
 - [Data REST API](https://supabase.com/docs/guides/api)
 - [Client Libraries](https://supabase.com/docs/guides/api/rest/client-libs)
+- [Database functions](https://supabase.com/docs/guides/database/functions)
+- [Postgres Triggers](https://supabase.com/docs/guides/database/postgres/triggers)
+- [Testing Your Database](https://supabase.com/docs/guides/database/testing)
 - [Row Level Security](https://supabase.com/docs/guides/database/postgres/row-level-security)
 - [Auth](https://supabase.com/docs/guides/auth)
 - [Passkey authentication](https://supabase.com/docs/guides/auth/passkeys)
@@ -82,9 +89,9 @@ Marmeon runs [jobs on a queue](../../../../docs/queues.md#introduction) and [tas
 - [S3 Compatibility](https://supabase.com/docs/guides/storage/s3/compatibility)
 - [Realtime](https://supabase.com/docs/guides/realtime)
 - [Edge Functions](https://supabase.com/docs/guides/functions)
+- [Testing your Edge Functions](https://supabase.com/docs/guides/functions/unit-test)
 - [Cron](https://supabase.com/docs/guides/cron)
 - [Supabase Queues](https://supabase.com/docs/guides/queues)
-- [AI and Vectors](https://supabase.com/docs/guides/ai)
 - [Branching](https://supabase.com/docs/guides/deployment/branching)
 - [Database Backups](https://supabase.com/docs/guides/platform/backups)
 - [Self-Hosting](https://supabase.com/docs/guides/self-hosting)
