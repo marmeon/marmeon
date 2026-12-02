@@ -1,13 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Application, Container } from '@marmeon/core';
+import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { createTestApp, startSsrServer, type SsrServer, type TestApp } from '@marmeon/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import application from '../../bootstrap/app.ts';
 import { ComparePages } from './ComparePages.ts';
 import { CompareServiceProvider } from './CompareServiceProvider.ts';
-import { COMPARISONS, FEATURES, type Comparison } from './comparisons.ts';
+import { COMPARISONS, FEATURES, MARMEON_FEATURES, STATUSES, type Comparison } from './comparisons.ts';
 import { DESCRIPTIONS } from './descriptions.ts';
 
 const fixtures = join(import.meta.dirname, '__fixtures__/compare');
@@ -21,8 +22,19 @@ const entry = (slug: string, name: string): Comparison => ({
   group: 'React frameworks',
   features: Object.fromEntries(FEATURES.map(({ key }) => [key, { status: 'built-in', source: 'https://example.com/docs' }])) as Comparison['features'],
 });
-const EXAMPLE = entry('example', 'Example');
+/** Mixes all four statuses; one source URL appears nowhere but here. */
+const MIXED: Comparison['features'] = {
+  ...entry('x', 'X').features,
+  routing: { status: 'built-in', source: 'https://example.com/only-in-the-registry' },
+  pages: { status: 'partly', source: 'https://example.com/docs', note: 'Only the first half of pages' },
+  validation: { status: 'hosted', source: 'https://example.com/docs', note: 'A service of the platform' },
+  authentication: { status: 'bring-your-own', source: 'https://example.com/docs', note: 'Pick a library yourself' },
+  authorization: { status: 'bring-your-own', scope: true, note: 'Not covered by the Example documentation' },
+};
+const EXAMPLE: Comparison = { ...entry('example', 'Example'), features: MIXED };
 const OTHER: Comparison = { ...entry('other', 'Other'), label: 'Oth', plural: true };
+/** The HTML text escapes of the server render: only the apostrophe occurs in the legend. */
+const escape = (text: string) => text.replaceAll("'", '&#x27;');
 const html = { headers: { accept: 'text/html' } };
 
 /** A directory holding `files` (name → text), written inside the calling test. */
@@ -239,6 +251,42 @@ describe('the comparison routes', () => {
     expect(columns).toContain('<h2 id="when-example-is-the-better-choice">When Example is the better choice</h2>');
     expect(columns).toContain('<h2 id="moving-from-example">Moving from Example</h2>');
     for (const id of ['what-each-is', 'at-a-glance', 'how-they-differ']) expect(body).toContain(`<h2 id="${id}">`);
+  });
+
+  it('shows the status checklist before "In detail": a row per feature in order, every badge with its label, the legend, and no source', async () => {
+    const body = (await app.get('/compare/example', html).assertOk()).body;
+    const start = body.indexOf('<table class="compare-status">');
+    const table = body.slice(start, body.indexOf('</table>', start));
+    expect(table).toContain('<caption class="visually-hidden">What Marmeon and Example bring</caption>');
+    const rows = table.split('<tbody>')[1]!.split('<tr').slice(1);
+    expect(rows).toHaveLength(12);
+    FEATURES.forEach(({ key, label, docs }, index) => {
+      const marmeon = STATUSES[MARMEON_FEATURES[key]].label;
+      const other = EXAMPLE.features[key];
+      expect(rows[index], key).toContain(`<th scope="row">${label}</th>`);
+      expect(rows[index], key).toMatch(new RegExp(`<a [^>]*href="${docs}"[^>]*class="compare-badge compare-badge-${MARMEON_FEATURES[key]}"[^>]*>${marmeon}<span class="visually-hidden">: ${label} in the docs</span></a>|<a [^>]*class="compare-badge compare-badge-${MARMEON_FEATURES[key]}"[^>]*href="${docs}"[^>]*>${marmeon}<span class="visually-hidden">: ${label} in the docs</span></a>`));
+      expect(rows[index], key).toContain(`<span class="compare-badge compare-badge-${other.status}">${STATUSES[other.status].label}</span>`);
+      expect(rows[index], key).toContain(other.note === undefined ? '</span></td>' : `<span class="compare-status-note">${other.note}</span>`);
+      if (other.note === undefined) expect(rows[index], key).not.toContain('compare-status-note');
+    });
+    expect(table.split(': Routing in the docs').length - 1).toBe(1);
+    for (const { label, meaning } of Object.values(STATUSES)) expect(body).toContain(`<dt>${label}</dt><dd>${escape(meaning)}</dd>`);
+    expect(body.indexOf('<table class="compare-status">')).toBeLessThan(body.indexOf('<h3 class="compare-detail-title">In detail</h3>'));
+    expect(body.indexOf('<h3 class="compare-detail-title">In detail</h3>')).toBeLessThan(body.indexOf('<div class="compare-table doc">'));
+    // The sources stay in the registry: not in the HTML, and so not in the serialized props.
+    expect(body).not.toContain('only-in-the-registry');
+  });
+
+  it('hands the view each feature as a status and a note only: no source in the page object', async () => {
+    const response = await app.get('/compare/example', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } }).assertOk();
+    const props = JSON.parse(response.body).props as { features: { key: string; label: string; marmeon: unknown; other: unknown }[] };
+    expect(props.features.map((feature) => feature.key)).toEqual(FEATURES.map(({ key }) => key));
+    props.features.forEach((feature, index) => {
+      const claim = EXAMPLE.features[FEATURES[index]!.key];
+      expect(feature.other).toEqual(claim.note === undefined ? { status: claim.status } : { status: claim.status, note: claim.note });
+    });
+    expect(response.body).not.toContain('only-in-the-registry');
+    expect(response.body).not.toContain('example.com/docs');
   });
 
   it('never shows the Sources section or its links', async () => {

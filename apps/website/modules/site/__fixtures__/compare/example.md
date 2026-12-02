@@ -41,3 +41,4 @@ The second topic holds another text.
 ## Sources
 
 - [Example documentation](https://example.com/docs/source-marker)
+- [Registry-only source](https://example.com/only-in-the-registry)
