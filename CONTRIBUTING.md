@@ -1196,7 +1196,8 @@ than writing around it.
 
 The website compares Marmeon with other tools on `/compare`. The pages are Markdown files in `apps/website/content/compare/`,
 one per entry of `apps/website/modules/site/comparisons.ts`. Adding a page means a registry entry (slug, name, kind, summary, a
-description of 50 to 160 characters and the "as of" month and version) and its file. The start stops with one message that
+description of 50 to 160 characters, the "as of" month and version, a `group` that is one of `GROUPS` and a claim per feature key in
+`features`; `label` and `plural` are optional) and its file. The start stops with one message that
 lists every problem it finds in the registry and the files, such as a missing or unlisted file, a wrong heading, a code block, a
 link that is no page, or a description outside 50 to 160 characters.
 
@@ -1205,6 +1206,11 @@ link that is no page, or a description outside 50 to 160 characters.
   lists only the cases Marmeon does not cover, in two to five bullets of one or two sentences each, without hedging. It never counts what Marmeon reaches
   through an extension point (its own providers, OpenID Connect) or what comes from the platform underneath (Postgres
   extensions, React itself), and that section names no tool but `<Name>`. The Tone rules apply, and no marketing adjectives. The other tool's official documentation sets what it ships: a piece its documentation does not include is one you bring yourself, and the page may say so. Any other claim about the other tool needs a source like any other fact, and the page never invents details of what is missing.
+- **Claims about features.** Each registry entry rates the other tool on every key of `FEATURES` with a status (built in, partly,
+  hosted service, bring your own). The content test checks each claim: a source that is an https URL, not on marmeon.com, and listed
+  under `## Sources`; a note of 1 to 120 characters, without a trailing period or a marketing word, for every status but built in.
+  The scope rule is the one claim without a source: `scope: true`, for bring-your-own only, with a note that starts "Not covered by".
+  The entries stand in `GROUPS` order.
 - **Facts about Marmeon** come only from `docs/` and the code, and each claim links its docs page with an anchor.
 - **Facts about the other tool** come only from its official documentation. List each source under `## Sources` in the file (it is listed there, not shown on the page), and
   update the registry's `asOf` month and version whenever you re-check a fact.

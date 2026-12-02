@@ -1,5 +1,81 @@
 import { COMPARE_URL } from './links.ts';
 
+/**
+ * The twelve things a comparison page rates, in this order. Each row has a `key` (the key of every claim), the `label` that names it
+ * and the `docs` page and anchor that back Marmeon's side. The comment above a row says what counts as `built-in` when the other tool's
+ * makers ship it. `deployment` is left out on purpose: every tool deploys somehow, so a status would say nothing.
+ */
+export const FEATURES = [
+  // URL-to-code mapping of their own
+  { key: 'routing', label: 'Routing', docs: '/docs/routing#introduction' },
+  // HTML pages rendered on the server from components or templates
+  { key: 'pages', label: 'Pages', docs: '/docs/pages#introduction' },
+  // request-input rules that answer with field errors
+  { key: 'validation', label: 'Validation', docs: '/docs/validation#introduction' },
+  // sign-in with sessions or tokens
+  { key: 'authentication', label: 'Sign-in', docs: '/docs/authentication#introduction' },
+  // a place for access rules (policies, permissions, abilities)
+  { key: 'authorization', label: 'Authorization', docs: '/docs/authorization#introduction' },
+  // a data layer and migrations
+  { key: 'database', label: 'Database', docs: '/docs/database#introduction' },
+  // background jobs on a queue with workers
+  { key: 'queues', label: 'Jobs', docs: '/docs/queues#introduction' },
+  // recurring tasks on a schedule
+  { key: 'scheduling', label: 'Scheduling', docs: '/docs/scheduling#introduction' },
+  // mail sending through transports
+  { key: 'mail', label: 'Mail', docs: '/docs/mail#introduction' },
+  // updates pushed to browsers (WebSockets, server-sent events)
+  { key: 'realtime', label: 'Real-time', docs: '/docs/realtime#introduction' },
+  // file storage on disks or object stores
+  { key: 'storage', label: 'Files', docs: '/docs/storage#introduction' },
+  // fakes or test doubles for mail, jobs, files or time in their test tools
+  { key: 'testing', label: 'Test fakes', docs: '/docs/fakes#introduction' },
+] as const satisfies readonly { readonly key: string; readonly label: string; readonly docs: `/docs/${string}` }[];
+export type FeatureKey = (typeof FEATURES)[number]['key'];
+
+/**
+ * The four statuses. A first-party package the other tool's docs describe counts as `built-in`, the yardstick Marmeon's own packages
+ * are measured by. Beta and alpha go into the note, not into a status.
+ */
+export const STATUSES = {
+  'built-in': { label: 'Built in', meaning: 'Its makers ship it, in the framework or a first-party package its docs describe, and it runs in your app.' },
+  partly: { label: 'Partly', meaning: 'Its makers ship part of it; the note says which part and what you add.' },
+  hosted: { label: 'Hosted service', meaning: 'Its makers run it as a service of their platform, and your app calls it.' },
+  'bring-your-own': { label: 'Bring your own', meaning: "Its docs point you to a library or service you choose, or say where the tool's scope ends." },
+} as const;
+export type FeatureStatus = keyof typeof STATUSES;
+
+/**
+ * The other tool's status for one key: what its official docs say, at `source` (an https URL listed under the page's `## Sources`).
+ * Only `bring-your-own` may instead rest on the scope rule: the other tool's official docs define what it ships, and a piece they do
+ * not cover is bring-your-own. Such a claim sets `scope: true`, has no `source`, and its note starts with "Not covered by".
+ */
+export type FeatureClaim =
+  | { readonly status: 'built-in'; readonly source: string; readonly note?: string }
+  | { readonly status: Exclude<FeatureStatus, 'built-in' | 'bring-your-own'>; readonly source: string; readonly note: string }
+  | { readonly status: 'bring-your-own'; readonly source: string; readonly note: string; readonly scope?: never }
+  | { readonly status: 'bring-your-own'; readonly scope: true; readonly note: string; readonly source?: never };
+
+/** Marmeon's own statuses: each is backed by the docs page of its feature (`FEATURES[].docs`). */
+export const MARMEON_FEATURES: Readonly<Record<FeatureKey, FeatureStatus>> = {
+  routing: 'built-in',
+  pages: 'built-in',
+  validation: 'built-in',
+  authentication: 'built-in',
+  authorization: 'built-in',
+  database: 'built-in',
+  queues: 'built-in',
+  scheduling: 'built-in',
+  mail: 'built-in',
+  realtime: 'built-in',
+  storage: 'built-in',
+  testing: 'built-in',
+};
+
+/** The groups a comparison belongs to, in the order the registry lists its entries (the content test enforces it). */
+export const GROUPS = ['React frameworks', 'JavaScript server frameworks', 'Backend platforms', 'Other languages'] as const;
+export type ComparisonGroup = (typeof GROUPS)[number];
+
 /** A tool the website compares Marmeon with: the data behind `content/compare/<slug>.md`. Client-safe: no server imports. */
 export interface Comparison {
   /** URL segment and file name: `/compare/<slug>`, `content/compare/<slug>.md`. Lower-case words with dashes. */
@@ -14,10 +90,40 @@ export interface Comparison {
   readonly description: string;
   /** When the facts about the other tool were checked, and against which version: `{ month: 'December 2026', version: 'Example 1.0' }`. */
   readonly asOf: { readonly month: string; readonly version: string };
+  /** The other tool's name where it stands alone, as the title of its card under "What each is"; defaults to `name`: 'T3 Stack' for 'the T3 Stack'. */
+  readonly label?: string;
+  /** `name` names more than one tool ('Express and Fastify'): the headings read "are the better choice". */
+  readonly plural?: true;
+  readonly group: ComparisonGroup;
+  /** The other tool's status per key. Build-time data: the sources never reach a view's props. */
+  readonly features: Readonly<Record<FeatureKey, FeatureClaim>>;
 }
 
-/** The comparisons in the order the overview lists them. */
+/** The comparisons in the order the overview lists them: grouped in `GROUPS` order, within a group in the order of writing. */
 export const COMPARISONS: readonly Comparison[] = [
+  {
+    slug: 'nextjs',
+    name: 'Next.js',
+    kind: 'React framework',
+    summary: "A React framework for rendering and routing, next to a framework that also brings the server's pieces.",
+    description: 'Marmeon and Next.js compared: routing, rendering, data, sign-in and deployment, and when Next.js is the better choice for your app.',
+    asOf: { month: 'December 2026', version: 'Next.js 16.4.6' },
+    group: 'React frameworks',
+    features: {
+      routing: { status: 'built-in', source: 'https://nextjs.org/docs/app/getting-started/installation' },
+      pages: { status: 'built-in', source: 'https://nextjs.org/docs/app/getting-started/server-and-client-components' },
+      validation: { status: 'bring-your-own', source: 'https://nextjs.org/docs/app/guides/forms', note: 'Server-side checks through a schema library such as Zod or Valibot' },
+      authentication: { status: 'bring-your-own', source: 'https://nextjs.org/docs/app/guides/authentication', note: 'The docs recommend an auth library and list a dozen, from Auth.js to Clerk' },
+      authorization: { status: 'bring-your-own', source: 'https://nextjs.org/docs/app/guides/authentication', note: 'Checks live in a Data Access Layer you write' },
+      database: { status: 'bring-your-own', source: 'https://nextjs.org/docs/app/getting-started/fetching-data', note: 'Queries run through an ORM or database client of your choice' },
+      queues: { status: 'bring-your-own', source: 'https://nextjs.org/docs/app/guides/background-jobs', note: 'Best-effort work uses after(); a queue means the Workflow SDK, a separate library' },
+      scheduling: { status: 'bring-your-own', scope: true, note: 'Not covered by the Next.js documentation' },
+      mail: { status: 'bring-your-own', scope: true, note: 'Not covered by the Next.js documentation' },
+      realtime: { status: 'partly', source: 'https://nextjs.org/docs/app/guides/streaming', note: 'Route Handlers can stream responses such as Server-Sent Events' },
+      storage: { status: 'bring-your-own', source: 'https://nextjs.org/docs/app/guides/backend-for-frontend', note: 'User files belong in a storage service you choose' },
+      testing: { status: 'bring-your-own', source: 'https://nextjs.org/docs/app/guides/testing', note: 'Setup guides for Jest, Vitest, Playwright and Cypress' },
+    },
+  },
   {
     slug: 'supabase',
     name: 'Supabase',
@@ -26,14 +132,21 @@ export const COMPARISONS: readonly Comparison[] = [
     description:
       'Marmeon and Supabase compared: a backend you write and run in TypeScript, or a hosted Postgres with auth, storage and an API. When each fits.',
     asOf: { month: 'December 2026', version: 'the hosted platform and Supabase CLI 3.5' },
-  },
-  {
-    slug: 'nextjs',
-    name: 'Next.js',
-    kind: 'React framework',
-    summary: "A React framework for rendering and routing, next to a framework that also brings the server's pieces.",
-    description: 'Marmeon and Next.js compared: routing, rendering, data, sign-in and deployment, and when Next.js is the better choice for your app.',
-    asOf: { month: 'December 2026', version: 'Next.js 16.4.6' },
+    group: 'Backend platforms',
+    features: {
+      routing: { status: 'partly', source: 'https://supabase.com/docs/guides/functions/routing', note: 'Edge Functions answer under their own name; routes inside one come from Hono, Oak or Express' },
+      pages: { status: 'bring-your-own', source: 'https://supabase.com/docs/guides/getting-started/quickstarts/nextjs', note: 'Pages come from the front end you pick, such as a Next.js app that queries Supabase' },
+      validation: { status: 'partly', source: 'https://supabase.com/docs/guides/database/extensions/pg_jsonschema', note: 'JSON Schema checks on json columns in Postgres, through the pg_jsonschema extension' },
+      authentication: { status: 'hosted', source: 'https://supabase.com/docs/guides/auth', note: 'Supabase Auth: passwords, magic links, OTP, social sign-in and SAML SSO, as a service' },
+      authorization: { status: 'hosted', source: 'https://supabase.com/docs/guides/getting-started/features', note: "Row Level Security policies written in SQL, enforced by the project's Postgres" },
+      database: { status: 'hosted', source: 'https://supabase.com/docs/guides/database/overview', note: 'A full Postgres per project; migrations through the Supabase CLI' },
+      queues: { status: 'hosted', source: 'https://supabase.com/docs/guides/getting-started/features', note: 'Supabase Queues, in public alpha' },
+      scheduling: { status: 'hosted', source: 'https://supabase.com/docs/guides/getting-started/features', note: 'Supabase Cron, in beta' },
+      mail: { status: 'partly', source: 'https://supabase.com/docs/guides/auth/auth-smtp', note: 'Auth emails can go over your own SMTP server' },
+      realtime: { status: 'hosted', source: 'https://supabase.com/docs/guides/realtime', note: 'Broadcast, Presence and Postgres changes over websockets, as a service' },
+      storage: { status: 'hosted', source: 'https://supabase.com/docs/guides/storage', note: 'Supabase Storage: buckets with an S3-compatible API, CDN and image transforms' },
+      testing: { status: 'partly', source: 'https://supabase.com/docs/guides/functions/unit-test', note: 'Deno tests for Edge Functions' },
+    },
   },
 ];
 

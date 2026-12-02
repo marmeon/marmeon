@@ -22,7 +22,7 @@ Other, in a sentence.
 
 Nothing else.
 
-## When Other is the better choice
+## When Other are the better choice
 
 - Never.
 

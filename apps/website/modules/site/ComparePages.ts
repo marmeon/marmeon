@@ -93,7 +93,7 @@ export class ComparePages {
           const path = href.split('#')[0]!;
           if (!known.has(path)) problems.push(`${name} links to ${href}, which is no page of the docs or of the comparisons.`);
         }
-        pages.set(comparison.slug, { ...comparison, title, body, sections: splitSections(body, comparison.name), toc, path: comparisonPath(comparison.slug) });
+        pages.set(comparison.slug, { ...comparison, title, body, sections: splitSections(body, comparison.name, comparison.plural === true), toc, path: comparisonPath(comparison.slug) });
       } catch (error) {
         problems.push(error instanceof Error ? error.message : String(error));
       }

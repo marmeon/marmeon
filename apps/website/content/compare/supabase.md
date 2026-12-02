@@ -72,6 +72,10 @@ Marmeon runs [jobs on a queue](../../../../docs/queues.md#introduction) and [tas
 ## Sources
 
 - [Supabase Features](https://supabase.com/docs/guides/getting-started/features)
+- [Edge Functions routing](https://supabase.com/docs/guides/functions/routing)
+- [Next.js quickstart](https://supabase.com/docs/guides/getting-started/quickstarts/nextjs)
+- [pg_jsonschema](https://supabase.com/docs/guides/database/extensions/pg_jsonschema)
+- [Auth SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
 - [Database overview](https://supabase.com/docs/guides/database/overview)
 - [Data REST API](https://supabase.com/docs/guides/api)
 - [Client Libraries](https://supabase.com/docs/guides/api/rest/client-libs)

@@ -7,7 +7,7 @@ import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import application from '../../bootstrap/app.ts';
 import { ComparePages } from './ComparePages.ts';
 import { CompareServiceProvider } from './CompareServiceProvider.ts';
-import { COMPARISONS, type Comparison } from './comparisons.ts';
+import { COMPARISONS, FEATURES, type Comparison } from './comparisons.ts';
 import { DESCRIPTIONS } from './descriptions.ts';
 
 const fixtures = join(import.meta.dirname, '__fixtures__/compare');
@@ -18,9 +18,11 @@ const entry = (slug: string, name: string): Comparison => ({
   summary: `${name} is a made-up tool for the tests.`,
   description: `How Marmeon compares with ${name}, a made-up tool that exists only to test the comparison pages of the website.`,
   asOf: { month: 'December 2026', version: `${name} 1.0` },
+  group: 'React frameworks',
+  features: Object.fromEntries(FEATURES.map(({ key }) => [key, { status: 'built-in', source: 'https://example.com/docs' }])) as Comparison['features'],
 });
 const EXAMPLE = entry('example', 'Example');
-const OTHER = entry('other', 'Other');
+const OTHER: Comparison = { ...entry('other', 'Other'), label: 'Oth', plural: true };
 const html = { headers: { accept: 'text/html' } };
 
 /** A directory holding `files` (name → text), written inside the calling test. */
@@ -249,6 +251,15 @@ describe('the comparison routes', () => {
     expect(shipped).not.toMatch(/>Sources</);
     expect(shipped).not.toContain('id="sources"');
     expect(shipped).not.toContain('supabase.com/docs/guides/getting-started/features');
+  });
+
+  it('titles the card with the label and words a plural entry\'s heading "are"', async () => {
+    const body = (await app.get('/compare/other', html).assertOk()).body;
+    expect(body).toContain('<h3>Oth</h3>');
+    expect(body).toContain('When Other are the better choice');
+    // The section under the plural heading is found and rendered, not only its title (which the view prints itself).
+    expect(body).toContain('<li>Never.</li>');
+    expect((await app.get('/compare/example', html).assertOk()).body).toContain('<h3>Example</h3>');
   });
 
   it('shows the overview as a card per comparison', async () => {

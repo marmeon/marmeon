@@ -16,9 +16,9 @@ export class ShowComparisonController extends Controller {
 
   /** `comparison` is bound by the route (ComparisonBinding): an unknown slug never gets here — it is a 404. */
   handle(ctx: HttpContext<{}, { comparison: ComparisonPage }>) {
-    const { title, name, sections, description, path, asOf, slug } = ctx.params.comparison;
+    const { title, name, label, plural, sections, description, path, asOf, slug } = ctx.params.comparison;
     const { lead, whatEachIs, atAGlance, differences, betterChoice, movingFrom } = sections;
     const others = this.#pages.all().filter((page) => page.slug !== slug).map((page) => ({ name: page.name, path: page.path }));
-    return this.view('site/Comparison', { title, name, lead, whatEachIs: { id: whatEachIs.id, marmeon: whatEachIs.marmeon, other: whatEachIs.other }, atAGlance, differences: { id: differences.id, topics: differences.topics }, betterChoice, movingFrom, description, path, asOf, others });
+    return this.view('site/Comparison', { title, name, label: label ?? name, plural: plural === true, lead, whatEachIs: { id: whatEachIs.id, marmeon: whatEachIs.marmeon, other: whatEachIs.other }, atAGlance, differences: { id: differences.id, topics: differences.topics }, betterChoice, movingFrom, description, path, asOf, others });
   }
 }

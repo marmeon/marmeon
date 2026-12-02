@@ -14,6 +14,8 @@ import { comparisonNodes } from '../structured-data.ts';
 export default function Comparison({
   title,
   name,
+  label,
+  plural,
   lead,
   whatEachIs,
   atAGlance,
@@ -25,7 +27,7 @@ export default function Comparison({
   asOf,
   others,
 }: PageProps<ShowComparisonController>) {
-  const titles = sectionTitles(name);
+  const titles = sectionTitles(name, plural);
   return (
     <div className="compare-page">
       <SiteHead title={title} description={description} path={path} type="article" nodes={(site) => comparisonNodes(site, { title, description, path })} />
@@ -50,7 +52,7 @@ export default function Comparison({
               </div>
             </div>
             <div className="compare-card">
-              <h3>{name}</h3>
+              <h3>{label}</h3>
               <div className="doc">
                 <Markdown nodes={whatEachIs.other} />
               </div>
