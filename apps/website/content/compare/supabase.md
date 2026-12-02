@@ -55,7 +55,7 @@ Marmeon runs [jobs on a queue](../../../../docs/queues.md#introduction) and [tas
 
 ## When Marmeon is the better choice
 
-- You run jobs that retry, back off and run for a long time. Marmeon has [retries and failures](../../../../docs/queues.md#retries-and-failures), [workers](../../../../docs/queues.md#running-workers) and [a scheduler](../../../../docs/scheduling.md#introduction), where Supabase Queues are in public alpha and Cron is in beta.
+- You run jobs that retry and run for a long time. Marmeon has jobs that set their own [retries and failures](../../../../docs/queues.md#retries-and-failures), [workers](../../../../docs/queues.md#running-workers) and [a scheduler](../../../../docs/scheduling.md#introduction), where Supabase Queues are in public alpha and Cron is in beta.
 - You want server-rendered pages in the same app as your data. Marmeon [renders every page on the server first](../../../../docs/pages.md#server-rendering), while a Supabase project gets its pages from the front end you pick.
 - You want request input checked with field errors in your users' language. Marmeon's [validation](../../../../docs/validation.md#introduction) comes with [messages](../../../../docs/validation.md#messages) you translate, where Supabase's pg_jsonschema extension checks JSON columns on stored data.
 - You want access rules in TypeScript next to your routes. Marmeon writes them as [policies](../../../../docs/authorization.md#writing-policies) and [refuses to start when a route does not decide who may call it](../../../../docs/authorization.md#every-route-decides), where Supabase uses Row Level Security policies in SQL.
