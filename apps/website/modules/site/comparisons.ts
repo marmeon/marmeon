@@ -381,6 +381,29 @@ export const COMPARISONS: readonly Comparison[] = [
       testing: { status: 'built-in', source: 'https://docs.djangoproject.com/en/6.1/topics/testing/tools/' },
     },
   },
+  {
+    slug: 'laravel',
+    name: 'Laravel',
+    kind: 'PHP framework',
+    summary: 'The PHP framework with its own set of pieces and Inertia for JavaScript front ends, next to one TypeScript codebase with pages typed from the controller.',
+    description: 'Marmeon and Laravel compared: PHP with Inertia against one TypeScript codebase, sign-in, jobs, real-time, and when Laravel is the better choice.',
+    asOf: { month: 'December 2026', version: 'Laravel 13.45.0' },
+    group: 'Other languages',
+    features: {
+      routing: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/routing' },
+      pages: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/blade', note: 'Blade templates; the starter kits add Inertia with React, Svelte or Vue, or Livewire' },
+      validation: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/validation', note: 'Forms get a redirect with errors, XHR requests a 422 JSON response' },
+      authentication: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/authentication', note: 'Session guard; Sanctum for API tokens, Fortify in the starter kits' },
+      authorization: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/authorization' },
+      database: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/eloquent' },
+      queues: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/queues' },
+      scheduling: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/scheduling' },
+      mail: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/mail' },
+      realtime: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/broadcasting', note: 'Broadcasting over WebSockets with Reverb, Pusher Channels, Ably or Mercure' },
+      storage: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/filesystem' },
+      testing: { status: 'built-in', source: 'https://laravel.com/php/docs/13.x/mocking' },
+    },
+  },
 ];
 
 export const comparisonPath = (slug: string) => `${COMPARE_URL}/${slug}`;
