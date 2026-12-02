@@ -76,12 +76,12 @@ On the Next.js side, a Server Component can fetch the data on the server, and th
 
 ## Moving from Next.js
 
-- **Components.** React components stay React components. They move into [a module's views folder](../../../../docs/pages.md#where-pages-live).
+- **Components.** Pages move into [a module's views folder](../../../../docs/pages.md#where-pages-live), where each file is a page. Other components stay as they are.
 - **Routes.** Folders and files of the app folder become entries in [a routes file](../../../../docs/routing.md#route-files), and each page gets a controller that hands it [its props](../../../../docs/pages.md#props).
 - **Server Actions.** Each action becomes [a controller with its request declared](../../../../docs/controllers.md#defining-what-a-controller-accepts), and forms post to it as [forms by controller](../../../../docs/forms.md#forms-by-controller).
 - **Route Handlers.** A handler that returns JSON becomes [a controller that returns JSON](../../../../docs/responses.md#json).
 - **Proxy.** Its checks become [middleware](../../../../docs/middleware.md#introduction).
-- **Sign-in.** The checks of your authentication library become [`authenticate()` and the other auth middleware](../../../../docs/authentication.md#protecting-routes) and [policies](../../../../docs/authorization.md#writing-policies). Users live in [your app's users table](../../../../docs/authentication.md#the-user-type-and-where-users-come-from). If you use a service such as Auth0, Clerk or WorkOS, Marmeon connects it through [OpenID Connect](../../../../docs/oauth.md#openid-connect-providers). If you use Supabase for sign-in, [Marmeon vs Supabase](supabase.md) covers that move.
+- **Sign-in.** The checks of your authentication library become [`authenticate()` and the other auth middleware](../../../../docs/authentication.md#protecting-routes) and [policies](../../../../docs/authorization.md#writing-policies). Users live in [your app's users table](../../../../docs/authentication.md#the-user-type-and-where-users-come-from). If you use a service such as Auth0 or Okta, Marmeon connects it through [OpenID Connect](../../../../docs/oauth.md#openid-connect-providers). If you use Supabase for sign-in, [Marmeon vs Supabase](supabase.md) covers that move.
 - **Passwords.** Marmeon checks [Argon2id and scrypt hashes](../../../../docs/hashing.md#drivers). Users whose hashes have another format set a new password through [the reset flow](../../../../docs/passwords.md#resetting-the-password).
 - **Data.** [Kysely](../../../../docs/database.md#introduction) reads your tables. A database with tables but no record of migrations is refused until you run [the migrate command](../../../../docs/database.md#a-database-another-tool-manages).
 - **Caching.** Cached values become [entries in the cache](../../../../docs/cache.md#using-the-cache), which you read and write by key.
