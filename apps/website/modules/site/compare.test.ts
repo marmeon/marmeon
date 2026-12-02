@@ -81,6 +81,16 @@ describe('ComparePages', () => {
     expect(message).toContain("not '# Marmeon vs Example'");
   });
 
+  it('renders an image as its alt text, so no logo can show', () => {
+    const directory = directoryOf({ 'example.md': page('Example', '\n![logo](x.svg)\n') });
+    const pages = new ComparePages(directory, { comparisons: [EXAMPLE] });
+    pages.load();
+    const json = JSON.stringify(pages.get('example')!.body);
+    expect(json).toContain('logo');
+    expect(json).not.toContain('"img"');
+    expect(json).not.toContain('x.svg');
+  });
+
   it('refuses a code block', () => {
     const message = loadError(directoryOf({ 'example.md': page('Example', '\n```ts\nconst a = 1;\n```\n') }), [EXAMPLE]);
     expect(message).toContain('example.md holds a code block');

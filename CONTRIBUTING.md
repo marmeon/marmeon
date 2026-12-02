@@ -1222,6 +1222,8 @@ link that is no page, or a description outside 50 to 160 characters.
   table), `## How they differ`, `## When <Name> is the better choice`, `## Moving from <Name>` and `## Sources`.
 - **Links** are written as on GitHub, relative to the file (`../../../../docs/routing.md#route-model-binding`). The website's
   links test (`apps/website/modules/docs/links.test.ts`) follows each one to its anchor.
+- **The content test** (`apps/website/modules/site/compare-content.test.ts`) also enforces the section order, a table, https sources that are
+  not on marmeon.com, the shapes of the "as of" month and version, and a list of marketing words. Images render as their alt text, so no logo can show.
 
 ## Reporting a vulnerability
 

@@ -17,6 +17,16 @@ export interface Comparison {
 }
 
 /** The comparisons in the order the overview lists them. */
-export const COMPARISONS: readonly Comparison[] = [];
+export const COMPARISONS: readonly Comparison[] = [
+  {
+    slug: 'supabase',
+    name: 'Supabase',
+    kind: 'Backend as a service',
+    summary: 'A hosted Postgres with sign-in, files and an API, next to a backend you write in TypeScript.',
+    description:
+      'Marmeon and Supabase compared: a backend you write and run in TypeScript, or a hosted Postgres with auth, storage and an API. When each fits.',
+    asOf: { month: 'December 2026', version: 'the hosted platform and Supabase CLI 3.5' },
+  },
+];
 
 export const comparisonPath = (slug: string) => `${COMPARE_URL}/${slug}`;

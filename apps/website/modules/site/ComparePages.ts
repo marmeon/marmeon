@@ -4,13 +4,15 @@ import type { RouteBinder } from '@marmeon/http';
 import docsConfig from '../../docs.config.ts';
 import { fileOf } from '../docs/DocsRepository.ts';
 import { renderMarkdown } from '../docs/markdown.ts';
-import type { DocNode } from '../docs/types.ts';
+import type { DocNode, TocEntry } from '../docs/types.ts';
 import { COMPARISONS, comparisonPath, type Comparison } from './comparisons.ts';
 
 /** A comparison page as the view shows it: the registry's entry, its `#` heading and the rest as nodes. */
 export interface ComparisonPage extends Comparison {
   readonly title: string;
   readonly body: readonly DocNode[];
+  /** The H2 and H3 of the body, in order. */
+  readonly toc: readonly TocEntry[];
   readonly path: string;
 }
 
@@ -74,7 +76,7 @@ export class ComparePages {
         continue;
       }
       try {
-        const { title, body, fileLinks } = renderMarkdown(readFileSync(file, 'utf8'), {
+        const { title, body, toc, fileLinks } = renderMarkdown(readFileSync(file, 'utf8'), {
           file: repoFile(comparison.slug),
           pageOf,
           highlight: () => {
@@ -88,7 +90,7 @@ export class ComparePages {
           const path = href.split('#')[0]!;
           if (!known.has(path)) problems.push(`${name} links to ${href}, which is no page of the docs or of the comparisons.`);
         }
-        pages.set(comparison.slug, { ...comparison, title, body, path: comparisonPath(comparison.slug) });
+        pages.set(comparison.slug, { ...comparison, title, body, toc, path: comparisonPath(comparison.slug) });
       } catch (error) {
         problems.push(error instanceof Error ? error.message : String(error));
       }
