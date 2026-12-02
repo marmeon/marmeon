@@ -1,0 +1,268 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Application, Container } from '@marmeon/core';
+import { createTestApp, startSsrServer, type SsrServer, type TestApp } from '@marmeon/testing';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { tempDir } from '../../../../scripts/test/temp-dir.js';
+import application from '../../bootstrap/app.ts';
+import { ComparePages } from './ComparePages.ts';
+import { CompareServiceProvider } from './CompareServiceProvider.ts';
+import { COMPARISONS, type Comparison } from './comparisons.ts';
+import { DESCRIPTIONS } from './descriptions.ts';
+
+const fixtures = join(import.meta.dirname, '__fixtures__/compare');
+const entry = (slug: string, name: string): Comparison => ({
+  slug,
+  name,
+  kind: 'Test tool',
+  summary: `${name} is a made-up tool for the tests.`,
+  description: `How Marmeon compares with ${name}, a made-up tool that exists only to test the comparison pages of the website.`,
+  asOf: { month: 'December 2026', version: `${name} 1.0` },
+});
+const EXAMPLE = entry('example', 'Example');
+const OTHER = entry('other', 'Other');
+const html = { headers: { accept: 'text/html' } };
+
+/** A directory holding `files` (name → text), written inside the calling test. */
+function directoryOf(files: Record<string, string>): string {
+  const directory = tempDir('marmeon-compare-');
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(directory, name), text);
+  return directory;
+}
+const page = (name: string, extra = '') => `# Marmeon vs ${name}\n\nLead.\n${extra}`;
+const loadError = (directory: string, comparisons: readonly Comparison[]): string => {
+  try {
+    new ComparePages(directory, { comparisons }).load();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error('load() did not throw');
+};
+
+describe('DESCRIPTIONS.compare', () => {
+  it('stays within 50 to 160 characters', () => {
+    expect(DESCRIPTIONS.compare.length).toBeGreaterThanOrEqual(50);
+    expect(DESCRIPTIONS.compare.length).toBeLessThanOrEqual(160);
+  });
+});
+
+describe('ComparePages', () => {
+  it('loads two pages in registry order, with a table, a callout and a docs link', () => {
+    const directory = directoryOf({ 'other.md': page('Other'), 'example.md': readFixture() });
+    const pages = new ComparePages(directory, { comparisons: [EXAMPLE, entry('other', 'Other')] });
+    pages.load();
+    expect(pages.all().map((found) => found.path)).toEqual(['/compare/example', '/compare/other']);
+    expect(pages.get('example')?.title).toBe('Marmeon vs Example');
+    const json = JSON.stringify(pages.get('example')!.body);
+    expect(json).toContain('"table"');
+    expect(json).toMatch(/Note/);
+    expect(json).toContain('/docs/routing#route-model-binding');
+    expect(json).toContain('data-internal');
+  });
+
+  it('turns a sibling link into the comparison path', () => {
+    const directory = directoryOf({ 'example.md': page('Example', '\nSee [Other](other.md).\n'), 'other.md': page('Other') });
+    const pages = new ComparePages(directory, { comparisons: [EXAMPLE, entry('other', 'Other')] });
+    pages.load();
+    expect(JSON.stringify(pages.get('example')!.body)).toContain('/compare/other');
+  });
+
+  it('refuses a listed file that is missing', () => {
+    expect(loadError(directoryOf({}), [EXAMPLE])).toContain('example.md');
+  });
+
+  it('refuses a file the registry does not list', () => {
+    expect(loadError(directoryOf({ 'example.md': page('Example'), 'stray.md': page('Stray') }), [EXAMPLE])).toContain('stray.md');
+  });
+
+  it('refuses a heading other than "Marmeon vs <name>"', () => {
+    const message = loadError(directoryOf({ 'example.md': '# Example\n\nLead.\n' }), [EXAMPLE]);
+    expect(message).toContain('example.md');
+    expect(message).toContain("not '# Marmeon vs Example'");
+  });
+
+  it('refuses a code block', () => {
+    const message = loadError(directoryOf({ 'example.md': page('Example', '\n```ts\nconst a = 1;\n```\n') }), [EXAMPLE]);
+    expect(message).toContain('example.md holds a code block');
+  });
+
+  it('refuses a link to a path that is no page of the docs or the comparisons', () => {
+    const message = loadError(directoryOf({ 'example.md': page('Example', '\n[readme](../../README.md)\n') }), [EXAMPLE]);
+    expect(message).toContain('example.md links to /apps/website/README.md');
+    expect(message).toContain('which is no page of the docs or of the comparisons');
+  });
+
+  it.each(['../../../../packages/core/src/index.ts', '../../../../README.md'])('refuses a link to the file %s', (target) => {
+    const message = loadError(directoryOf({ 'example.md': page('Example', `\n[file](${target})\n`) }), [EXAMPLE]);
+    expect(message).toContain('example.md links to');
+    expect(message).toContain('which is no page —');
+  });
+
+  it('accepts a link to an anchor of the page itself', () => {
+    const pages = new ComparePages(directoryOf({ 'example.md': page('Example', '\n[down](#more)\n\n## More\n') }), { comparisons: [EXAMPLE] });
+    pages.load();
+    expect(JSON.stringify(pages.get('example')!.body)).toContain('"#more"');
+  });
+
+  it('keeps raw HTML as text', () => {
+    const pages = new ComparePages(directoryOf({ 'example.md': page('Example', '\n<script>alert(1)</script>\n') }), { comparisons: [EXAMPLE] });
+    pages.load();
+    const json = JSON.stringify(pages.get('example')!.body);
+    expect(json).not.toContain('"t":"script"');
+    expect(json).toContain('<script>');
+  });
+
+  it.each([49, 161])('refuses a description of %i characters, naming the slug', (length) => {
+    const message = loadError(directoryOf({ 'example.md': page('Example') }), [{ ...EXAMPLE, description: 'x'.repeat(length) }]);
+    expect(message).toContain("'example'");
+    expect(message).toContain(`${length} characters`);
+  });
+
+  it('ignores hidden files next to the pages (an editor lock file)', () => {
+    const pages = new ComparePages(directoryOf({ 'example.md': page('Example'), '.#example.md': 'x', '._example.md': 'x' }), { comparisons: [EXAMPLE] });
+    pages.load();
+    expect(pages.all()).toHaveLength(1);
+  });
+
+  it.each(['Next.js', '../x'])('refuses the slug %s', (slug) => {
+    expect(loadError(directoryOf({}), [entry(slug, 'Example')])).toContain(`'${slug}'`);
+  });
+
+  it('refuses a slug listed twice', () => {
+    expect(loadError(directoryOf({ 'example.md': page('Example') }), [EXAMPLE, EXAMPLE])).toContain("'example' is listed twice");
+  });
+
+  it('lists several problems in one error', () => {
+    const message = loadError(directoryOf({ 'example.md': '# Wrong\n', 'stray.md': page('Stray') }), [EXAMPLE, entry('missing', 'Missing')]);
+    expect(message).toContain('example.md');
+    expect(message).toContain('stray.md');
+    expect(message).toContain('missing.md');
+  });
+
+  it('reads a missing directory as empty', () => {
+    const pages = new ComparePages(join(tempDir('marmeon-compare-'), 'absent'), { comparisons: [] });
+    pages.load();
+    expect(pages.all()).toEqual([]);
+  });
+
+  it('throws from get() and all() before load()', () => {
+    const pages = new ComparePages(directoryOf({}), { comparisons: [] });
+    expect(() => pages.get('example')).toThrow(/not loaded/);
+    expect(() => pages.all()).toThrow(/not loaded/);
+  });
+
+  it.each(['constructor', '__proto__', 'toString', 'hasOwnProperty'])('does not find %s, a key of an object prototype', (key) => {
+    const pages = new ComparePages(directoryOf({ 'example.md': page('Example') }), { comparisons: [EXAMPLE] });
+    pages.load();
+    expect(pages.get(key)).toBeUndefined();
+  });
+});
+
+function readFixture(): string {
+  return readFileSync(join(fixtures, 'example.md'), 'utf8');
+}
+
+describe('CompareServiceProvider', () => {
+  it('reads content/compare of the app root, and refuses what the registry does not list there', () => {
+    const root = tempDir('marmeon-compare-');
+    mkdirSync(join(root, 'content/compare'), { recursive: true });
+    writeFileSync(join(root, 'content/compare/stray.md'), page('Stray'));
+    const container = new Container();
+    container.instance(Application, { root } as Application);
+    const provider = new CompareServiceProvider();
+    provider.register(container);
+    expect(() => container.make(ComparePages).load()).toThrow(/stray\.md has no entry/);
+  });
+});
+
+describe('the comparison routes', () => {
+  let server: SsrServer;
+  let app: TestApp;
+  let real: TestApp;
+  beforeAll(async () => {
+    server = await startSsrServer(application);
+    app = await createTestApp(application, { ssr: true, ssrServer: server, override: (c) => c.instance(ComparePages, new ComparePages(fixtures, { comparisons: [EXAMPLE, OTHER] })) });
+    real = await createTestApp(application, { ssr: true, ssrServer: server });
+  });
+  afterAll(async () => {
+    await Promise.all([app?.close(), real?.close(), server?.close()]);
+  });
+
+  it('takes the override: the boot loads the swapped instance', () => {
+    expect(app.make(ComparePages).all().map((found) => found.slug)).toEqual(['example', 'other']);
+    expect(app.make(ComparePages).get('example')?.title).toBe('Marmeon vs Example');
+    expect(real.make(ComparePages).all().map((found) => found.slug)).toEqual(COMPARISONS.map((comparison) => comparison.slug));
+  });
+
+  it('renders /compare/example on the server with its title, as-of line, table and eyebrow link', async () => {
+    const response = await app.get('/compare/example', html).assertOk().assertServerRendered().assertHydrates();
+    const body = response.body;
+    expect(body.match(/<h1[ >]/g)).toHaveLength(1);
+    expect(body).toContain('<h1>Marmeon vs Example</h1>');
+    expect(body).toContain('As of December 2026, compared with Example 1.0.');
+    expect(body).toContain('<table');
+    expect(body).toMatch(/<p class="compare-eyebrow"><a [^>]*href="\/compare"[^>]*>Compare<\/a><\/p>/);
+    expect(body).toContain('>Marmeon vs Example — Marmeon</title>');
+    expect(body).toMatch(/property="og:type" content="article"/);
+    expect(body).toContain('rel="canonical" href="http://localhost/compare/example"');
+    expect(body).toContain(EXAMPLE.description);
+    expect(response.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(body).not.toMatch(/<[a-z][^>]*\sstyle=|<style\b/i);
+  });
+
+  it('links the other comparisons below the text, and not the page itself', async () => {
+    const body = (await app.get('/compare/example', html).assertOk()).body;
+    const nav = body.slice(body.indexOf('<nav aria-label="More comparisons"'), body.indexOf('</nav>', body.indexOf('<nav aria-label="More comparisons"')));
+    expect(nav).toContain('<h2>More comparisons</h2>');
+    expect(nav).toContain('href="/compare/other"');
+    expect(nav).not.toContain('href="/compare/example"');
+  });
+
+  it('keeps raw HTML of a page as text', async () => {
+    const body = (await app.get('/compare/other', html).assertOk()).body;
+    expect(body).toContain('&lt;b&gt;This tag&lt;/b&gt;');
+  });
+
+  it('writes the website, the organization, the software, an article and a trail', async () => {
+    const body = (await app.get('/compare/example', html).assertOk()).body;
+    const graph = jsonLd(body);
+    expect(graph.map((node) => node['@type'])).toEqual(['WebSite', 'Organization', 'SoftwareSourceCode', 'Article', 'BreadcrumbList']);
+  });
+
+  it('lists the comparison on /compare, with a collection page', async () => {
+    const body = (await app.get('/compare', html).assertOk().assertServerRendered()).body;
+    expect(body).toContain('<h1>Marmeon compared</h1>');
+    expect(body).toMatch(/<a [^>]*href="\/compare\/example"[^>]*>Marmeon vs Example<\/a>/);
+    expect(body).toContain('Test tool');
+    expect(body).toContain(EXAMPLE.summary);
+    expect(body).toMatch(/<a [^>]*href="\/compare\/other"[^>]*>Marmeon vs Other<\/a>/);
+    expect(jsonLd(body).map((node) => node['@type'])).toEqual(['WebSite', 'Organization', 'SoftwareSourceCode', 'CollectionPage', 'BreadcrumbList']);
+  });
+
+  it('names both in the sitemap', async () => {
+    const body = (await app.get('/sitemap.xml').assertOk()).body;
+    expect(body).toContain('<loc>http://localhost/compare</loc>');
+    expect(body).toContain('<loc>http://localhost/compare/example</loc>');
+    expect(body).toContain('<loc>http://localhost/compare/other</loc>');
+  });
+
+  it.each(['/compare/unknown', '/compare/Example', '/compare/example.md', '/compare/..%2Fprivacy', '/compare/constructor', '/compare/__proto__', '/compare/example/'])(
+    'answers 404 for %s',
+    async (path) => {
+      const response = await app.get(path, html);
+      expect(response.status, path).toBe(404);
+      expect(response.body).not.toContain('Marmeon vs Example');
+    },
+  );
+
+  it('boots the real app with the registry as it is, and /compare answers 200', async () => {
+    await real.get('/compare', html).assertOk();
+  });
+});
+
+function jsonLd(body: string): Record<string, unknown>[] {
+  const blocks = [...body.matchAll(/<script [^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)];
+  expect(blocks).toHaveLength(1);
+  return JSON.parse(blocks[0]![1]!)['@graph'];
+}

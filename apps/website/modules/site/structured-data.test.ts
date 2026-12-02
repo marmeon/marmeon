@@ -6,7 +6,7 @@ import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import application from '../../bootstrap/app.ts';
 import { COMPANY_NAME, COMPANY_URL } from './links.ts';
 import { DESCRIPTIONS } from './descriptions.ts';
-import { docsNodes, graphBlock, landingNodes, siteNodes, type SiteFacts } from './structured-data.ts';
+import { comparisonNodes, docsNodes, graphBlock, landingNodes, siteNodes, type SiteFacts } from './structured-data.ts';
 
 let server: SsrServer;
 let app: TestApp;
@@ -192,11 +192,23 @@ describe('the structured data of a page', () => {
     expect(blocks(body)).toEqual([]);
   });
 
+  it('builds the article and the trail of a comparison page, the last item without an item', () => {
+    const [article, trail] = comparisonNodes(site, { title: 'Marmeon vs Example', description: 'd', path: '/compare/example' });
+    expect(article).toMatchObject({ '@type': 'Article', '@id': 'https://marmeon.test/compare/example#article', headline: 'Marmeon vs Example', url: 'https://marmeon.test/compare/example', inLanguage: 'en' });
+    expect(trail).toMatchObject({ '@type': 'BreadcrumbList', '@id': 'https://marmeon.test/compare/example#breadcrumb' });
+    expect(trail!['itemListElement']).toEqual([
+      { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://marmeon.test/' },
+      { '@type': 'ListItem', position: 2, name: 'Compare', item: 'https://marmeon.test/compare' },
+      { '@type': 'ListItem', position: 3, name: 'Marmeon vs Example' },
+    ]);
+  });
+
   it('writes one block on the other pages too, with the website and the organization', async () => {
-    for (const path of ['/docs', '/imprint', '/privacy']) {
+    const base = ['WebSite', 'Organization', 'SoftwareSourceCode'];
+    for (const [path, extra] of [['/docs', []], ['/imprint', []], ['/privacy', []], ['/compare', ['CollectionPage', 'BreadcrumbList']]] as const) {
       const found = blocks((await app.get(path, html).assertOk()).body);
       expect(found, path).toHaveLength(1);
-      expectGraph(found[0]!['@graph'], 'http://localhost', ['WebSite', 'Organization', 'SoftwareSourceCode']);
+      expectGraph(found[0]!['@graph'], 'http://localhost', [...base, ...extra]);
     }
   });
 });
