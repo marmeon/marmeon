@@ -23,7 +23,7 @@ Hono calls itself a small, simple web framework built on Web Standards, and says
 | Jobs, schedules and mail | [Queues](../../../../docs/queues.md#introduction), [a scheduler](../../../../docs/scheduling.md#introduction) and [mail](../../../../docs/mail.md#introduction) | Not covered by the Hono documentation |
 | Real-time | [Hints over Server-Sent Events](../../../../docs/realtime.md#introduction) | Helpers for Server-Sent Events and WebSockets |
 | Files | [Disks](../../../../docs/storage.md#introduction) and [uploads](../../../../docs/storage.md#uploads) | Uploads arrive as File objects; storing them is yours |
-| Test fakes | [Fakes](../../../../docs/fakes.md#introduction) for mail, jobs, files and the clock | Requests sent to the app and a typed test client |
+| Test fakes | [Fakes](../../../../docs/fakes.md#introduction) for mail, jobs and files, and [a clock you can move](../../../../docs/time.md#moving-the-clock) | Requests sent to the app and a typed test client |
 
 ## How they differ
 
