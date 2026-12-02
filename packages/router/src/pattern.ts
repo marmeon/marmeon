@@ -84,6 +84,8 @@ export function isParameterName(name: string): boolean {
  * What keeps `pattern` from being read the same way by the server, `fillPath`, the browser and the sitemap — or `undefined`
  * when it is fine. The server's router reads a parameter followed by text in its segment (`/:x.json`) or an optional parameter
  * before more path (`/:x?/b`) differently, and a repeated name or a named group in a constraint breaks the browser's matching.
+ * A constraint that is no regular expression on its own (`x)|(y`) is refused too: Hono's router wraps a constraint in a group,
+ * which would hide such a split and match the route by a prefix or a suffix.
  */
 export function patternProblem(pattern: string): string | undefined {
   const tokens = tokenizePattern(pattern);
@@ -101,6 +103,9 @@ export function patternProblem(pattern: string): string | undefined {
     if (token.constraint !== undefined && /\(\?<[^=!]/.test(token.constraint)) {
       return `The constraint of parameter [${token.name}] in ${pattern} names a group: use (…) or (?:…) without a name.`;
     }
+    if (token.constraint !== undefined && !isRegExp(token.constraint)) {
+      return `The constraint of parameter [${token.name}] in ${pattern} is no regular expression on its own, for example because of an unbalanced group or bracket, a repeat with nothing before it or a range out of order.`;
+    }
     const next = tokens[index + 1];
     if (token.rest) {
       if (token.constraint !== undefined || token.optional) return `Parameter [${token.name}*] in ${pattern} takes the rest of the path: it has no constraint and no ?.`;
@@ -112,6 +117,16 @@ export function patternProblem(pattern: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/** Whether `source` compiles as a regular expression by itself: Hono wraps a constraint, which would hide an unbalanced one. */
+function isRegExp(source: string): boolean {
+  try {
+    new RegExp(source);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

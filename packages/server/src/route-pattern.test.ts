@@ -12,18 +12,6 @@ import { openRoutes } from './test-helpers/open-routes.ts';
 
 describe('honoPath', () => {
   it.each([
-    ['/b/:id{new|edit}', '/b/:id{(?:new|edit)}'],
-    ['/b/:id{new|edit}/x', '/b/:id{(?:new|edit)}/x'],
-    ['/:a{x|y}/:b{[0-9]+|z}', '/:a{(?:x|y)}/:b{(?:[0-9]+|z)}'],
-    ['/b/:id{a{2}|b}', '/b/:id{(?:a{2}|b)}'],
-    ['/b/:id{a\\|b|c}', '/b/:id{(?:a\\|b|c)}'],
-    ['/b/:id{new|edit}?', '/b/:id{(?:new|edit)}?'],
-    ['/b/:id{x|[}]}', '/b/:id{(?:x|[}])}'],
-  ])('encloses a constraint with a top-level alternative: %s', (path, expected) => {
-    expect(honoPath(path)).toBe(expected);
-  });
-
-  it.each([
     '/notes',
     '/:page{.+}',
     '/notes/:note{[0-9]+}',
@@ -35,7 +23,6 @@ describe('honoPath', () => {
     '/b/:id{[a|b]+}',
     '/b/:id{a\\|b}',
     '/b/:id{x{2}}',
-    '/b/:id{x|(}',
     '/files/*',
   ])('leaves %s as it is', (path) => {
     expect(honoPath(path)).toBe(path);
@@ -46,25 +33,21 @@ describe('honoPath for the rest of the path', () => {
   it.each([
     ['/:path*', '/*'],
     ['/docs/:page*', '/docs/*'],
-    ['/:locale{de|en}/:path*', '/:locale{(?:de|en)}/*'],
+    ['/:locale{de|en}/:path*', '/:locale{de|en}/*'],
   ])('turns %s into the wildcard %s', (path, expected) => {
     expect(honoPath(path)).toBe(expected);
   });
 });
 
 describe('a constraint with alternatives', () => {
-  const probe = (path: string, kind: 'reg-exp' | 'trie', wrap = true) => {
+  const probe = (path: string, kind: 'reg-exp' | 'trie') => {
     const app = new Hono({ router: kind === 'trie' ? new TrieRouter() : new RegExpRouter() });
-    app.get(wrap ? honoPath(path) : path, (c) => c.text(JSON.stringify(c.req.param())));
+    app.get(honoPath(path), (c) => c.text(JSON.stringify(c.req.param())));
     return async (url: string) => {
       const response = await app.request(url);
       return response.status === 200 ? await response.text() : response.status;
     };
   };
-
-  it('is matched by its prefix on the trie router when left bare', async () => {
-    expect(await probe('/b/:id{new|edit}', 'trie', false)('/b/newevil')).toBe('{"id":"new"}');
-  });
 
   it.each(['reg-exp', 'trie'] as const)('is matched as a whole by the %s router', async (kind) => {
     const get = probe('/b/:id{new|edit}', kind);

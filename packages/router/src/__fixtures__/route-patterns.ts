@@ -94,4 +94,9 @@ export const INVALID_PATTERNS: readonly { readonly pattern: string; readonly pro
   { pattern: '/a/:x?/:y', problem: 'is not last' },
   { pattern: '/a/:x{[a-z]+}?/b', problem: 'is not last' },
   { pattern: '/a/:x{(?<year>[0-9]{4})}', problem: 'names a group' },
+  { pattern: '/b/:id{x)|(y}', problem: 'no regular expression on its own' },
+  { pattern: '/admin/:section{reports)|(settings}', problem: 'no regular expression on its own' },
+  { pattern: '/b/:id{x)|(y}?', problem: 'no regular expression on its own' },
+  { pattern: '/b/:id{*}', problem: 'no regular expression on its own' },
+  { pattern: '/b/:id{x|(}', problem: 'no regular expression on its own' },
 ];

@@ -70,7 +70,7 @@
     "@marmeon/core": "workspace:*",
     "@marmeon/http": "workspace:*",
     "@marmeon/router": "workspace:*",
-    "hono": "^4.13.21"
+    "hono": "^4.13.23"
   },
   "marmeon": {
     "providers": [

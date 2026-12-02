@@ -106,7 +106,7 @@
     "@marmeon/mail": "workspace:*",
     "@marmeon/table": "workspace:*",
     "@tanstack/react-table": "^9.3.1",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "happy-dom": "^21.0.4",
     "mjml": "^5.4.1",
