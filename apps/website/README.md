@@ -50,9 +50,10 @@ pnpm website:image    # the image: built from this checkout, checked, run read-o
   "Searching…". The route stays throttled (`DOCS_SEARCH_PER_MINUTE`); each scope has its own URL and cache entry.
 - **Every page is written.** A page still to be written would carry the line `<!-- docs:pending -->`, which the app strips and
   marks "draft" in the navigation; `pnpm check:source` refuses it in `docs/`.
-- **The text speaks to app developers.** `pnpm check:source` rule 5 refuses comparisons with another framework in the pages,
-  the package READMEs, the root's README, the three policies, the starter's template, the packages' stubs and the apps' READMEs
-  and `.env` files; rule 7 refuses decision numbers, wave references, personal dates and paths into the maintainers' notes in
+- **The text speaks to app developers.** `pnpm check:source` rule 5 refuses comparisons with another framework in the docs pages,
+  the package READMEs, the root's README, the three policies, the starter's template, the packages' stubs, the apps' READMEs
+  and `.env` files, the examples and the skills the CLI ships. Rule 5 does not read the website's own pages (`modules/site`).
+  Rule 7 refuses decision numbers, wave references, personal dates and paths into the maintainers' notes in
   every tracked file. Rule 6 reads the strings of the packages' code and launchers — messages, solutions, command output — for a
   decision number, a wave or another framework.
 - **The landing** (`/`, `modules/site`) is the app's own: `views/Landing.tsx` lists its sections (`components/landing/*Section.tsx`),

@@ -260,9 +260,10 @@ checked over every file of the repository — tracked, or new and not ignored. E
    ([Writing documentation](#writing-documentation)) — every page is written. The pages, the packages' READMEs, the root
    `README.md`, the three policies the docs show (`UPGRADING.md`, `CONTRIBUTING.md`, `SECURITY.md`), what every new app copies
    (the starter's template `packages/create-marmeon/template/` and the packages' stubs `packages/<name>/stubs/`) and what a
-   reader of one of the apps sees first (its `README.md` and `.env` files), and the website's own pages
-   (`apps/website/modules/site/`) compare Marmeon with no other framework. Each part is
-   an entry of `DOC_TEXT_RULES` with its pattern and the files it reads.
+   reader of one of the apps sees first (its `README.md` and `.env` files), the examples (`examples/`) and the skills the CLI
+   ships (`packages/cli/skills/`) compare Marmeon with no other framework. Each part is an entry of `DOC_TEXT_RULES` with its
+   pattern and the files it reads. The website's own pages (`apps/website/modules/site/`) are not read, because the site may
+   name other tools.
 6. **The framework's messages speak to app developers**: no string of a package's code (`packages/<name>/src/`, tests and
    fixtures aside) or of its launchers (`packages/<name>/bin/*.js`) names a decision number, a wave or another framework —
    errors, warnings, solutions, command descriptions and output, the files the `make:*` generators write and the devtools'
