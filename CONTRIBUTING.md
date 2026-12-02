@@ -262,7 +262,8 @@ checked over every file of the repository — tracked, or new and not ignored. E
    (the starter's template `packages/create-marmeon/template/` and the packages' stubs `packages/<name>/stubs/`) and what a
    reader of one of the apps sees first (its `README.md` and `.env` files), the examples (`examples/`) and the skills the CLI
    ships (`packages/cli/skills/`) compare Marmeon with no other framework. Each part is an entry of `DOC_TEXT_RULES` with its
-   pattern and the files it reads. The website's own pages (`apps/website/modules/site/`) and its comparison pages
+   pattern and the files it reads; the names the pattern lists are the tools the website compares Marmeon with, so extend it when the
+   website compares a new one. A line is matched on its own, so a name broken across two lines is missed. The website's own pages (`apps/website/modules/site/`) and its comparison pages
    (`apps/website/content/compare/`) are not read, because the site may name other tools.
 6. **The framework's messages speak to app developers**: no string of a package's code (`packages/<name>/src/`, tests and
    fixtures aside) or of its launchers (`packages/<name>/bin/*.js`) names a decision number, a wave or another framework —

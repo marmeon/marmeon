@@ -353,7 +353,7 @@ lock (`migrate:fresh` before it drops anything), `migrate:status` does not.
   stops before the next one. The table stays after a run, and `migrate:fresh` leaves it alone. Keep it out of your own table lists
   and dumps, like the `migrations` table.
 
-A connection pooler in transaction mode (pgbouncer, the pooled URLs of Supabase or Neon) works too, because the open transaction
+A connection pooler in transaction mode (pgbouncer, the pooled URLs that hosted Postgres services offer) works too, because the open transaction
 keeps the server connection. A server setting `idle_in_transaction_session_timeout` shorter than your longest migration ends that
 transaction: the lock is lost, and the run stops before the next migration. Raise it for the role that migrates.
 

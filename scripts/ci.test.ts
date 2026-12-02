@@ -598,11 +598,42 @@ describe('check:source — the docs speak to their readers (rule 5)', () => {
     expect(textRuleWhere('examples/notes/README.md:1: x')).toBe('in the examples');
   });
 
+  it.each([
+    'Supabase', 'React Router', 'Redwood', 'RedwoodJS', 'RedwoodSDK', 'Remix', 'SvelteKit', 'Firebase', 'Hono', 'Fastify',
+    'Express.js', 'ExpressJS', 'T3 Stack', 'create-t3-app',
+  ])('finds %s in a docs page, in a stub and in a package card', (name) => {
+    expect(textRuleHits([
+      { path: 'docs/x.md', text: `Unlike ${name}, the module is yours.` },
+      { path: 'packages/auth/stubs/react/modules/auth/routes.ts', text: `// as in ${name}` },
+      { path: 'packages/auth/README.md', text: `${name}'s way` },
+    ], frameworks)).toEqual([
+      `docs/x.md:1: Unlike ${name}, the module is yours.`,
+      `packages/auth/stubs/react/modules/auth/routes.ts:1: // as in ${name}`,
+      `packages/auth/README.md:1: ${name}'s way`,
+    ]);
+  });
+
+  it('finds a bare Express only before the nouns that make it the framework', () => {
+    const nouns = ['app', 'apps', 'middleware', 'route', 'routes', 'router', 'server', 'servers'];
+    expect(textRuleHits(nouns.map((noun, index) => ({ path: `docs/e${index}.md`, text: `an Express ${noun}` })), frameworks)).toEqual(
+      nouns.map((noun, index) => `docs/e${index}.md:1: an Express ${noun}`),
+    );
+  });
+
+  it('is case-sensitive: ordinary words, lower-case names and look-alikes are not a comparison — a bare Express passes unless a noun like app, route or server follows', () => {
+    expect(textRuleHits([
+      { path: 'docs/x.md', text: 'express the rule. Express the route. Express the route; Express yourself; Express application; Express apples. A remix, a redwood, a react router, fastify and hono in lower case.' },
+      { path: 'docs/y.md', text: 'Honolulu, Remixed, Redwoods, Firebases, Fastifyx, Supabased, T3 Stacks, Express.jsx, Express js, Express-js, SuperHono and MyRemix.' },
+      { path: 'docs/z.md', text: 'import { fastify } from "x"; const router = reactRouter;' },
+    ], frameworks)).toEqual([]);
+  });
+
   it("leaves the website's own pages alone, but not its README", () => {
     expect(textRuleHits([
       { path: 'apps/website/modules/site/views/Landing.tsx', text: '<p>Like Laravel, but typed.</p>' },
       { path: 'apps/website/modules/site/comparisons.ts', text: "const name = 'Next.js'" },
       { path: 'apps/website/modules/docs/views/Page.tsx', text: '// like Laravel' },
+      { path: 'apps/website/content/compare/hono.md', text: 'Hono, Express.js and Supabase' },
       { path: 'apps/website/README.md', text: 'like Laravel' },
       { path: 'docs/routing.md', text: 'as in Rails' },
     ], frameworks)).toEqual([
@@ -639,6 +670,16 @@ describe("check:source — the framework's messages speak to app developers (rul
       "packages/core/src/application.tsx:3: a comparison with another framework: 'Laravel\\'s rules, typed'",
       ref('packages/core/src/application.tsx:4: a decision number: Development only (E·115)'),
       ref('packages/core/src/application.tsx:5: a wave reference: "fine (W·10.4)"'),
+    ]);
+  });
+
+  it('finds the names of other frameworks in a package string — not in a comment or a lower-case word', () => {
+    expect(runtimeStringHits([
+      { path: 'packages/router/src/x.ts', text: "const a = 'Built on Hono';\nconst b = 'Express.js and Supabase';" },
+      { path: 'packages/router/src/y.ts', text: "// Hono decodes the path\nconst c = 'express the rule, honolulu, remix, redwood';" },
+    ])).toEqual([
+      "packages/router/src/x.ts:1: a comparison with another framework: 'Built on Hono'",
+      "packages/router/src/x.ts:2: a comparison with another framework: 'Express.js and Supabase'",
     ]);
   });
 
