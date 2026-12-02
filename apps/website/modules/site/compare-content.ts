@@ -1,5 +1,6 @@
-import type { DocNode } from '../docs/types.ts';
+import type { DocElement, DocNode } from '../docs/types.ts';
 import type { ComparisonPage } from './ComparePages.ts';
+import { elementOf, sectionTitles, splitSections } from './compare-sections.ts';
 
 const MONTH = /^(January|February|March|April|May|June|July|August|September|October|November|December) \d{4}$/;
 /** Marketing adjectives a comparison page does not use; the tone review's helper, not a boot refusal. */
@@ -18,7 +19,6 @@ export const MARKETING_WORDS = [
   'delightful',
 ];
 
-const elementOf = (node: DocNode) => (typeof node === 'string' || 'html' in node ? undefined : node);
 const INLINE = new Set(['a', 'strong', 'em', 'code', 'del', 's', 'b', 'i', 'span', 'sub', 'sup', 'mark']);
 const isInline = (node: DocNode) => typeof node === 'string' || 'html' in node || INLINE.has(node.t);
 /** The text of the nodes: inline neighbours are joined without a gap, so a word split by emphasis stays one word; blocks (paragraphs, cells, list items) are joined with a space, so words never glue across them. */
@@ -37,6 +37,18 @@ const hrefsOf = (nodes: readonly DocNode[]): string[] =>
     return [...(element.t === 'a' && element.a?.['href'] !== undefined ? [element.a['href']] : []), ...hrefsOf(element.c ?? [])];
   });
 
+/** The first element with the tag `tag` in the nodes, depth first. */
+function firstOf(nodes: readonly DocNode[], tag: string): DocElement | undefined {
+  for (const node of nodes) {
+    const element = elementOf(node);
+    if (!element) continue;
+    if (element.t === tag) return element;
+    const inner = firstOf(element.c ?? [], tag);
+    if (inner) return inner;
+  }
+  return undefined;
+}
+
 /** The links of the `## Sources` section, from its heading up to the next H2; `undefined` without the section. */
 function sourceLinks(body: readonly DocNode[]): string[] | undefined {
   const start = body.findIndex((node) => elementOf(node)?.t === 'h2' && elementOf(node)?.a?.['id'] === 'sources');
@@ -50,9 +62,26 @@ function sourceLinks(body: readonly DocNode[]): string[] | undefined {
 export function contentProblems(page: ComparisonPage): string[] {
   const problems: string[] = [];
   const h2 = page.toc.filter((entry) => entry.depth === 2).map((entry) => entry.text);
-  const expected = ['What each is', 'At a glance', 'How they differ', `When ${page.name} is the better choice`, `Moving from ${page.name}`, 'Sources'];
+  const titles = sectionTitles(page.name);
+  const expected = [...Object.values(titles), 'Sources'];
   if (JSON.stringify(h2) !== JSON.stringify(expected)) problems.push(`${page.slug}: the H2 headings are [${h2.join(' | ')}], not [${expected.join(' | ')}].`);
-  if (!hasTag(page.body, 'table')) problems.push(`${page.slug}: no table in the body.`);
+  // The page lays these two sections out as cards, so the shape the layout reads is part of the template. Only a section that is there is judged: a missing one is the heading problem above.
+  const sections = splitSections(page.body, page.name);
+  const each = sections.whatEachIs.nodes;
+  if (h2.includes(titles.whatEachIs) && (each.length !== 2 || each.some((node) => elementOf(node)?.t !== 'p'))) {
+    problems.push(`${page.slug}: '${titles.whatEachIs}' holds ${each.length} element(s), not exactly two paragraphs (Marmeon first, then ${page.name}).`);
+  }
+  if (h2.includes(titles.differences)) {
+    if (sections.differences.topics.length === 0) problems.push(`${page.slug}: '${titles.differences}' has no H3 topic.`);
+    if (sections.differences.intro.length > 0) problems.push(`${page.slug}: '${titles.differences}' holds text before its first H3, which the page does not show.`);
+  }
+  // The first column holds the row labels, the second one Marmeon: the page highlights the second column.
+  const header = firstOf(firstOf(sections.atAGlance.nodes, 'table')?.c ?? [], 'tr');
+  if (header) {
+    const second = textOf(header.c?.slice(1, 2) ?? []).trim();
+    if (second !== 'Marmeon') problems.push(`${page.slug}: the second column of the table under '${titles.atAGlance}' is headed '${second}', not 'Marmeon' (first column: row labels).`);
+  }
+  if (h2.includes(titles.atAGlance) && !hasTag(sections.atAGlance.nodes, 'table')) problems.push(`${page.slug}: no table under '${titles.atAGlance}'.`);
   const links = sourceLinks(page.body);
   if (links === undefined) problems.push(`${page.slug}: no Sources section.`);
   else {

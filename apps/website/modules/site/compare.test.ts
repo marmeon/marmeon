@@ -204,13 +204,12 @@ describe('the comparison routes', () => {
     expect(real.make(ComparePages).all().map((found) => found.slug)).toEqual(COMPARISONS.map((comparison) => comparison.slug));
   });
 
-  it('renders /compare/example on the server with its title, as-of line, table and eyebrow link', async () => {
+  it('renders /compare/example on the server with its title, as-of line and eyebrow link', async () => {
     const response = await app.get('/compare/example', html).assertOk().assertServerRendered().assertHydrates();
     const body = response.body;
     expect(body.match(/<h1[ >]/g)).toHaveLength(1);
     expect(body).toContain('<h1>Marmeon vs Example</h1>');
     expect(body).toContain('As of December 2026, compared with Example 1.0.');
-    expect(body).toContain('<table');
     expect(body).toMatch(/<p class="compare-eyebrow"><a [^>]*href="\/compare"[^>]*>Compare<\/a><\/p>/);
     expect(body).toContain('>Marmeon vs Example — Marmeon</title>');
     expect(body).toMatch(/property="og:type" content="article"/);
@@ -219,6 +218,42 @@ describe('the comparison routes', () => {
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(body).not.toMatch(/<[a-z][^>]*\sstyle=|<style\b/i);
+  });
+
+  it('lays the page out: a lead, two cards, the table in its scroll box, one card per topic and both columns', async () => {
+    const body = (await app.get('/compare/example', html).assertOk()).body;
+    expect(body).toMatch(/<div class="compare-lead doc"><p>Example is a made-up tool/);
+    const pair = body.slice(body.indexOf('compare-cards-pair'), body.indexOf('id="at-a-glance"'));
+    expect(pair.match(/class="compare-card[ "]/g)).toHaveLength(2);
+    expect(pair).toMatch(/class="compare-card compare-card-marmeon"><h3>Marmeon<\/h3>[\s\S]*class="compare-card"><h3>Example<\/h3>/);
+    expect(pair).toMatch(/<h3>Marmeon<\/h3>[\s\S]*Marmeon is the first card/);
+    expect(pair).toMatch(/<h3>Example<\/h3>[\s\S]*Example is the second card/);
+    expect(body).toMatch(/<div class="compare-table doc"><div class="table"><table>/);
+    const topics = body.slice(body.indexOf('compare-cards-topics'), body.indexOf('id="when-example-is-the-better-choice"'));
+    expect(topics.match(/class="compare-card"/g)).toHaveLength(2);
+    expect(topics).toMatch(/<h3 id="first-topic">First topic<\/h3>/);
+    expect(topics).toContain('<h3 id="second-topic">Second topic</h3>');
+    const columns = body.slice(body.indexOf('class="compare-columns"'), body.indexOf('<nav aria-label="More comparisons"'));
+    expect(columns).toContain('<h2 id="when-example-is-the-better-choice">When Example is the better choice</h2>');
+    expect(columns).toContain('<h2 id="moving-from-example">Moving from Example</h2>');
+    for (const id of ['what-each-is', 'at-a-glance', 'how-they-differ']) expect(body).toContain(`<h2 id="${id}">`);
+  });
+
+  it('never shows the Sources section or its links', async () => {
+    const body = (await app.get('/compare/example', html).assertOk()).body;
+    expect(body).not.toMatch(/Sources/);
+    expect(body).not.toContain('id="sources"');
+    expect(body).not.toContain('source-marker');
+    expect(body).not.toContain('example.com/docs');
+    const shipped = (await real.get('/compare/supabase', html).assertOk()).body;
+    expect(shipped).not.toMatch(/>Sources</);
+    expect(shipped).not.toContain('id="sources"');
+    expect(shipped).not.toContain('supabase.com/docs/guides/getting-started/features');
+  });
+
+  it('shows the overview as a card per comparison', async () => {
+    const body = (await app.get('/compare', html).assertOk()).body;
+    expect(body.match(/<li class="compare-card">/g)).toHaveLength(2);
   });
 
   it('links the other comparisons below the text, and not the page itself', async () => {

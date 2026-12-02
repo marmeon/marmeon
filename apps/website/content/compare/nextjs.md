@@ -1,6 +1,6 @@
 # Marmeon vs Next.js
 
-Marmeon is a TypeScript framework with [React pages](../../../../docs/pages.md#introduction) and the pieces a server needs: a [database](../../../../docs/database.md#introduction), [sign-in](../../../../docs/authentication.md#introduction), [jobs](../../../../docs/queues.md#introduction) and [mail](../../../../docs/mail.md#introduction). Next.js is a React framework with file-system routing, Server Components and a caching model. The difference that matters most is where the server's pieces come from: Marmeon brings them and declares [routes in code](../../../../docs/routing.md#route-files), while Next.js's documentation points to libraries for sign-in and to your choice of ORM or database client.
+Marmeon is a TypeScript framework with [React pages](../../../../docs/pages.md#introduction) that brings the pieces of a backend as one set: [routes and controllers](../../../../docs/controllers.md#introduction), [validation](../../../../docs/validation.md#introduction), [policies](../../../../docs/authorization.md#introduction), [sign-in](../../../../docs/authentication.md#introduction), a [database](../../../../docs/database.md#introduction), [jobs](../../../../docs/queues.md#introduction), [a scheduler](../../../../docs/scheduling.md#introduction) and [mail](../../../../docs/mail.md#introduction), in one codebase. Next.js is a React framework with file-system routing, Server Components and a caching model. The difference that matters most is where the backend comes from: in a Next.js app you assemble authentication and data access from separate pieces that you choose, and Marmeon brings them as one set.
 
 ## What each is
 
@@ -19,13 +19,25 @@ Next.js is a React framework. Its documentation describes file-system routing, w
 | Pages | [React components, rendered on the server and hydrated](../../../../docs/pages.md#server-rendering) | Server Components by default; only Client Components hydrate |
 | Handling a request | [Controllers](../../../../docs/controllers.md#introduction) | Server Actions and Route Handlers |
 | Request checks | [Middleware](../../../../docs/middleware.md#introduction) | Proxy, which is optional |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction) | Queries through an ORM or a database client, as the documentation shows |
-| Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [remember me](../../../../docs/authentication.md#remember-me), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | An authentication library that the documentation recommends |
+| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction) | Queries through an ORM or a database client of your choice, as the documentation shows |
+| Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [remember me](../../../../docs/authentication.md#remember-me), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | An authentication library that you choose from the documentation's list |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Checks you write in each Server Function and Route Handler |
 | Caching | [A cache you read and write by key](../../../../docs/cache.md#using-the-cache) | Cache Components, on in new apps from create-next-app's recommended defaults |
 | Bundling | [Vite](../../../../docs/vite.md#introduction) | Turbopack |
 
 ## How they differ
+
+### Where the backend comes from
+
+In a Next.js app, the backend is assembled from separate pieces. The authentication guide recommends an authentication library and lists twelve of them, among them Better Auth, Clerk, NextAuth.js and Supabase, and it names iron-session and Jose for session management. For data, the documentation shows queries with an ORM or a database client of your choice. Next.js's own backend-for-frontend guide says that its backend capabilities are not a full backend replacement.
+
+Marmeon brings these pieces as one set in one codebase: [routes and controllers](../../../../docs/controllers.md#introduction), [validation](../../../../docs/validation.md#introduction), [policies](../../../../docs/authorization.md#writing-policies), [sign-in](../../../../docs/authentication.md#introduction), [a database layer](../../../../docs/database.md#introduction), [queues](../../../../docs/queues.md#introduction), [a scheduler](../../../../docs/scheduling.md#introduction) and [mail](../../../../docs/mail.md#introduction). [Types run from the database column to the form error](../../../../docs/why-marmeon.md#what-it-stands-for), and you test it all with [fakes for mail, the queue, storage and the schedule](../../../../docs/fakes.md#introduction).
+
+### Who may call a route
+
+Next.js's authentication guide says to treat Server Actions and Route Handlers like public-facing API endpoints. The Mutating Data page adds that Server Functions are reachable through direct POST requests, so you verify authentication and authorization inside every one. The guide recommends a Data Access Layer that centralizes data requests and authorization logic. Proxy is optional, and the guide says it should not be your only line of defense.
+
+In Marmeon, every route must decide who may call it, or [the app does not start](../../../../docs/authorization.md#every-route-decides). The decision is the route's `authorize`, usually [a policy](../../../../docs/authorization.md#writing-policies), so a route you forgot cannot go live open.
 
 ### Routes and pages
 
@@ -33,17 +45,9 @@ Marmeon declares routes in code. Each module has [a routes file](../../../../doc
 
 Marmeon renders [every page on the server first and streams it](../../../../docs/pages.md#server-rendering), then the browser hydrates it. You can [turn server rendering off for a page](../../../../docs/pages.md#server-rendering). In Next.js, layouts and pages are Server Components by default, and only Client Components hydrate. Marmeon moves later data into a page through [deferred props and islands](../../../../docs/deferred-props.md#introduction).
 
-### What the framework brings
-
-Marmeon includes [a database layer](../../../../docs/database.md#introduction), [authentication](../../../../docs/authentication.md#introduction), [queues](../../../../docs/queues.md#introduction), [a scheduler](../../../../docs/scheduling.md#introduction), [mail](../../../../docs/mail.md#introduction) and [file storage](../../../../docs/storage.md#introduction). For data, Next.js's documentation shows queries with an ORM or a database client. For sign-in, its authentication guide recommends an authentication library and lists twelve of them, among them Better Auth, Clerk, NextAuth.js and Supabase. The guide also names iron-session and Jose for session management.
-
-### Authorization and requests
-
-Marmeon checks authorization in [policies](../../../../docs/authorization.md#writing-policies), and [a route that does not say who may call it does not start](../../../../docs/authorization.md#every-route-decides). Next.js's authentication guide recommends a Data Access Layer that centralizes data requests and authorization logic. It says to treat Server Actions and Route Handlers like public-facing API endpoints. The Mutating Data page adds that Server Functions are reachable through direct POST requests, so you verify authentication and authorization inside every one. Proxy is optional in Next.js, for optimistic checks and for protecting static routes, and the guide says it should not be your only line of defense.
-
 ### Caching
 
-Marmeon has [a cache that stores a value under a key](../../../../docs/cache.md#using-the-cache), and [signed-in answers carry no-store and private by default](../../../../docs/authentication.md#signed-in-pages-are-never-cached). Next.js 16.4 recommends Cache Components as the best choice for every app. New apps made with create-next-app's recommended defaults have them on, and the documentation says both caching features will be enabled everywhere in the next major release, Next.js 17.
+Marmeon has [a cache that stores a value under a key](../../../../docs/cache.md#using-the-cache), and [answers of the `web` group to a signed-in user carry no-store and private by default](../../../../docs/authentication.md#signed-in-pages-are-never-cached). Next.js 16.4 recommends Cache Components as the best choice for every app. New apps made with create-next-app's recommended defaults have them on, and the documentation says both caching features will be enabled everywhere in the next major release, Next.js 17.
 
 ### Deployment
 
@@ -52,11 +56,7 @@ You run [Marmeon as one Node process or a Docker image](../../../../docs/deploym
 ## When Next.js is the better choice
 
 - You build a static site or a single-page app and host it as static files.
-- You deploy to a platform with a verified adapter, or with an integration that its provider offers.
-- You develop on Windows and do not want to use WSL.
-- You want Server Components and caching for single components.
-- Your servers run a Node.js version older than 26.10, down to 20.9.
-- You want an authentication service from the list in the Next.js guide, such as Auth0, Clerk or WorkOS, which the guide names.
+- You deploy to a platform with a verified adapter or a provider integration, such as a serverless platform.
 
 ## Moving from Next.js
 
@@ -65,12 +65,12 @@ You run [Marmeon as one Node process or a Docker image](../../../../docs/deploym
 - **Server Actions.** Each action becomes [a controller with its request declared](../../../../docs/controllers.md#defining-what-a-controller-accepts), and forms post to it as [forms by controller](../../../../docs/forms.md#forms-by-controller).
 - **Route Handlers.** A handler that returns JSON becomes [a controller that returns JSON](../../../../docs/responses.md#json).
 - **Proxy.** Its checks become [middleware](../../../../docs/middleware.md#introduction).
-- **Sign-in.** The checks of your authentication library become [`authenticate()` and the other auth middleware](../../../../docs/authentication.md#protecting-routes) and [policies](../../../../docs/authorization.md#writing-policies). Users live in [your app's users table](../../../../docs/authentication.md#the-user-type-and-where-users-come-from). If you use Supabase for sign-in, [Marmeon vs Supabase](supabase.md) covers that move.
+- **Sign-in.** The checks of your authentication library become [`authenticate()` and the other auth middleware](../../../../docs/authentication.md#protecting-routes) and [policies](../../../../docs/authorization.md#writing-policies). Users live in [your app's users table](../../../../docs/authentication.md#the-user-type-and-where-users-come-from). If you use a service such as Auth0, Clerk or WorkOS, Marmeon connects it through [OpenID Connect](../../../../docs/oauth.md#openid-connect-providers). If you use Supabase for sign-in, [Marmeon vs Supabase](supabase.md) covers that move.
 - **Passwords.** Marmeon checks [Argon2id and scrypt hashes](../../../../docs/hashing.md#drivers). Users whose hashes have another format set a new password through [the reset flow](../../../../docs/passwords.md#resetting-the-password).
 - **Data.** [Kysely](../../../../docs/database.md#introduction) reads your tables. A database with tables but no record of migrations is refused until you run [the migrate command](../../../../docs/database.md#a-database-another-tool-manages).
 - **Caching.** Cached values become [entries in the cache](../../../../docs/cache.md#using-the-cache), which you read and write by key.
 - **Environment variables.** [Configuration](../../../../docs/configuration.md#reading-variables) reads them.
-- **Images.** [The image component](../../../../docs/images.md#introduction) writes markup with the image's size set and loads it lazily. Check each use of the Next.js image component against it.
+- **Images.** [The image component](../../../../docs/images.md#introduction) writes markup with the image's size set and loads it lazily.
 - **Jobs and mail.** Whatever you use for them today moves to [queues](../../../../docs/queues.md#introduction) and [mail](../../../../docs/mail.md#introduction).
 
 ## Sources
