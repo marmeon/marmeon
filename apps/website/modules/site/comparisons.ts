@@ -27,6 +27,14 @@ export const COMPARISONS: readonly Comparison[] = [
       'Marmeon and Supabase compared: a backend you write and run in TypeScript, or a hosted Postgres with auth, storage and an API. When each fits.',
     asOf: { month: 'December 2026', version: 'the hosted platform and Supabase CLI 3.5' },
   },
+  {
+    slug: 'nextjs',
+    name: 'Next.js',
+    kind: 'React framework',
+    summary: "A React framework for rendering and routing, next to a framework that also brings the server's pieces.",
+    description: 'Marmeon and Next.js compared: routing, rendering, data, sign-in and deployment, and when Next.js is the better choice for your app.',
+    asOf: { month: 'December 2026', version: 'Next.js 16.4.6' },
+  },
 ];
 
 export const comparisonPath = (slug: string) => `${COMPARE_URL}/${slug}`;

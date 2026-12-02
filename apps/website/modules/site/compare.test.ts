@@ -269,6 +269,21 @@ describe('the comparison routes', () => {
   it('boots the real app with the registry as it is, and /compare answers 200', async () => {
     await real.get('/compare', html).assertOk();
   });
+
+  it('lists the real comparisons on /compare in registry order, and each links the other under More comparisons', async () => {
+    const overview = (await real.get('/compare', html).assertOk()).body;
+    const order = COMPARISONS.map((comparison) => overview.indexOf(`href="/compare/${comparison.slug}"`));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((first, second) => first - second));
+    const more = async (slug: string) => {
+      const body = (await real.get(`/compare/${slug}`, html).assertOk()).body;
+      const start = body.indexOf('<nav aria-label="More comparisons"');
+      return body.slice(start, body.indexOf('</nav>', start));
+    };
+    expect(await more('supabase')).toContain('href="/compare/nextjs"');
+    expect(await more('nextjs')).toContain('href="/compare/supabase"');
+    expect((await real.get('/compare/nextjs', html).assertOk()).body).toContain('<h1>Marmeon vs Next.js</h1>');
+  });
 });
 
 function jsonLd(body: string): Record<string, unknown>[] {
