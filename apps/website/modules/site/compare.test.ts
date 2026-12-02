@@ -451,8 +451,13 @@ describe('the comparison routes', () => {
       const start = body.indexOf('<nav aria-label="More comparisons"');
       return body.slice(start, body.indexOf('</nav>', start));
     };
-    expect(await more('supabase')).toContain('href="/compare/nextjs"');
-    expect(await more('nextjs')).toContain('href="/compare/supabase"');
+    for (const { slug } of COMPARISONS) {
+      const nav = await more(slug);
+      for (const other of COMPARISONS) {
+        if (other.slug === slug) expect(nav).not.toContain(`href="/compare/${slug}"`);
+        else expect(nav).toContain(`href="/compare/${other.slug}"`);
+      }
+    }
     expect((await real.get('/compare/nextjs', html).assertOk()).body).toContain('<h1>Marmeon vs Next.js</h1>');
   });
 });
