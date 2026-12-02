@@ -110,6 +110,13 @@ describe('ComparePages', () => {
     expect(message).toContain('example.md holds a code block');
   });
 
+  it('names the file when reading or rendering it fails', () => {
+    const directory = directoryOf({});
+    mkdirSync(join(directory, 'example.md'));
+    expect(loadError(directory, [EXAMPLE])).toMatch(/- example\.md: EISDIR/);
+    expect(loadError(directoryOf({ 'example.md': page('Example', '\n[x](%E0%A4%A.md)\n') }), [EXAMPLE])).toMatch(/- example\.md: URI malformed/);
+  });
+
   it('refuses a link to a path that is no page of the docs or the comparisons', () => {
     const message = loadError(directoryOf({ 'example.md': page('Example', '\n[readme](../../README.md)\n') }), [EXAMPLE]);
     expect(message).toContain('example.md links to /apps/website/README.md');
