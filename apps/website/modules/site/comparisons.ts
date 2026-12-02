@@ -1,3 +1,5 @@
+import { COMPARE_URL } from './links.ts';
+
 /** A tool the website compares Marmeon with: the data behind `content/compare/<slug>.md`. Client-safe: no server imports. */
 export interface Comparison {
   /** URL segment and file name: `/compare/<slug>`, `content/compare/<slug>.md`. Lower-case words with dashes. */
@@ -17,5 +19,4 @@ export interface Comparison {
 /** The comparisons in the order the overview lists them. */
 export const COMPARISONS: readonly Comparison[] = [];
 
-export const COMPARE_PATH = '/compare';
-export const comparisonPath = (slug: string) => `${COMPARE_PATH}/${slug}`;
+export const comparisonPath = (slug: string) => `${COMPARE_URL}/${slug}`;

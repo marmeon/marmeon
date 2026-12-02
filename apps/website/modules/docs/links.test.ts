@@ -5,7 +5,8 @@ import { createTestApp, startSsrServer, type SsrServer, type TestApp } from '@ma
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import docsConfig from '../../docs.config.ts';
-import { COMPARE_PATH, COMPARISONS, comparisonPath } from '../site/comparisons.ts';
+import { COMPARISONS, comparisonPath } from '../site/comparisons.ts';
+import { COMPARE_URL } from '../site/links.ts';
 import { SITE_CSP } from '../site/SiteServiceProvider.ts';
 import { DocsLines } from './DocsLines.ts';
 import { DocsRepository } from './DocsRepository.ts';
@@ -30,7 +31,7 @@ afterAll(() => app?.close());
 const repo = resolve(import.meta.dirname, '../../../..');
 
 const DOCS = docsConfig.sections.flatMap((section) => section.pages.map((entry) => `/docs/${entry.slug}`));
-const PAGES = ['/', '/docs', '/imprint', '/privacy', COMPARE_PATH, ...COMPARISONS.map((comparison) => comparisonPath(comparison.slug)), ...DOCS];
+const PAGES = ['/', '/docs', '/imprint', '/privacy', COMPARE_URL, ...COMPARISONS.map((comparison) => comparisonPath(comparison.slug)), ...DOCS];
 /** Routes that answer text, not a page: the test fetches each one and requires 200, instead of reporting "no such page". */
 const TEXT_ROUTES = ['/llms.txt', '/llms-full.txt'];
 /** Pages besides the docs' own: the search, with and without a query, and the 404 — scanned for inline scripts and styles only. */
