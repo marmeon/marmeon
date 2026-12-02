@@ -39,17 +39,17 @@ const plain = (nodes: readonly DocNode[]): string => nodes.map((node) => (typeof
 /** The id of a section the file lacks: only a page the content test refuses gets here, and nothing links to it. */
 const kebab = (text: string) => text.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-').replaceAll(/^-|-$/g, '');
 
-/** The H2 headings the template has, by their text, for the other tool called `name`. */
-export const sectionTitles = (name: string) => ({
+/** The H2 headings the template has, by their text, for the other tool called `name`; `plural` when `name` names more than one tool: "are the better choice". */
+export const sectionTitles = (name: string, plural = false) => ({
   whatEachIs: 'What each is',
   atAGlance: 'At a glance',
   differences: 'How they differ',
-  betterChoice: `When ${name} is the better choice`,
+  betterChoice: `When ${name} ${plural ? 'are' : 'is'} the better choice`,
   movingFrom: `Moving from ${name}`,
 });
 
 /** Cuts the nodes of a page (after its `#` heading) at the H2 headings; the first heading with a given text is the one used. */
-export function splitSections(body: readonly DocNode[], name: string): ComparisonSections {
+export function splitSections(body: readonly DocNode[], name: string, plural = false): ComparisonSections {
   const lead: DocNode[] = [];
   const groups: { title: string; id: string; nodes: DocNode[] }[] = [];
   for (const node of body) {
@@ -57,7 +57,7 @@ export function splitSections(body: readonly DocNode[], name: string): Compariso
     if (element?.t === 'h2') groups.push({ title: plain(titleNodes(element)), id: element.a?.['id'] ?? '', nodes: [] });
     else (groups.at(-1)?.nodes ?? lead).push(node);
   }
-  const titles = sectionTitles(name);
+  const titles = sectionTitles(name, plural);
   const find = (title: string): CompareSection => {
     const group = groups.find((candidate) => candidate.title === title);
     return { id: group?.id || kebab(title), nodes: group?.nodes ?? [] };

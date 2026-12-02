@@ -3,8 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import type { DocNode } from '../docs/types.ts';
 import { ComparePages, type ComparisonPage } from './ComparePages.ts';
-import { contentProblems } from './compare-content.ts';
+import { contentProblems, registryProblems } from './compare-content.ts';
 import { splitSections } from './compare-sections.ts';
+import { DocsRepository } from '../docs/DocsRepository.ts';
+import { COMPARISONS, FEATURES, type Comparison, type FeatureClaim } from './comparisons.ts';
 
 const heading = (text: string) => ({ depth: 2, text, id: text.toLowerCase().replaceAll(' ', '-') });
 const TOC = ['What each is', 'At a glance', 'How they differ', 'When Example is the better choice', 'Moving from Example', 'Sources'].map(heading);
@@ -38,6 +40,10 @@ const bodyOf = ({ each = [para('Marmeon.'), para('Example.')], differ = [h(3, 'T
   para('Move.'),
   ...tail,
 ];
+/** Every key a built-in claim with the listed source, `override` replacing one key. */
+function featuresOf(override: Partial<Record<(typeof FEATURES)[number]['key'], FeatureClaim>> = {}): Comparison['features'] {
+  return Object.fromEntries(FEATURES.map(({ key }) => [key, override[key] ?? { status: 'built-in', source: 'https://example.com/docs' }])) as Comparison['features'];
+}
 const GOOD: ComparisonPage = {
   slug: 'example',
   name: 'Example',
@@ -45,6 +51,8 @@ const GOOD: ComparisonPage = {
   summary: 'A made-up tool.',
   description: 'How Marmeon compares with Example, a made-up tool that exists only to test the content checks of the website.',
   asOf: { month: 'December 2026', version: 'Example 1.0' },
+  group: 'React frameworks',
+  features: featuresOf(),
   title: 'Marmeon vs Example',
   path: '/compare/example',
   toc: TOC,
@@ -74,6 +82,70 @@ describe('the comparison pages', () => {
     expect(contentProblems(GOOD)).toEqual([]);
   });
 
+  const claim = (override: FeatureClaim, key: (typeof FEATURES)[number]['key'] = 'mail') => ({ features: featuresOf({ [key]: override }) });
+  const note = (text: string): FeatureClaim => ({ status: 'partly', source: 'https://example.com/docs', note: text });
+  const claimCases: [string, Partial<ComparisonPage>, string[]][] = [
+    ['a source that is not listed under Sources', claim({ status: 'built-in', source: 'https://example.com/other' }), [problem('mail: the source https://example.com/other is not listed under Sources.')]],
+    ['an http claim source', claim({ status: 'built-in', source: 'http://example.com/docs' }), [problem('mail: the source http://example.com/docs is not an https URL.'), problem('mail: the source http://example.com/docs is not listed under Sources.')]],
+    ['a claim source on marmeon.com', claim({ status: 'built-in', source: 'https://marmeon.com/docs' }), [problem('mail: the source https://marmeon.com/docs is on marmeon.com.'), problem('mail: the source https://marmeon.com/docs is not listed under Sources.')]],
+    ['an empty note', claim(note('')), [problem('mail: the note has 0 characters, not 1 to 120.')]],
+    ['a 121-character note', claim(note('x'.repeat(121))), [problem('mail: the note has 121 characters, not 1 to 120.')]],
+    ['a marketing word in a note', claim(note('A seamless set of mail tools')), [problem("mail: the note holds the marketing word 'seamless'.")]],
+    ['a note that ends with a period', claim(note('Mail comes from a service.')), [problem('mail: the note ends with a period.')]],
+    ['an http source on the first key', claim({ status: 'built-in', source: 'http://example.com/docs' }, 'routing'), [problem('routing: the source http://example.com/docs is not an https URL.'), problem('routing: the source http://example.com/docs is not listed under Sources.')]],
+    ['a 121-character note on the last key', claim({ ...note('x'.repeat(121)) }, 'testing'), [problem('testing: the note has 121 characters, not 1 to 120.')]],
+    ['a claim source that is no URL', claim({ status: 'built-in', source: 'not a url' }), [problem("mail: the source 'not a url' is not a URL.")]],
+    ['a claim that is missing', { features: { ...featuresOf(), mail: undefined } as unknown as Comparison['features'] }, [problem('mail has no claim.')]],
+    ['a partial claim without a note', { features: featuresOf({ mail: { status: 'partly', source: 'https://example.com/docs' } as unknown as FeatureClaim }) }, [problem('mail: a partly claim needs a note.')]],
+    ['a scope claim that is not bring-your-own', claim({ status: 'hosted', scope: true, note: 'Not covered by the docs' } as unknown as FeatureClaim), [problem('mail rests on the scope rule, which only bring-your-own may.')]],
+    ['a scope claim that also sets a source', claim({ status: 'bring-your-own', scope: true, source: 'https://example.com/docs', note: 'Not covered by the docs' } as unknown as FeatureClaim), [problem('mail sets both a source and the scope rule.')]],
+    ['a scope claim whose note does not say so', claim({ status: 'bring-your-own', scope: true, note: 'Mail is up to you' }), [problem("mail rests on the scope rule, so its note must start with 'Not covered by'.")]],
+  ];
+  it.each(claimCases)('names the problems of %s', (_name, change, expected) => {
+    expect(contentProblems({ ...GOOD, ...change })).toEqual(expected);
+  });
+
+  it('accepts a scope claim marked as such, with no source', () => {
+    expect(contentProblems({ ...GOOD, ...claim({ status: 'bring-your-own', scope: true, note: 'Not covered by the Example documentation' }) })).toEqual([]);
+  });
+
+  const inGroup = (group: Comparison['group']): Comparison => ({ ...GOOD, group });
+  it('finds a group that comes back after another one started', () => {
+    expect(registryProblems([inGroup('React frameworks'), inGroup('Backend platforms'), inGroup('React frameworks')])).toEqual([
+      "example: the group 'React frameworks' comes after 'Backend platforms'; the registry lists the groups in the order React frameworks | JavaScript server frameworks | Backend platforms | Other languages.",
+    ]);
+    expect(registryProblems([inGroup('Other' as Comparison['group'])])).toEqual(["example: the group 'Other' is none of React frameworks | JavaScript server frameworks | Backend platforms | Other languages."]);
+    expect(registryProblems([inGroup('React frameworks'), inGroup('Backend platforms')])).toEqual([]);
+    expect(registryProblems([inGroup('Backend platforms')])).toEqual([]);
+  });
+
+  it('names the docs page and anchor behind each feature', () => {
+    const pages = new Map(app!.make(DocsRepository).pages().map((page) => [`/docs/${page.name}`, new Set(page.anchors)]));
+    const missing = FEATURES.flatMap(({ key, docs }) => {
+      const [path = '', anchor] = docs.split('#');
+      const anchors = pages.get(path);
+      return anchors?.has(anchor ?? '') ? [] : [`${key}: ${docs}`];
+    });
+    expect(missing).toEqual([]);
+  });
+
+  const plural = (name: string, titles: string[]) => ({
+    name,
+    plural: true as const,
+    toc: titles.map(heading),
+  });
+  it('words the better-choice heading "are" for a plural entry and refuses "is"', () => {
+    const toc = (verb: string) => ['What each is', 'At a glance', 'How they differ', `When Example ${verb} the better choice`, 'Moving from Example', 'Sources'];
+    expect(contentProblems({ ...GOOD, ...plural('Example', toc('are')) })).toEqual([]);
+    expect(contentProblems({ ...GOOD, ...plural('Example', toc('is')) })).toEqual([
+      problem('the H2 headings are [What each is | At a glance | How they differ | When Example is the better choice | Moving from Example | Sources], not [What each is | At a glance | How they differ | When Example are the better choice | Moving from Example | Sources].'),
+    ]);
+  });
+
+  it('holds the real registry to the group order', () => {
+    expect(registryProblems(COMPARISONS)).toEqual([]);
+  });
+
   const cases: [string, Partial<ComparisonPage>, string[]][] = [
     ['a missing How they differ', { toc: without('How they differ') }, [problem(`the H2 headings are [${without('How they differ').map((e) => e.text).join(' | ')}], not [${EXPECTED}].`)]],
     [
@@ -86,16 +158,16 @@ describe('the comparison pages', () => {
     ['an empty Sources section', { body: bodyOf({ tail: sources() }) }, [problem('the Sources section has no link.')]],
     [
       'a source on marmeon.com',
-      { body: bodyOf({ tail: sources(link('https://marmeon.com/docs')) }) },
+      { body: bodyOf({ tail: sources(link('https://marmeon.com/docs'), link('https://example.com/docs')) }) },
       [problem('the source https://marmeon.com/docs is on marmeon.com.')],
     ],
     [
       'a source on a marmeon.com subdomain',
-      { body: bodyOf({ tail: sources(link('https://docs.marmeon.com/x')) }) },
+      { body: bodyOf({ tail: sources(link('https://docs.marmeon.com/x'), link('https://example.com/docs')) }) },
       [problem('the source https://docs.marmeon.com/x is on marmeon.com.')],
     ],
-    ['a source that is no URL', { body: bodyOf({ tail: sources(link('not a url')) }) }, [problem('the source not a url is not a URL.')]],
-    ['an http source', { body: bodyOf({ tail: sources(link('http://example.com/docs')) }) }, [problem('the source http://example.com/docs is not an https URL.')]],
+    ['a source that is no URL', { body: bodyOf({ tail: sources(link('not a url'), link('https://example.com/docs')) }) }, [problem('the source not a url is not a URL.')]],
+    ['an http source', { body: bodyOf({ tail: sources(link('http://example.com/docs'), link('https://example.com/docs')) }) }, [problem('the source http://example.com/docs is not an https URL.')]],
     ['a description under 50 characters', { description: 'Too short.' }, [problem('the description has 10 characters, not 50 to 160.')]],
     ['a description over 160 characters', { description: 'x'.repeat(161) }, [problem('the description has 161 characters, not 50 to 160.')]],
     ['a bad asOf.month', { asOf: { month: 'Dec 2026', version: 'Example 1.0' } }, [problem("asOf.month 'Dec 2026' is no month and year.")]],

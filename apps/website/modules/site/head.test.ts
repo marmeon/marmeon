@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import { DocsRepository } from '../docs/DocsRepository.ts';
 import { ComparePages } from './ComparePages.ts';
-import type { Comparison } from './comparisons.ts';
+import { FEATURES, type Comparison } from './comparisons.ts';
 import { expectOriginFromAppUrl } from './origin.test-support.ts';
 
 let server: SsrServer;
@@ -20,6 +20,8 @@ const entry = (slug: string, name: string): Comparison => ({
   summary: `${name} is a made-up tool for the tests.`,
   description: `How Marmeon compares with ${name}, a made-up tool that exists only to test the comparison pages of the website.`,
   asOf: { month: 'December 2026', version: `${name} 1.0` },
+  group: 'React frameworks',
+  features: Object.fromEntries(FEATURES.map(({ key }) => [key, { status: 'built-in', source: 'https://example.com/docs' }])) as Comparison['features'],
 });
 const html = { headers: { accept: 'text/html' } };
 const named: Record<string, string> = { quot: '"', lt: '<', gt: '>', amp: '&' };
