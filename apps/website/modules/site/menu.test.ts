@@ -20,19 +20,21 @@ describe('the mega menu', () => {
           ['Tooling', ['@marmeon/vite', '@marmeon/testing', '@marmeon/devtools']],
         ],
       ],
-      ['Resources', [['Learn', ['Documentation', 'Installation', 'Upgrade Guide', 'A Resource With Its Policy']], ['Community', ['GitHub', 'GitHub Discussions', 'Releases and Support', 'Security Policy']]]],
+      ['Resources', [['Learn', ['Documentation', 'Installation', 'Upgrade Guide', 'A Resource With Its Policy']], ['Community', ['GitHub', 'GitHub Discussions', 'Discord', 'YouTube', 'Releases and Support', 'Security Policy']]]],
     ]);
   });
 
   it('leaves out what the site does not have', () => {
     const text = JSON.stringify(panels());
-    for (const missing of ['Blog', 'Guides', 'Discord']) expect(text, missing).not.toContain(missing);
+    for (const missing of ['Blog', 'Guides']) expect(text, missing).not.toContain(missing);
   });
+
+  const HOSTS: Record<string, string> = { GitHub: 'github.com', 'GitHub Discussions': 'github.com', Discord: 'discord.gg', YouTube: 'www.youtube.com' };
 
   it('points only at docs pages that exist, or leaves the site on purpose; the feature links too', () => {
     const targets = [...items().map(({ href, external, title }) => ({ href, external, title })), ...panels().map((panel) => ({ href: panel.feature.link.href, external: undefined, title: panel.feature.title }))];
     for (const { href, external, title } of targets) {
-      if (external) expect(href, title).toMatch(/^https:\/\/github\.com\//);
+      if (external) expect(new URL(href).origin, title).toBe(`https://${HOSTS[title] ?? 'no-host-listed-for-this-item'}`);
       else expect(href === '/docs' || slugs.has(href.replace(/^\/docs\//, '')), `${title} → ${href}`).toBe(true);
     }
   });

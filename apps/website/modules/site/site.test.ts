@@ -553,11 +553,14 @@ describe('the shared chrome', () => {
     for (const label of ['Framework', 'Packages', 'Resources']) expect(nav).toMatch(new RegExp(`<summary>${label}<svg`));
     for (const href of ['/docs/why-marmeon', '/docs/modules', '/docs/upgrading', '/docs/installation', '/docs/packages']) expect(nav).toContain(`href="${href}"`);
     expect(nav).not.toContain('<details class="site-panel" name="site-panel" open');
-    // Only what the site has: the Resources panel's targets, and none of the design's Blog, Guides or Discord.
+    // Only what the site has: the Resources panel's targets, and none of the design's Blog or Guides.
     const titles = [...nav.matchAll(/<span class="site-panel-item-title">([^<]*)<\/span>/g)].map((match) => match[1]);
     expect(titles).toContain('Upgrade Guide');
-    expect(titles).toContain('GitHub Discussions');
-    expect(nav).not.toMatch(/Blog|Guides|Discord/);
+    for (const title of ['GitHub Discussions', 'Discord', 'YouTube']) expect(titles).toContain(title);
+    expect(nav).toContain('href="https://www.youtube.com/@MarmeonJS"');
+    const youtube = nav.slice(nav.indexOf('href="https://www.youtube.com/@MarmeonJS"'));
+    expect(youtube.slice(0, youtube.indexOf('</a>'))).toContain('<path d="M3 6h18v12H3zM10 9.5v5l4.5-2.5z"');
+    expect(nav).not.toMatch(/Blog|Guides/);
   });
 
   it('folds the same targets into the phone menu: a <details> group per panel in order, every desktop package once, Docs and GitHub rows, Get started inside', async () => {
@@ -591,6 +594,8 @@ describe('the shared chrome', () => {
       const hrefs = [...section.slice(0, section.indexOf('</details>')).matchAll(/<a href="([^"]+)"/g)].map((match) => match[1]);
       expect(new Set(hrefs).size).toBe(hrefs.length);
     }
+    const resources = menu.slice(menu.indexOf('Resources<svg'), menu.lastIndexOf('</details>'));
+    for (const href of ['https://www.youtube.com/@MarmeonJS', 'https://discord.gg/Kv9hvscd9']) expect(resources).toContain(`href="${href}"`);
     // Docs and GitHub follow the groups as plain rows; Get started closes the sheet.
     const rows = menu.slice(menu.lastIndexOf('</details>'));
     expect(rows).toMatch(/<a [^>]*href="\/docs"[^>]*>Docs<\/a>/);
@@ -615,6 +620,7 @@ describe('the shared chrome', () => {
     expect(footer).toContain('<a href="https://bespokecode.de" rel="noopener">BespokeCode</a>');
     expect(footer).not.toContain('nofollow');
     expect(footer).toContain('<a href="https://discord.gg/Kv9hvscd9" rel="noopener">Discord</a>');
+    expect(footer).toContain('<a href="https://www.youtube.com/@MarmeonJS" rel="noopener">YouTube</a>');
     expect(footer).toContain('Made with <span role="img" aria-label="love">❤️</span> in Munich');
   });
 

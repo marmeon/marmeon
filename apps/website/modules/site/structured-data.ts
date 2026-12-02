@@ -1,5 +1,5 @@
 import type { JsonLd, JsonLdNode } from '@marmeon/react';
-import { COMPANY_NAME, COMPANY_URL, GITHUB_URL } from './links.ts';
+import { COMPANY_NAME, COMPANY_URL, GITHUB_URL, YOUTUBE_URL } from './links.ts';
 
 /** What the pages know about the site: from the `site` once-prop. */
 export interface SiteFacts {
@@ -44,7 +44,7 @@ export function siteNodes(site: SiteFacts, description: string): GraphNode[] {
       name: 'Marmeon',
       description,
       codeRepository: GITHUB_URL,
-      sameAs: [NPM_URL],
+      sameAs: [NPM_URL, YOUTUBE_URL],
       programmingLanguage: 'TypeScript',
       runtimePlatform: 'Node.js',
       license: `https://spdx.org/licenses/${site.license}.html`,
