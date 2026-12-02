@@ -270,8 +270,8 @@ checked over every file of the repository — tracked, or new and not ignored. E
    (the starter's template `packages/create-marmeon/template/` and the packages' stubs `packages/<name>/stubs/`) and what a
    reader of one of the apps sees first (its `README.md` and `.env` files), the examples (`examples/`) and the skills the CLI
    ships (`packages/cli/skills/`) compare Marmeon with no other framework. Each part is an entry of `DOC_TEXT_RULES` with its
-   pattern and the files it reads. The website's own pages (`apps/website/modules/site/`) are not read, because the site may
-   name other tools.
+   pattern and the files it reads. The website's own pages (`apps/website/modules/site/`) and its comparison pages
+   (`apps/website/content/compare/`) are not read, because the site may name other tools.
 6. **The framework's messages speak to app developers**: no string of a package's code (`packages/<name>/src/`, tests and
    fixtures aside) or of its launchers (`packages/<name>/bin/*.js`) names a decision number, a wave or another framework —
    errors, warnings, solutions, command descriptions and output, the files the `make:*` generators write and the devtools'
@@ -1163,7 +1163,8 @@ other page.
   leaves out the imports the page has already shown.
 - **Tone.** Address the reader as "you", in the present tense and the active voice. One idea per sentence. No chains of
   parentheses, no strings of abbreviations, no marketing adjectives. No decision numbers and no wave numbers, and no comparisons
-  with other frameworks: a page stands on its own.
+  with other frameworks: a page stands on its own. The website's comparison pages (`apps/website/content/compare/`) are the one
+  place that compares — see [Comparison pages](#comparison-pages).
 - **Callouts, sparingly** — at most about one per section: `> [!NOTE]` for extra knowledge, `> [!WARNING]` for security and data
   loss, `> [!TIP]` for a shortcut.
 - **Security defaults** get two to four sentences: what the default does, why, and how to change it on purpose.
@@ -1201,6 +1202,26 @@ other page.
 
 When the code and a README disagree, the code is right: describe what it does, and report the difference (or the bug) rather
 than writing around it.
+
+### Comparison pages
+
+The website compares Marmeon with other tools on `/compare`. The pages are Markdown files in `apps/website/content/compare/`,
+one per entry of `apps/website/modules/site/comparisons.ts`. Adding a page means a registry entry (slug, name, kind, summary, a
+description of 50 to 160 characters and the "as of" month and version) and its file. The start stops with one message that
+lists every problem it finds in the registry and the files, such as a missing or unlisted file, a wrong heading, a code block, a
+link that is no page, or a description outside 50 to 160 characters.
+
+- **Fair and factual.** The Tone rules apply, and no marketing adjectives. Say what each tool does and where they differ; name
+  the cases in which the other tool is the better choice.
+- **Facts about Marmeon** come only from `docs/` and the code, and each claim links its docs page with an anchor.
+- **Facts about the other tool** come only from its official documentation. List each source under `## Sources` on the page, and
+  update the registry's `asOf` month and version whenever you re-check a fact.
+- **No code of the other tool.** A code block is refused when the app starts, so name its features in text. Inline code is for
+  Marmeon's own names. No logos.
+- **Sections**, in this order, under the heading `# Marmeon vs <Name>` and a short lead: `## What each is`, `## At a glance` (a
+  table), `## How they differ`, `## When <Name> is the better choice`, `## Moving from <Name>` and `## Sources`.
+- **Links** are written as on GitHub, relative to the file (`../../../../docs/routing.md#route-model-binding`). The website's
+  links test (`apps/website/modules/docs/links.test.ts`) follows each one to its anchor.
 
 ## Reporting a vulnerability
 

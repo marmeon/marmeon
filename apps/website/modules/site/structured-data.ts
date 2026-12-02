@@ -1,6 +1,5 @@
 import type { JsonLd, JsonLdNode } from '@marmeon/react';
-import { COMPARE_PATH } from './comparisons.ts';
-import { COMPANY_NAME, COMPANY_URL, GITHUB_URL, YOUTUBE_URL } from './links.ts';
+import { COMPANY_NAME, COMPANY_URL, GITHUB_URL, YOUTUBE_URL, COMPARE_URL } from './links.ts';
 
 /** What the pages know about the site: from the `site` once-prop. */
 export interface SiteFacts {
@@ -126,13 +125,13 @@ export function comparisonNodes(site: SiteFacts, page: { title: string; descript
       about: ref(idOf(site, 'software')),
       publisher: ref(idOf(site, 'organization')),
     },
-    breadcrumb(`${url}#breadcrumb`, [{ name: 'Home', item: `${site.origin}/` }, { name: 'Compare', item: `${site.origin}${COMPARE_PATH}` }, { name: page.title }]),
+    breadcrumb(`${url}#breadcrumb`, [{ name: 'Home', item: `${site.origin}/` }, { name: 'Compare', item: `${site.origin}${COMPARE_URL}` }, { name: page.title }]),
   ];
 }
 
 /** The overview of the comparison pages: a collection page and its trail (Home, Compare). */
 export function comparisonsNodes(site: SiteFacts, description: string): GraphNode[] {
-  const url = `${site.origin}${COMPARE_PATH}`;
+  const url = `${site.origin}${COMPARE_URL}`;
   return [
     {
       '@type': 'CollectionPage',

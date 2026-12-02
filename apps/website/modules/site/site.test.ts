@@ -614,7 +614,7 @@ describe('the shared chrome', () => {
     const footer = body.slice(body.indexOf('<footer')).replaceAll('<!-- -->', '');
     expect(footer).toContain('<nav aria-label="Footer"');
     for (const title of ['Framework', 'Community', 'Legal']) expect(footer).toContain(`<p class="site-footer-title">${title}</p>`);
-    for (const href of ['/docs', '/docs/packages', '/docs/releases', '/docs/security-policy', '/imprint', '/privacy', 'https://github.com/marmeon/marmeon/blob/main/LICENSE', 'https://github.com/marmeon/marmeon/discussions'])
+    for (const href of ['/docs', '/docs/packages', '/compare', '/docs/releases', '/docs/security-policy', '/imprint', '/privacy', 'https://github.com/marmeon/marmeon/blob/main/LICENSE', 'https://github.com/marmeon/marmeon/discussions'])
       expect(footer).toContain(`href="${href}"`);
     expect(footer).toContain('MIT licence');
     expect(footer).toContain('<a href="https://bespokecode.de" rel="noopener">BespokeCode</a>');

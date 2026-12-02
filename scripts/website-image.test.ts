@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import docsConfig from '../apps/website/docs.config.ts';
 import { tempDir } from './test/temp-dir.js';
+import type { Comparison } from '../apps/website/modules/site/comparisons.ts';
 import { inspectionProblems } from './website-image.ts';
 import { LINES_DIR, PINS_FILE } from './website-lines.ts';
 
@@ -63,5 +64,21 @@ describe('what the docs image has to hold', () => {
     const { root, found } = repository(['1.x']);
     found.content.push('content/lines/0.9.x/docs/routing.md');
     expect(inspectionProblems(found, root)).toEqual([expect.stringContaining('content/lines/0.9.x/docs/routing.md')]);
+  });
+
+  const listed: Comparison = { slug: 'example', name: 'Example', kind: 'Tool', summary: 'A tool.', description: 'x'.repeat(60), asOf: { month: 'December 2026', version: '1.0' } };
+
+  it('flags a listed comparison that did not reach the image', () => {
+    const { root, found } = repository([]);
+    expect(inspectionProblems(found, root, [listed])).toEqual([expect.stringContaining('content/compare/example.md')]);
+    found.content.push('content/compare/example.md');
+    expect(inspectionProblems(found, root, [listed])).toEqual([]);
+  });
+
+  it('flags a file under content/compare that the registry does not list', () => {
+    const { root, found } = repository([]);
+    found.content.push('content/compare/unlisted.md');
+    expect(inspectionProblems(found, root, [])).toEqual([expect.stringContaining('content/compare/unlisted.md')]);
+    expect(inspectionProblems(found, root, [])[0]).toContain('no page');
   });
 });
