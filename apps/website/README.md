@@ -121,8 +121,8 @@ pnpm website:image    # the image: built from this checkout, checked, run read-o
   follows, the paragraph is cut at a word and ends in `…`); a comparison page takes its description from the registry (`modules/site/comparisons.ts`), and the other pages use the fixed texts in `modules/site/descriptions.ts`. The
   canonical URL is the page's path from its data, which the framework makes absolute against `APP_URL` — never the request's URL, which
   may carry a query or a forged host into a cached page. The search has a description only, and an error page names no canonical URL.
-- **Comparison pages** (`modules/site/ComparePages.ts`, `modules/site/comparisons.ts`): `/compare` lists the comparisons in the order of
-  the registry, `/compare/<slug>` shows one. The text of each is `content/compare/<slug>.md`; the registry holds what code and tests
+- **Comparison pages** (`modules/site/ComparePages.ts`, `modules/site/comparisons.ts`): `/compare` opens with a matrix of every tool's statuses (a shape and a hidden word per cell, a legend under it; the data is `features`, and no note or source reaches the page), then lists the comparisons as cards under a heading per group, in the order of
+  `GROUPS` and the registry; `/compare/<slug>` shows one. The text of each is `content/compare/<slug>.md`; the registry holds what code and tests
   need — slug, name, kind, summary, the meta description (50 to 160 characters), the "as of" month and version that the page shows
   under its heading, a `group` (one of `GROUPS`, entries stand in that order) and a `features` claim per key of `FEATURES` (`label` and `plural` are optional). `ComparePages` reads and renders every file once at boot with the docs' Markdown renderer (raw HTML stays text)
   and stops the start with one error that lists every refusal: an invalid or duplicate slug, a description outside 50 to 160
