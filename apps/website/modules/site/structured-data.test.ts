@@ -59,6 +59,7 @@ function expectGraph(graph: any[], origin: string, types: string[]) {
   expect(graph.map((node) => node['@type'])).toEqual(types);
   for (const { path, value } of urls(graph)) {
     if (path === '[1].url') expect(value).toBe(COMPANY_URL);
+    else if (path === '[2].sameAs[1]') expect(value).toBe('https://www.youtube.com/@MarmeonJS');
     else if (EXTERNAL.test(path)) expect(value).toMatch(/^https:\/\/(github\.com|www\.npmjs\.com|spdx\.org)\//);
     else expect(new URL(value).origin, path).toBe(origin);
   }
@@ -102,7 +103,7 @@ describe('the structured data of a page', () => {
     expect(page['description']).toBe(attribute(body, 'meta', 'name', 'description', 'content'));
     expect(organization).not.toHaveProperty('sameAs');
     expect(organization).not.toHaveProperty('logo');
-    expect(software['sameAs']).toEqual(['https://www.npmjs.com/package/marmeon']);
+    expect(software['sameAs']).toEqual(['https://www.npmjs.com/package/marmeon', 'https://www.youtube.com/@MarmeonJS']);
     expect(page['url']).toBe(attribute(body, 'link', 'rel', 'canonical', 'href'));
     expect(page['isPartOf']).toEqual({ '@id': website['@id'] });
     expect(page['about']).toEqual({ '@id': software['@id'] });
@@ -122,6 +123,7 @@ describe('the structured data of a page', () => {
     expect(titleOf(body)).toBe(`${article['headline']} — Marmeon`);
     expect(article['about']).toEqual({ '@id': 'http://localhost/#software' });
     expect(graph[4]['itemListElement'].map((item: Node) => item['position'])).toEqual([1, 2, 3]);
+    expect(graph[2]['sameAs']).toEqual(['https://www.npmjs.com/package/marmeon', 'https://www.youtube.com/@MarmeonJS']);
   });
 
   it('describes a page of a release line with the line as its version and in its trail', async () => {

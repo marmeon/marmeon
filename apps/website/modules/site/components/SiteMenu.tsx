@@ -19,6 +19,7 @@ const GLYPHS: Record<MenuIcon, string> = {
   term: 'M4 17l6-6-6-6M12 19h8',
   chat: 'M4 5h16v11H9l-5 4z',
   tag: 'M3 12V3h9l9 9-9 9zM7.5 7.5h.01',
+  play: 'M3 6h18v12H3zM10 9.5v5l4.5-2.5z',
 };
 
 function Glyph({ icon }: { icon: MenuIcon }) {

@@ -1,8 +1,8 @@
 import type { DocsDefinition } from '../../docs.config.ts';
-import { DISCUSSIONS_URL, DOCS_URL, GET_STARTED_SLUG, GITHUB_URL } from './links.ts';
+import { DISCORD_URL, DISCUSSIONS_URL, DOCS_URL, GET_STARTED_SLUG, GITHUB_URL, YOUTUBE_URL } from './links.ts';
 import type { PackageEntry } from './packages.ts';
 
-export type MenuIcon = 'why' | 'rules' | 'battery' | 'shield' | 'flask' | 'island' | 'code' | 'agent' | 'pkg' | 'plus' | 'wrench' | 'doc' | 'term' | 'chat' | 'tag';
+export type MenuIcon = 'why' | 'rules' | 'battery' | 'shield' | 'flask' | 'island' | 'code' | 'agent' | 'pkg' | 'plus' | 'wrench' | 'doc' | 'term' | 'chat' | 'tag' | 'play';
 
 export interface MenuItem {
   readonly title: string;
@@ -41,7 +41,7 @@ export function pageIndex(docs: DocsDefinition): Map<string, string> {
  * The landing's mega menu — Framework, Packages and Resources — made from what exists: the docs' pages (named as the navigation
  * names them), the packages with their one-line texts, and the links of `links.ts`. Every target that leads into the docs goes
  * through one check: a slug `docs.config.ts` does not list — for an item, a package's page or a feature link — throws, so a menu
- * never points at a 404 and the app does not start. The off-site links (GitHub) are constants, not checked here.
+ * never points at a 404 and the app does not start. The off-site links (GitHub, Discord, YouTube) are constants, not checked here.
  */
 export function buildMenu(docs: DocsDefinition, packages: readonly PackageEntry[]): MenuPanel[] {
   const pages = pageIndex(docs);
@@ -132,6 +132,8 @@ export function buildMenu(docs: DocsDefinition, packages: readonly PackageEntry[
           items: [
             { title: 'GitHub', text: 'The source and the issues.', href: GITHUB_URL, icon: 'code', external: true },
             { title: 'GitHub Discussions', text: 'Questions, ideas and show and tell.', href: DISCUSSIONS_URL, icon: 'chat', external: true },
+            { title: 'Discord', text: 'Chat with the community.', href: DISCORD_URL, icon: 'chat', external: true },
+            { title: 'YouTube', text: 'Videos about Marmeon.', href: YOUTUBE_URL, icon: 'play', external: true },
             { title: 'Releases and Support', text: 'Which versions get fixes, and for how long.', href: docsHref('releases'), icon: 'tag' },
             { title: 'Security Policy', text: 'How to report a vulnerability.', href: docsHref('security-policy'), icon: 'shield' },
           ],

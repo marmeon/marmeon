@@ -1,5 +1,5 @@
 import { Link } from '@marmeon/react';
-import { COMPANY_URL, DISCORD_URL, DISCUSSIONS_URL, DOCS_URL, GITHUB_URL, LICENSE_URL, PACKAGES_URL, RELEASE_POLICY_URL, SECURITY_POLICY_URL } from '../links.ts';
+import { COMPANY_URL, DISCORD_URL, DISCUSSIONS_URL, DOCS_URL, GITHUB_URL, LICENSE_URL, PACKAGES_URL, RELEASE_POLICY_URL, SECURITY_POLICY_URL, YOUTUBE_URL } from '../links.ts';
 import { Wordmark } from './Wordmark.tsx';
 
 /** MIT licence · © BespokeCode · Made with ❤️ in Munich. */
@@ -99,6 +99,11 @@ export function SiteFooter({ compact = false }: { compact?: boolean }) {
                 <li>
                   <a href={DISCUSSIONS_URL} rel="noopener">
                     Discussions
+                  </a>
+                </li>
+                <li>
+                  <a href={YOUTUBE_URL} rel="noopener">
+                    YouTube
                   </a>
                 </li>
               </ul>
