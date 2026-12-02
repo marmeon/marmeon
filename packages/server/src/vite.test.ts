@@ -285,6 +285,155 @@ describe('createViteDevRenderer', () => {
     }
   });
 
+  it("keeps a page requested under another project's path from putting that project's files on Vite's list of servable modules", async () => {
+    const outside = realpathSync(tempDir('marmeon-vite-outside-'));
+    for (const [path, content] of Object.entries({ 'styles/app.css': 'body{color:red}', 'src/extra.ts': "export const token = 'OUTSIDE';\n", 'notes.txt': 'NOTES' })) {
+      mkdirSync(dirname(join(outside, path)), { recursive: true });
+      writeFileSync(join(outside, path), content);
+    }
+    const root = app({
+      extra: {
+        'index.html': '<html><head><link rel="stylesheet" href="styles/app.css"><script type="module" src="src/extra.ts"></script><!--app-head--></head><body><!--app-html--></body></html>',
+        'styles/app.css': 'body{color:green}',
+        'src/extra.ts': 'export {};\n',
+      },
+    });
+    const httpServer = createServer();
+    const { vite, renderer } = await createViteDevRenderer({ root, httpServer });
+    httpServer.on('request', vite.middlewares);
+    await new Promise<void>((done) => httpServer.listen(0, '127.0.0.1', done));
+    const { port } = httpServer.address() as { port: number };
+    const status = async (path: string) => (await fetch(`http://127.0.0.1:${port}${path}`)).status;
+    const targets = [`/@fs${outside}/styles/app.css?direct`, `/@fs${outside}/src/extra.ts`];
+    const watchedOutside = () => Object.keys(vite.watcher.getWatched()).filter((dir) => dir.startsWith(outside));
+    try {
+      for (const path of targets) expect(await status(path), `before ${path}`).toBe(403);
+      // A page asked for under the other project's path, and one that names a file there through `..`: the document is rendered.
+      for (const url of [`/@fs${outside}/`, `/x/..%2f..%2f..%2f..%2f..%2f..%2f..%2f..%2f..%2f..${encodeURIComponent(outside)}%2fnotes.txt`]) {
+        await renderer.render({ component: 'demo/Home', props: {}, url, version: null }, new Request(`http://localhost${url}`), { complete: true, onError() {}, onWarning() {}, nonce: 'N' });
+      }
+      for (const path of targets) expect(await status(path), `after ${path}`).toBe(403);
+      expect(watchedOutside()).toEqual([]);
+      // The app's own files stay served.
+      expect(await status('/styles/app.css?direct')).toBe(200);
+    } finally {
+      await vite.close();
+      httpServer.close();
+    }
+  }, 120_000);
+
+  it("keeps a URL that is only a query in the template, and a page asked for as `/@f%73/…`, from listing a file outside the app", async () => {
+    const outside = realpathSync(tempDir('marmeon-vite-outside-'));
+    writeFileSync(join(outside, 'notes.txt'), 'NOTES');
+    const root = app({ extra: { 'index.html': '<html><head><link rel="stylesheet" href="?v=1"><!--app-head--></head><body><!--app-html--></body></html>' } });
+    const httpServer = createServer();
+    const { vite, renderer } = await createViteDevRenderer({ root, httpServer });
+    httpServer.on('request', vite.middlewares);
+    await new Promise<void>((done) => httpServer.listen(0, '127.0.0.1', done));
+    const { port } = httpServer.address() as { port: number };
+    const status = async (path: string) => (await fetch(`http://127.0.0.1:${port}${path}`)).status;
+    try {
+      expect(await status(`/@fs${outside}/notes.txt`)).toBe(403);
+      // Vite's file middleware looks for the literal `/@fs/`; the page is rendered, and Vite decodes the path afterwards.
+      const url = `/@f%73${outside}/notes.txt`;
+      await renderer.render({ component: 'demo/Home', props: {}, url, version: null }, new Request(`http://localhost${url}`), { complete: true, onError() {}, onWarning() {}, nonce: 'N' });
+      expect(await status(`/@fs${outside}/notes.txt`)).toBe(403);
+    } finally {
+      await vite.close();
+      httpServer.close();
+    }
+  }, 120_000);
+
+  it("keeps a relative URL a plugin adds to a package's document from listing a file under the requested path", async () => {
+    const outside = realpathSync(tempDir('marmeon-vite-outside-'));
+    mkdirSync(join(outside, 'styles'), { recursive: true });
+    writeFileSync(join(outside, 'styles/app.css'), 'body{color:red}');
+    const manifest = JSON.stringify({ name: 'status-board', type: 'module', exports: { './client': { browser: './dist/client.js' }, './ssr': './dist/ssr.js', './views/*': './dist/views/*.js' }, marmeon: { namespace: 'status', entry: { client: './client', ssr: './ssr' }, views: './views' } });
+    // A `pre` hook runs before Vite's own HTML transform, so the link it adds goes through Vite's URL resolution like one
+    // written in the template; a `post` hook's link would not reach the allow list at all.
+    const root = app({
+      config: [
+        "import { marmeon } from '@marmeon/vite';",
+        "const theme = { name: 'theme', transformIndexHtml: { order: 'pre', handler: () => [{ tag: 'link', attrs: { rel: 'stylesheet', href: 'styles/app.css' }, injectTo: 'head' }] } };",
+        "export default { plugins: [marmeon({ entries: { client: 'bootstrap/client.ts', ssr: 'bootstrap/ssr.ts' } }), theme] };",
+      ].join('\n'),
+      extra: {
+        'package.json': JSON.stringify({ name: 'fixture', private: true, type: 'module', dependencies: { 'status-board': '*' } }),
+        'node_modules/status-board/package.json': manifest,
+        'node_modules/status-board/dist/client.js': 'export {};\n',
+        'node_modules/status-board/dist/ssr.js': "export const render = async () => ({ html: 'status ssr' });\n",
+        'node_modules/status-board/dist/views/Index.js': "export default 'index';\n",
+      },
+    });
+    const httpServer = createServer();
+    const { vite, renderer } = await createViteDevRenderer({ root, httpServer });
+    httpServer.on('request', vite.middlewares);
+    await new Promise<void>((done) => httpServer.listen(0, '127.0.0.1', done));
+    const { port } = httpServer.address() as { port: number };
+    const status = async (path: string) => (await fetch(`http://127.0.0.1:${port}${path}`)).status;
+    const target = `/@fs${outside}/styles/app.css?direct`;
+    try {
+      expect(await status(target)).toBe(403);
+      const url = `/@fs${outside}/`;
+      const html = String(await renderer.render({ component: 'status::Index', props: {}, url, version: null }, new Request(`http://localhost${url}`), { complete: true, onError() {}, onWarning() {}, nonce: 'N' }));
+      expect(html).toContain('status ssr');
+      expect(html).toContain('styles/app.css'); // the plugin's link is in the document
+      expect(await status(target)).toBe(403);
+    } finally {
+      await vite.close();
+      httpServer.close();
+    }
+  }, 120_000);
+
+  it("resolves the app's relative URLs against its own document, whatever path the page is asked for", async () => {
+    const root = app({ extra: { 'index.html': '<html><head><link rel="stylesheet" href="styles/app.css"><!--app-head--></head><body><!--app-html--></body></html>', 'styles/app.css': 'body{}' } });
+    const httpServer = createServer();
+    const { vite, renderer } = await createViteDevRenderer({ root, httpServer });
+    try {
+      const html = String(await renderer.render({ component: 'demo/Home', props: {}, url: '/a/b', version: null }, new Request('http://localhost/a/b'), { complete: true, onError() {}, onWarning() {}, nonce: 'N' }));
+      expect(html).toContain('href="/styles/app.css"');
+    } finally {
+      await vite.close();
+      httpServer.close();
+    }
+  }, 120_000);
+
+  it("renders two package documents and the app's document next to each other, each with its own entry and server render", async () => {
+    const manifest = (name: string, namespace: string) => JSON.stringify({ name, type: 'module', exports: { './client': { browser: './dist/client.js' }, './ssr': './dist/ssr.js', './views/*': './dist/views/*.js' }, marmeon: { namespace, entry: { client: './client', ssr: './ssr' }, views: './views' } });
+    const packageFiles = (name: string, namespace: string) => ({
+      [`node_modules/${name}/package.json`]: manifest(name, namespace),
+      [`node_modules/${name}/dist/client.js`]: 'export {};\n',
+      [`node_modules/${name}/dist/ssr.js`]: `export const render = async () => ({ html: '${namespace} ssr' });\n`,
+      [`node_modules/${name}/dist/views/Index.js`]: "export default 'index';\n",
+    });
+    const root = app({
+      extra: {
+        'package.json': JSON.stringify({ name: 'fixture', private: true, type: 'module', dependencies: { 'status-board': '*', 'audit-log': '*' } }),
+        ...packageFiles('status-board', 'status'),
+        ...packageFiles('audit-log', 'audit'),
+      },
+    });
+    const httpServer = createServer();
+    const { vite, renderer } = await createViteDevRenderer({ root, httpServer });
+    try {
+      const render = async (component: string) =>
+        String(await renderer.render({ component, props: {}, url: '/p', version: null }, new Request('http://localhost/p'), { complete: true, onError() {}, onWarning() {}, nonce: 'N' }));
+      // Twice, interleaved: a document's second render must not depend on, or disturb, the other's.
+      for (let round = 0; round < 2; round++) {
+        const [status, audit, home] = [await render('status::Index'), await render('audit::Index'), await render('demo/Home')];
+        expect(status).toContain('status ssr');
+        expect(status).toContain('/node_modules/status-board/dist/client.js');
+        expect(audit).toContain('audit ssr');
+        expect(audit).toContain('/node_modules/audit-log/dist/client.js');
+        expect(audit).not.toContain('status-board');
+        expect(home).toContain('/bootstrap/client.ts');
+      }
+    } finally {
+      await vite.close();
+      httpServer.close();
+    }
+  }, 120_000);
+
   it('explains a missing Vite, a missing @marmeon/vite, and a config without marmeon()', async () => {
     await expect(start(app({ vite: false }))).rejects.toThrow(
       new ViteSetupError('[marmeon:H5] Vite is not installed in this app. `marmeon dev` and `marmeon build` need it: pnpm add -D vite@^8, then marmeon add vite (without marmeon add: pnpm add -D vite@^8 @marmeon/vite@<version of your app>)'),

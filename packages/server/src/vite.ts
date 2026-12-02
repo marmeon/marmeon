@@ -181,9 +181,10 @@ export async function createViteDevRenderer({ root, ssrEntry, app, httpServer, d
     const packageStylesheets = async () =>
       styles && client ? devStyleTags(await entryStylesheets(client, url, { base: vite.config.base, parse: parseAst, imports })) : '';
     packages.set(namespace, {
-      template: async (request) => {
+      template: async () => {
         const [html, links] = await Promise.all([
-          vite.transformIndexHtml(new URL(request.url).pathname, packageTemplate({ script: url, preloads: [], stylesheets: [] })),
+          // A document path of its own, and nothing of the request: see the app's document below.
+          vite.transformIndexHtml(`/@marmeon/${namespace}/index.html`, packageTemplate({ script: url, preloads: [], stylesheets: [] })),
           packageStylesheets(),
         ]);
         return withDevBody(html, devBody?.() ?? '', [links, devHead?.() ?? ''].filter(Boolean).join('\n'));
@@ -194,9 +195,13 @@ export async function createViteDevRenderer({ root, ssrEntry, app, httpServer, d
   }
   const renderer = createDocumentRenderer({
     ...(packages.size > 0 ? { packages, version: 'dev:app' } : {}),
-    template: async (request) => {
+    template: async () => {
       const [html, links] = await Promise.all([
-        readFile(join(root, 'index.html'), 'utf8').then((template) => vite.transformIndexHtml(new URL(request.url).pathname, template)),
+        // The file's own path as the document and as the original URL, never a value of the request: Vite resolves the template's URLs
+        // against them, and puts each one it resolves on the client's list of modules it may serve, past `server.fs.allow`. The request's
+        // path (`/@fs/<elsewhere>/`, or its encoded form) would list files outside the app. The original URL is not `/` either: Vite then
+        // leaves relative URLs as they are. The cost: a plugin's `transformIndexHtml` hook sees `/index.html` in `ctx.originalUrl`, not the page.
+        readFile(join(root, 'index.html'), 'utf8').then((template) => vite.transformIndexHtml('/index.html', template, '/index.html')),
         stylesheets(),
       ]);
       // The links come first, ahead of the devtools' bar.

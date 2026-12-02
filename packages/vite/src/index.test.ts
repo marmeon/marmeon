@@ -137,11 +137,16 @@ describe('marmeon()', () => {
         mkdirSync(dirname(join(root, file)), { recursive: true });
         writeFileSync(join(root, file), '{}');
       }
-      const config = await resolveConfig({ root, configFile: false, logLevel: 'silent', plugins: [marmeon()] }, 'serve');
-      for (const form of [(path: string) => path, (path: string) => path.replaceAll('\\', '/')]) {
-        const served = (file: string) => isFileLoadingAllowed(config, form(`${realpathSync(root)}/${file}`));
-        expect(served('src/x.txt'), name).toBe(true);
-        for (const file of ['storage/x.txt', 'dist/x.txt', '.marmeon/x.txt']) expect(served(file), `${name} ${file}`).toBe(false);
+      const server = await createServer({ root, configFile: false, logLevel: 'silent', appType: 'custom', plugins: [marmeon()], server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
+      try {
+        const config = server.environments.client.config;
+        for (const form of [(path: string) => path, (path: string) => path.replaceAll('\\', '/')]) {
+          const served = (file: string) => isFileLoadingAllowed(config, form(`${realpathSync(root)}/${file}`));
+          expect(served('src/x.txt'), name).toBe(true);
+          for (const file of ['storage/x.txt', 'dist/x.txt', '.marmeon/x.txt']) expect(served(file), `${name} ${file}`).toBe(false);
+        }
+      } finally {
+        await server.close();
       }
     }
   });
