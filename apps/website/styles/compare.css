@@ -437,6 +437,103 @@ p.compare-lead {
   break-inside: avoid;
 }
 
+/* The overview matrix: its own scroll box, so the page never scrolls sideways. A cell is a shape plus a word only screen readers hear, and the legend names each shape. */
+.compare-matrix {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  font-size: var(--text-sm);
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+
+.compare-matrix:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.compare-matrix table {
+  width: 100%;
+  min-width: 56rem;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.compare-matrix :is(th, td) {
+  padding: var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-raised);
+  text-align: center;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.compare-matrix thead th {
+  background: var(--bg-sunken);
+  color: var(--fg-2);
+  font-weight: 600;
+  white-space: normal;
+}
+
+.compare-matrix tbody tr:last-child :is(th, td) {
+  border-bottom: 0;
+}
+
+.compare-matrix :is(th, td):first-child {
+  padding-inline-start: var(--space-4);
+  position: sticky;
+  inset-inline-start: 0;
+  border-inline-end: 1px solid var(--line);
+  color: var(--fg);
+  font-weight: 600;
+  text-align: start;
+}
+
+.compare-matrix th a {
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.compare-matrix th a:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.compare-matrix-marmeon :is(th, td) {
+  background: var(--accent-tint);
+}
+
+.compare-matrix-marmeon th {
+  color: var(--accent-strong);
+}
+
+.compare-dot {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: var(--radius-pill);
+  vertical-align: middle;
+}
+
+.compare-dot-built-in {
+  background: var(--accent);
+}
+
+.compare-dot-partly {
+  border: 1px solid var(--accent);
+  background: linear-gradient(90deg, var(--accent) 50%, transparent 50%);
+}
+
+.compare-dot-hosted {
+  border-radius: 0;
+  background: var(--fg-2);
+}
+
+.compare-dot-bring-your-own {
+  border: 2px solid var(--muted);
+}
+
 /* The overview: one card per tool, the whole card the link. */
 .compare-list {
   display: grid;

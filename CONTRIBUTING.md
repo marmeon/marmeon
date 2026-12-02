@@ -1211,6 +1211,7 @@ link that is no page, or a description outside 50 to 160 characters.
   under `## Sources`; a note of 1 to 120 characters, without a trailing period or a marketing word, for every status but built in.
   The scope rule is the one claim without a source: `scope: true`, for bring-your-own only, with a note that starts "Not covered by".
   The entries stand in `GROUPS` order. The page shows each status as a badge with its note; the source is never shown. Marmeon's own side comes from `MARMEON_FEATURES`.
+  `/compare` opens with a matrix of these statuses (a shape and a hidden word per cell, a legend under it, Marmeon first, then the rows in registry order), followed by the cards under a heading per group in `GROUPS` order.
 - **`When Marmeon is the better choice`** says what the set gives in a concrete situation, and each item links the docs that back it. It never invents a gap of the other tool: a claim that the other tool lacks something rests on a status other than built in or on a fact from its documentation.
 - **Facts about Marmeon** come only from `docs/` and the code, and each claim links its docs page with an anchor.
 - **Facts about the other tool** come only from its official documentation. List each source under `## Sources` in the file (it is listed there, not shown on the page), and

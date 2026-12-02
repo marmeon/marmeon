@@ -63,6 +63,8 @@ const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   ['--teal', '--bg', 3],
   ['--teal', '--bg-raised', 3],
   ['--control-line', '--bg', 3],
+  // The shapes of the comparison matrix (`.compare-dot-*` in compare.css) on a cell and on the Marmeon row's tint.
+  ...['--accent', '--fg-2', '--muted'].flatMap((shape) => ['--bg-raised', '--accent-tint'].map((ground) => [shape, ground, 3] as const)),
   ['--accent-bright', '--bg', 3],
   ['--button-fg', '--button-bg', 4.5],
   // The release-line banner is the one themed callout left: its text on its own tint. The docs' links and the draft mark

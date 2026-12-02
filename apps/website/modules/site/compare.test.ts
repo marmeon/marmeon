@@ -32,7 +32,7 @@ const MIXED: Comparison['features'] = {
   authorization: { status: 'bring-your-own', scope: true, note: 'Not covered by the Example documentation' },
 };
 const EXAMPLE: Comparison = { ...entry('example', 'Example'), features: MIXED };
-const OTHER: Comparison = { ...entry('other', 'Other'), label: 'Oth', plural: true };
+const OTHER: Comparison = { ...entry('other', 'Other'), label: 'Oth', plural: true, group: 'Other languages' };
 /** The HTML text escapes of the server render: only the apostrophe occurs in the legend. */
 const escape = (text: string) => text.replaceAll("'", '&#x27;');
 const html = { headers: { accept: 'text/html' } };
@@ -326,9 +326,70 @@ describe('the comparison routes', () => {
     expect((await app.get('/compare/example', html).assertOk()).body).toContain('<h3>Example</h3>');
   });
 
-  it('shows the overview as a card per comparison', async () => {
+  it('shows the overview as a card per comparison, under a heading per non-empty group in registry order', async () => {
     const body = (await app.get('/compare', html).assertOk()).body;
     expect(body.match(/<li class="compare-card">/g)).toHaveLength(2);
+    const first = body.indexOf('<h2>React frameworks</h2>');
+    const second = body.indexOf('<h2>Other languages</h2>');
+    expect(first).toBeGreaterThan(0);
+    expect(second).toBeGreaterThan(first);
+    expect(body).not.toContain('Backend platforms');
+    const react = body.slice(first, second);
+    const other = body.slice(second);
+    expect(react).toMatch(/href="\/compare\/example"/);
+    expect(react).not.toContain('/compare/other');
+    expect(other).toMatch(/href="\/compare\/other"/);
+    expect(other).not.toContain('/compare/example');
+  });
+
+  it('opens the overview with a matrix: Marmeon first, a column per feature, a row per tool with hidden status words, the legend, and no note or source', async () => {
+    const body = (await app.get('/compare', html).assertOk()).body;
+    const region = body.slice(body.indexOf('<div class="compare-matrix"'), body.indexOf('</table>', body.indexOf('<div class="compare-matrix"')));
+    expect(region).toMatch(/^<div class="compare-matrix"[^>]*>/);
+    expect(region.slice(0, region.indexOf('>'))).toMatch(/role="region"/);
+    expect(region.slice(0, region.indexOf('>'))).toMatch(/tabindex="0"/);
+    expect(region.slice(0, region.indexOf('>'))).toContain('aria-labelledby="compare-matrix-title"');
+    expect(body).toContain('<h2 id="compare-matrix-title">What each brings</h2>');
+    const heads = [...region.split('<tbody>')[0]!.matchAll(/<th scope="col">([^<]*)<\/th>/g)].map((match) => match[1]);
+    expect(heads).toEqual(['Tool', ...FEATURES.map(({ label }) => label)]);
+    const rows = region.split('<tbody>')[1]!.split('<tr').slice(1);
+    expect(rows).toHaveLength(3);
+    const words = (row: string) => [...row.matchAll(/<span class="visually-hidden">([^<]*)<\/span>/g)].map((match) => match[1]);
+    expect(rows[0]).toContain('<th scope="row">Marmeon</th>');
+    expect(rows[0]).not.toContain('<a ');
+    const dots = (row: string) => [...row.matchAll(/class="compare-dot compare-dot-([a-z-]+)"/g)].map((match) => match[1]);
+    expect(dots(rows[0]!)).toEqual(FEATURES.map(({ key }) => MARMEON_FEATURES[key]));
+    expect(dots(rows[1]!)).toEqual(FEATURES.map(({ key }) => EXAMPLE.features[key].status));
+    expect(dots(rows[2]!)).toEqual(FEATURES.map(({ key }) => OTHER.features[key].status));
+    expect(words(rows[0]!)).toEqual(FEATURES.map(({ key }) => STATUSES[MARMEON_FEATURES[key]].label));
+    expect(rows[1]).toMatch(/<th scope="row"><a [^>]*href="\/compare\/example"[^>]*>Example<\/a><\/th>/);
+    expect(words(rows[1]!)).toEqual(FEATURES.map(({ key }) => STATUSES[EXAMPLE.features[key].status].label));
+    expect(rows[1]).toContain('compare-dot compare-dot-hosted');
+    expect(rows[2]).toMatch(/<th scope="row"><a [^>]*href="\/compare\/other"[^>]*>Oth<\/a><\/th>/);
+    for (const [key, { label, meaning }] of Object.entries(STATUSES)) {
+      expect(body).toContain(`<span class="compare-dot compare-dot-${key}" aria-hidden="true"></span> ${label}</dt><dd>${escape(meaning)}</dd>`);
+    }
+    expect(body.indexOf('compare-legend')).toBeGreaterThan(body.indexOf('</table>'));
+    expect(body.indexOf('compare-legend')).toBeLessThan(body.indexOf('<h2>React frameworks</h2>'));
+    expect(body).not.toContain('only-in-the-registry');
+    expect(body).not.toContain('Pick a library yourself');
+    expect(body).not.toContain('example.com/docs');
+  });
+
+  it('answers 200 with the intro only for an empty registry', async () => {
+    const empty = await createTestApp(application, {
+      ssr: true,
+      ssrServer: server,
+      override: (c) => c.instance(ComparePages, new ComparePages(directoryOf({}), { comparisons: [] })),
+    });
+    try {
+      const body = (await empty.get('/compare', html).assertOk()).body;
+      expect(body).toContain('<h1>Marmeon compared</h1>');
+      expect(body).not.toContain('compare-matrix');
+      expect(body).not.toContain('compare-card');
+    } finally {
+      await empty.close();
+    }
   });
 
   it('links the other comparisons below the text, and not the page itself', async () => {
