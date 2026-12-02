@@ -1221,14 +1221,14 @@ link that is no page, or a description outside 50 to 160 characters.
   hosted service, bring your own). The content test checks each claim: a source that is an https URL, not on marmeon.com, and listed
   under `## Sources`; a note of 1 to 120 characters, without a trailing period or a marketing word, for every status but built in.
   The scope rule is the one claim without a source: `scope: true`, for bring-your-own only, with a note that starts "Not covered by".
-  The entries stand in `GROUPS` order.
+  The entries stand in `GROUPS` order. The page shows each status as a badge with its note; the source is never shown. Marmeon's own side comes from `MARMEON_FEATURES`.
 - **Facts about Marmeon** come only from `docs/` and the code, and each claim links its docs page with an anchor.
 - **Facts about the other tool** come only from its official documentation. List each source under `## Sources` in the file (it is listed there, not shown on the page), and
   update the registry's `asOf` month and version whenever you re-check a fact.
 - **No code of the other tool.** A code block is refused when the app starts, so name its features in text. Inline code is for
   Marmeon's own names. No logos.
 - **Sections**, in this order, under the heading `# Marmeon vs <Name>` and a short lead: `## What each is`, `## At a glance` (a
-  table; first column the row labels, second column Marmeon), `## How they differ`, `## When <Name> is the better choice`, `## Moving from <Name>` and `## Sources`. The page lays them out as cards and a table: "What each is" holds exactly two
+  table; first column the row labels, second column Marmeon), `## How they differ`, `## When <Name> is the better choice`, `## Moving from <Name>` and `## Sources`. The page lays them out as cards, a status checklist and a table: under "At a glance" the checklist comes first (a badge per feature for Marmeon and for the other tool, with a legend), then the table under "In detail". "What each is" holds exactly two
   paragraphs (Marmeon first, then the other tool), "How they differ" one `###` heading per topic and no text before the first.
 - **Links** are written as on GitHub, relative to the file (`../../../../docs/routing.md#route-model-binding`). The website's
   links test (`apps/website/modules/docs/links.test.ts`) follows each one to its anchor.

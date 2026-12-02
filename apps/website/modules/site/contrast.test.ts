@@ -54,6 +54,7 @@ const PAIRS: ReadonlyArray<readonly [string, string, number]> = [
   ...['--fg', '--fg-body', '--fg-2', '--muted', '--accent'].flatMap((text) => ['--bg', '--bg-raised'].map((ground) => [text, ground, 4.5] as const)),
   ['--fg', '--bg-sunken', 4.5],
   ['--fg-body', '--bg-sunken', 4.5],
+  ['--fg-2', '--bg-sunken', 4.5],
   ['--accent-strong', '--accent-tint', 4.5],
   ['--mark-fg', '--mark-bg', 4.5],
   ['--focus', '--bg', 3],
