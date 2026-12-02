@@ -30,9 +30,22 @@ The first topic holds a text of its own.
 
 The second topic holds another text.
 
+## When Marmeon is the better choice
+
+- You want the first marker of the test fixture, as [routing](../../../../docs/routing.md#route-model-binding) describes.
+- You want the second marker of the test fixture, as [controllers](../../../../docs/controllers.md#introduction) describe.
+- You want the third marker of the test fixture, as [queues](../../../../docs/queues.md#introduction) describe.
+- You want the fourth marker of the test fixture, as [mail](../../../../docs/mail.md#introduction) describes.
+- You want the fifth marker of the test fixture, as [scheduling](../../../../docs/scheduling.md#introduction) describes.
+
 ## When Example is the better choice
 
 - You want the first column of the test fixture.
+- You want the second column of the test fixture.
+
+## Using Marmeon with Example
+
+Example calls Marmeon on the server, as [API tokens](../../../../docs/api-tokens.md#introduction) describe.
 
 ## Moving from Example
 

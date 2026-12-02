@@ -117,9 +117,10 @@ export function contentProblems(page: ComparisonPage): string[] {
   const problems: string[] = [];
   const h2 = page.toc.filter((entry) => entry.depth === 2).map((entry) => entry.text);
   const titles = sectionTitles(page.name, page.plural === true);
-  const expected = [...Object.values(titles), 'Sources'];
+  // "Using Marmeon with" is optional: it belongs in the sequence, at its place, only when the page has it.
+  const expected = [titles.whatEachIs, titles.atAGlance, titles.differences, titles.marmeonBetter, titles.betterChoice, ...(h2.includes(titles.usingWith) ? [titles.usingWith] : []), titles.movingFrom, 'Sources'];
   if (JSON.stringify(h2) !== JSON.stringify(expected)) problems.push(`${page.slug}: the H2 headings are [${h2.join(' | ')}], not [${expected.join(' | ')}].`);
-  // The page lays these two sections out as cards, so the shape the layout reads is part of the template. Only a section that is there is judged: a missing one is the heading problem above.
+  // The page lays these sections out as cards and columns, so the shape the layout reads is part of the template. Only a section that is there is judged: a missing one is the heading problem above.
   const sections = splitSections(page.body, page.name, page.plural === true);
   const each = sections.whatEachIs.nodes;
   if (h2.includes(titles.whatEachIs) && (each.length !== 2 || each.some((node) => elementOf(node)?.t !== 'p'))) {
@@ -136,6 +137,20 @@ export function contentProblems(page: ComparisonPage): string[] {
     if (second !== 'Marmeon') problems.push(`${page.slug}: the second column of the table under '${titles.atAGlance}' is headed '${second}', not 'Marmeon' (first column: row labels).`);
   }
   if (h2.includes(titles.atAGlance) && !hasTag(sections.atAGlance.nodes, 'table')) problems.push(`${page.slug}: no table under '${titles.atAGlance}'.`);
+  // The other tool's section is one list of two to five items; Marmeon's is one list of five to eight, each pointing at a docs page.
+  const listProblem = (title: string, nodes: readonly DocNode[], min: number, max: number, docs: boolean) => {
+    const lists = nodes.filter((node) => elementOf(node)?.t === 'ul');
+    const items = lists.length === 1 ? (elementOf(lists[0]!)?.c ?? []).filter((node) => elementOf(node)?.t === 'li') : [];
+    if (lists.length !== 1 || nodes.length !== 1) problems.push(`${page.slug}: '${title}' holds ${nodes.length} element(s), not exactly one list.`);
+    else if (items.length < min || items.length > max) problems.push(`${page.slug}: '${title}' lists ${items.length} item(s), not ${min} to ${max}.`);
+    else if (docs) {
+      const bare = items.filter((item) => !hrefsOf([item]).some((href) => href.startsWith('/docs/'))).length;
+      if (bare > 0) problems.push(`${page.slug}: ${bare} item(s) of '${title}' link no page of the docs.`);
+    }
+  };
+  if (h2.includes(titles.marmeonBetter)) listProblem(titles.marmeonBetter, sections.marmeonBetter.nodes, 5, 8, true);
+  if (h2.includes(titles.betterChoice)) listProblem(titles.betterChoice, sections.betterChoice.nodes, 2, 5, false);
+  if (h2.includes(titles.usingWith) && !hrefsOf(sections.usingWith.nodes).some((href) => href.startsWith('/docs/'))) problems.push(`${page.slug}: '${titles.usingWith}' links no page of the docs.`);
   const links = sourceLinks(page.body);
   if (links === undefined) problems.push(`${page.slug}: no Sources section.`);
   else {

@@ -9,7 +9,7 @@ import { comparisonNodes } from '../structured-data.ts';
 
 /**
  * `/compare/<slug>`: a product comparison from `content/compare/` — the heading and lead, two cards for what each is, the status checklist and the table at the
- * page's full width, one card per topic, two columns for the other tool's strengths and the way over, and the other comparisons.
+ * page's full width, one card per topic, two columns for when each is the better choice, the optional way to use them together, the way over, and the other comparisons.
  * Each H2 and each topic keeps the `id` of its Markdown heading, so the links to its anchors hold.
  */
 export default function Comparison({
@@ -22,7 +22,9 @@ export default function Comparison({
   whatEachIs,
   atAGlance,
   differences,
+  marmeonBetter,
   betterChoice,
+  usingWith,
   movingFrom,
   description,
   path,
@@ -121,19 +123,33 @@ export default function Comparison({
           </div>
         </section>
         <div className="compare-columns">
-          <section className="compare-section">
+          <section className="compare-section compare-card compare-card-marmeon">
+            <h2 id={marmeonBetter.id}>{titles.marmeonBetter}</h2>
+            <div className="doc">
+              <Markdown nodes={marmeonBetter.nodes} />
+            </div>
+          </section>
+          <section className="compare-section compare-card">
             <h2 id={betterChoice.id}>{titles.betterChoice}</h2>
             <div className="doc">
               <Markdown nodes={betterChoice.nodes} />
             </div>
           </section>
-          <section className="compare-section">
-            <h2 id={movingFrom.id}>{titles.movingFrom}</h2>
+        </div>
+        {usingWith.nodes.length > 0 && (
+          <section className="compare-section compare-using">
+            <h2 id={usingWith.id}>{titles.usingWith}</h2>
             <div className="doc">
-              <Markdown nodes={movingFrom.nodes} />
+              <Markdown nodes={usingWith.nodes} />
             </div>
           </section>
-        </div>
+        )}
+        <section className="compare-section compare-moving">
+          <h2 id={movingFrom.id}>{titles.movingFrom}</h2>
+          <div className="doc">
+            <Markdown nodes={movingFrom.nodes} />
+          </div>
+        </section>
       </article>
       {others.length > 0 && (
         <nav aria-label="More comparisons" className="compare-more">

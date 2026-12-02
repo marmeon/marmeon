@@ -53,20 +53,39 @@ Marmeon writes files to [local or S3 disks](../../../../docs/storage.md#introduc
 
 Marmeon runs [jobs on a queue](../../../../docs/queues.md#introduction) and [tasks on a schedule](../../../../docs/scheduling.md#introduction), each in a process of its own. Supabase runs short-lived Edge Functions, and its documentation advises to move heavy long-running jobs to background workers. Its Cron is built on the pg_cron extension, and its Queues on pgmq.
 
+## When Marmeon is the better choice
+
+- You run jobs that retry, back off and run for a long time. Marmeon has [retries and failures](../../../../docs/queues.md#retries-and-failures), [workers](../../../../docs/queues.md#running-workers) and [a scheduler](../../../../docs/scheduling.md#introduction), where Supabase Queues are in public alpha and Cron is in beta.
+- You want server-rendered pages in the same app as your data. Marmeon [renders every page on the server first](../../../../docs/pages.md#server-rendering), while a Supabase project gets its pages from the front end you pick.
+- You want request input checked with field errors in your users' language. Marmeon's [validation](../../../../docs/validation.md#introduction) comes with [messages](../../../../docs/validation.md#messages) you translate, where Supabase's pg_jsonschema extension checks JSON columns on stored data.
+- You want access rules in TypeScript next to your routes. Marmeon writes them as [policies](../../../../docs/authorization.md#writing-policies) and [refuses to start when a route does not decide who may call it](../../../../docs/authorization.md#every-route-decides), where Supabase uses Row Level Security policies in SQL.
+- You send mail from your app, with views and previews. Marmeon has [mail](../../../../docs/mail.md#introduction) with [previews](../../../../docs/mail.md#previews), where Supabase's documentation covers the emails of its Auth service.
+- You want tests that assert on mail, jobs, files and the clock without real services. Marmeon has [fakes for all of them](../../../../docs/fakes.md#introduction) and [a clock you can move](../../../../docs/time.md#moving-the-clock), where the Supabase documentation covers pgTAP for the database and Deno tests for Edge Functions.
+- You run the backend yourself and want everything it does to come with it. Supabase's self-hosting guide says some features of the managed platform are not available when self-hosting, and Marmeon runs as [a Node process or a Docker image](../../../../docs/deployment.md#the-docker-image) or on [one server with Compose](../../../../docs/deployment.md#one-server-with-compose).
+
 ## When Supabase is the better choice
 
 - You want no server of your own: your front end talks to the hosted API directly, through official client libraries.
 - You want managed backups, point-in-time recovery or database branching from the platform, on paid plans.
 - You need SAML single sign-on for a company's identity provider.
 
+## Using Marmeon with Supabase
+
+You can keep the Supabase database and put Marmeon in front of it as the server.
+
+- **The connection.** Set `DB_DRIVER=pgsql` and point `DB_URL` at the database, with [the pg driver](../../../../docs/database.md#postgres) installed. A direct connection uses IPv6 unless the project has the IPv4 add-on, and Supabase's documentation recommends a direct connection for migrations.
+- **Who owns the tables.** For tables that Supabase or its CLI migrations own, set `DB_MANAGED=false` on the default connection, or `managed: false` in `defineConnection()`. Marmeon then leaves the tables as they are and its migration commands refuse to touch them, as [the docs for a database another tool manages](../../../../docs/database.md#a-database-another-tool-manages) describe. Such a connection has none of Marmeon's own tables ([jobs, sessions, cache](../../../../docs/migrations.md#the-frameworks-tables)). Define a second connection that Marmeon migrates with [`defineConnection()`](../../../../docs/database.md#more-connections), and point [`QUEUE_DATABASE_CONNECTION`](../../../../docs/queues.md#configuration) at it, and with the `database` drivers also `SESSION_CONNECTION` and `CACHE_CONNECTION`. If Marmeon makes its own tables in the Supabase database, leave the setting off.
+- **Access rules.** Supabase's documentation says the postgres role has the bypassrls attribute, and that direct connections log in as that role. A Marmeon app on that role is not limited by RLS policies, so its access rules are [policies in TypeScript](../../../../docs/authorization.md#writing-policies).
+- **Files.** Marmeon's S3 disk takes [an endpoint and path-style addressing](../../../../docs/storage.md#configuration) for an S3-compatible store, so it can read and write files in Supabase Storage. The Supabase documentation lists CORS among the S3 features it does not implement, and Marmeon's [direct uploads need CORS on the bucket](../../../../docs/storage.md#uploads), so try them against your bucket before you rely on them.
+
 ## Moving from Supabase
 
-- **Database.** Keep the database and point `DB_URL` at it, with `DB_DRIVER=pgsql` and [the pg driver](../../../../docs/database.md#postgres). Supabase direct connections use IPv6 unless the project has the IPv4 add-on, and its documentation recommends a direct connection for migrations.
-- **Tables.** A database with tables but no record of migrations is refused until you run [`marmeon migrate`](../../../../docs/database.md#a-database-another-tool-manages). Tables that Marmeon did not make stay as they are and unknown to it. The setting `managed: false` is for a database that Supabase keeps owning.
-- **Policies.** RLS policies become [policies in TypeScript](../../../../docs/authorization.md#writing-policies). Supabase's documentation says the postgres role has the bypassrls attribute and that direct connections log in as that role, so write the checks in your policies and do not rely on RLS for a server app.
+- **Database.** Keep the database and connect to it, as [Using Marmeon with Supabase](#using-marmeon-with-supabase) describes.
+- **Tables.** A database with tables but no record of migrations is refused until you run [`marmeon migrate`](../../../../docs/database.md#a-database-another-tool-manages). Tables that Marmeon did not make stay as they are and unknown to it.
+- **Policies.** RLS policies become [policies in TypeScript](../../../../docs/authorization.md#writing-policies), and the section above says why you do not rely on RLS for a server app.
 - **Users.** Users live in Supabase Auth's own schema. In Marmeon, [your app's users table](../../../../docs/authentication.md#the-user-type-and-where-users-come-from) holds them.
 - **Passwords.** Supabase stores new passwords as bcrypt hashes in the users table of its auth schema, in your own database. Marmeon checks [Argon2id and scrypt hashes](../../../../docs/hashing.md#drivers), so users set a new password through [the reset flow](../../../../docs/passwords.md#resetting-the-password).
-- **Files.** Supabase Storage is compatible with the S3 protocol, and it implements the commonly used endpoints rather than all of them. Marmeon's S3 disk takes [an endpoint and path-style addressing](../../../../docs/storage.md#configuration) for an S3-compatible store, and [an endpoint puts the bucket into the path](../../../../docs/storage.md#s3). Try it against your bucket before you rely on it.
+- **Files.** Supabase Storage implements the commonly used endpoints of the S3 protocol rather than all of them, and [Using Marmeon with Supabase](#using-marmeon-with-supabase) covers the S3 disk.
 - **Real-time and functions.** Realtime subscriptions become [channels and hints](../../../../docs/realtime.md#why-hints-not-data). Edge Functions become [controllers](../../../../docs/controllers.md#introduction) and [jobs](../../../../docs/queues.md#introduction).
 
 ## Sources

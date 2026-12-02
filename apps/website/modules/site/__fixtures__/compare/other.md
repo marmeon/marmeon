@@ -22,9 +22,18 @@ Other, in a sentence.
 
 Nothing else.
 
+## When Marmeon is the better choice
+
+- Marmeon marker one, in [routing](../../../../docs/routing.md#route-model-binding).
+- Marmeon marker two, in [controllers](../../../../docs/controllers.md#introduction).
+- Marmeon marker three, in [queues](../../../../docs/queues.md#introduction).
+- Marmeon marker four, in [mail](../../../../docs/mail.md#introduction).
+- Marmeon marker five, in [scheduling](../../../../docs/scheduling.md#introduction).
+
 ## When Other are the better choice
 
 - Never.
+- Not even once.
 
 ## Moving from Other
 

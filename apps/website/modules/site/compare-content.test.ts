@@ -9,7 +9,7 @@ import { DocsRepository } from '../docs/DocsRepository.ts';
 import { COMPARISONS, FEATURES, type Comparison, type FeatureClaim } from './comparisons.ts';
 
 const heading = (text: string) => ({ depth: 2, text, id: text.toLowerCase().replaceAll(' ', '-') });
-const TOC = ['What each is', 'At a glance', 'How they differ', 'When Example is the better choice', 'Moving from Example', 'Sources'].map(heading);
+const TOC = ['What each is', 'At a glance', 'How they differ', 'When Marmeon is the better choice', 'When Example is the better choice', 'Moving from Example', 'Sources'].map(heading);
 const link = (href: string): DocNode => ({ t: 'p', c: [{ t: 'a', a: { href }, c: ['Docs'] }] });
 const sources = (...hrefs: DocNode[]): DocNode[] => [{ t: 'h2', a: { id: 'sources' }, c: ['Sources'] }, ...hrefs];
 const lead: DocNode = { t: 'p', c: ['A plain lead.'] };
@@ -18,26 +18,38 @@ const tableOf = (...cells: string[]): DocNode => ({ t: 'table', c: [{ t: 'thead'
 const table = tableOf('', 'Marmeon', 'Example');
 const h = (depth: 2 | 3, text: string): DocNode => ({ t: `h${depth}`, a: { id: text.toLowerCase().replaceAll(' ', '-') }, c: [text, { t: 'a', a: { href: '#x', class: 'anchor' }, c: ['#'] }] });
 const para = (text: string): DocNode => ({ t: 'p', c: [text] });
+const item = (text: string, href?: string): DocNode => ({ t: 'li', c: href === undefined ? [text] : [text, { t: 'a', a: { href }, c: ['Docs'] }] });
+const list = (...items: DocNode[]): DocNode[] => [{ t: 'ul', c: items }];
+const docsItems = (count: number): DocNode[] => Array.from({ length: count }, (_, index) => item(`Marmeon ${index}`, '/docs/routing#route-model-binding'));
+const otherItems = (count: number): DocNode[] => Array.from({ length: count }, (_, index) => item(`Example ${index}`));
 const SOURCES = sources(link('https://example.com/docs'));
 interface Parts {
   each?: DocNode[];
   differ?: DocNode[];
   glance?: DocNode[];
   tail?: DocNode[];
+  marmeon?: DocNode[];
+  other?: DocNode[];
+  /** A "Using Marmeon with" section placed before "Moving from" (the right place), or after it with `usingLate`. */
+  using?: DocNode[];
+  usingLate?: boolean;
   /** Leaves a whole section out, heading included. */
-  omit?: 'each' | 'differ';
+  omit?: 'each' | 'differ' | 'marmeon';
 }
 /** A body that holds the template: lead, the two cards, the table, one topic, both columns, then the sources. */
-const bodyOf = ({ each = [para('Marmeon.'), para('Example.')], differ = [h(3, 'Topic'), para('Text.')], glance = [table], tail = SOURCES, omit }: Parts = {}): DocNode[] => [
+const bodyOf = ({ each = [para('Marmeon.'), para('Example.')], differ = [h(3, 'Topic'), para('Text.')], glance = [table], tail = SOURCES, marmeon = list(...docsItems(5)), other = list(...otherItems(2)), using, usingLate = false, omit }: Parts = {}): DocNode[] => [
   lead,
   ...(omit === 'each' ? [] : [h(2, 'What each is'), ...each]),
   h(2, 'At a glance'),
   ...glance,
   ...(omit === 'differ' ? [] : [h(2, 'How they differ'), ...differ]),
+  ...(omit === 'marmeon' ? [] : [h(2, 'When Marmeon is the better choice'), ...marmeon]),
   h(2, 'When Example is the better choice'),
-  para('Better.'),
+  ...other,
+  ...(using && !usingLate ? [h(2, 'Using Marmeon with Example'), ...using] : []),
   h(2, 'Moving from Example'),
   para('Move.'),
+  ...(using && usingLate ? [h(2, 'Using Marmeon with Example'), ...using] : []),
   ...tail,
 ];
 /** Every key a built-in claim with the listed source, `override` replacing one key. */
@@ -61,7 +73,7 @@ const GOOD: ComparisonPage = {
 };
 const without = (...texts: string[]) => TOC.filter((entry) => !texts.includes(entry.text));
 const problem = (text: string) => `example: ${text}`;
-const EXPECTED = 'What each is | At a glance | How they differ | When Example is the better choice | Moving from Example | Sources';
+const EXPECTED = 'What each is | At a glance | How they differ | When Marmeon is the better choice | When Example is the better choice | Moving from Example | Sources';
 
 describe('the comparison pages', () => {
   let app: TestApp | undefined;
@@ -135,10 +147,11 @@ describe('the comparison pages', () => {
     toc: titles.map(heading),
   });
   it('words the better-choice heading "are" for a plural entry and refuses "is"', () => {
-    const toc = (verb: string) => ['What each is', 'At a glance', 'How they differ', `When Example ${verb} the better choice`, 'Moving from Example', 'Sources'];
-    expect(contentProblems({ ...GOOD, ...plural('Example', toc('are')) })).toEqual([]);
+    const toc = (verb: string) => ['What each is', 'At a glance', 'How they differ', 'When Marmeon is the better choice', `When Example ${verb} the better choice`, 'Moving from Example', 'Sources'];
+    const body = bodyOf().map((node) => (JSON.stringify(node).includes('When Example is') ? h(2, 'When Example are the better choice') : node));
+    expect(contentProblems({ ...GOOD, ...plural('Example', toc('are')), body })).toEqual([]);
     expect(contentProblems({ ...GOOD, ...plural('Example', toc('is')) })).toEqual([
-      problem('the H2 headings are [What each is | At a glance | How they differ | When Example is the better choice | Moving from Example | Sources], not [What each is | At a glance | How they differ | When Example are the better choice | Moving from Example | Sources].'),
+      problem('the H2 headings are [What each is | At a glance | How they differ | When Marmeon is the better choice | When Example is the better choice | Moving from Example | Sources], not [What each is | At a glance | How they differ | When Marmeon is the better choice | When Example are the better choice | Moving from Example | Sources].'),
     ]);
   });
 
@@ -213,6 +226,46 @@ describe('the comparison pages', () => {
       { body: bodyOf({ glance: [para('Text.')], differ: [h(3, 'Topic'), para('Text.'), table] }) },
       [problem("no table under 'At a glance'.")],
     ],
+    ['Marmeon\'s section with 4 items', { body: bodyOf({ marmeon: list(...docsItems(4)) }) }, [problem("'When Marmeon is the better choice' lists 4 item(s), not 5 to 8.")]],
+    ['Marmeon\'s section with 9 items', { body: bodyOf({ marmeon: list(...docsItems(9)) }) }, [problem("'When Marmeon is the better choice' lists 9 item(s), not 5 to 8.")]],
+    [
+      'a Marmeon item without a docs link',
+      { body: bodyOf({ marmeon: list(...docsItems(4), item('No link here.', 'https://example.com/x')) }) },
+      [problem("1 item(s) of 'When Marmeon is the better choice' link no page of the docs.")],
+    ],
+    [
+      'a Marmeon item with no link at all',
+      { body: bodyOf({ marmeon: list(...docsItems(4), item('Plain text.')) }) },
+      [problem("1 item(s) of 'When Marmeon is the better choice' link no page of the docs.")],
+    ],
+    [
+      'a paragraph after Marmeon\'s list',
+      { body: bodyOf({ marmeon: [...list(...docsItems(5)), para('More.')] }) },
+      [problem("'When Marmeon is the better choice' holds 2 element(s), not exactly one list.")],
+    ],
+    [
+      'a paragraph after the other tool\'s list',
+      { body: bodyOf({ other: [...list(...otherItems(2)), para('More.')] }) },
+      [problem("'When Example is the better choice' holds 2 element(s), not exactly one list.")],
+    ],
+    ['Marmeon\'s section as a paragraph', { body: bodyOf({ marmeon: [para('Text.')] }) }, [problem("'When Marmeon is the better choice' holds 1 element(s), not exactly one list.")]],
+    ['the other tool\'s section with 1 item', { body: bodyOf({ other: list(...otherItems(1)) }) }, [problem("'When Example is the better choice' lists 1 item(s), not 2 to 5.")]],
+    ['the other tool\'s section with 6 items', { body: bodyOf({ other: list(...otherItems(6)) }) }, [problem("'When Example is the better choice' lists 6 item(s), not 2 to 5.")]],
+    [
+      'Using Marmeon with after Moving from',
+      { toc: [...TOC.slice(0, 6), heading('Using Marmeon with Example'), TOC[6]!], body: bodyOf({ using: [link('/docs/api-tokens#introduction')], usingLate: true }) },
+      [problem(`the H2 headings are [${[...TOC.slice(0, 6), heading('Using Marmeon with Example'), TOC[6]!].map((e) => e.text).join(' | ')}], not [${[...TOC.slice(0, 5), heading('Using Marmeon with Example'), ...TOC.slice(5)].map((e) => e.text).join(' | ')}].`)],
+    ],
+    [
+      'Using Marmeon with without a docs link',
+      { toc: [...TOC.slice(0, 5), heading('Using Marmeon with Example'), ...TOC.slice(5)], body: bodyOf({ using: [link('https://example.com/x')] }) },
+      [problem("'Using Marmeon with Example' links no page of the docs.")],
+    ],
+    [
+      'a missing Marmeon section',
+      { toc: without('When Marmeon is the better choice'), body: bodyOf({ omit: 'marmeon' }) },
+      [problem(`the H2 headings are [${without('When Marmeon is the better choice').map((e) => e.text).join(' | ')}], not [${EXPECTED}].`)],
+    ],
     [
       'no How they differ in the body and the headings',
       { toc: without('How they differ'), body: bodyOf({ omit: 'differ' }) },
@@ -232,6 +285,9 @@ describe('the comparison pages', () => {
     expect(sections.atAGlance.nodes).toEqual([table]);
     expect(sections.differences.topics).toEqual([{ id: 'topic', title: ['Topic'], body: [para('Text.')] }]);
     expect(sections.betterChoice.id).toBe('when-example-is-the-better-choice');
+    expect(sections.marmeonBetter.nodes).toEqual(list(...docsItems(5)));
+    expect(sections.betterChoice.nodes).toEqual(list(...otherItems(2)));
+    expect(sections.usingWith.nodes).toEqual([]);
     expect(sections.movingFrom.nodes).toEqual([para('Move.')]);
     expect(JSON.stringify(sections)).not.toContain('example.com');
   });
@@ -241,6 +297,27 @@ describe('the comparison pages', () => {
     expect(empty.whatEachIs.marmeon).toEqual([]);
     expect(empty.differences.topics).toEqual([]);
     expect(empty.atAGlance.id).toBe('at-a-glance');
+  });
+
+  it('finds "Using Marmeon with" and the Marmeon section, and a plural entry\'s heading only with "are"', () => {
+    const using = [link('/docs/api-tokens#introduction')];
+    const found = splitSections(bodyOf({ using }), 'Example');
+    expect(found.usingWith.nodes).toEqual(using);
+    expect(found.usingWith.id).toBe('using-marmeon-with-example');
+    expect(found.marmeonBetter.id).toBe('when-marmeon-is-the-better-choice');
+    expect(splitSections(bodyOf(), 'Example', true).betterChoice.nodes).toEqual([]);
+    expect(splitSections([h(2, 'When A and B are the better choice'), para('Text.')], 'A and B', true).betterChoice.nodes).toEqual([para('Text.')]);
+    expect(splitSections([h(2, 'When A and B is the better choice'), para('Text.')], 'A and B', true).betterChoice.nodes).toEqual([]);
+  });
+
+  it('accepts the upper bounds of both lists', () => {
+    expect(contentProblems({ ...GOOD, body: bodyOf({ marmeon: list(...docsItems(8)), other: list(...otherItems(5)) }) })).toEqual([]);
+  });
+
+  it('accepts "Using Marmeon with" before "Moving from" and holds the order of the sequence', () => {
+    const using = [link('/docs/api-tokens#introduction')];
+    const toc = [...TOC.slice(0, 5), heading('Using Marmeon with Example'), ...TOC.slice(5)];
+    expect(contentProblems({ ...GOOD, toc, body: bodyOf({ using }), sections: splitSections(bodyOf({ using }), 'Example') })).toEqual([]);
   });
 
   it('does not join words across list items', () => {
