@@ -71,7 +71,7 @@ AdonisJS has Transmit, a Server-Sent Events module with channels that you can pr
 
 ## When AdonisJS is the better choice
 
-- You need MySQL, SQL Server or libSQL as your app's database. Lucid supports them, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration), with [MySQL not yet selectable](../../../../docs/database.md#mysql).
+- You need SQL Server or libSQL as your app's database. Lucid supports both, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration).
 - You need an OAuth 2.1 authorization server for other apps, command-line tools or AI agents. AdonisJS has a package for it, and Marmeon's [OAuth package](../../../../docs/oauth.md#introduction) is the client side, for signing users in with a provider.
 - You already have a front end in Edge templates or in Inertia pages of another UI library. AdonisJS supports both, and Marmeon's pages are [React components](../../../../docs/pages.md#introduction).
 

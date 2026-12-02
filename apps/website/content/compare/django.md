@@ -74,13 +74,13 @@ Django's admin is an automatic interface that reads metadata from your models to
 - You want passkeys, two-factor sign-in, API tokens and social sign-in in the framework. The Django documentation does not cover the first three and lists OAuth among third-party packages, and Marmeon ships [passkeys](../../../../docs/passkeys.md#introduction), [two-factor authentication](../../../../docs/two-factor-authentication.md#introduction), [API tokens](../../../../docs/api-tokens.md#introduction) and [social sign-in](../../../../docs/oauth.md#introduction).
 - You want rules per record as policies. Django's core has no implementation of object permissions, and Marmeon has [policies](../../../../docs/authorization.md#writing-policies) and a kernel that checks that [every route decides](../../../../docs/authorization.md#every-route-decides) when the app boots.
 - You want live updates without leaving the core. Django's documentation covers streaming responses under ASGI and leaves WebSockets to Channels, and Marmeon's [channels and hints](../../../../docs/realtime.md#introduction) come with [a check of who may follow](../../../../docs/realtime.md#who-may-follow-a-channel).
-- You want React pages with props typed from the controller. Django generates HTML from templates, and Marmeon's [pages](../../../../docs/pages.md#props) take the types of their props from the controller, with [table types](../../../../docs/queries.md#table-types) and [form fields](../../../../docs/forms.md#fields-and-errors) on the same set.
+- You want React pages with props typed from the controller. When a Python server feeds a JavaScript front end, types have to cross a language boundary, by a generator or by hand. In Marmeon [the page's props are the controller's TypeScript type](../../../../docs/pages.md#props). Marmeon's own generators, such as [`marmeon db:types`](../../../../docs/queries.md#table-types), turn TypeScript into TypeScript.
 - You want to test the schedule and time. Marmeon's [fakes](../../../../docs/fakes.md#the-schedule) run the schedule on the test's clock, and [the app's clock moves](../../../../docs/time.md#moving-the-clock) with a call.
 
 ## When Django is the better choice
 
 - You need the automatic admin. Django builds a model-centric interface for trusted users from the metadata of your models, and Marmeon's docs have no counterpart.
-- You need MariaDB or Oracle as your app's database. Django supports both, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration), with [MySQL not yet selectable](../../../../docs/database.md#mysql) and MariaDB not supported.
+- You need Oracle as your app's database. Django supports it, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration).
 - You keep a Python codebase or a Python team. Marmeon is TypeScript on Node.js, and a Django app does not move over without a rewrite.
 
 ## Moving from Django

@@ -66,7 +66,7 @@ Marmeon pushes [hints over Server-Sent Events](../../../../docs/realtime.md#intr
 
 ## When NestJS is the better choice
 
-- You need two-way communication over WebSockets. NestJS has gateways, where Marmeon has [no WebSocket server](../../../../docs/realtime.md#what-there-is-not) and pushes hints over Server-Sent Events.
+- You need WebSockets, where the browser and the server send each other messages over one connection. NestJS has gateways with handlers for client messages, where Marmeon has [no WebSocket server](../../../../docs/realtime.md#what-there-is-not) and pushes hints over Server-Sent Events.
 - You connect services through message transports. NestJS has a first-party package for microservice transports, and Marmeon's documentation describes no such transport.
 - You build a GraphQL API. NestJS has a first-party GraphQL package, and Marmeon's documentation describes none.
 - You need OpenAPI documents generated from your code. NestJS has a first-party package for them, and Marmeon's documentation describes none.

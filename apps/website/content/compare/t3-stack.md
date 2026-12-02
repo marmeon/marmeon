@@ -69,7 +69,7 @@ The T3 Stack documentation recommends deploying to Vercel and has guides for Net
 
 ## When the T3 Stack is the better choice
 
-- Your database is an engine the T3 Stack documentation lists and Marmeon does not take yet. The T3 Stack lets you choose such a database when you create the app, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration), with [MySQL not yet selectable](../../../../docs/database.md#mysql).
+- Your app already runs on the framework the T3 Stack is built on, and you want to stay on it.
 - Your host runs functions, not long-running processes, such as a serverless platform. The T3 Stack documentation recommends one hosting platform and has guides for two more, while Marmeon [runs each role as a Node process](../../../../docs/deployment.md#roles-and-processes).
 
 ## Moving from the T3 Stack

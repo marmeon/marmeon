@@ -68,7 +68,7 @@ Marmeon pushes [hints over Server-Sent Events](../../../../docs/realtime.md#intr
 - You want access rules as policies. The Rails guides write the checks by hand, and Marmeon has [policies](../../../../docs/authorization.md#writing-policies) and a kernel that checks that [every route decides](../../../../docs/authorization.md#every-route-decides) when the app boots.
 - You want sign-up in the framework. The Rails generator covers sign-in, sessions and password reset, and the guides write sign-up by hand, while Marmeon documents [email verification](../../../../docs/verification.md#introduction) and [password reset](../../../../docs/passwords.md#introduction), with [a starter kit](../../../../docs/starter-kit.md#introduction) that writes registration into your app.
 - You want passkeys and two-factor sign-in in the framework. The Rails 8.1 guides describe neither, and Marmeon ships [passkeys](../../../../docs/passkeys.md#introduction) and [two-factor authentication](../../../../docs/two-factor-authentication.md#introduction).
-- You want React pages with props typed from the controller. Rails renders pages with ERB and Hotwire by default, and Marmeon's [pages](../../../../docs/pages.md#props) take the types of their props from the controller.
+- You want React pages with props typed from the controller. When a Ruby server feeds a JavaScript front end, types have to cross a language boundary, by a generator or by hand. In Marmeon [the page's props are the controller's TypeScript type](../../../../docs/pages.md#props). Marmeon's own generators, such as [`marmeon db:types`](../../../../docs/queries.md#table-types), turn TypeScript into TypeScript.
 - You want one type from the table column to the form error, across server and client. Marmeon's [table types](../../../../docs/queries.md#table-types), [route validation](../../../../docs/validation.md#from-schema-to-handler), [page props](../../../../docs/pages.md#props) and [form fields](../../../../docs/forms.md#fields-and-errors) share one set of types.
 - You want the form to check fields while the user types. Marmeon's [live validation](../../../../docs/validation.md#live-validation) runs the same schema that checks the submit, on the server.
 - You want mail views as React components. Marmeon renders [a mail view written in React](../../../../docs/mail.md#mail-views-in-react) to the mail's HTML.
@@ -77,8 +77,7 @@ Marmeon pushes [hints over Server-Sent Events](../../../../docs/realtime.md#intr
 ## When Ruby on Rails is the better choice
 
 - You keep a Ruby codebase or a Ruby team. Marmeon is TypeScript on Node.js, and a Rails app does not move over without a rewrite.
-- You need MySQL or MariaDB as your app's database. Active Record runs on both, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration), with [MySQL not yet selectable](../../../../docs/database.md#mysql).
-- You need two-way WebSocket channels, where clients send messages to the server, or presence. Action Cable has them, and Marmeon lists [WebSockets, presence channels and client events](../../../../docs/realtime.md#what-there-is-not) among what the framework does not have.
+- You need two-way channels between browser and server. Action Cable channels have methods that a client calls, and Marmeon lists [WebSockets, presence channels and client events](../../../../docs/realtime.md#what-there-is-not) among what the framework does not have.
 - You need to receive email in your app. Action Mailbox routes incoming emails to mailboxes, and Marmeon's docs have no counterpart.
 
 ## Moving from Ruby on Rails
