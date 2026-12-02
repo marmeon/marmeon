@@ -97,6 +97,9 @@ export const INVALID_PATTERNS: readonly { readonly pattern: string; readonly pro
   { pattern: '/b/:id{x)|(y}', problem: 'no regular expression on its own' },
   { pattern: '/admin/:section{reports)|(settings}', problem: 'no regular expression on its own' },
   { pattern: '/b/:id{x)|(y}?', problem: 'no regular expression on its own' },
+  { pattern: '/b/:id{\\k}', problem: 'no regular expression on its own' },
+  { pattern: '/b/:id{[\\k]}', problem: 'no regular expression on its own' },
+  { pattern: '/k/:id{\\k<p>}', problem: 'no regular expression on its own' },
   { pattern: '/b/:id{*}', problem: 'no regular expression on its own' },
   { pattern: '/b/:id{x|(}', problem: 'no regular expression on its own' },
 ];

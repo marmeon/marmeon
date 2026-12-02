@@ -104,7 +104,7 @@ export function patternProblem(pattern: string): string | undefined {
       return `The constraint of parameter [${token.name}] in ${pattern} names a group: use (…) or (?:…) without a name.`;
     }
     if (token.constraint !== undefined && !isRegExp(token.constraint)) {
-      return `The constraint of parameter [${token.name}] in ${pattern} is no regular expression on its own, for example because of an unbalanced group or bracket, a repeat with nothing before it or a range out of order.`;
+      return `The constraint of parameter [${token.name}] in ${pattern} is no regular expression on its own, for example because of an unbalanced group or bracket, a repeat with nothing before it, a range out of order or a \`\\k\` escape.`;
     }
     const next = tokens[index + 1];
     if (token.rest) {
@@ -119,8 +119,12 @@ export function patternProblem(pattern: string): string | undefined {
   return undefined;
 }
 
-/** Whether `source` compiles as a regular expression by itself: Hono wraps a constraint, which would hide an unbalanced one. */
+/**
+ * Whether `source` is a regular expression on its own and holds no `\k` escape. Named groups are refused, so Hono reads `\k`
+ * as the letter `k`, while `matchParams` reads it as a reference to a group or throws.
+ */
 function isRegExp(source: string): boolean {
+  for (let i = 0; i < source.length; i++) if (source[i] === '\\' && source[++i] === 'k') return false;
   try {
     new RegExp(source);
     return true;
