@@ -14,7 +14,7 @@ export default function Comparisons({ description, path, comparisons }: PageProp
           <p className="compare-eyebrow">Compare</p>
           <h1>Marmeon compared</h1>
           <p className="compare-lead">
-            These pages set Marmeon next to tools you may know. Each one says what both are, where they differ, when the other tool is the better choice, and what to know when you
+            These pages set Marmeon next to tools you may know. Each one says what both are, where they differ, when each is the better choice, and what to know when you
             move over. The facts about the other tool come from its official documentation and carry the month they were checked.
           </p>
         </header>

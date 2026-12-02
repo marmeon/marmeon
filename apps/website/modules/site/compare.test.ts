@@ -243,13 +243,25 @@ describe('the comparison routes', () => {
     expect(pair).toMatch(/<h3>Marmeon<\/h3>[\s\S]*Marmeon is the first card/);
     expect(pair).toMatch(/<h3>Example<\/h3>[\s\S]*Example is the second card/);
     expect(body).toMatch(/<div class="compare-table doc"><div class="table"><table>/);
-    const topics = body.slice(body.indexOf('compare-cards-topics'), body.indexOf('id="when-example-is-the-better-choice"'));
+    const topics = body.slice(body.indexOf('compare-cards-topics'), body.indexOf('id="when-marmeon-is-the-better-choice"'));
     expect(topics.match(/class="compare-card"/g)).toHaveLength(2);
     expect(topics).toMatch(/<h3 id="first-topic">First topic<\/h3>/);
     expect(topics).toContain('<h3 id="second-topic">Second topic</h3>');
-    const columns = body.slice(body.indexOf('class="compare-columns"'), body.indexOf('<nav aria-label="More comparisons"'));
+    const rest = body.slice(body.indexOf('class="compare-columns"'));
+    // Both classes must be there, or the order check below would compare -1.
+    expect(rest).toContain('class="compare-section compare-using"');
+    expect(rest).toContain('compare-moving');
+    const columns = rest.slice(0, rest.indexOf('compare-using'));
+    expect(columns).not.toContain('using-marmeon-with-example');
+    expect(rest.indexOf('compare-using')).toBeLessThan(rest.indexOf('compare-moving'));
+    expect(columns).toContain('<h2 id="when-marmeon-is-the-better-choice">When Marmeon is the better choice</h2>');
     expect(columns).toContain('<h2 id="when-example-is-the-better-choice">When Example is the better choice</h2>');
-    expect(columns).toContain('<h2 id="moving-from-example">Moving from Example</h2>');
+    expect(columns.indexOf('when-marmeon-is-the-better-choice')).toBeLessThan(columns.indexOf('when-example-is-the-better-choice'));
+    expect(columns).toMatch(/class="compare-section compare-card compare-card-marmeon"><h2 id="when-marmeon/);
+    expect(columns.match(/marker of the test fixture/g)).toHaveLength(5);
+    expect(rest).toContain('<h2 id="using-marmeon-with-example">Using Marmeon with Example</h2>');
+    expect(rest).toContain('<h2 id="moving-from-example">Moving from Example</h2>');
+    expect(rest.indexOf('using-marmeon-with-example')).toBeLessThan(rest.indexOf('moving-from-example'));
     for (const id of ['what-each-is', 'at-a-glance', 'how-they-differ']) expect(body).toContain(`<h2 id="${id}">`);
   });
 
@@ -307,6 +319,10 @@ describe('the comparison routes', () => {
     expect(body).toContain('When Other are the better choice');
     // The section under the plural heading is found and rendered, not only its title (which the view prints itself).
     expect(body).toContain('<li>Never.</li>');
+    // The page has the Marmeon section and no "Using Marmeon with": the optional heading is absent, not empty.
+    expect(body).toContain('<h2 id="when-marmeon-is-the-better-choice">When Marmeon is the better choice</h2>');
+    expect(body).toContain('Marmeon marker five');
+    expect(body).not.toContain('Using Marmeon with');
     expect((await app.get('/compare/example', html).assertOk()).body).toContain('<h3>Example</h3>');
   });
 

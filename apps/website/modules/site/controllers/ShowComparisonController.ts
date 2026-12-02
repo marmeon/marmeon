@@ -18,7 +18,7 @@ export class ShowComparisonController extends Controller {
   /** `comparison` is bound by the route (ComparisonBinding): an unknown slug never gets here — it is a 404. */
   handle(ctx: HttpContext<{}, { comparison: ComparisonPage }>) {
     const { title, name, label, plural, sections, description, path, asOf, slug, features: claims } = ctx.params.comparison;
-    const { lead, whatEachIs, atAGlance, differences, betterChoice, movingFrom } = sections;
+    const { lead, whatEachIs, atAGlance, differences, marmeonBetter, betterChoice, usingWith, movingFrom } = sections;
     const others = this.#pages.all().filter((page) => page.slug !== slug).map((page) => ({ name: page.name, path: page.path }));
     // Status and note only, copied one by one: a claim's source stays out of the props, and so out of the HTML.
     const features = FEATURES.map(({ key, label: featureLabel, docs }) => ({
@@ -27,6 +27,6 @@ export class ShowComparisonController extends Controller {
       marmeon: { status: MARMEON_FEATURES[key], docs },
       other: { status: claims[key].status, note: claims[key].note },
     }));
-    return this.view('site/Comparison', { title, name, label: label ?? name, features, plural: plural === true, lead, whatEachIs: { id: whatEachIs.id, marmeon: whatEachIs.marmeon, other: whatEachIs.other }, atAGlance, differences: { id: differences.id, topics: differences.topics }, betterChoice, movingFrom, description, path, asOf, others });
+    return this.view('site/Comparison', { title, name, label: label ?? name, features, plural: plural === true, lead, whatEachIs: { id: whatEachIs.id, marmeon: whatEachIs.marmeon, other: whatEachIs.other }, atAGlance, differences: { id: differences.id, topics: differences.topics }, marmeonBetter, betterChoice, usingWith, movingFrom, description, path, asOf, others });
   }
 }

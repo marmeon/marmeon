@@ -391,23 +391,50 @@ p.compare-lead {
   }
 }
 
-/* When the other tool is the better choice, and the way over: side by side. */
+/* When Marmeon is the better choice and when the other tool is: side by side, Marmeon first. Words wrap at spaces, never in the middle of a word. */
 .compare-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-7);
+  gap: var(--space-4);
   margin-top: var(--space-8);
+  overflow-wrap: normal;
 }
 
 .compare-columns > .compare-section {
   margin-top: 0;
 }
 
-@media (max-width: 900px) {
+.compare-columns > .compare-section > h2 {
+  font-size: var(--text-h3);
+}
+
+@media (max-width: 760px) {
   .compare-columns {
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-8);
   }
+}
+
+/* "Using Marmeon with": prose at the docs' reading width. */
+.compare-using {
+  overflow-wrap: normal;
+}
+
+.compare-using .doc {
+  max-width: var(--measure);
+}
+
+/* "Moving from": the list in two columns where there is room, an item never split between them. */
+.compare-moving {
+  overflow-wrap: normal;
+}
+
+.compare-moving .doc ul {
+  columns: 2 22rem;
+  column-gap: var(--space-7);
+}
+
+.compare-moving .doc li {
+  break-inside: avoid;
 }
 
 /* The overview: one card per tool, the whole card the link. */

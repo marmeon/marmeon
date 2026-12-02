@@ -26,7 +26,12 @@ export interface ComparisonSections {
   readonly atAGlance: CompareSection;
   /** `intro` is what stands before the first H3; the page does not show it. */
   readonly differences: { readonly id: string; readonly intro: readonly DocNode[]; readonly topics: readonly CompareTopic[] };
+  /** "When Marmeon is the better choice". */
+  readonly marmeonBetter: CompareSection;
+  /** "When <Name> is the better choice". */
   readonly betterChoice: CompareSection;
+  /** "Using Marmeon with <Name>": optional, so `nodes` is empty when the page has none. */
+  readonly usingWith: CompareSection;
   readonly movingFrom: CompareSection;
 }
 
@@ -44,7 +49,9 @@ export const sectionTitles = (name: string, plural = false) => ({
   whatEachIs: 'What each is',
   atAGlance: 'At a glance',
   differences: 'How they differ',
+  marmeonBetter: 'When Marmeon is the better choice',
   betterChoice: `When ${name} ${plural ? 'are' : 'is'} the better choice`,
+  usingWith: `Using Marmeon with ${name}`,
   movingFrom: `Moving from ${name}`,
 });
 
@@ -77,7 +84,9 @@ export function splitSections(body: readonly DocNode[], name: string, plural = f
     whatEachIs: { ...whatEachIs, marmeon: paragraphs.slice(0, 1), other: paragraphs.slice(1, 2) },
     atAGlance: find(titles.atAGlance),
     differences: { id: differences.id, intro, topics },
+    marmeonBetter: find(titles.marmeonBetter),
     betterChoice: find(titles.betterChoice),
+    usingWith: find(titles.usingWith),
     movingFrom: find(titles.movingFrom),
   };
 }

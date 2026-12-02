@@ -47,16 +47,32 @@ Marmeon renders [every page on the server first and streams it](../../../../docs
 
 ### Caching
 
-Marmeon has [a cache that stores a value under a key](../../../../docs/cache.md#using-the-cache), and [answers of the `web` group to a signed-in user carry no-store and private by default](../../../../docs/authentication.md#signed-in-pages-are-never-cached). Next.js 16.4 recommends Cache Components as the best choice for every app. New apps made with create-next-app's recommended defaults have them on, and the documentation says both caching features will be enabled everywhere in the next major release, Next.js 17.
+Marmeon has [a cache that stores a value under a key](../../../../docs/cache.md#using-the-cache), and [answers of the `web` group to a signed-in user carry no-store and private by default](../../../../docs/authentication.md#signed-in-pages-are-never-cached). Since 16.4, Next.js recommends Cache Components as the best choice for every app. New apps made with create-next-app's recommended defaults have them on, and the documentation says both caching features will be enabled everywhere in the next major release, Next.js 17.
 
 ### Deployment
 
 You run [Marmeon as one Node process or a Docker image](../../../../docs/deployment.md#roles-and-processes), with [a queue worker and a scheduler](../../../../docs/deployment.md#roles-and-processes) as processes of their own. Next.js runs the same way as a Node.js server or a Docker container, with all features. A static export supports fewer features, and the documentation lists what it leaves out, such as Server Actions, Proxy and incremental static regeneration. Adapters adapt Next.js to a platform. Vercel and Bun have verified adapters, and Cloudflare, Netlify and others offer their own integrations.
 
+## When Marmeon is the better choice
+
+- You want sign-in, sessions and two-factor in the framework, without choosing an authentication library. Marmeon has [sign-in](../../../../docs/authentication.md#introduction), [passkeys](../../../../docs/passkeys.md#introduction) and [two-factor authentication](../../../../docs/two-factor-authentication.md#introduction), where the Next.js documentation recommends a library and lists twelve.
+- You want access rules as policies, with a check that every route decides. Marmeon writes them as [policies](../../../../docs/authorization.md#writing-policies) and [refuses to start when a route does not decide](../../../../docs/authorization.md#every-route-decides), where the Next.js documentation has you write checks in a Data Access Layer.
+- You want validation with rules and messages in your users' language in the framework. Marmeon has [validation](../../../../docs/validation.md#introduction) with [messages](../../../../docs/validation.md#messages), where the Next.js documentation shows a schema library such as Zod or Valibot.
+- You want a data layer with migrations in the framework. Marmeon has [a database layer](../../../../docs/database.md#introduction) and [migrations](../../../../docs/migrations.md#introduction), where the Next.js documentation shows queries with an ORM or a database client of your choice.
+- You run background jobs. Marmeon has [jobs on queues](../../../../docs/queues.md#introduction) with [retries and backoff](../../../../docs/queues.md#retries-and-failures) and [unique jobs](../../../../docs/queues.md#unique-jobs), where the Next.js documentation offers after() for best-effort work and the Workflow SDK, a separate library, for a queue.
+- You need scheduled tasks and mail. Next.js ships no mail layer or scheduler: its guides send mail through a helper you write and delay a step with the Workflow SDK, a separate library, and Marmeon has [a scheduler](../../../../docs/scheduling.md#introduction) and [mail](../../../../docs/mail.md#introduction) with [previews](../../../../docs/mail.md#previews).
+- You want tests that assert on mail, jobs, files and the clock. Marmeon has [fakes for them](../../../../docs/fakes.md#introduction) and [a clock you can move](../../../../docs/time.md#moving-the-clock), where the Next.js documentation has setup guides for Jest, Vitest, Playwright and Cypress.
+
 ## When Next.js is the better choice
 
 - You build a static site or a single-page app and host it as static files.
 - You deploy to a platform with a verified adapter or a provider integration, such as a serverless platform.
+
+## Using Marmeon with Next.js
+
+A Next.js front end can keep its pages and call Marmeon as its backend, from the server. Marmeon's [API routes](../../../../docs/routing.md#api-routes) answer with [JSON](../../../../docs/responses.md#json), and a route that uses [`authenticate('api')`](../../../../docs/api-tokens.md#authenticating-requests) reads an [API token](../../../../docs/api-tokens.md#creating-tokens) from the `Authorization: Bearer` header. A request with a bad token gets a 401, and a session cookie counts for nothing there. [Abilities](../../../../docs/api-tokens.md#abilities) limit what a token may do, and [a policy can check them](../../../../docs/authorization.md#policies-and-api-tokens) on the same route.
+
+On the Next.js side, a Server Component can fetch the data on the server, and the backend-for-frontend guide shows a Route Handler that calls a backend with a server-side token. Keep the token in an environment variable on the Next.js server and never send it to the browser.
 
 ## Moving from Next.js
 
@@ -76,6 +92,7 @@ You run [Marmeon as one Node process or a Docker image](../../../../docs/deploym
 ## Sources
 
 - [Next.js 16.4](https://nextjs.org/blog/next-16-4)
+- [Next.js 16.5](https://nextjs.org/blog/next-16-5)
 - [Installation](https://nextjs.org/docs/app/getting-started/installation)
 - [Deploying](https://nextjs.org/docs/app/getting-started/deploying)
 - [How to implement authentication in Next.js](https://nextjs.org/docs/app/guides/authentication)
