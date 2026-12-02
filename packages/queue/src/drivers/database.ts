@@ -1131,6 +1131,13 @@ export class DatabaseFailedJobStore implements FailedJobStore {
     return result.numAffectedRows === 1n;
   }
 
+  /** Removes the row of `job.uuid` only while it is still `job`: same `failedAt`, `payload` and `exception`. Not on `FailedJobStore`: `queue:retry` uses it for the built-in stores. */
+  async forgetIfUnchanged(job: FailedJob): Promise<boolean> {
+    const { db, sql } = await use(this.#connection, this.#cache);
+    const result = await sql`delete from failed_jobs where uuid = ${job.uuid} and failed_at = cast(${job.failedAt} as bigint) and payload = ${job.payload} and exception = ${job.exception}`.execute(db);
+    return result.numAffectedRows === 1n;
+  }
+
   async flush(): Promise<number> {
     const { db, sql } = await use(this.#connection, this.#cache);
     const result = await sql`delete from failed_jobs`.execute(db);

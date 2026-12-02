@@ -130,6 +130,7 @@ What happens without an optional member:
 | `using` | `queue.using(trx)` refuses with an error: the driver cannot write into a database transaction. |
 | `joinsTransaction` | A dispatch inside a transaction waits for the outermost commit, and is dropped on a rollback. The job never exists before the data it depends on does. |
 | `FailedJobStore.prune` | Required: `queue:prune-failed` calls it. |
+| `FailedJobStore.forget` | Required: `queue:retry` calls it by id after it pushed the job, so a failure a worker wrote for the same id in between is removed too ([Failed jobs](queues.md#failed-jobs)). The `database` store removes the entry only while it is unchanged. |
 
 ### Counting rules of a batch
 

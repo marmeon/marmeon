@@ -3,7 +3,9 @@ import type { CommandInput } from 'marmeon';
 import { QueueConnections } from '../connections.ts';
 import { assertPriority } from '../queue.ts';
 import { isCompositionId } from '../composition.ts';
-import type { FailedJob, QueueDriver } from '../driver.ts';
+import type { FailedJob, FailedJobStore, QueueDriver } from '../driver.ts';
+import { DatabaseFailedJobStore } from '../drivers/database.ts';
+import { MemoryFailedJobStore } from '../drivers/memory.ts';
 import { QueueSetupError } from '../registry.ts';
 import { parseRecord, storedPriority, type ParsedRecord } from '../runner.ts';
 
@@ -101,6 +103,20 @@ async function storeProblem(driver: QueueDriver, role: 'batch' | 'flow', id: str
   return undefined;
 }
 
+/**
+ * Removes the entry `queue:retry` read, after the job was pushed. The built-in stores remove it only while it is still that entry: a worker that already failed the
+ * pushed job wrote a new one under the same id, which must stay. Returns whether such a newer entry stays. Any other store is removed by id.
+ */
+async function forgetRetried(store: FailedJobStore, job: FailedJob): Promise<boolean> {
+  if (!(store instanceof DatabaseFailedJobStore || store instanceof MemoryFailedJobStore)) {
+    await store.forget(job.uuid);
+    return false;
+  }
+  if (await store.forgetIfUnchanged(job)) return false;
+  // Not removed: replaced by a newer failure, or already gone (forgotten meanwhile).
+  return (await store.find(job.uuid)) !== undefined;
+}
+
 /** `marmeon queue:retry <id…|all>`: puts failed jobs back on their queue — same job id, attempts from zero. */
 export class QueueRetryCommand {
   static command = 'queue:retry';
@@ -123,7 +139,15 @@ export class QueueRetryCommand {
     // `all`: oldest first, so the queue keeps their order.
     const jobs = args.includes('all') ? (await store.all()).toReversed() : await Promise.all(args.map(async (id) => (await store.find(id)) ?? id));
     let code = 0;
+    // An id given twice finds the same entry twice: queued again once, and an unknown one reported once. Apart, so that an id unknown to one lookup
+    // and found by the other (it failed in between) is still retried.
+    const unknown = new Set<string>();
+    const handled = new Set<string>();
     for (const job of jobs) {
+      const seen = typeof job === 'string' ? unknown : handled;
+      const key = typeof job === 'string' ? job : job.uuid;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (typeof job === 'string') {
         output.error(`No failed job with the id ${job}.`);
         code = 1;
@@ -196,8 +220,9 @@ export class QueueRetryCommand {
         code = 1;
         continue;
       }
-      await store.forget(job.uuid);
+      const newer = await forgetRetried(store, job);
       output.success(escapeControls(`Queued ${job.job} (${job.uuid}) again on ${connection}/${job.queue}`));
+      if (newer) output.line(escapeControls(`A newer failure of ${job.uuid} was recorded meanwhile and stays in queue:failed.`));
     }
     return code;
   }

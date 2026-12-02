@@ -2,7 +2,7 @@ import { sql, type Connection } from '@marmeon/database';
 import { tableHasColumn } from '@marmeon/database/internal';
 import { describe, expect, it } from 'vitest';
 import { connectionOptions, databaseConnections, databaseKinds, queueKinds, queueUnderTest, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
-import type { ReservedJob } from '../driver.ts';
+import type { FailedJob, FailedJobStore, ReservedJob } from '../driver.ts';
 import { MAX_DELAY_SECONDS, QueueError } from '../registry.ts';
 import { MemoryQueueDriver } from './memory.ts';
 import { claimAnyStatement, claimByIdStatement, claimFallbackStatement, DatabaseQueueDriver, FAIR_CLAIM_INDEX, PICK_ATTEMPTS, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX } from './database.ts';
@@ -779,6 +779,24 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
       await failed.record({ ...base, uuid: 'c', failedAt: 4000 });
       expect(await failed.flush()).toBe(1);
       expect(await failed.all()).toEqual([]);
+    });
+  });
+
+  it('removes a failed job only while it is the one that was read: the same id with another failedAt, payload or exception stays', async () => {
+    await withQueue(kind, async ({ failed }) => {
+      const store = failed as FailedJobStore & { forgetIfUnchanged(job: FailedJob): Promise<boolean> };
+      const read: FailedJob = { uuid: 'a', connection: 'database', queue: 'default', job: 'test.job', payload: '{"availableAt":1}', exception: 'Error: boom', failedAt: 1000 };
+      await store.record(read);
+      for (const written of [{ failedAt: 1001 }, { payload: '{"availableAt":2}' }, { exception: 'Error: again' }]) {
+        await store.record({ ...read, ...written });
+        expect(await store.forgetIfUnchanged(read)).toBe(false);
+        expect(await store.find('a')).toEqual({ ...read, ...written });
+      }
+      await store.record(read);
+      expect(await store.forgetIfUnchanged({ ...read, uuid: 'other' })).toBe(false);
+      expect(await store.forgetIfUnchanged(read)).toBe(true);
+      expect(await store.find('a')).toBeUndefined();
+      expect(await store.forgetIfUnchanged(read)).toBe(false);
     });
   });
 });

@@ -11,7 +11,7 @@ import { toBatch } from './batches.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
 import { QueuePruneBatchesCommand } from './commands/prune-batches.ts';
 import { QueueConnections } from './connections.ts';
-import { BatchRefusedError, type FailedJobStore, type NewBatch, type QueueComposition, type QueueDriver, type QueuedPush } from './driver.ts';
+import { BatchRefusedError, type FailedJob, type FailedJobStore, type NewBatch, type QueueComposition, type QueueDriver, type QueuedPush } from './driver.ts';
 import { JobFailed, JobProcessed, JobQueued } from './events.ts';
 import { QueueFake, type DispatchedJob } from './fake.ts';
 import { fakeJobContext } from './fake-context.ts';
@@ -499,6 +499,19 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     expect(await ctx.queue.size('default')).toBe(0);
   });
 
+  const retry = async (connections: QueueConnections, ids: string[], clock: QueueUnderTest['clock']) => {
+    const lines: string[] = [];
+    const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(line), warn: (line: string) => lines.push(line), line: (line = '') => lines.push(line) };
+    const code = await new QueueRetryCommand(connections, clock).handle({ root: tempDir('marmeon-queue-batches-'), args: ids, options: {}, output, spawn: async () => 0 } as never);
+    return { code, lines };
+  };
+  const failOnce = async (ctx: Awaited<ReturnType<typeof setup>>) => {
+    failing.add(1);
+    const dispatched = await ctx.queue.batch(members(3), { allowFailures: true, then: [ThenJob, { tag: 'a' }] });
+    await ctx.work();
+    return dispatched.jobIds[1]!;
+  };
+
   describe('queue:prune-batches and a batch with a failed job', () => {
     const prune = async (ctx: Awaited<ReturnType<typeof setup>>) => {
       const lines: string[] = [];
@@ -525,19 +538,6 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       expect(calls).toEqual(['member:1', 'then:a']);
       expect(await ctx.queue.findBatch(dispatched.id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
     });
-
-    const retry = async (connections: QueueConnections, ids: string[], clock: QueueUnderTest['clock']) => {
-      const lines: string[] = [];
-      const output = { success: (line: string) => lines.push(line), error: (line: string) => lines.push(line), warn: (line: string) => lines.push(line), line: (line = '') => lines.push(line) };
-      const code = await new QueueRetryCommand(connections, clock).handle({ root: tempDir('marmeon-queue-batches-'), args: ids, options: {}, output, spawn: async () => 0 } as never);
-      return { code, lines };
-    };
-    const failOnce = async (ctx: Awaited<ReturnType<typeof setup>>) => {
-      failing.add(1);
-      const dispatched = await ctx.queue.batch(members(3), { allowFailures: true, then: [ThenJob, { tag: 'a' }] });
-      await ctx.work();
-      return dispatched.jobIds[1]!;
-    };
 
     it('refuses queue:retry for a job whose batch the prune removed after a renewed failure kept its entry, and keeps the entry', async () => {
       await using ctx = await setup();
@@ -873,6 +873,93 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
     expect(await ctx.under.failed.all()).toEqual([]);
   });
 
+  describe('queue:retry and a failure that a worker records between its push and its removal', () => {
+    /** After the real push, records a new entry for the same job, as a worker that claimed the pushed record and failed it for good would. */
+    function failsAfterPush(ctx: Awaited<ReturnType<typeof setup>>, read: FailedJob): void {
+      const newer: FailedJob = { ...read, failedAt: read.failedAt + 1000, exception: 'Error: failed again' };
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+      vi.spyOn(ctx.under.driver, 'push').mockImplementation(async (queue, payload, delay, options) => {
+        const id = await push(queue, payload, delay, options);
+        await ctx.under.failed.record({ ...newer, payload });
+        return id;
+      });
+    }
+
+    it('removes the entry of a job it queued again', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+      expect([code, lines]).toEqual([0, [expect.stringContaining(`Queued test.member (${job}) again`)]]);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+    });
+
+    it('keeps a failure that was recorded after the push, says so, and still reports the job as queued', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const read = (await ctx.under.failed.find(job))!;
+      failsAfterPush(ctx, read);
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+      expect(code).toBe(0);
+      expect(lines).toEqual([expect.stringContaining(`Queued test.member (${job}) again`), expect.stringContaining('newer failure')]);
+      const kept = (await ctx.under.failed.find(job))!;
+      expect(kept).toMatchObject({ uuid: job, exception: 'Error: failed again', failedAt: read.failedAt + 1000 });
+      expect(JSON.parse(kept.payload)).toMatchObject({ uuid: job, availableAt: ctx.under.clock.now() });
+    });
+
+    it('says nothing of a newer failure when the entry was forgotten between the push and the removal', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+      vi.spyOn(ctx.under.driver, 'push').mockImplementation(async (queue, payload, delay, options) => {
+        const id = await push(queue, payload, delay, options);
+        await ctx.under.failed.forget(job);
+        return id;
+      });
+      const { code, lines } = await retry(ctx.connections, [job], ctx.under.clock);
+      expect([code, lines]).toEqual([0, [expect.stringContaining(`Queued test.member (${job}) again`)]]);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+    });
+
+    it('queues a job once for an id given twice, and removes its entry', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const before = await ctx.queue.size('default');
+      const { code, lines } = await retry(ctx.connections, [job, job], ctx.under.clock);
+      expect([code, lines]).toEqual([0, [expect.stringContaining(`Queued test.member (${job}) again`)]]);
+      expect(await ctx.queue.size('default')).toBe(before + 1);
+      expect(await ctx.under.failed.find(job)).toBeUndefined();
+    });
+
+    it('reports an unknown id given twice once', async () => {
+      await using ctx = await setup();
+      const { code, lines } = await retry(ctx.connections, ['nope', 'nope'], ctx.under.clock);
+      expect([code, lines]).toEqual([1, ['No failed job with the id nope.']]);
+    });
+
+    it('keeps a failure that was recorded after the push for a job of no batch', async () => {
+      await using ctx = await setup();
+      failing.add(7);
+      await ctx.queue.dispatch(MemberJob, { n: 7 });
+      await ctx.work();
+      const read = (await ctx.under.failed.all())[0]!;
+      expect(JSON.parse(read.payload).batch).toBeUndefined();
+      failsAfterPush(ctx, read);
+      const { code, lines } = await retry(ctx.connections, [read.uuid], ctx.under.clock);
+      expect([code, lines]).toEqual([0, [expect.stringContaining(`Queued test.member (${read.uuid}) again`), expect.stringContaining('newer failure')]]);
+      expect(await ctx.under.failed.find(read.uuid)).toMatchObject({ uuid: read.uuid, exception: 'Error: failed again', failedAt: read.failedAt + 1000 });
+      expect(await ctx.queue.size('default')).toBe(1);
+    });
+
+    it('keeps the entry when the push throws', async () => {
+      await using ctx = await setup();
+      const job = await failOnce(ctx);
+      const read = (await ctx.under.failed.find(job))!;
+      vi.spyOn(ctx.under.driver, 'push').mockRejectedValue(new Error('the queue is down'));
+      await expect(retry(ctx.connections, [job], ctx.under.clock)).rejects.toThrow('the queue is down');
+      expect(await ctx.under.failed.find(job)).toEqual(read);
+    });
+  });
+
   describe('a store that refuses a settlement a newer release could write (a BatchRefusedError)', () => {
     /** Makes the driver refuse every settlement that carries a batch part, as long as `refusing.on` holds; the rest goes through. */
     function refuseCounting(driver: QueueDriver, refusing: { on: boolean }) {
@@ -957,6 +1044,27 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       expect(calls).toEqual(['counted']);
       expect(await ctx.queue.findBatch(id)).toMatchObject({ pendingJobs: 0, finished: true });
       expect(await ctx.under.failed.all()).toEqual([]);
+    });
+
+    it('keeps a failure that a worker records after the retry of this entry was pushed', async () => {
+      await using ctx = await setup();
+      const refusing = { on: true };
+      const { uuid } = await plantCounted(ctx);
+      refuseCounting(ctx.under.driver, refusing);
+      await ctx.work();
+      const read = (await ctx.under.failed.find(uuid))!;
+      expect(read.exception).toContain('refused to count it');
+      refusing.on = false;
+      const push = ctx.under.driver.push.bind(ctx.under.driver);
+      vi.spyOn(ctx.under.driver, 'push').mockImplementation(async (queue, payload, delay, options) => {
+        const id = await push(queue, payload, delay, options);
+        await ctx.under.failed.record({ ...read, payload, failedAt: read.failedAt + 1000, exception: 'Error: failed for good' });
+        return id;
+      });
+      const { code } = await retry(ctx.connections, [uuid], ctx.under.clock);
+      expect(code).toBe(0);
+      expect(await ctx.under.failed.find(uuid)).toMatchObject({ exception: 'Error: failed for good' });
+      expect(await ctx.queue.size('default')).toBe(1);
     });
 
     it('writes the entry before it acknowledges: a failed record keeps the claim and acknowledges nothing', async () => {
