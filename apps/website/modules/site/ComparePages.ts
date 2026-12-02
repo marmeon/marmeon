@@ -95,7 +95,9 @@ export class ComparePages {
         }
         pages.set(comparison.slug, { ...comparison, title, body, sections: splitSections(body, comparison.name, comparison.plural === true), toc, path: comparisonPath(comparison.slug) });
       } catch (error) {
-        problems.push(error instanceof Error ? error.message : String(error));
+        // A read or render error (a directory named like a page, a malformed link) names no file of its own: name it here.
+        const message = error instanceof Error ? error.message : String(error);
+        problems.push(message.startsWith(name) ? message : `${name}: ${message}`);
       }
     }
     if (problems.length > 0) throw new Error(`The comparison pages cannot be loaded:\n- ${problems.join('\n- ')}`);
