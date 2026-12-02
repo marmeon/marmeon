@@ -384,7 +384,7 @@ export const DOC_TEXT_RULES: readonly TextRule[] = [
   },
   {
     what: 'a comparison with another framework',
-    pattern: /\b(?:Laravel|Breeze|Inertia|Rails|Django|Symfony|AdonisJS|NestJS|Next\.js|Nuxt)\b/,
+    pattern: /\b(?:Laravel|Breeze|Inertia|Rails|Django|Symfony|AdonisJS|NestJS|Next\.js|Nuxt|Supabase|React Router|Redwood(?:JS|SDK)?|Remix|SvelteKit|Firebase|Hono|Fastify|Express\.js|ExpressJS|Express(?= (?:app|apps|middleware|route|routes|router|server|servers)\b)|T3 Stack|create-t3-app)\b/,
     files: [DOCS_PAGES, PACKAGE_CARDS, ROOT_TEXTS, APP_COPIES, APP_TEXTS, EXAMPLES, SKILLS],
     why: 'describe Marmeon as it is — a reader may know no other framework',
   },
