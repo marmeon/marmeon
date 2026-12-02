@@ -87,8 +87,9 @@ export function images(options: ImageOptions = {}, internals: ImagesInternals = 
         const hint = /\.(svg|gif)$/i.test(real) ? ' SVG and GIF are not processed: import it without `?image`.' : '';
         this.error(`images: ${name} is not a .jpg, .jpeg, .png, .webp or .avif file.${hint}`);
       }
-      // Only the app's own files, and only those Vite's `server.fs` rules let through: no `../../etc`, no `fs.deny`.
-      if (!inside(realpathSync.native(root), real) || !isFileLoadingAllowed(config, normalizePath(real))) {
+      // Only the app's own files, and only those Vite's `server.fs` rules let through: no `../../etc`, no `fs.deny`. Checked against the
+      // requesting environment's config: each environment has its own list of modules it may load, the shared config only the client's.
+      if (!inside(realpathSync.native(root), real) || !isFileLoadingAllowed(this.environment.config, normalizePath(real))) {
         this.error(`images: ${name} is outside the app or denied by \`server.fs\`; \`?image\` reads only the app's own files.`);
       }
       // Only now: the id can come from a request (`/@fs/<path>?image`), and a watched path outside the app, a folder

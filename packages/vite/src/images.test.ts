@@ -199,6 +199,21 @@ describe('images', () => {
     ]);
   });
 
+  it('applies the `server.fs` rules of the environment that asks: an image only the client may load stays refused to ssr', async () => {
+    const root = app({ 'hero.jpg': await picture(10, 10) });
+    const elsewhere = realpathSync(tempDir('marmeon-images-allow-'));
+    const server = await createServer({ root, configFile: false, logLevel: 'silent', appType: 'custom', envDir: false, server: { middlewareMode: true, hmr: false, ws: false, fs: { allow: [elsewhere] } }, plugins: [images()] });
+    servers.push(server);
+    const refused = /outside the app or denied by `server\.fs`/;
+    // `fs.allow` names neither the app nor the image: refused to both environments.
+    await expect(server.environments.client!.transformRequest('/hero.jpg?image')).rejects.toThrow(refused);
+    await expect(server.environments.ssr!.transformRequest('/hero.jpg?image')).rejects.toThrow(refused);
+    // The client has served the image before (Vite records that per environment): only it may load it now.
+    server.environments.client!.addSafeModule(join(root, 'hero.jpg'));
+    await expect(server.environments.client!.transformRequest('/hero.jpg?image')).resolves.toBeTruthy();
+    await expect(server.environments.ssr!.transformRequest('/hero.jpg?image')).rejects.toThrow(refused);
+  });
+
   it('watches an image once it passed the checks, never a folder, a file outside the app or one `server.fs` denies', async () => {
     const root = app({ 'hero.jpg': await picture(10, 10), 'pictures/.keep': '', 'denied-here/hero.jpg': await picture(10, 10) });
     const outside = realpathSync(tempDir('marmeon-images-outside-'));

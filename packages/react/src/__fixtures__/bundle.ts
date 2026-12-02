@@ -340,6 +340,7 @@ function segmentsOf(chunk: Rolldown.OutputChunk, dir: string, entry: string | un
   // A chunk the bundler made of its own code (rolldown's runtime, when chunk groups split modules apart): no module of ours.
   if (!map) return [['(unmapped)', chunk.code]];
   const sources = map.sources.map((source) => {
+    if (source === null) return '(unmapped)'; // a source without a file is null in the map
     const absolute = resolve(dir, source);
     return absolute === entry ? '(entry)' : moduleName(absolute);
   });

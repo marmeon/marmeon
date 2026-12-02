@@ -55,7 +55,7 @@
     "oxc-transform": "^0.159.0",
     "oxlint": "^1.95.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.0",
     "vitest": "^5.1.2"
   },
   "description": "An app without modules — what create-marmeon --minimal writes (pnpm template:sync), and the target of the make:auth fixture test (packages/auth/src/make-auth.test.ts)."
