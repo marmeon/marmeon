@@ -25,7 +25,7 @@ Firebase groups its products under "Store data and set up server-side logic". [C
 | Mail | [Mail with views and previews](../../../../docs/mail.md#introduction) | Authentication sends its own emails; the Trigger Email extension sends others until March 2027 |
 | Real-time | [Hints over channels](../../../../docs/realtime.md#introduction), with data reloaded through the route | Listeners that push changed documents to clients, with an offline cache |
 | Files | [Local or S3 disks](../../../../docs/storage.md#introduction), public or private | Cloud Storage for Firebase, in a Google Cloud Storage bucket |
-| Test fakes | [Fakes](../../../../docs/fakes.md#introduction) for mail, jobs, files and the clock | The Local Emulator Suite, and a test SDK for functions |
+| Test fakes | [Fakes](../../../../docs/fakes.md#introduction) for mail, jobs and files, and [a clock you can move](../../../../docs/time.md#moving-the-clock) | The Local Emulator Suite, and a test SDK for functions |
 
 ## How they differ
 

@@ -334,6 +334,30 @@ export const COMPARISONS: readonly Comparison[] = [
       testing: { status: 'partly', source: 'https://firebase.google.com/docs/functions/unit-testing', note: 'Local emulators; in offline mode the functions test SDK needs stubs for Firebase calls' },
     },
   },
+  {
+    slug: 'rails',
+    name: 'Ruby on Rails',
+    label: 'Rails',
+    kind: 'Ruby framework',
+    summary: 'The full-stack framework whose guides cover most of the pieces, in Ruby with Hotwire, next to TypeScript with React pages typed from the controller.',
+    description: 'Marmeon and Ruby on Rails compared: Ruby with Hotwire against TypeScript with React pages, sign-in, policies, jobs and real-time, and when Rails fits.',
+    asOf: { month: 'December 2026', version: 'Rails 8.1.4.1' },
+    group: 'Other languages',
+    features: {
+      routing: { status: 'built-in', source: 'https://guides.rubyonrails.org/routing.html' },
+      pages: { status: 'built-in', source: 'https://guides.rubyonrails.org/action_view_overview.html', note: 'ERB templates, partials and layouts; Hotwire is the default front end' },
+      validation: { status: 'built-in', source: 'https://guides.rubyonrails.org/active_record_basics.html', note: 'Rules live on models and run before a save' },
+      authentication: { status: 'built-in', source: 'https://guides.rubyonrails.org/security.html', note: 'The generator covers sign-in, sessions and password reset; sign-up is written by hand' },
+      authorization: { status: 'bring-your-own', source: 'https://guides.rubyonrails.org/sign_up_and_settings.html', note: 'The guides write access checks by hand, as scoped queries or a controller concern' },
+      database: { status: 'built-in', source: 'https://guides.rubyonrails.org/active_record_basics.html' },
+      queues: { status: 'built-in', source: 'https://guides.rubyonrails.org/active_job_basics.html', note: 'Solid Queue, which stores jobs in the database, is the default backend' },
+      scheduling: { status: 'built-in', source: 'https://guides.rubyonrails.org/active_job_basics.html', note: 'Recurring tasks of Solid Queue' },
+      mail: { status: 'built-in', source: 'https://guides.rubyonrails.org/action_mailer_basics.html' },
+      realtime: { status: 'built-in', source: 'https://guides.rubyonrails.org/action_cable_overview.html', note: 'Action Cable WebSockets; the default adapter is async, Solid Cable uses the database' },
+      storage: { status: 'built-in', source: 'https://guides.rubyonrails.org/active_storage_overview.html' },
+      testing: { status: 'built-in', source: 'https://guides.rubyonrails.org/testing.html' },
+    },
+  },
 ];
 
 export const comparisonPath = (slug: string) => `${COMPARE_URL}/${slug}`;
