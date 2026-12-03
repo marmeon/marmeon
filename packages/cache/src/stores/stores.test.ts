@@ -8,8 +8,8 @@ import { storeKinds, storeUnderTest, type StoreUnderTest } from '../__fixtures__
 
 const both = <S extends CacheStore & LockStore>(store: S) => ({ store, locks: store });
 
-// ONE suite for every store: memory, file, database on SQLite — and on Postgres (`pnpm test:pgsql`) and Redis
-// (`pnpm test:redis`). What a store decides — add, increment, locks — must behave the same everywhere.
+// ONE suite for every store: memory, file, database on SQLite — and on Postgres (`pnpm test:pgsql`), MySQL
+// (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`) and Redis (`pnpm test:redis`). What a store decides — add, increment, locks — must behave the same everywhere.
 describe.each(storeKinds)('the %s store', (kind) => {
   let current: StoreUnderTest | undefined;
   afterEach(async () => {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Clock, Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, sql, type ConnectionOptions, type Migration } from '@marmeon/database';
+import { Connections, Migrator, sql, type ConnectionOptions, type Migration } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { RedisConnections } from '@marmeon/redis';
 import type { CacheStore, LockStore } from '../cache.ts';
@@ -17,6 +17,8 @@ import { RedisStore } from '../stores/redis.ts';
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), Redis when `MARMEON_TEST_REDIS_URL` is (`pnpm test:redis`). */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 export const REDIS_URL = process.env.MARMEON_TEST_REDIS_URL;
+/** MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test — the suites that use `storeKinds` name the variable themselves. */
+export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
 
 export const silent: Logger = { debug() {}, info() {}, warn() {}, error: (message, context) => console.error(message, context), child: () => silent };
 
@@ -26,12 +28,13 @@ export type StoreTarget =
   | { kind: 'file'; directory: string }
   | { kind: 'sqlite'; file: string }
   | { kind: 'pgsql'; url: string }
+  | { kind: 'mysql'; url: string }
   | { kind: 'redis'; url: string; prefix: string };
 
 export type StoreKind = StoreTarget['kind'];
 
-/** Every store the suite runs against here: memory, file and SQLite always; Postgres and Redis when their URL is set. */
-export const storeKinds: readonly StoreKind[] = ['memory', 'file', 'sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(REDIS_URL ? (['redis'] as const) : [])];
+/** Every store the suite runs against here: memory, file and SQLite always; Postgres, MySQL and Redis when their URL is set. */
+export const storeKinds: readonly StoreKind[] = ['memory', 'file', 'sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : []), ...(REDIS_URL ? (['redis'] as const) : [])];
 
 /** A store under test: `pass(ms)` lets time go by for it (the test clock; Redis keeps its own time — real waiting). */
 export interface StoreUnderTest {
@@ -46,6 +49,59 @@ export interface StoreUnderTest {
 export async function migrate(connections: Connections, name = 'default'): Promise<void> {
   const migration = ((await import(CACHE_MIGRATION.href)) as { default: Migration }).default;
   await runMigration(connections, migration, { connection: name });
+}
+
+/**
+ * A fresh MySQL database with the package's tables, made the way an app makes them: its stub migration runs through the `Migrator`
+ * (MySQL commits at a schema change, so it cannot run inside the transaction `runMigration` opens). `close()` drops the database.
+ */
+export async function freshMysql({ root, record = false }: { root?: string; record?: boolean } = {}): Promise<{ url: string; close: () => Promise<void> }> {
+  // `marmeon_test_<tag>_`: the prefix the test run's cleanup drops after an interrupted run.
+  const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_cache_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const admin = databaseConnections({ driver: 'mysql', url: MYSQL_URL!, poolMax: 1 });
+  try {
+    await sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin.get());
+  } catch (error) {
+    await admin.destroy();
+    throw error;
+  }
+  const url = new URL(MYSQL_URL!);
+  url.pathname = `/${name}`;
+  const close = async () => {
+    await sql`drop database ${sql.id(name)}`.execute(admin.get());
+    await admin.destroy();
+  };
+  const connections = mysqlConnections(url.href);
+  try {
+    await (await migrator(connections, root)).migrate();
+    // The stores open the database unmanaged, as the other targets do: the migrator's own tables go (unless the test migrates again).
+    if (!record) for (const { table_name } of (await sql<{ table_name: string }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name not in ('cache', 'cache_locks', 'sessions')`.execute(connections.get<any>())).rows) {
+      await sql`drop table ${sql.id(table_name)}`.execute(connections.get<any>());
+    }
+    await connections.destroy();
+  } catch (error) {
+    await connections.destroy().catch(() => {});
+    await close();
+    throw error;
+  }
+  return { url: url.href, close };
+}
+
+/** A managed MySQL connection (it keeps the record of migrations the `Migrator` needs). */
+export function mysqlConnections(url: string): Connections {
+  return new Connections({ connections: { default: { driver: 'mysql', url, poolMax: 2 } }, root: '/', logger: silent });
+}
+
+/** The `Migrator` of an app whose only module is this package's stub migrations. */
+export async function migrator(connections: Connections, root?: string): Promise<Migrator> {
+  // Imported here: the processes the suites spawn load this module without Vitest, which the temp-dir helper needs.
+  const { workspaceTempDir } = await import('../../../../scripts/test/temp-dir.js');
+  const app = {
+    modules: [{ name: 'stubs', migrations: new URL('../../stubs/migrations/', import.meta.url) }],
+    root: root ?? workspaceTempDir('marmeon-cache-mysql-app-'),
+    container: { has: () => false, make: () => ({ driver: 'database', connection: 'default' }) },
+  };
+  return new Migrator(app as never, connections);
 }
 
 /** A fresh, empty target for `kind` (a new directory, database file, Postgres database or Redis prefix). */
@@ -82,6 +138,10 @@ export async function freshTarget(kind: StoreKind): Promise<{ target: StoreTarge
         },
       };
     }
+    case 'mysql': {
+      const { url, close } = await freshMysql();
+      return { target: { kind, url }, drop: close };
+    }
     case 'redis': {
       const prefix = `marmeon-test-${crypto.randomUUID().slice(0, 8)}:`;
       return {
@@ -113,8 +173,9 @@ export function openStore(target: StoreTarget, clock: Clock): { store: CacheStor
     case 'file':
       return { store: new FileStore(target.directory, clock), close: async () => {} };
     case 'sqlite':
-    case 'pgsql': {
-      const connections = databaseConnections(target.kind === 'sqlite' ? { driver: 'sqlite', database: target.file } : { driver: 'pgsql', url: target.url, poolMax: 10 });
+    case 'pgsql':
+    case 'mysql': {
+      const connections = databaseConnections(target.kind === 'sqlite' ? { driver: 'sqlite', database: target.file } : { driver: target.kind, url: target.url, poolMax: 10 });
       return { store: new DatabaseStore({ db: connections.get(), driver: target.kind }, clock), close: () => connections.destroy() };
     }
     case 'redis': {

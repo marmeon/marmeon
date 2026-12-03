@@ -10,12 +10,15 @@ export const SESSIONS_COLUMNS = ['id', 'user_id', 'payload', 'last_activity', 'v
 /** A connection of @marmeon/database. */
 export interface DatabaseSessionConnection {
   readonly db: Connection<any>;
+  /** Which SQL the connection speaks. */
+  readonly driver: (typeof DATABASE_SESSION_DRIVERS)[number];
 }
 
-type Sql = (typeof import('@marmeon/database'))['sql'];
+type Database = typeof import('@marmeon/database');
+type Sql = Database['sql'];
 
 /** The database drivers the store's SQL is written for: the provider checks the connection against this list before it opens it. */
-export const DATABASE_SESSION_DRIVERS = ['sqlite', 'pgsql'] as const;
+export const DATABASE_SESSION_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
 
 /**
  * Sessions in the app's database (`SESSION_DRIVER=database`): a row per session in `sessions` — keyed by the SHA-256 of the
@@ -26,12 +29,15 @@ export const DATABASE_SESSION_DRIVERS = ['sqlite', 'pgsql'] as const;
  * Writing back is ONE statement, `UPDATE … WHERE id = ? AND version = ? AND last_activity > ?` (compare-and-set): a row a
  * sign-out deleted meanwhile — or another request wrote meanwhile — matches nothing, on Postgres and SQLite alike, across any
  * number of processes. A new session is `INSERT … ON CONFLICT DO NOTHING`: it never replaces a row.
+ *
+ * On MySQL a new session is a plain `INSERT` whose duplicate-key error says 'conflict': `ON DUPLICATE KEY UPDATE` would report
+ * a no-op as a write. See `docs/session.md#the-database-driver`.
  */
 export class DatabaseSessionStore extends SessionStore {
   readonly #connection: () => Promise<DatabaseSessionConnection>;
   readonly #lifetime: number;
   readonly #clock: Clock;
-  #sql: Promise<Sql> | undefined;
+  #database: Promise<Database> | undefined;
 
   /**
    * `connection`: resolved on first use — the store is built before the database package's provider boots.
@@ -55,8 +61,17 @@ export class DatabaseSessionStore extends SessionStore {
   }
 
   async write(key: string, data: string, { expectedVersion, userId = null }: SessionWrite): Promise<SessionWriteResult> {
-    const { db, sql } = await this.#use();
+    const { db, sql, driver, isUniqueViolation } = await this.#use();
     const now = this.#clock.now();
+    if (expectedVersion === undefined && driver === 'mysql') {
+      try {
+        await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)`.execute(db);
+        return 'written';
+      } catch (error) {
+        if (isUniqueViolation(error)) return 'conflict';
+        throw error;
+      }
+    }
     if (expectedVersion === undefined) {
       const inserted = await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)
         on conflict (id) do nothing`.execute(db);
@@ -93,10 +108,10 @@ export class DatabaseSessionStore extends SessionStore {
     return this.#clock.now() - this.#lifetime * 1000;
   }
 
-  async #use(): Promise<DatabaseSessionConnection & { sql: Sql }> {
+  async #use(): Promise<{ db: Connection<any>; driver: (typeof DATABASE_SESSION_DRIVERS)[number]; sql: Sql; isUniqueViolation: Database['isUniqueViolation'] }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of the session.
-    this.#sql ??= import('@marmeon/database').then((module) => module.sql);
-    const [connection, sql] = await Promise.all([this.#connection(), this.#sql]);
-    return { ...connection, sql };
+    this.#database ??= import('@marmeon/database');
+    const [connection, database] = await Promise.all([this.#connection(), this.#database]);
+    return { db: connection.db, driver: connection.driver, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
   }
 }

@@ -95,6 +95,19 @@ transaction waits for the cache. So on SQLite give the cache its own file: a sec
 `system` for `storage/system.sqlite`, and `CACHE_CONNECTION=system`. Outside a transaction, the normal case, the app's own file
 works too. The [database](database.md#more-connections) page shows how to define a connection.
 
+### MySQL
+
+MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` driver works once it can. The cache has no
+transactions on its own connection, and MySQL reports an upsert that changed nothing as a write. So the cache never decides on
+the affected rows of an upsert. An `add` and a lock delete the expired row, then insert. A duplicate key on `add` means the key
+is taken. On a lock it means the lock is held: its owner extends it and gets `true`, anyone else gets `false`. When InnoDB picks one
+of several racing callers as a deadlock victim, the cache looks for a live row and tries again a few times before it throws. A
+counter is one statement, and the count comes back with the statement's own result.
+
+The key column is `varchar(768)`. A key of up to 767 code points is stored as it is (an emoji counts as one code point). A key of
+768 or more is stored as its first 703 code points, a `#` and the 64 hex digits of its SHA-256, so two long keys that begin alike
+never share a value, a count or a lock.
+
 ## Using the cache
 
 | Method | What it does |

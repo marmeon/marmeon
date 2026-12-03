@@ -213,6 +213,9 @@ The store writes through a connection of its own, never inside your app's transa
 is open survives its rollback. On Postgres it opens a small pool of its own. On SQLite, give the sessions a file of their own: the
 app's own file has a single connection, and a session written inside a transaction there fails with an error that says so.
 
+On MySQL, which cannot be selected yet ([MySQL](database.md#mysql)), a new session is a plain insert, and a duplicate id answers
+with a conflict. A write over a stored session compares its version, as on the other databases.
+
 ### Expiry and clean-up
 
 The session cookie and the `XSRF-TOKEN` cookie are browser-session cookies: they carry no `Max-Age`, so the browser drops them

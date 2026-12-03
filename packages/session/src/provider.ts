@@ -162,8 +162,8 @@ function storeFor(config: SessionConfig, container: Resolver): SessionStore {
           const connections = container.make((await importDatabase()).Connections);
           // Before the connection is opened: a driver the store has no SQL for gets none.
           const { requireDriver } = await import('@marmeon/database/internal');
-          requireDriver(connections.options(config.connection).driver, DATABASE_SESSION_DRIVERS, SESSION_DATABASE_DRIVER);
-          return { db: connections.infrastructure(config.connection, SESSION_INFRASTRUCTURE) };
+          const driver = requireDriver(connections.options(config.connection).driver, DATABASE_SESSION_DRIVERS, SESSION_DATABASE_DRIVER);
+          return { db: connections.infrastructure(config.connection, SESSION_INFRASTRUCTURE), driver };
         },
         lifetime,
         clock,
