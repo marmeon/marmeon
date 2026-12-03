@@ -26,7 +26,7 @@ type Sql = Database['sql'];
 const MYSQL_KEY_LIMIT = 767;
 /** The part of a longer key that stays readable in a MySQL row; with `#` and the 64 hex digits of its SHA-256 it fills the 768 code points exactly. */
 const MYSQL_KEY_PREFIX = 703;
-/** How often a statement pair that InnoDB picked as a deadlock victim runs again before the error is thrown. */
+/** How many times in all an operation that InnoDB picked as a deadlock victim runs (a statement pair, or a single delete) before the error is thrown. */
 const DEADLOCK_ATTEMPTS = 3;
 const ERRNO_DEADLOCK = 1213;
 

@@ -101,8 +101,8 @@ MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `data
 transactions on its own connection, and MySQL reports an upsert that changed nothing as a write. So the cache never decides on
 the affected rows of an upsert. An `add` and a lock delete the expired row, then insert. A duplicate key on `add` means the key
 is taken. On a lock it means the lock is held: its owner extends it and gets `true`, anyone else gets `false`. When InnoDB picks one
-of several racing callers as a deadlock victim, the cache looks for a live row and tries again a few times before it throws. A
-counter is one statement, and the count comes back with the statement's own result.
+of several racing callers as a deadlock victim, the cache looks for a live row and tries again a few times before it throws.
+`unlock` and `forceUnlock` run a deadlocked delete again the same way, and throw only if every attempt deadlocks. A counter is one statement, and the count comes back with the statement's own result.
 
 The key column is `varchar(768)`. A key of up to 767 code points is stored as it is (an emoji counts as one code point). A key of
 768 or more is stored as its first 703 code points, a `#` and the 64 hex digits of its SHA-256, so two long keys that begin alike

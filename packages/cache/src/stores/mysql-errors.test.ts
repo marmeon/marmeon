@@ -137,6 +137,16 @@ describe('the database store on MySQL, when a statement fails', () => {
         const locks = failingInserts(await open(LOCKS), 1, error);
         await expect(storeOn(locks.db).lock('k', 'a', future())).rejects.toThrow();
         expect(locks.inserts()).toBe(1);
+        for (const [statement, release] of [
+          [/^delete from cache_locks where "key" = \? and owner/, (store: DatabaseStore) => store.unlock('k', 'a')],
+          [/^delete from cache_locks where "key" = \?$/, (store: DatabaseStore) => store.forceUnlock('k')],
+        ] as const) {
+          const db = await open(LOCKS);
+          await sql`insert into cache_locks ("key", owner, expiration) values ('k', 'a', ${future()})`.execute(db);
+          const held = failingInserts(db, 1, error, statement);
+          await expect(release(storeOn(held.db))).rejects.toThrow();
+          expect(held.inserts()).toBe(1);
+        }
       }
     });
   });
