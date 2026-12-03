@@ -19,7 +19,7 @@ NestJS describes itself as a framework for building efficient, scalable Node.js 
 | Routing | [Routes declared in each module's routes file](../../../../docs/routing.md#route-files) | Controllers: classes with decorators that Nest turns into a routing map |
 | Pages | [React components, rendered on the server and hydrated](../../../../docs/pages.md#server-rendering) | Model-View-Controller with a template engine you install |
 | Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | Pipes that validate incoming requests |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction) | First-party modules for Drizzle, TypeORM, Sequelize and Mongoose |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql) | First-party modules for Drizzle, TypeORM, Sequelize and Mongoose |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [remember me](../../../../docs/authentication.md#remember-me), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | A first-party authentication package |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | A first-party authorization package with policies |
 | Jobs | [Queues with a database or Redis driver](../../../../docs/queues.md#drivers) | BullMQ through a first-party package |

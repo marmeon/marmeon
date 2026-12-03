@@ -17,7 +17,7 @@ Django is a web framework written in Python, and its 6.1 release supports Python
 | Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | Forms that validate their fields, and validators |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | Accounts, groups, permissions and cookie-based sessions |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | A permissions system for users and groups |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction), and [migrations](../../../../docs/migrations.md#introduction) | An ORM and migrations, on PostgreSQL, MariaDB, MySQL, Oracle and SQLite |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql), and [migrations](../../../../docs/migrations.md#introduction) | An ORM and migrations, on PostgreSQL, MariaDB, MySQL, Oracle and SQLite |
 | Jobs | [Queues with a database or Redis driver, and workers](../../../../docs/queues.md#running-workers) | A tasks framework that queues tasks; a worker comes from a third-party backend |
 | Scheduled work | [A scheduler](../../../../docs/scheduling.md#introduction) | Not covered by the Django documentation |
 | Mail | [Mail classes over SMTP, Postmark or Resend, queued to a worker](../../../../docs/mail.md#sending-mails) | Email backends, with SMTP for production |
@@ -80,13 +80,13 @@ Django's admin is an automatic interface that reads metadata from your models to
 ## When Django is the better choice
 
 - You need the automatic admin. Django builds a model-centric interface for trusted users from the metadata of your models, and Marmeon's docs have no counterpart.
-- You need Oracle as your app's database. Django supports it, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration).
+- You need Oracle as your app's database. Django supports it, and Marmeon's [database layer](../../../../docs/database.md#configuration) does not.
 - You keep a Python codebase or a Python team. Marmeon is TypeScript on Node.js, and a Django app does not move over without a rewrite.
 
 ## Moving from Django
 
 - **URLs and views.** The URLconf becomes [routes in each module's routes file](../../../../docs/routing.md#route-files), and views become [controller classes](../../../../docs/controllers.md#introduction).
-- **Models and migrations.** Models become [Kysely tables and repositories](../../../../docs/queries.md#repositories) and migrations become [Marmeon migrations](../../../../docs/migrations.md#introduction). An existing Postgres or SQLite database can stay, and [tables another tool manages](../../../../docs/database.md#a-database-another-tool-manages) are read from the database's catalog, without a record of migrations, and Marmeon then knows no secret columns, soft deletes or timestamps for them. A MariaDB or Oracle database has no counterpart.
+- **Models and migrations.** Models become [Kysely tables and repositories](../../../../docs/queries.md#repositories) and migrations become [Marmeon migrations](../../../../docs/migrations.md#introduction). An existing Postgres, [MySQL](../../../../docs/database.md#mysql) or SQLite database can stay, and [tables another tool manages](../../../../docs/database.md#a-database-another-tool-manages) are read from the database's catalog, without a record of migrations, and Marmeon then knows no secret columns, soft deletes or timestamps for them. A MariaDB or Oracle database has no counterpart.
 - **Templates.** Templates become [React pages](../../../../docs/pages.md#introduction).
 - **Forms and validators.** Forms and validators become [validation rules](../../../../docs/validation.md#introduction) on the route's request and [forms](../../../../docs/forms.md#fields-and-errors) in the page.
 - **Accounts and sessions.** The authentication system and its sessions become [sign-in](../../../../docs/authentication.md#introduction) and [the session](../../../../docs/session.md#introduction).

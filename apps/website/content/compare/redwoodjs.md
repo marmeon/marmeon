@@ -17,7 +17,7 @@ RedwoodJS calls itself the full-stack web framework designed to help you grow fr
 | Pages | [React components, rendered on the server and hydrated](../../../../docs/pages.md#server-rendering) | React in the browser, with prerendering of chosen routes at build time |
 | Handling a request | [Controllers](../../../../docs/controllers.md#introduction) | GraphQL, with services as the resolvers |
 | Loading data for a page | [Props from the controller](../../../../docs/pages.md#props), and [deferred props](../../../../docs/deferred-props.md#deferred-props) for slow parts | Cells, React components that run a GraphQL query and show its states |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction) | Prisma, with its migrations |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql) | Prisma, with its migrations |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [remember me](../../../../docs/authentication.md#remember-me), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | A self-hosted provider with a session cookie and optional WebAuthn, or one of several hosted providers |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Roles, with an auth directive on each generated GraphQL schema file |
 | Jobs | [Queues with workers](../../../../docs/queues.md#introduction) | Named queues with workers, stored in your database |

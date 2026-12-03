@@ -19,7 +19,7 @@ Hono calls itself a small, simple web framework built on Web Standards, and says
 | Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | A thin validator, with rules from a schema library you choose |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [passkeys](../../../../docs/passkeys.md#introduction) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | Middleware that checks Basic, bearer and JWT credentials; sessions are third-party |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Middleware you write after the token check |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction), and [migrations](../../../../docs/migrations.md#introduction) | Not covered by the Hono documentation |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql), and [migrations](../../../../docs/migrations.md#introduction) | Not covered by the Hono documentation |
 | Jobs, schedules and mail | [Queues](../../../../docs/queues.md#introduction), [a scheduler](../../../../docs/scheduling.md#introduction) and [mail](../../../../docs/mail.md#introduction) | Not covered by the Hono documentation |
 | Real-time | [Hints over Server-Sent Events](../../../../docs/realtime.md#introduction) | Helpers for Server-Sent Events and WebSockets |
 | Files | [Disks](../../../../docs/storage.md#introduction) and [uploads](../../../../docs/storage.md#uploads) | Uploads arrive as File objects; storing them is yours |

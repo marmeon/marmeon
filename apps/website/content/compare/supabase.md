@@ -14,7 +14,7 @@ Supabase gives every project [a full Postgres database](https://supabase.com/doc
 | --- | --- | --- |
 | Where the logic lives | [One TypeScript codebase](../../../../docs/why-marmeon.md#what-it-stands-for) | Database functions, triggers, RLS policies, Edge Functions and client code |
 | What you run | Your own app as a [Node process](../../../../docs/deployment.md#roles-and-processes) | A hosted project, or a self-hosted single project |
-| Database | [SQLite by default, Postgres with the pg driver](../../../../docs/database.md#configuration) | Postgres in every project |
+| Database | [SQLite by default, Postgres with the pg driver](../../../../docs/database.md#configuration), or [MySQL 8.4 or newer with the mysql2 driver](../../../../docs/database.md#mysql) | Postgres in every project |
 | Data access | Your routes and controllers, with [typed queries](../../../../docs/database.md#introduction) | A REST API from PostgREST, and GraphQL through pg_graphql |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Row Level Security policies in the database |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [passkeys](../../../../docs/passkeys.md#introduction), [two-factor](../../../../docs/two-factor-authentication.md#introduction) and [social login](../../../../docs/oauth.md#the-built-in-providers) | Password, magic link, one-time password, phone, social login, SAML SSO and MFA; passkeys are experimental |

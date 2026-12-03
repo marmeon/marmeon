@@ -17,7 +17,7 @@ Ruby on Rails is a web framework written in Ruby, and its guides ask for Ruby 3.
 | Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | Rules on models that run before a save |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | A generator for sign-in, sessions and password reset |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Checks the guides write by hand |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction), and [migrations](../../../../docs/migrations.md#introduction) | Active Record and migrations, on MySQL, MariaDB, PostgreSQL, SQLite and others |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql), and [migrations](../../../../docs/migrations.md#introduction) | Active Record and migrations, on MySQL, MariaDB, PostgreSQL, SQLite and others |
 | Jobs | [Queues with a database or Redis driver](../../../../docs/queues.md#drivers) | Active Job, with Solid Queue as the default backend |
 | Scheduled work | [A scheduler](../../../../docs/scheduling.md#introduction) | Recurring tasks of Solid Queue |
 | Mail | [Mail classes over SMTP, Postmark or Resend, queued to a worker](../../../../docs/mail.md#sending-mails) | Action Mailer, with previews |
@@ -83,7 +83,7 @@ Marmeon pushes [hints over Server-Sent Events](../../../../docs/realtime.md#intr
 ## Moving from Ruby on Rails
 
 - **Routes and controllers.** The router and controllers become [routes in each module's routes file](../../../../docs/routing.md#route-files) and [controller classes](../../../../docs/controllers.md#introduction).
-- **Models and migrations.** Active Record models become [Kysely tables and repositories](../../../../docs/queries.md#repositories), migrations become [Marmeon migrations](../../../../docs/migrations.md#introduction), and seeds and fixtures become [seeders and factories](../../../../docs/seeding.md#introduction). A MySQL or MariaDB database has no counterpart.
+- **Models and migrations.** Active Record models become [Kysely tables and repositories](../../../../docs/queries.md#repositories), migrations become [Marmeon migrations](../../../../docs/migrations.md#introduction), and seeds and fixtures become [seeders and factories](../../../../docs/seeding.md#introduction). A MySQL database can stay, and [migrations run on it](../../../../docs/migrations.md#mysql). A MariaDB database has no counterpart.
 - **Validations.** Model validations and strong parameters become [validation rules](../../../../docs/validation.md#introduction) on the route's request.
 - **Authentication.** The authentication generator becomes [sign-in](../../../../docs/authentication.md#introduction) and [the starter kit](../../../../docs/starter-kit.md#introduction).
 - **Authorization.** Hand-written access checks become [policies](../../../../docs/authorization.md#writing-policies).
