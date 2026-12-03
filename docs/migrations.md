@@ -1243,6 +1243,18 @@ A secret column is written like any other, but:
   carries the table's secret columns, so `doUpdateSet({ email: eb.ref('excluded.password') })` is refused too. Rows an insert copies from a
   select may carry a column read with `secret()` only into a secret column. Statements on a table with secret columns are marked
   for observability whatever the case of its name, since SQLite reads `Users` as `users`;
+- a function or table function in `FROM` that is given one is refused, as a selection of it is: its rows hold the value. A function
+  call such as `eb.fn('json_each', …)` sees the items written before it, in a comma list and in any join, and a column it names is
+  read like a selected one. Raw SQL and parentheses in `FROM`, such as ``sql`json_each(json_array(${sql.ref('a.password')}))` ``, are read
+  both ways, as one that sees the items before it and as one that does not, and a refusal of either stands — unless it is the table
+  of a lateral join, which is read only as one that sees the items before it. The text of a ``sql`…` `` template is not read. A column you
+  pass into it with `sql.ref()` is checked only as far as the query builder places it, so the text can bind it somewhere else: read a
+  secret column with the query builder or `secret()`. The text of a raw statement you run on its own is not read, and neither is a column
+  reference you pass into it; its selects, writes and function names are. An update, delete, insert or merge inside raw SQL is checked as a
+  write, and a list with an expression in it, such as `eb(eb.val(''), 'in', [eb.ref('password')])`, is read too. So is the expression of a
+  generated column (`generatedAlwaysAs(sql.ref('password'))`) in `db.schema.createTable()` or `db.schema.alterTable()`; a generated
+  column in `schema.raw()` is raw SQL and is not read, and a column definition with a generated expression passed into raw SQL is refused
+  (D10), since the check cannot tell which table it reads;
 - a subquery that selects it in a `where()` is refused too, although its value stays in the database. Filter on a key instead:
   `where('id', 'in', (eb) => eb.selectFrom('accounts').select('id').where(…))`;
 - a statement of a kind the check does not know, or a join in a select of a type it does not know, is refused, never let through unchecked, and so is a function whose name is not a

@@ -85,8 +85,8 @@ export function withTrashed(): Expression<SqlBool> {
 /**
  * Resolves the placeholders while compiling when the metadata is fresh; otherwise it leaves them for the connection
  * ({@link SchemaResolver.deferred}, {@link SchemaResolver.resolve}), which loads the metadata first. A query that reads rows (a
- * select, a `returning`) waits the same way while the metadata is not fresh: its secret columns must be the ones of the schema it
- * runs against.
+ * select, a `returning`) or writes them (an update may copy a secret column, a `set()` may read one) waits the same way while the
+ * metadata is not fresh: its secret columns must be the ones of the schema it runs against.
  */
 export class SchemaResolver implements KyselyPlugin {
   readonly #metadata: SchemaMetadata;
@@ -122,7 +122,7 @@ export class SchemaResolver implements KyselyPlugin {
     this.#written.set(queryId, node);
     if (!hasPlaceholder(node)) {
       // What it reads is checked against the secret columns (`guardSecrets`) and stripped of them: with the schema it runs against.
-      if (!this.#metadata.fresh && readsRows(node)) this.#deferred.add(queryId);
+      if (!this.#metadata.fresh && checkedOnConnection(node)) this.#deferred.add(queryId);
       // A `…Z` text is rewritten for the column it goes into, which only a loaded schema says.
       if (this.#metadata.driver === 'mysql' && mentionsZoned(node)) {
         if (!this.#metadata.fresh) this.#deferred.add(queryId);
@@ -447,13 +447,39 @@ function refuseTaken(node: SelectQueryNode, metadata: SchemaMetadata): void {
   }
 }
 
-/** Whether a statement reads rows — a select, a `returning` (of a merge too), or a select inside (`insert … select`) — whose secret columns are checked. */
-function readsRows(node: RootOperationNode): boolean {
+/**
+ * Whether the connection has to check a statement against the secret columns when the metadata is not fresh, because nothing was
+ * compiled with the schema: a select, a write (it may copy a secret column, or read one in a `returning`, a `set()` or a select
+ * inside it), a raw statement that holds any node besides its text and its values (a function name, a write, a reference are all
+ * checked), and DDL with a select or a generated column's expression inside it (`create view … as select`).
+ */
+function checkedOnConnection(node: RootOperationNode): boolean {
   const kind = rootKind(node);
-  if (kind === 'reads') return true;
-  // A raw statement or DDL with a select inside it reads rows just the same (`sql\`select * from ${select}\``).
-  if (kind !== 'writes') return hasSelect(node);
-  return (node as InsertQueryNode).returning !== undefined || hasSelect(node);
+  if (kind === 'reads' || kind === 'writes') return true;
+  return kind === 'raw' ? holdsNodes(node) : hasSelect(node) || hasGenerated(node);
+}
+
+/** The nodes a raw statement may hold that the check for secret columns has nothing to say about: its text, values and plain names. */
+const PLAIN = new Set(['RawNode', 'ValueNode', 'PrimitiveValueListNode', 'IdentifierNode', 'SchemableIdentifierNode', 'TableNode', 'ColumnNode', 'ReferenceNode']);
+
+/**
+ * Whether a raw statement holds a node besides text, values and plain names (`sql.id()`, `sql.table()`, `sql.ref()`): a function
+ * (its name is checked), a select, a write or any other node the guard reads. A kind not listed is one it may read.
+ */
+function holdsNodes(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(holdsNodes);
+  const kind = (node as { kind?: string }).kind;
+  if (kind !== undefined && !PLAIN.has(kind)) return true;
+  return Object.values(node).some((value) => value !== null && typeof value === 'object' && holdsNodes(value));
+}
+
+/** Whether DDL has a generated column's expression, which the guard reads (a column added with `generatedAlwaysAs()`). */
+function hasGenerated(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(hasGenerated);
+  if ((node as { kind?: unknown }).kind === 'GeneratedNode' && (node as { expression?: unknown }).expression !== undefined) return true;
+  return Object.values(node).some((value) => value !== null && typeof value === 'object' && hasGenerated(value));
 }
 
 function hasSelect(node: unknown): boolean {
@@ -461,7 +487,8 @@ function hasSelect(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(hasSelect);
   const kind = (node as { kind?: unknown }).kind;
   if (kind === 'SelectQueryNode') return true;
-  if (kind === 'ValueNode' || kind === 'ValueListNode' || kind === 'PrimitiveValueListNode') return false;
+  // A value list holds expressions when an operator's right side is an array with one in it: it is walked.
+  if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
   return Object.values(node).some((value) => value !== null && typeof value === 'object' && hasSelect(value));
 }
 

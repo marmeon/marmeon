@@ -1,6 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
-import { CamelCasePlugin, ColumnNode, RawNode, ColumnUpdateNode, CommonTableExpressionNameNode, CommonTableExpressionNode, WithNode, type UpdateQueryNode, ExplainNode, OperationNodeTransformer, TableNode, type InsertQueryNode, type Kysely, type KyselyPlugin, type SelectQueryNode } from 'kysely';
-import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { CamelCasePlugin, ColumnNode, expressionBuilder, type Expression, RawNode, ColumnUpdateNode, CommonTableExpressionNameNode, CommonTableExpressionNode, WithNode, type UpdateQueryNode, ExplainNode, OperationNodeTransformer, TableNode, type InsertQueryNode, type Kysely, type KyselyPlugin, type SelectQueryNode } from 'kysely';
+import { jsonArrayFrom } from 'kysely/helpers/sqlite';
+import { afterAll, afterEach, beforeAll, beforeEach, vi, describe, expect, expectTypeOf, it } from 'vitest';
 import { drivers, driversWithMysql, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, Repository, secret, secretEquals, sql, type Connections, type Generated, type Secret, type RowOf, type Timestamp } from './index.ts';
@@ -598,6 +599,266 @@ describe.each(driversWithMysql)('a derived table next to a source of the same na
         .selectFrom('t')
         .select('n');
       expect((await counting.execute()).map((row: any) => Number(row.n))).toEqual([1, 2, 3]);
+    });
+  });
+});
+
+describe.each(driversWithMysql)('a function in FROM that is given a column on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+  let statements = 0;
+  // Counts what reaches the database: a refusal sends nothing.
+  const counted: KyselyPlugin = { transformQuery: ({ node }) => node, transformResult: async ({ result }) => ((statements += 1), result) };
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await migrator(connections).migrate();
+    db = connections.get<any>();
+    await db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH }).execute();
+  });
+  afterAll(() => close());
+  beforeEach(() => {
+    statements = 0;
+  });
+
+  // The table function of each database, given a column of `a`: one row that holds its value, which the text `j.value` reads.
+  const rawOf = (argument: Expression<unknown>) => {
+    if (driver === 'sqlite') return sql`json_each(json_array(${argument}))`.as('j');
+    if (driver === 'pgsql') return sql`jsonb_array_elements_text(jsonb_build_array(${argument}))`.as(sql`j(value)`);
+    return sql`json_table(json_array(${argument}), '$[*]' columns (value text path '$'))`.as('j');
+  };
+  const raw = (column: string) => rawOf(sql.ref(column));
+  // The same call as function nodes of the query builder (MySQL's `json_table` has no such form).
+  const nodes = (column: string) =>
+    driver === 'sqlite' ? db.fn('json_each', [db.fn('json_array', [column])]).as('j') : db.fn('jsonb_array_elements_text', [db.fn('jsonb_build_array', [column])]).as('j');
+  const items = { 'a raw item': raw, ...(driver === 'mysql' ? {} : { 'a function node': nodes }) } as Record<string, (column: string) => any>;
+  const value = sql<string>`j.value`;
+
+  const query = (join: 'comma' | 'inner', item: any) => {
+    const base = db.withPlugin(counted);
+    const from = join === 'comma' ? base.selectFrom(['accounts as a', item]) : base.selectFrom('accounts as a').innerJoin(item, (on: any) => on.onTrue());
+    return from.select(value.as('read'));
+  };
+  const failure = (run: { execute(): Promise<unknown> }) => run.execute().then(() => undefined, (error: Error) => error);
+
+  describe.each(Object.keys(items))('%s', (kind) => {
+    it.each(['comma', 'inner'] as const)('is refused for a secret column of a source before it (%s)', async (join) => {
+      const outcome = await failure(query(join, items[kind]!('a.password')));
+      expect(outcome?.message).toMatch(/^\[marmeon:D9\] .*accounts\.password/);
+      expect(statements).toBe(0);
+    });
+
+    it.each(['comma', 'inner'] as const)('reads a column that is no secret one (%s)', async (join) => {
+      expect(await query(join, items[kind]!('a.email')).execute()).toEqual([{ read: 'ada@example.com' }]);
+    });
+  });
+
+  // `s` is `accounts` outside and a select of emails inside: a function sees the sibling, a derived table or raw item does not.
+  const shadowed = (item: (eb: any) => unknown, join: 'comma' | 'inner') => {
+    const emails = db.selectFrom('accounts').select('email as password').as('s');
+    return db.withPlugin(counted).selectFrom('accounts as s').select((eb: any) => {
+      const from = join === 'comma' ? eb.selectFrom([emails, item(eb)]) : eb.selectFrom(emails).innerJoin(item(eb), (on: any) => on.onTrue());
+      return from.select(value.as('read')).limit(1).as('result');
+    });
+  };
+
+  if (driver !== 'mysql') {
+    it.each(['comma', 'inner'] as const)('lets a function call see the derived table before it, as the database does (%s)', async (join) => {
+      expect(await shadowed(() => nodes('s.password'), join).execute()).toEqual([{ result: 'ada@example.com' }]);
+    });
+  }
+
+  describe('a derived table that is neither a table nor a select of the builder', () => {
+    const select = () => db.selectNoFrom(sql`${sql.ref('s.password')}`.as('v'));
+    const shapes: Record<string, (eb: any) => unknown> = {
+      'parentheses around a subquery': (eb) => eb.parens(select()).as('d'),
+      'raw SQL around a subquery': () => sql`(${select()})`.as('d'),
+      'raw SQL that selects a column': () => sql`(select ${sql.ref('s.password')} as v)`.as('d'),
+    };
+    it.each(Object.keys(shapes))('resolves a name in %s to the select around it, not to a sibling', async (shape) => {
+      for (const join of ['comma', 'inner'] as const) {
+        expect((await failure(shadowed(shapes[shape]!, join)))?.message).toMatch(/^\[marmeon:D9\] .*accounts\.password/);
+      }
+      expect(statements).toBe(0);
+    });
+  });
+
+  describe('a list with an expression in it', () => {
+    const list = (eb: any, column: string) => eb(eb.val(''), 'in', [eb.ref(column)]);
+    const refused = async (run: { execute(): Promise<unknown> }) => {
+      expect((await failure(run))?.message).toMatch(/^\[marmeon:D9\] .*accounts\.password/);
+      expect(statements).toBe(0);
+    };
+
+    it('is read in a selection', async () => {
+      await refused(db.withPlugin(counted).selectFrom('accounts').select((eb: any) => list(eb, 'password').as('x')));
+    });
+
+    it('is read in the value of a set()', async () => {
+      await refused(db.withPlugin(counted).updateTable('accounts').set({ email: (eb: any) => list(eb, 'password') }).where('id', '=', -1));
+    });
+
+    it('is read in a condition, where a subquery that selects a secret column is refused', async () => {
+      // The subquery is built without the guard: the one around it has to read the list.
+      await refused(db.withPlugin(counted).selectFrom('accounts').select('id').where('id', 'in', [db.withoutPlugins().selectFrom('accounts').select('password')]));
+    });
+
+    it('is read in the argument of a function in FROM', async () => {
+      const eb = expressionBuilder<any, never>();
+      await refused(db.withPlugin(counted).selectFrom(['accounts as a', rawOf(list(eb, 'a.password'))]).select(value.as('read')));
+    });
+  });
+});
+
+// The MySQL case runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('statements that write, and raw SQL, on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+  let statements = 0;
+  // Counts what reaches the database: a refusal sends nothing.
+  const counted: KyselyPlugin = { transformQuery: ({ node }) => node, transformResult: async ({ result }) => ((statements += 1), result) };
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await migrator(connections).migrate();
+    db = connections.get<any>();
+    await db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH }).execute();
+  });
+  afterAll(() => close());
+  beforeEach(() => {
+    statements = 0;
+  });
+
+  const unchanged = async () => expect(await db.selectFrom('accounts').select('email').execute()).toEqual([{ email: 'ada@example.com' }]);
+  const refuses = async (run: () => Promise<unknown>, code: 'D9' | 'D10') => {
+    await expect(run()).rejects.toThrow(new RegExp(`^\\[marmeon:${code}\\] `));
+    expect(statements).toBe(0);
+    await unchanged();
+  };
+
+  describe.each(['fresh', 'not fresh'] as const)('on metadata that is %s', (state) => {
+    let restore = () => {};
+    beforeEach(async () => {
+      // Not fresh: nothing is compiled with the schema, the connection checks what it runs.
+      if (state === 'not fresh') restore = unfresh(connections);
+      else await db.selectFrom('accounts').select('id').execute();
+    });
+    afterEach(() => restore());
+
+    const plain = () => db.withoutPlugins();
+    const eb = () => expressionBuilder<any, never>();
+
+    it('checks a write that copies a secret column', async () => {
+      await refuses(() => db.withPlugin(counted).updateTable('accounts').set((expression: any) => ({ email: expression.ref('password') })).execute(), 'D9');
+    });
+
+    it('checks a raw statement whose only select sits in a list', async () => {
+      const list = eb()(eb().val(''), 'in', [plain().selectFrom('accounts').select('password')]);
+      await refuses(() => sql`select ${list} as x`.execute(db.withPlugin(counted)), 'D9');
+    });
+
+    it('checks a raw statement that holds a function whose name is no identifier', async () => {
+      const name = eb().fn('(select password from accounts) || lower', [sql.lit('')]);
+      await refuses(() => sql`update accounts set email = ${name}`.execute(db.withPlugin(counted)), 'D10');
+    });
+
+    it('checks an update inside raw SQL as a write — what it copies, and what it returns', async () => {
+      const copy = plain().updateTable('accounts').set((expression: any) => ({ email: expression.ref('password') }));
+      await refuses(() => sql`${copy}`.execute(db.withPlugin(counted)), 'D9');
+      if (driver !== 'mysql') {
+        const returning = plain().updateTable('accounts').set({ email: 'x@example.com' }).returning('password');
+        await refuses(() => sql`${returning}`.execute(db.withPlugin(counted)), 'D9');
+      }
+    });
+
+    it('checks a delete and an insert inside raw SQL', async () => {
+      if (driver !== 'mysql') {
+        await refuses(() => sql`${plain().deleteFrom('accounts').returning('password')}`.execute(db.withPlugin(counted)), 'D9');
+        const insert = plain().insertInto('accounts').values({ email: 'b@example.com', password: HASH }).returning('password');
+        await refuses(() => sql`${insert}`.execute(db.withPlugin(counted)), 'D9');
+      }
+      const copy = plain().insertInto('accounts').columns(['email', 'password']).expression(plain().selectFrom('accounts').select(['password as email', 'password']));
+      await refuses(() => sql`${copy}`.execute(db.withPlugin(counted)), 'D9');
+    });
+
+    it('leaves plain raw SQL alone: it is not deferred, so it waits for nothing', async () => {
+      const settle = vi.spyOn(connections.metadata(), 'settle');
+      try {
+        expect((await sql<{ one: number }>`select 1 as one`.execute(db.withPlugin(counted))).rows).toEqual([{ one: 1 }]);
+        // A deferred statement settles the schema first; this one did not.
+        expect(settle).not.toHaveBeenCalled();
+        // The same spy sees a statement that is deferred while the metadata is not fresh.
+        await db.withPlugin(counted).selectFrom('accounts').select('id').execute();
+        expect(settle.mock.calls.length > 0).toBe(state === 'not fresh');
+      } finally {
+        settle.mockRestore();
+      }
+    });
+
+    it('reads the expression of a generated column as a selection of the table', async () => {
+      const alter = (name: string, column: string) => {
+        const generated = (c: any) => (driver === 'sqlite' ? c.generatedAlwaysAs(sql.ref(column)) : c.generatedAlwaysAs(sql.ref(column)).stored());
+        return db.withPlugin(counted).schema.alterTable('accounts').addColumn(name, 'text', generated);
+      };
+      await refuses(() => alter('copy', 'password').execute(), 'D9');
+      // A table created with such a column (`if not exists`, on a table that is there) is read the same way.
+      const created = db.withPlugin(counted).schema.createTable('accounts').ifNotExists().addColumn('copy', 'text', (c: any) => (driver === 'sqlite' ? c.generatedAlwaysAs(sql.ref('password')) : c.generatedAlwaysAs(sql.ref('password')).stored()));
+      await refuses(() => created.execute(), 'D9');
+      // A column that is no secret one: where the database accepts it, so does the guard.
+      await alter(`mail_${state.replace(' ', '_')}`, 'email').execute();
+      expect(statements).toBe(1);
+    });
+
+    it('reads the expression of a generated column in a schema builder passed into raw SQL', async () => {
+      const generated = (column: string) => (c: any) => (driver === 'sqlite' ? c.generatedAlwaysAs(sql.ref(column)) : c.generatedAlwaysAs(sql.ref(column)).stored());
+      const wrapped = (name: string, column: string) => sql`${plain().schema.alterTable('accounts').addColumn(name, 'text', generated(column))}`.execute(db.withPlugin(counted));
+      await refuses(() => wrapped('copy', 'password'), 'D9');
+      await refuses(() => wrapped('copy', 'accounts.password'), 'D9');
+      // A column that is no secret one passes, as it does outside raw SQL.
+      await wrapped(`wrapped_${state.replace(' ', '_')}`, 'email');
+      expect(statements).toBe(1);
+    });
+
+    it('refuses a generated column outside the DDL of a table, whose table it cannot tell', async () => {
+      let definition: any;
+      plain().schema.alterTable('accounts').addColumn('copy', 'text', (c: any) => (definition = c.generatedAlwaysAs(sql.ref('password'))));
+      await refuses(() => sql`alter table accounts add column ${definition}`.execute(db.withPlugin(counted)), 'D10');
+    });
+
+    it('takes a column the statement declares as one of the table, not as the table itself', async () => {
+      // `accounts` names a column of the statement here: reading it reads that column, not the whole row of the table.
+      const generated = (c: any) => (driver === 'sqlite' ? c.generatedAlwaysAs(sql.ref('accounts')) : c.generatedAlwaysAs(sql.ref('accounts')).stored());
+      await db.withPlugin(counted).schema.createTable('accounts').ifNotExists().addColumn('accounts', 'text').addColumn('g', 'text', generated).execute();
+      expect(statements).toBe(1);
+    });
+
+    it('leaves DDL without a generated column alone: it is not deferred', async () => {
+      const settle = vi.spyOn(connections.metadata(), 'settle');
+      try {
+        await db.withPlugin(counted).schema.createTable(`plain_${state.replace(' ', '_')}`).addColumn('id', 'integer').execute();
+        expect(settle).not.toHaveBeenCalled();
+      } finally {
+        settle.mockRestore();
+      }
+    });
+  });
+
+  describe('names in subqueries, common table expressions and helpers', () => {
+    it('reads a correlated subquery, an upsert and a JSON helper', async () => {
+      const exists = db.withPlugin(counted).selectFrom('users as u').select('u.id').where((e: any) => e.exists(db.selectFrom('accounts').select('accounts.id').whereRef('accounts.id', '=', 'u.id')));
+      expect(await exists.execute()).toEqual([]);
+      const selected = db.withPlugin(counted).selectFrom('accounts as o').select((e: any) => e.selectFrom('accounts').select(sql.ref('o.email').as('read')).limit(1).as('outer'));
+      expect(await selected.execute()).toEqual([{ outer: 'ada@example.com' }]);
+      if (driver !== 'mysql') {
+        const upsert = db.withPlugin(counted).insertInto('accounts').values({ email: 'ada@example.com', password: HASH }).onConflict((oc: any) => oc.column('email').doUpdateSet({ email: (e: any) => e.ref('excluded.email') }));
+        await upsert.execute();
+      }
+      if (driver === 'sqlite') {
+        const helper = db.withPlugin(counted).selectFrom('accounts').select((e: any) => jsonArrayFrom(e.selectFrom('accounts as inner').select('inner.email')).as('emails'));
+        expect(await helper.execute()).toEqual([{ emails: expect.anything() }]);
+      }
     });
   });
 });

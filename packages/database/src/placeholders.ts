@@ -32,8 +32,8 @@ export function hasPlaceholder(node: unknown, func?: string | readonly string[],
   if (node === null || typeof node !== 'object') return false;
   if (Array.isArray(node)) return node.some((item) => hasPlaceholder(item, func, shallow));
   const kind = (node as { kind?: unknown }).kind;
-  // Values hold data, never nodes of the query (and may be large).
-  if (kind === 'ValueNode' || kind === 'ValueListNode' || kind === 'PrimitiveValueListNode') return false;
+  // A value holds data, never a node of the query (and may be large); a value list may hold expressions, and is walked.
+  if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
   if (shallow && kind === 'SelectQueryNode') return false;
   if (kind === 'FunctionNode') {
     const name = (node as FunctionNode).func;

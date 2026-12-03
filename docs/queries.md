@@ -699,8 +699,8 @@ is raw SQL of a migration, so a view over a table with secret columns returns wh
 
 ### Rows the database makes up
 
-A list of days, a run of numbers or a calendar has no table. Raw SQL in `FROM` is refused with error D10, because the connection cannot see which columns it
-passes on; a set-returning function belongs in the select list of a query of its own, and the query becomes a derived table. That works on
+A list of days, a run of numbers or a calendar has no table. Selecting a column of raw SQL in `FROM` is refused with error D10, because the connection cannot see which columns it
+passes on. A secret column that you pass into it with `sql.ref()`, naming a table or alias of the query, is refused with D9. A set-returning function belongs in the select list of a query of its own, and the query becomes a derived table. That works on
 `Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
 
 ```ts

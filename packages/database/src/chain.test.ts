@@ -3,7 +3,7 @@ import type { ModuleDefinition } from '@marmeon/core';
 import { DummyDriver, expressionBuilder, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type KyselyPlugin, type SelectQueryBuilder } from 'kysely';
 import { jsonArrayFrom as pgArrayFrom } from 'kysely/helpers/postgres';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { appOf, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { appOf, drivers, freshDatabase, silent, unfresh } from './__fixtures__/databases.ts';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
@@ -274,6 +274,19 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       { name: 'Alan', comments: [{ body: 'one' }] },
       { name: 'Gone', comments: [] },
     ]);
+  });
+
+  it('resolves the soft-delete filter of a repository query inside a list of an operator', async () => {
+    const users = new UserRepository(connections);
+    // While the metadata is not fresh nothing is resolved on building: the filter is still in the list when the connection runs it.
+    const fresh = unfresh(connections);
+    try {
+      // An array with an expression in it is a list of nodes, not of values.
+      const listed = db.selectFrom('users').select('name').where('id', 'in', [users.query().select('id')] as never).orderBy('id');
+      expect((await listed.execute()).map((row) => row.name)).toEqual(['Ada', 'Alan']);
+    } finally {
+      fresh();
+    }
   });
 
   it('works on Repository.query(), in an ambient transaction, with using(trx), and as a stream', async () => {

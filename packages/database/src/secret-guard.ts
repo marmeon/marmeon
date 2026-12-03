@@ -76,6 +76,27 @@ export function isLateral(joinType: string): boolean {
   return LATERAL[joinType as JoinType];
 }
 
+/** The expressions of the generated columns in DDL, and the names of the columns it declares. */
+function collectColumns(node: unknown, expressions: unknown[], declared: string[]): void {
+  if (node === null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectColumns(item, expressions, declared);
+    return;
+  }
+  const kind = (node as { kind?: unknown }).kind;
+  if (kind === 'GeneratedNode' && (node as { expression?: unknown }).expression !== undefined) expressions.push((node as { expression: unknown }).expression);
+  if (kind === 'ColumnDefinitionNode') declared.push((node as { column: ColumnNode }).column.column.name);
+  for (const value of Object.values(node)) if (value !== null && typeof value === 'object') collectColumns(value, expressions, declared);
+}
+
+/** What a FROM item is, with or without an alias: a table, a subquery, a function call, or anything else (raw SQL, parentheses). */
+function itemKind(item: OperationNode): 'table' | 'subquery' | 'function' | 'other' {
+  const node = AliasNode.is(item) ? item.node : item;
+  if (TableNode.is(node)) return 'table';
+  if (SelectQueryNode.is(node)) return 'subquery';
+  return FunctionNode.is(node) || node.kind === 'AggregateFunctionNode' ? 'function' : 'other';
+}
+
 /** The tables of a select's FROM clause and joins, each with whether it is a lateral join. */
 function fromItems(froms: readonly OperationNode[] | undefined, joins: readonly JoinNode[] | undefined): { table: OperationNode; lateral: boolean }[] {
   return [
@@ -200,6 +221,8 @@ class Guard {
    * these. An unqualified name, and names that differ only in case, still count them: those checks stay as strict as they are.
    */
   readonly #hidden: Source[][] = [];
+  /** How many tables' DDL the scan is inside: a generated column is read there, and refused anywhere else. */
+  #ddl = 0;
 
   /** The table each statement being checked writes — innermost last. */
   readonly #targets: (Source | undefined)[] = [];
@@ -221,6 +244,28 @@ class Guard {
     if (kind === 'reads') this.#select(node as SelectQueryNode);
     else if (kind === 'writes') this.#write(node as InsertQueryNode);
     else this.#scan(node);
+  }
+
+  /**
+   * A generated column's expression (`generatedAlwaysAs(sql.ref('password'))`) is read like a selection, with the table as a source:
+   * its rows hold what the expression computes from the table's columns, and the columns the statement declares count as the table's.
+   */
+  #generated(node: OperationNode): void {
+    const table = (node as { table?: OperationNode }).table;
+    if (!table || !TableNode.is(table)) return;
+    const expressions: unknown[] = [];
+    const declared: string[] = [];
+    collectColumns(node, expressions, declared);
+    if (expressions.length === 0) return;
+    const name = table.table.identifier.name;
+    const known = this.#table(name);
+    const sources: Source[] = [{ ref: name, table: name, names: [...(known?.names ?? []), ...declared], secret: known?.secret ?? new Set() }];
+    this.#scopes.push(sources);
+    try {
+      for (const expression of expressions) this.#read(expression);
+    } finally {
+      this.#scopes.pop();
+    }
   }
 
   #select(node: SelectQueryNode): Output {
@@ -412,14 +457,27 @@ class Guard {
     }
   }
 
-  /** Adds a FROM item or a join's table to `sources`. A lateral one may refer to the sources before it; any other sees none of the sources next to it. */
+  /**
+   * Adds a FROM item or a join's table to `sources`. A lateral join, and a function call (a table function sees the items before it on every
+   * database, in a comma list and in any join), may refer to the sources before it; a table or subquery sees none of the sources next to it. Anything else
+   * (raw SQL, parentheses) is checked both ways, since the guard cannot tell which one the database takes: either refusal stands —
+   * unless it is the table of a lateral join, which is read only as one that sees the items before it.
+   */
   #addItem(sources: Source[], table: OperationNode, lateral: boolean): void {
-    if (!lateral) this.#hidden.push(sources);
-    try {
-      this.#add(sources, this.#source(table));
-    } finally {
-      if (!lateral) this.#hidden.pop();
+    const kind = itemKind(table);
+    const hidden = !lateral && kind !== 'function';
+    const visible = lateral || kind === 'function' || kind === 'other';
+    let source: Source | undefined;
+    if (hidden) {
+      this.#hidden.push(sources);
+      try {
+        source = this.#source(table);
+      } finally {
+        this.#hidden.pop();
+      }
     }
+    if (visible) source = this.#source(table);
+    this.#add(sources, source!);
   }
 
   #source(item: OperationNode): Source {
@@ -440,7 +498,8 @@ class Guard {
       const output = this.#select(node);
       return { ref: alias ?? '', ...(output.known ? { names: output.names } : {}), secret: output.secret };
     }
-    this.#scan(node);
+    // The columns a function or raw item is given are read like a selection's: its rows may hold their values.
+    this.#read(node);
     return { ref: alias ?? '', secret: new Set(), untyped: true };
   }
 
@@ -584,6 +643,21 @@ class Guard {
     return source;
   }
 
+  /**
+   * Whether `node` is a statement with a table of its own, such as an update inside raw SQL: it is checked as a write. The
+   * root of a statement takes its own way in `root`. A statement nested in raw SQL or in an expression reaches `#write` here.
+   */
+  #owns(node: object, kind: unknown): boolean {
+    const n = node as { into?: unknown; table?: unknown; from?: { froms?: readonly unknown[] } };
+    // The parts of a merge (`whenMatched().thenUpdateSet()`) have no table of their own: the merge's is theirs.
+    return (
+      (kind === 'InsertQueryNode' && n.into !== undefined) ||
+      (kind === 'UpdateQueryNode' && n.table !== undefined) ||
+      (kind === 'DeleteQueryNode' && (n.from?.froms?.length ?? 0) > 0) ||
+      kind === 'MergeQueryNode'
+    );
+  }
+
   /** What a selection reads: every column and whole row in it, and the subqueries and relations in it. */
   #read(node: unknown): void {
     if (node === null || typeof node !== 'object') return;
@@ -592,7 +666,11 @@ class Guard {
       return;
     }
     const kind = (node as { kind?: unknown }).kind;
-    if (kind === 'ValueNode' || kind === 'ValueListNode' || kind === 'PrimitiveValueListNode') return;
+    // A value list holds expressions when an operator's right side is an array with one in it: it is read.
+    if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return;
+    // DDL and a generated column are not valid in an expression on the databases Marmeon supports; they are judged as in a scan all the same.
+    if (kind === 'CreateTableNode' || kind === 'AlterTableNode' || kind === 'GeneratedNode') return this.#scan(node);
+    if (this.#owns(node, kind)) return this.#write(node as InsertQueryNode);
     if (kind === 'SelectQueryNode') {
       const output = this.#select(node as SelectQueryNode);
       if (output.secret.size) this.#refuse(`${[...output.secret].join(', ')} of a subquery`);
@@ -624,8 +702,25 @@ class Guard {
       return;
     }
     const kind = (node as { kind?: unknown }).kind;
-    if (kind === 'ValueNode' || kind === 'ValueListNode' || kind === 'PrimitiveValueListNode') return;
+    // A value list holds expressions when an operator's right side is an array with one in it: it is read.
+    if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return;
     if (kind === 'SelectQueryNode') return void this.#select(node as SelectQueryNode);
+    // A table's DDL, at any depth (a schema builder passed into raw SQL included), is scanned for the selects and functions in it with
+    // no source: it names its own columns, tables and indexes. Its generated columns are read with the table as a source.
+    if (kind === 'CreateTableNode' || kind === 'AlterTableNode') {
+      this.#ddl += 1;
+      try {
+        for (const value of Object.values(node)) if (value !== null && typeof value === 'object') this.#scan(value);
+      } finally {
+        this.#ddl -= 1;
+      }
+      return this.#generated(node as OperationNode);
+    }
+    // A generated column outside a table's DDL (a column definition written into raw SQL): the table it computes from is not known.
+    if (kind === 'GeneratedNode' && (node as { expression?: unknown }).expression !== undefined && this.#ddl === 0) {
+      throw new Error(withCode('D10', `${this.#relation ?? 'This query'} has a generated column outside the DDL of a table, so the check for secret columns cannot tell which table its expression reads — the query was not sent. Build it with db.schema.createTable() or db.schema.alterTable(). See docs/migrations.md#secret-columns.`));
+    }
+    if (this.#owns(node, kind)) return this.#write(node as InsertQueryNode);
     if (kind === 'FunctionNode' || kind === 'AggregateFunctionNode') this.#named(node as FunctionNode);
     if (kind === 'FunctionNode' && ((node as FunctionNode).func === MANY || (node as FunctionNode).func === ONE)) return this.#relationOf(node as FunctionNode);
     if (kind === 'ColumnUpdateNode') return this.#assigned(node as ColumnUpdateNode);
