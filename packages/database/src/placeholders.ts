@@ -53,14 +53,17 @@ export interface Source {
   readonly query?: OperationNode;
 }
 
+/** The source a FROM item or a join's table is: a table, or any aliased item (its node as `query`); `undefined` for an unaliased one. */
+export function sourceOf(item: OperationNode): Source | undefined {
+  if (TableNode.is(item)) return { table: item.table.identifier.name, ref: item.table.identifier.name };
+  if (AliasNode.is(item) && IdentifierNode.is(item.alias)) {
+    return TableNode.is(item.node) ? { table: item.node.table.identifier.name, ref: item.alias.name } : { ref: item.alias.name, query: item.node };
+  }
+  return undefined;
+}
+
 /** The tables of a select's FROM and joins. */
 export function sourcesOf(node: SelectQueryNode): Source[] {
   const items = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join) => join.table)];
-  return items.flatMap((item): Source[] => {
-    if (TableNode.is(item)) return [{ table: item.table.identifier.name, ref: item.table.identifier.name }];
-    if (AliasNode.is(item) && IdentifierNode.is(item.alias)) {
-      return [TableNode.is(item.node) ? { table: item.node.table.identifier.name, ref: item.alias.name } : { ref: item.alias.name, query: item.node }];
-    }
-    return [];
-  });
+  return items.flatMap((item) => sourceOf(item) ?? []);
 }

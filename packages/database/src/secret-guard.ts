@@ -14,6 +14,8 @@ import {
   type ColumnUpdateNode,
   type DeleteQueryNode,
   type InsertQueryNode,
+  type JoinNode,
+  type JoinType,
   type MergeQueryNode,
   type OperationNode,
   type ReturningNode,
@@ -45,6 +47,41 @@ interface Output {
   readonly known: boolean;
   /** A statement's `returning` as a common table expression: not followed. */
   readonly untyped?: boolean;
+}
+
+/**
+ * Whether each join type lets its table refer to the tables before it. `satisfies` makes a join type Kysely adds a compile error
+ * here, and {@link isLateral} refuses one that still gets through at runtime.
+ */
+const LATERAL = {
+  InnerJoin: false,
+  LeftJoin: false,
+  RightJoin: false,
+  FullJoin: false,
+  CrossJoin: false,
+  Using: false,
+  LateralInnerJoin: true,
+  LateralLeftJoin: true,
+  LateralCrossJoin: true,
+  OuterApply: true,
+  CrossApply: true,
+} as const satisfies Record<JoinType, boolean>;
+
+/** @internal — whether a join of this type may refer to the tables before it; throws for a join type the guard does not know. */
+export function isLateral(joinType: string): boolean {
+  // `hasOwn`: a type named like an Object method (`constructor`) is no entry.
+  if (!Object.hasOwn(LATERAL, joinType)) {
+    throw new Error(withCode('D10', `The secret guard does not know the join type ${JSON.stringify(joinType)}, so it cannot tell which tables the joined one sees — the query was not sent. Report it as a bug. See docs/migrations.md#secret-columns.`));
+  }
+  return LATERAL[joinType as JoinType];
+}
+
+/** The tables of a select's FROM clause and joins, each with whether it is a lateral join. */
+function fromItems(froms: readonly OperationNode[] | undefined, joins: readonly JoinNode[] | undefined): { table: OperationNode; lateral: boolean }[] {
+  return [
+    ...(froms ?? []).map((table) => ({ table, lateral: false })),
+    ...(joins ?? []).map((join) => ({ table: join.table, lateral: isLateral(join.joinType) })),
+  ];
 }
 
 /** A table, common table expression or subquery a select reads from, under the name it is referred to by. */
@@ -157,6 +194,13 @@ class Guard {
   /** The relation being checked (its label). */
   #relation: string | undefined;
 
+  /**
+   * The sources of the selects whose FROM item or set-operation part is being checked, when that item is no lateral one: a derived
+   * table, or a later part of a union, does not see them, so a qualified name inside it resolves in the selects around — never to
+   * these. An unqualified name, and names that differ only in case, still count them: those checks stay as strict as they are.
+   */
+  readonly #hidden: Source[][] = [];
+
   /** The table each statement being checked writes — innermost last. */
   readonly #targets: (Source | undefined)[] = [];
 
@@ -184,12 +228,17 @@ class Guard {
     const sources: Source[] = [];
     this.#scopes.push(sources);
     try {
-      // A joined subquery may refer to the sources before it (lateral): each sees the ones already known.
-      for (const item of [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join) => join.table)]) this.#add(sources, this.#source(item));
+      for (const { table, lateral } of fromItems(node.from?.froms, node.joins)) this.#addItem(sources, table, lateral);
       // Conditions and orders read columns, but nothing of them leaves the database: only their subqueries are checked.
       this.#scan([node.joins?.map((join) => join.on), node.where, node.groupBy, node.having, node.orderBy, node.distinctOn]);
       const output = this.#selections(node, node.selections ?? [], sources);
-      for (const operation of node.setOperations ?? []) this.#union(output, this.#select(operation.expression as SelectQueryNode));
+      // The parts of a union see none of the first part's sources: a name in one resolves in the selects around the compound.
+      this.#hidden.push(sources);
+      try {
+        for (const operation of node.setOperations ?? []) this.#union(output, this.#select(operation.expression as SelectQueryNode));
+      } finally {
+        this.#hidden.pop();
+      }
       return output;
     } finally {
       this.#scopes.pop();
@@ -360,6 +409,16 @@ class Guard {
             'settle. Name the columns of each, and read a secret one with secret(eb, …). See docs/migrations.md#secret-columns.'),
         );
       }
+    }
+  }
+
+  /** Adds a FROM item or a join's table to `sources`. A lateral one may refer to the sources before it; any other sees none of the sources next to it. */
+  #addItem(sources: Source[], table: OperationNode, lateral: boolean): void {
+    if (!lateral) this.#hidden.push(sources);
+    try {
+      this.#add(sources, this.#source(table));
+    } finally {
+      if (!lateral) this.#hidden.pop();
     }
   }
 
@@ -639,9 +698,10 @@ class Guard {
     );
   }
 
-  /** The source a name refers to: innermost scope first, then a common table expression; an unknown name is taken as a table's. */
+  /** The source a name refers to: innermost scope first (a hidden scope is skipped), then a common table expression; an unknown name is taken as a table's. */
   #resolve(name: string): Source {
     for (const sources of this.#scopes.toReversed()) {
+      if (this.#hidden.includes(sources)) continue;
       const source = sources.find((candidate) => fold(candidate.ref) === fold(name));
       if (source) return source;
     }

@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { CamelCasePlugin, ColumnNode, RawNode, ColumnUpdateNode, CommonTableExpressionNameNode, CommonTableExpressionNode, WithNode, type UpdateQueryNode, ExplainNode, OperationNodeTransformer, TableNode, type InsertQueryNode, type Kysely, type KyselyPlugin, type SelectQueryNode } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { drivers, freshConnections, unfresh } from './__fixtures__/databases.ts';
+import { drivers, driversWithMysql, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, Repository, secret, secretEquals, sql, type Connections, type Generated, type Secret, type RowOf, type Timestamp } from './index.ts';
 import { projectMigrations } from './schema/projection.ts';
@@ -509,6 +509,96 @@ describe.each(drivers)('schema metadata inside transactions on %s', (driver) => 
     } finally {
       await close();
     }
+  });
+});
+
+// The MySQL case runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('a derived table next to a source of the same name on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+  let statements = 0;
+  // Counts what reaches the database: a refusal sends nothing.
+  const counted: KyselyPlugin = { transformQuery: ({ node }) => node, transformResult: async ({ result }) => ((statements += 1), result) };
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await migrator(connections).migrate();
+    db = connections.get<any>();
+    await db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH }).execute();
+  });
+  afterAll(() => close());
+  beforeEach(() => {
+    statements = 0;
+  });
+
+  // `s` is `accounts` outside and a select of emails inside: only the outer one has a secret `password`.
+  const emails = () => db.selectFrom('accounts').select('email as password').as('s');
+  const read = () => db.selectNoFrom(sql`${sql.ref('s.password')}`.as('v')).as('d');
+  const around = (inner: (eb: any) => unknown) => db.withPlugin(counted).selectFrom('accounts as s').select(inner as never);
+  const failure = (run: { execute(): Promise<unknown> }) => run.execute().then(() => undefined, (error: Error) => error);
+
+  const joined = (join: 'comma' | 'inner' | 'left' | 'innerLateral' | 'leftLateral' | 'crossLateral') => (eb: any) => {
+    const on = (clause: any) => clause.onTrue();
+    const from = join === 'comma' ? eb.selectFrom([emails(), read()]) : eb.selectFrom(emails());
+    const all = {
+      comma: from,
+      inner: from.innerJoin(read(), on),
+      left: from.leftJoin(read(), on),
+      innerLateral: from.innerJoinLateral(read(), on),
+      leftLateral: from.leftJoinLateral(read(), on),
+      crossLateral: from.crossJoinLateral(read()),
+    };
+    return all[join].select('d.v').limit(1).as('result');
+  };
+
+  it.each(['comma', 'inner', 'left'] as const)('resolves a name in a derived table to the select around it, not to a sibling (%s)', async (join) => {
+    expect((await failure(around(joined(join))))?.message).toMatch(/^\[marmeon:D9\] .*accounts\.password/);
+    expect(statements).toBe(0);
+  });
+
+  it.each(['innerLateral', 'leftLateral', 'crossLateral'] as const)('lets a lateral join see the sibling, where the database does (%s)', async (join) => {
+    if (driver === 'sqlite') {
+      // SQLite has no LATERAL: its own error, not the guard's.
+      expect((await failure(around(joined(join))))?.message).toMatch(/syntax error/);
+      return;
+    }
+    expect(await around(joined(join)).execute()).toEqual([{ result: 'ada@example.com' }]);
+  });
+
+  it.each(['Sideways', 'constructor'])('refuses a join of the type %s, which the guard does not know — and sends nothing', async (joinType) => {
+    // A plugin may hand the guard a node Kysely's types do not allow; the node is frozen, so it is copied.
+    const retype: KyselyPlugin = {
+      transformQuery: ({ node }) => ({ ...node, joins: (node as SelectQueryNode).joins?.map((join) => ({ ...join, joinType })) }) as never,
+      transformResult: async ({ result }) => result,
+    };
+    const query = db.withPlugin(counted).selectFrom('accounts').innerJoin('users', 'users.email', 'accounts.email').select('accounts.email').withPlugin(retype);
+    expect((await failure(query))?.message).toMatch(new RegExp(`^\\[marmeon:D10\\] .*"${joinType}".*Report it as a bug`));
+    expect(statements).toBe(0);
+  });
+
+  describe('the parts of a union', () => {
+    const first = () => db.selectFrom('accounts').select('email as password').as('s');
+    const leaking = (eb: any) =>
+      eb.selectFrom(first()).select('s.password').where(sql<boolean>`false`).unionAll(db.selectNoFrom(sql.ref('s.password').as('password'))).limit(1).as('result');
+
+    it('do not see the sources of the first part, so a name in one resolves in the selects around', async () => {
+      expect((await failure(around(leaking)))?.message).toMatch(/^\[marmeon:D9\] .*accounts\.password/);
+      expect(statements).toBe(0);
+    });
+
+    it('still read a union, a union correlated to a source around it and a recursive common table expression', async () => {
+      expect(await db.withPlugin(counted).selectFrom('accounts').select('email').unionAll(db.selectFrom('accounts').select('email')).execute()).toHaveLength(2);
+      // The part reads `email` of the outer `accounts`, which is no secret column.
+      const correlated = (eb: any) => eb.selectFrom('users').select('email').where(sql<boolean>`false`).unionAll(db.selectNoFrom(sql.ref('s.email').as('email'))).limit(1).as('result');
+      expect(await around(correlated).execute()).toEqual([{ result: 'ada@example.com' }]);
+      const counting = db
+        .withPlugin(counted)
+        .withRecursive('t(n)', (qb: any) => qb.selectNoFrom(sql.lit(1).as('n')).unionAll(qb.selectFrom('t').select(sql`n + 1`.as('n')).where('n', '<', 3)))
+        .selectFrom('t')
+        .select('n');
+      expect((await counting.execute()).map((row: any) => Number(row.n))).toEqual([1, 2, 3]);
+    });
   });
 });
 
