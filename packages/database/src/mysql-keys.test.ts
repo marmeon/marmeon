@@ -666,6 +666,41 @@ withMysql('keys of other types on MySQL, read from the catalog', () => {
     expect(await moments.find('2026-10-01T12:00:00.000000Z')).toMatchObject({ label: 'noon' });
   });
 
+  it('finds, changes and deletes no row for an impossible date, whichever day a Date would normalise it to', async () => {
+    const moments = repository('moments');
+    const days = repository('days');
+    const db = connections.get<any>();
+    await db.insertInto('moments').values([{ id: new Date('2026-03-02T12:00:00.000Z'), label: 'march' }, { id: new Date('2026-05-01T00:00:00.000Z'), label: 'may' }, { id: new Date('2026-01-02T00:00:00.000Z'), label: 'january' }]).execute();
+    await db.insertInto('days').values({ id: '2026-03-02', label: 'march day' }).execute();
+    const impossible = ['2026-02-30T12:00:00.000Z', '2026-04-31T00:00:00Z', '2026-01-01T24:00:00Z', '2026-13-01T00:00:00Z'];
+    const attempted = await attempt(connections, async () => {
+      const seen: unknown[] = [];
+      for (const text of impossible) seen.push(await moments.find(text), await moments.exists(text), await moments.update(text, { label: 'changed' }), await moments.delete(text), await moments.findBy('id', text));
+      for (const text of ['2026-02-30', '2026-04-31', '2026-00-10']) seen.push(await days.find(text), await days.exists(text), await days.delete(text));
+      return seen;
+    });
+    expect(attempted.error).toBeUndefined();
+    expect(attempted.result!.map((value) => value ?? false)).toEqual(attempted.result!.map(() => false));
+    expect(attempted.sent).toEqual([]);
+    expect((await db.selectFrom('moments').select('label').orderBy('label').execute()).map((row: { label: string }) => row.label)).toEqual(['january', 'march', 'may', 'noon']);
+    expect(await moments.find('2026-03-02T12:00:00.000Z')).toMatchObject({ label: 'march' });
+    expect(await days.find('2026-03-02')).toMatchObject({ label: 'march day' });
+  });
+
+  it('still finds a valid leap day, and finds nothing for the same day of a year that has none', async () => {
+    const moments = repository('moments');
+    const days = repository('days');
+    const db = connections.get<any>();
+    await db.insertInto('moments').values({ id: new Date('2028-02-29T00:00:00.000Z'), label: 'leap' }).execute();
+    await db.insertInto('days').values({ id: '2028-02-29', label: 'leap day' }).execute();
+    expect(await moments.find('2028-02-29T00:00:00.000Z')).toMatchObject({ label: 'leap' });
+    expect(await days.find('2028-02-29')).toMatchObject({ label: 'leap day' });
+    expect(await days.findBy('id', '2028-02-29')).toMatchObject({ label: 'leap day' });
+    const none = await attempt(connections, async () => [await moments.find('2026-02-29T00:00:00Z'), await days.find('2026-02-29'), await days.findBy('id', '2026-02-30')]);
+    expect(none.result).toEqual([undefined, undefined, undefined]);
+    expect(none.sent).toEqual([]);
+  });
+
   it('finds a decimal key exactly, also when two keys differ past the digits of a float', async () => {
     const bigs = repository('bigs');
     expect(await bigs.find('123456789012345678')).toMatchObject({ label: 'low' });

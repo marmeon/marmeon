@@ -117,6 +117,11 @@ const BINARY_TYPE = /^(?:bytea|(?:var)?binary(?:\(\d+\))?|(?:tiny|medium|long)?b
 const NUMBER_TYPE = /^(?:double(?: precision)?(?:\(\d+,\s*\d+\))?|float(?:\(\d+(?:,\s*\d+)?\))?|real|year(?:\(\d+\))?)(?: unsigned)?$/;
 const DATE_TYPE = /^date$/;
 const DATE_TEXT = /^\d{4}-\d\d-\d\d$/;
+/** Whether `YYYY-MM-DD` is a day of the calendar: `Date` turns `2026-02-30` into March 2, so the text must survive the round trip. */
+const isCalendarDate = (text: string): boolean => {
+  const at = new Date(`${text}T00:00:00.000Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === text;
+};
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/;
 
 /** The class of a key column from its kind and type, or `undefined` for a type whose values cannot be compared exactly here (`time`, `json`, `bit`, …). */
@@ -160,13 +165,15 @@ function mysqlKey(kind: KeyClass, value: unknown): unknown {
       return typeof value === 'number' && Number.isFinite(value) && !/e/i.test(String(value)) ? canonicalDecimal(String(value)) : undefined;
     }
     case 'timestamp': {
-      // Text beyond a millisecond is refused: `Date` would cut it and the key would find the row of the millisecond before.
+      // Text beyond a millisecond is refused: `Date` would cut it and the key would find the row of the millisecond before. So is a day or
+      // hour that does not exist (`02-30`, `T24:00`): `Date` would move it to another instant.
       const exact = typeof value === 'string' && ISO_UTC.test(value) && /^0*$/.test(/\.(\d+)/.exec(value)?.[1]?.slice(3) ?? '');
       const at = exact ? new Date(value as string) : typeof value === 'string' ? undefined : value;
+      if (typeof value === 'string' && at instanceof Date && !(!Number.isNaN(at.getTime()) && at.toISOString().slice(0, 19) === value.slice(0, 19))) return undefined;
       return at instanceof Date && !Number.isNaN(at.getTime()) ? at : undefined;
     }
     case 'date':
-      return typeof value === 'string' && DATE_TEXT.test(value) ? value : undefined;
+      return typeof value === 'string' && DATE_TEXT.test(value) && isCalendarDate(value) ? value : undefined;
     default:
       return value;
   }
