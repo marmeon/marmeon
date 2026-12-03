@@ -384,12 +384,12 @@ withMysql('writing on MySQL without RETURNING', () => {
       expect(await slots.find('a' as never)).toBeUndefined();
     });
 
-    it('compares a UUID key as it is written: the stored case finds the row, another case none', async () => {
+    it('compares a UUID key in lower case, as it is stored: a UUID in capitals finds the row', async () => {
       const teams = new Teams(connections);
       const team = await teams.insert({ name: 'Cased' });
       expect(await teams.update(team.id, { name: 'Renamed' })).toEqual({ id: team.id, name: 'Renamed' });
-      expect(await teams.update(team.id.toUpperCase(), { name: 'Upper' })).toBeUndefined();
-      expect((await db().selectFrom('teams').select('name').where('id', '=', team.id).executeTakeFirstOrThrow()).name).toBe('Renamed');
+      expect(await teams.update(team.id.toUpperCase(), { name: 'Upper' })).toEqual({ id: team.id, name: 'Upper' });
+      expect((await db().selectFrom('teams').select('name').where('id', '=', team.id).executeTakeFirstOrThrow()).name).toBe('Upper');
     });
 
     it('refuses a key column written in another case in the values, before anything is sent', async () => {
@@ -435,14 +435,27 @@ withMysql('writing on MySQL without RETURNING', () => {
       expect(verbs(inside.sent)).toEqual(['begin', 'savepoint', 'insert', 'select', 'release', 'commit']);
     });
 
-    it('refuses to update more than one row and leaves them as they were', async () => {
-      // A text key that is no number makes MySQL refuse the comparison with 7 in an update: the other rows go first.
+    it('updates only the row whose text key is the number written as text, not the ones MySQL would match numerically', async () => {
       await db().deleteFrom('slots').execute();
       await db().insertInto('slots').values([{ slug: '7', seats: 1 }, { slug: '07', seats: 1 }]).execute();
-      const error = await failure(() => slots.update(7 as never, { seats: 9 }));
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toMatch(/matched 2 rows of slots.*rolled back/);
-      expect((await db().selectFrom('slots').select('seats').where('slug', 'in', ['7', '07']).execute()).map((r: { seats: number }) => r.seats)).toEqual([1, 1]);
+      expect(await slots.update(7 as never, { seats: 9 })).toEqual({ slug: '7', seats: 9 });
+      expect((await db().selectFrom('slots').select('seats').where('slug', '=', '07').execute()).map((r: { seats: number }) => r.seats)).toEqual([1]);
+    });
+
+    it('refuses to update more than one row and leaves them as they were', async () => {
+      // A table that lost its primary key holds two rows of one key: nothing is chosen between them.
+      await db().deleteFrom('slots').execute();
+      await sql`alter table slots drop primary key`.execute(db());
+      try {
+        await db().insertInto('slots').values([{ slug: '7', seats: 1 }, { slug: '7', seats: 1 }]).execute();
+        const error = await failure(() => slots.update('7' as never, { seats: 9 }));
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toMatch(/found 2 rows of slots.*nothing was changed/);
+        expect((await db().selectFrom('slots').select('seats').execute()).map((r: { seats: number }) => r.seats)).toEqual([1, 1]);
+      } finally {
+        await db().deleteFrom('slots').execute();
+        await sql`alter table slots add primary key (slug)`.execute(db());
+      }
     });
   });
 

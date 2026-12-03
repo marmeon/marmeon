@@ -62,3 +62,12 @@ export function secretEquals<DB, TB extends keyof DB, R extends SecretReference<
   }
   return sql<SqlBool>`${eb.ref(column as never)} = ${value}`;
 }
+
+/**
+ * A read of `column` under `alias` that the secret guard lets through, secret or not: what a repository compares the key it found with.
+ * Internal: an app reads a secret with {@link secret}.
+ */
+export function readAs(eb: ExpressionBuilder<any, any>, column: string, alias: string): AliasedExpression<unknown, string> {
+  const marked = FunctionNode.create(SECRET, [eb.ref(column).toOperationNode()]);
+  return { expression: eb.ref(column), alias, toOperationNode: () => AliasNode.create(marked, IdentifierNode.create(alias)) } as never;
+}
