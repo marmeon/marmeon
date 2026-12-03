@@ -216,27 +216,38 @@ function mentionsZoned(node: unknown): boolean {
 
 /** MySQL takes `2026-10-01 12:00:00.000`, not the `T` and the `Z`. */
 const mysqlTime = (text: string): string => `${text.slice(0, 10)} ${text.slice(11, -1)}`;
-const zonedText = (value: unknown): unknown => (typeof value === 'string' && ZONED.test(value) ? mysqlTime(value) : value);
 
 const COMPARISONS = new Set(['=', '!=', '<>', '<', '>', '<=', '>=', 'in', 'not in', 'between', 'between symmetric', 'not between', 'not between symmetric']);
 
 /**
  * MySQL only: a text of the form `2026-10-01T12:00:00.000Z` that goes into a timestamp column of the migrations becomes the form MySQL
  * takes — as an inserted or updated value, and on the right of a comparison, `in` or `between` with such a column on the left. Any other
- * text, and any other place, is left as written (MySQL refuses it); see `docs/database.md#mysql`.
+ * text, and any other place, is left as written (MySQL refuses it); see `docs/database.md#mysql`. A statement in which nothing was
+ * rewritten comes back as the very node it was, so what remembers a node (`RelationsPlugin`) still knows it.
  */
 function zoned(node: RootOperationNode, metadata: SchemaMetadata): RootOperationNode {
-  return metadata.managed && mentionsZoned(node) ? new ZonedTimestamps(metadata).transformNode(node) : node;
+  if (!metadata.managed || !mentionsZoned(node)) return node;
+  const transformer = new ZonedTimestamps(metadata);
+  const transformed = transformer.transformNode(node);
+  return transformer.rewrote ? transformed : node;
 }
 
 class ZonedTimestamps extends OperationNodeTransformer {
   readonly #metadata: SchemaMetadata;
   /** The tables the comparison being transformed can refer to — the innermost statement last. */
   readonly #frames: (readonly Source[])[] = [];
+  /** Whether a text was turned into the form MySQL takes. */
+  rewrote = false;
 
   constructor(metadata: SchemaMetadata) {
     super();
     this.#metadata = metadata;
+  }
+
+  #text(value: unknown): unknown {
+    if (typeof value !== 'string' || !ZONED.test(value)) return value;
+    this.rewrote = true;
+    return mysqlTime(value);
   }
 
   #isTimestamp(table: string | undefined, column: string): boolean {
@@ -260,10 +271,10 @@ class ZonedTimestamps extends OperationNodeTransformer {
 
   #value(node: OperationNode): OperationNode {
     if (ValueNode.is(node)) {
-      const value = zonedText(node.value);
+      const value = this.#text(node.value);
       return value === node.value ? node : node.immediate ? ValueNode.createImmediate(value) : ValueNode.create(value);
     }
-    if (PrimitiveValueListNode.is(node)) return PrimitiveValueListNode.create(node.values.map(zonedText));
+    if (PrimitiveValueListNode.is(node)) return PrimitiveValueListNode.create(node.values.map((value) => this.#text(value)));
     if (ValueListNode.is(node)) return ValueListNode.create(node.values.map((value) => this.#value(value)));
     if (AndNode.is(node)) return AndNode.create(this.#value(node.left), this.#value(node.right));
     return node;
@@ -318,7 +329,7 @@ class ZonedTimestamps extends OperationNodeTransformer {
     if (!columns?.some(Boolean) || !transformed.values || !ValuesNode.is(transformed.values)) return result;
     const rows = transformed.values.values.map((row) =>
       PrimitiveValueListNode.is(row)
-        ? PrimitiveValueListNode.create(row.values.map((value, i) => (columns[i] ? zonedText(value) : value)))
+        ? PrimitiveValueListNode.create(row.values.map((value, i) => (columns[i] ? this.#text(value) : value)))
         : ValueListNode.create(row.values.map((value, i) => (columns[i] ? this.#value(value) : value))),
     );
     return { ...result, values: ValuesNode.create(rows) };

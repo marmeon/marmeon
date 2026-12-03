@@ -6,6 +6,7 @@ import type { Driver } from './schema/blueprint.ts';
 import type { Connection, NewRowOf, RowOf, RowUpdateOf, SelectQuery, Transaction } from './builder.ts';
 import { Connections } from './connections.ts';
 import { shielded, unshielded } from './driver.ts';
+import { canonicalDecimal, decimalBound } from './mysql-decimal.ts';
 import { mysqlDuplicateKey, uniqueIndexColumns } from './mysql-duplicates.ts';
 import { checkNames, checkOnIdentity, checkPlainKeyValue, insertAndRead, insertKeyed, keyedRow, readBackKey, readByKey, refuseUnmanagedOn, skipsDuplicate, uniqueIndexNames, type ReadBackKey } from './mysql-returning.ts';
 import { isUniqueViolation, uniqueViolationColumns } from './errors.ts';
@@ -130,19 +131,6 @@ function keyClassOf(kind: ColumnKind | undefined, type: string): KeyClass | unde
   return NUMBER_TYPE.test(type) ? 'number' : undefined;
 }
 
-/** A plain decimal literal without leading or trailing zeros (`'012.50'` is `'12.5'`), or `undefined` for any other text. */
-function canonicalDecimal(text: string): string | undefined {
-  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(text);
-  if (!match) return undefined;
-  const whole = match[2]!.replace(/^0+(?=\d)/, '');
-  const digits = match[3] ?? '';
-  let end = digits.length;
-  while (end > 0 && digits[end - 1] === '0') end--;
-  const fraction = digits.slice(0, end);
-  const unsigned = fraction === '' ? whole : `${whole}.${fraction}`;
-  return match[1] === '-' && unsigned !== '0' ? `-${unsigned}` : unsigned;
-}
-
 /**
  * The value a MySQL key column is compared with, in the column's class, or `undefined` when no row can have it. MySQL compares a
  * number with text as numbers (`'05' = 5`, `'5abc' = 5`) and text with a decimal or a float as floats, so a value goes to the server only in
@@ -213,19 +201,17 @@ function sameMysqlKey(kind: KeyClass, requested: unknown, stored: unknown): bool
 const KEY_ALIAS = '__marmeon_key';
 
 /** The key column to read under {@link KEY_ALIAS}: through the secret guard's mark, so a key that is a secret column can be compared too. */
-const keyRead = (column: string) => (eb: ExpressionBuilder<any, any>) => readAs(eb, column, KEY_ALIAS);
+const keyRead = (column: string, alias: string = KEY_ALIAS) => (eb: ExpressionBuilder<any, any>) => readAs(eb, column, alias);
 
 /** The key column of a lookup and the value to compare it with; on MySQL also whether a stored key is the requested one. */
 interface Key {
   readonly column: string;
   readonly value: unknown;
   readonly matches?: (stored: unknown) => boolean;
-  /** MySQL, decimal keys: the form a stored key is compared in — exactly, where a string would be compared as a float. */
+  /** MySQL, decimal keys: the form a stored key is compared in — exactly, through a cast to the column's decimal type. */
   readonly bind?: (stored: unknown) => unknown;
 }
 
-/** A decimal key goes to MySQL as a decimal: a string or a number would be compared with the column as a float, and keys that differ past 15 digits would match. */
-const decimalBound = (value: unknown) => sql`cast(${value} as decimal(65, 30))`;
 const bound = (key: Key, stored: unknown): unknown => key.bind?.(stored) ?? stored;
 
 /**
@@ -813,7 +799,7 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     // MySQL: the value in the form of the column, and the row's stored key is compared with it below.
     if (keyClass !== undefined) compared = mysqlKey(keyClass, compared);
     if (compared === undefined) return undefined;
-    let query = this.#loading(this.query().selectAll(), binding.with).where(key as never, '=', (keyClass === 'decimal' ? decimalBound(compared) : compared) as never);
+    let query = this.#loading(this.query().selectAll(), binding.with).where(key as never, '=', (keyClass === 'decimal' ? this.#decimalBound(key)(compared) : compared) as never);
     if (binding.scope) {
       // The parent's column the foreign key references — its primary key as a rule, a slug for a table keyed by one.
       const column = binding.scope.column;
@@ -821,7 +807,9 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
       if (!relation) throw new TypeError(`${this.#name}.${column} is not a foreign key (or its relation could not be derived — see marmeon db:types), so a binding scoped by it has no parent column to compare with — scope by a column that references the parent's table.`);
       const parent = (binding.scope.parent as Record<string, unknown> | undefined)?.[relation.targetKey];
       if (parent === undefined) return undefined;
-      query = query.where(column as never, '=', parent as never);
+      // A decimal parent key comes back as text: the cast makes the comparison independent of how the server types a parameter.
+      const scopeValue = mysql && keyClassOf(await this.#kind(column), metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '') === 'decimal' ? this.#decimalBound(column)(parent) : parent;
+      query = query.where(column as never, '=', scopeValue as never);
     }
     if (keyClass === undefined) return (await query.executeTakeFirst()) as RowOf<DB[T]> | undefined;
     for (const record of (await query.select(keyRead(key) as never).limit(2).execute()) as Record<string, unknown>[]) {
@@ -907,11 +895,16 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
       const kind = await this.#keyClass(column);
       const key = mysqlKey(kind, value);
       if (key === undefined) return undefined;
-      const bind = kind === 'decimal' ? decimalBound : undefined;
+      const bind = kind === 'decimal' ? this.#decimalBound(column) : undefined;
       return { column, value: bind ? bind(key) : key, matches: (stored) => sameMysqlKey(kind, key, stored), ...(bind ? { bind } : {}) };
     }
     const key = await this.#key(column, value);
     return key === undefined ? undefined : { column, value: key };
+  }
+
+  /** {@link decimalBound} for `column`, from the type the catalog gives it. */
+  #decimalBound(column: string): (value: unknown) => unknown {
+    return decimalBound(metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '', `${this.#name}.${column}`);
   }
 
   /** How MySQL compares `column`, once the schema is known. A type whose values cannot be compared exactly with one from JavaScript is refused. */
@@ -1004,15 +997,43 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
         throw new TypeError(secret ? withCode('D9', message) : message);
       }
     }
+    const mysql = metadata.driver === 'mysql';
+    // MySQL compares a number with text as numbers, and text by its collation: a value goes in the form of its column, a text column
+    // is compared byte for byte as well, and the row it returns is checked here again. A value that cannot be of its column's class matches nothing.
+    const exact: { column: string; kind: KeyClass; value: unknown }[] = [];
     let query = this.query().selectAll().limit(1) as unknown as SelectQuery<any, any, any>;
     for (const [column, value] of conditions) {
       // A missing value is a mistake (a field the request did not have), never "any value".
       if (value === undefined) {
         throw new TypeError(`${method}() was given no value for ${column} (undefined) — a condition without a value would match any row. Pass null to find a NULL.`);
       }
-      query = value === null ? query.where(column, 'is', null) : query.where(column, '=', value);
+      if (value === null) {
+        query = query.where(column, 'is', null);
+        continue;
+      }
+      if (!mysql) {
+        query = query.where(column, '=', value);
+        continue;
+      }
+      const kind = await this.#keyClass(column);
+      const key = mysqlKey(kind, value);
+      if (key === undefined) return undefined;
+      exact.push({ column, kind, value: key });
+      // The plain comparison stays for the index; the one on bytes (the column as utf8mb4, whatever its character set) makes it exact.
+      query = query.where(column, '=', kind === 'decimal' ? this.#decimalBound(column)(key) : key);
+      if (kind === 'text') query = query.where(sql<boolean>`cast(convert(${sql.ref(`${this.#name}.${column}`)} using utf8mb4) as binary) = cast(${key} as binary)`);
     }
-    return (await query.executeTakeFirst()) as RowOf<DB[T]> | undefined;
+    if (!mysql) return (await query.executeTakeFirst()) as RowOf<DB[T]> | undefined;
+    for (const [at, { column }] of exact.entries()) query = query.select(keyRead(column, `${KEY_ALIAS}${at}`) as never);
+    const record = (await query.executeTakeFirst()) as Record<string, unknown> | undefined;
+    if (record === undefined) return undefined;
+    const row: Record<string, unknown> = {};
+    const stored: unknown[] = [];
+    for (const [name, field] of Object.entries(record)) {
+      if (name.startsWith(KEY_ALIAS)) stored[Number(name.slice(KEY_ALIAS.length))] = field;
+      else row[name] = field;
+    }
+    return exact.every(({ kind, value }, at) => sameMysqlKey(kind, value, stored[at])) ? (row as RowOf<DB[T]>) : undefined;
   }
 
   #statics(): RepositoryStatics {

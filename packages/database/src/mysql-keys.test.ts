@@ -1,9 +1,11 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
-import { sql, type Generated } from 'kysely';
+import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { freshConnections, unfresh, withMysql } from './__fixtures__/databases.ts';
 import { Migrator, RecordNotFoundError, Repository, type Connections, type Timestamp } from './index.ts';
-import { kindOf } from './metadata.ts';
+import { kindOf, SchemaMetadata } from './metadata.ts';
+import { RelationsPlugin } from './relations.ts';
+import { SchemaResolver } from './schema-resolver.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the unit cases need no server.
@@ -51,6 +53,26 @@ describe('the kind of a MySQL column', () => {
   });
 });
 
+describe('a statement with a `…Z` text', () => {
+  const dummy = new Kysely<any>({ dialect: { createAdapter: () => new MysqlAdapter(), createDriver: () => new DummyDriver(), createIntrospector: (db) => new MysqlIntrospector(db), createQueryCompiler: () => new MysqlQueryCompiler() } });
+  const resolver = () => {
+    const metadata = { fresh: true, driver: 'mysql', managed: true, kinds: new Map([['notes', new Map([['body', 'other'], ['seen_at', 'timestamp']])]]) } as unknown as SchemaMetadata;
+    return new SchemaResolver(metadata, {} as never, new RelationsPlugin('mysql', metadata));
+  };
+
+  it('comes back as the very node when nothing in it is rewritten, so what remembers a node still knows it', () => {
+    const node = dummy.updateTable('notes').set({ body: '2026-10-01T12:00:00.000Z' }).where('body', '=', '2026-10-01T12:00:00.000Z').toOperationNode();
+    expect(resolver().transformQuery({ node, queryId: {} as never })).toBe(node);
+  });
+
+  it('is a new node when a timestamp column takes the text', () => {
+    const node = dummy.updateTable('notes').set({ seen_at: '2026-10-01T12:00:00.000Z' }).toOperationNode();
+    const transformed = resolver().transformQuery({ node, queryId: {} as never });
+    expect(transformed).not.toBe(node);
+    expect(dummy.getExecutor().compileQuery(transformed, {} as never).parameters).toEqual(['2026-10-01 12:00:00.000']);
+  });
+});
+
 interface KeyTables {
   tags: { slug: string; label: string; created_at: Generated<Timestamp>; updated_at: Generated<Timestamp>; deleted_at: Timestamp | null };
   shelves: { slug: string; label: string };
@@ -58,6 +80,8 @@ interface KeyTables {
   teams: { id: Generated<string>; name: string };
   lockbox: { token: string; note: string };
   clubs: { slug: string; label: string };
+  articles: { id: Generated<number>; title: string };
+  coupons: { code: string; label: string };
 }
 
 class Tags extends Repository<'tags', KeyTables> {
@@ -75,6 +99,12 @@ class Teams extends Repository<'teams', KeyTables> {
 class Lockbox extends Repository<'lockbox', KeyTables> {
   static table = 'lockbox' as const;
 }
+class Articles extends Repository<'articles', KeyTables> {
+  static table = 'articles' as const;
+}
+class Coupons extends Repository<'coupons', KeyTables> {
+  static table = 'coupons' as const;
+}
 class Clubs extends Repository<'clubs', KeyTables> {
   static table = 'clubs' as const;
 }
@@ -84,7 +114,10 @@ interface Loose {
   find(id: unknown): Promise<any>;
   findOrFail(id: unknown, options?: { with?: string[] }): Promise<any>;
   findByRouteKey(value: string): Promise<any>;
-  relation(id: unknown, name: string): { create(values: Record<string, unknown>): Promise<any> };
+  relation(id: unknown, name: string): { create(values: Record<string, unknown>): Promise<any>; detach(ids?: unknown): Promise<number> };
+  findBy(column: string, value: unknown): Promise<any>;
+  resolveRouteBinding(value: string, binding: unknown): Promise<any>;
+  firstWhere(values: Record<string, unknown>): Promise<any>;
   exists(id: unknown): Promise<boolean>;
   delete(id: unknown): Promise<boolean>;
   forceDelete(id: unknown): Promise<boolean>;
@@ -126,6 +159,8 @@ withMysql('keys and timestamps on MySQL', () => {
   let teams: Loose;
   let lockbox: Loose;
   let clubs: Loose;
+  let articles: Loose;
+  let coupons: Loose;
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections('mysql'));
@@ -136,6 +171,8 @@ withMysql('keys and timestamps on MySQL', () => {
     teams = new Teams(connections) as unknown as Loose;
     lockbox = new Lockbox(connections) as unknown as Loose;
     clubs = new Clubs(connections) as unknown as Loose;
+    articles = new Articles(connections) as unknown as Loose;
+    coupons = new Coupons(connections) as unknown as Loose;
   }, 60_000);
   afterAll(async () => {
     await close();
@@ -259,6 +296,77 @@ withMysql('keys and timestamps on MySQL', () => {
     });
   });
 
+  describe('findBy() and firstWhere()', () => {
+    const fillShelves = async () => {
+      await db().deleteFrom('shelves').execute();
+      await db().insertInto('shelves').values([{ slug: '5', label: 'five' }, { slug: '05', label: '0abc' }, { slug: ' 5', label: 'zero' }]).execute();
+    };
+
+    it('compare a text column with the text of a number, never the rows that equal it numerically', async () => {
+      await fillShelves();
+      expect(await shelves.findBy('slug', 5)).toEqual({ slug: '5', label: 'five' });
+      expect(await shelves.findBy('slug', '05')).toEqual({ slug: '05', label: '0abc' });
+      expect(await shelves.findBy('label', 0)).toBeUndefined();
+      expect(await shelves.firstWhere({ slug: '5', label: 'five' })).toEqual({ slug: '5', label: 'five' });
+      expect(await shelves.firstWhere({ slug: '05', label: 'five' })).toBeUndefined();
+    });
+
+    it('find nothing, and send nothing, for a value that cannot be of the integer column', async () => {
+      await ledger.insert({ id: 5, body: '7abc' });
+      const sent = await attempt(connections, async () => [await ledger.findBy('id', '5abc'), await ledger.findBy('id', '05'), await ledger.firstWhere({ id: 5.5 }), await ledger.firstWhere({ body: 7.5 })]);
+      expect(sent.result).toEqual([undefined, undefined, undefined, undefined]);
+      expect(sent.sent).toEqual([]);
+      expect(await ledger.findBy('id', 5)).toMatchObject({ id: 5, body: '7abc' });
+      expect(await ledger.findBy('id', '5')).toMatchObject({ id: 5 });
+      expect(await ledger.firstWhere({ body: '7' })).toBeUndefined();
+      expect(await ledger.firstWhere({ body: 7 })).toBeUndefined();
+      expect(await ledger.firstWhere({ id: 5, body: '7abc' })).toMatchObject({ id: 5 });
+      expect(await ledger.firstWhere({ seen_at: null, body: '7abc' })).toMatchObject({ id: 5 });
+      expect(await ledger.findBy('payload', '7abc')).toBeUndefined();
+    });
+  });
+
+  describe('a decimal key of a migrated table', () => {
+    it('finds, updates and deletes by a fraction, and finds no row for a value with more digits than the column holds', async () => {
+      await db().deleteFrom('coupons').execute();
+      await db().insertInto('coupons').values([{ code: '12.50', label: 'a' }, { code: '999999.99', label: 'max' }]).execute();
+      for (const value of ['12.5', '12.50', 12.5]) expect(await coupons.find(value), String(value)).toEqual({ code: '12.50', label: 'a' });
+      expect(await coupons.findBy('code', '12.5')).toEqual({ code: '12.50', label: 'a' });
+      expect(await coupons.exists('12.5')).toBe(true);
+      expect(await coupons.update('12.5', { label: 'b' })).toEqual({ code: '12.50', label: 'b' });
+      expect(await coupons.find('13')).toBeUndefined();
+      expect(await coupons.find('999999.995')).toBeUndefined();
+      expect(await coupons.find('12.505')).toBeUndefined();
+      expect(await coupons.delete('999999.995')).toBe(false);
+      expect(await coupons.delete('12.5')).toBe(true);
+      expect(await db().selectFrom('coupons').select('code').execute()).toEqual([{ code: '999999.99' }]);
+    });
+  });
+
+  describe('detach() on a text related key', () => {
+    const link = async () => {
+      await db().deleteFrom('article_markers').execute();
+      await db().deleteFrom('markers').execute();
+      await db().deleteFrom('articles').execute();
+      await db().insertInto('articles').values({ id: 1, title: 't' }).execute();
+      const slugs = ['5', '05', ' 5', '5.0'];
+      await db().insertInto('markers').values(slugs.map((slug) => ({ slug, label: slug }))).execute();
+      await db().insertInto('article_markers').values(slugs.map((marker_slug) => ({ article_id: 1, marker_slug }))).execute();
+    };
+    const linkedSlugs = async () => (await db().selectFrom('article_markers').select('marker_slug').orderBy('marker_slug').execute()).map((row: { marker_slug: string }) => row.marker_slug);
+
+    it('unlinks only the link that stores exactly that id', async () => {
+      await link();
+      expect(await articles.relation(1, 'markers').detach([5])).toBe(1);
+      expect(await linkedSlugs()).toEqual([' 5', '05', '5.0']);
+      expect(await articles.relation(1, 'markers').detach('5abc')).toBe(0);
+      expect(await articles.relation(1, 'markers').detach(['5.00', 5.5])).toBe(0);
+      expect(await articles.relation(1, 'markers').detach('05')).toBe(1);
+      expect(await linkedSlugs()).toEqual([' 5', '5.0']);
+      expect(await articles.relation(1, 'markers').detach()).toBe(2);
+    });
+  });
+
   describe('a key the server matches more loosely than the column holds it', () => {
     beforeAll(async () => {
       // Accents and case do not count for this column: `cafe` is `café` to the server.
@@ -296,6 +404,16 @@ withMysql('keys and timestamps on MySQL', () => {
       expect(await shelves.update('CAFÉ', { label: 'changed' })).toBeUndefined();
       expect(await db().selectFrom('shelves').select('label').execute()).toEqual([{ label: 'a' }]);
       expect(await shelves.update('café', { label: 'b' })).toEqual({ slug: 'café', label: 'b' });
+    });
+
+    it('findBy() and firstWhere() return the row that is exactly the value, past one the collation matches first', async () => {
+      await sql`alter table shelves modify label varchar(255) character set utf8mb4 collate utf8mb4_0900_ai_ci not null`.execute(db());
+      await db().deleteFrom('shelves').execute();
+      await db().insertInto('shelves').values([{ slug: 'a', label: 'Café' }, { slug: 'b', label: 'café' }]).execute();
+      expect(await shelves.findBy('label', 'café')).toEqual({ slug: 'b', label: 'café' });
+      expect(await shelves.firstWhere({ label: 'café', slug: 'b' })).toEqual({ slug: 'b', label: 'café' });
+      expect(await shelves.findBy('label', 'cafe')).toBeUndefined();
+      expect(await shelves.findBy('slug', 'A')).toBeUndefined();
     });
 
     it('binds no row to a route key that is not the stored one', async () => {
@@ -473,11 +591,27 @@ withMysql('keys of other types on MySQL, read from the catalog', () => {
     await sql`create table days (id date primary key, label varchar(20))`.execute(db);
     await sql`create table hours (id time primary key, label varchar(20))`.execute(db);
     await sql`create table bigs (id decimal(30,0) primary key, label varchar(20))`.execute(db);
+    await sql`create table parents (id decimal(30,0) primary key)`.execute(db);
+    await sql`create table children (id int primary key, parent_id decimal(30,0) not null, foreign key (parent_id) references parents (id))`.execute(db);
+    await sql`create table docs (id int primary key)`.execute(db);
+    await sql`create table chips (id binary(2) primary key)`.execute(db);
+    await sql`create table doc_chips (doc_id int not null, chip_id binary(2) not null, primary key (doc_id, chip_id), foreign key (doc_id) references docs (id), foreign key (chip_id) references chips (id))`.execute(db);
+    await sql`create table rates (id decimal(10,2) primary key)`.execute(db);
+    await sql`create table doc_rates (doc_id int not null, rate_id decimal(10,2) not null, primary key (doc_id, rate_id), foreign key (doc_id) references docs (id), foreign key (rate_id) references rates (id))`.execute(db);
+    await sql`create table huge (id decimal(65,0) primary key, label varchar(20))`.execute(db);
     await sql`insert into plain_uuids values ('ABCDEFAB-0000-4000-8000-000000000001', 'upper')`.execute(db);
     await sql`insert into chunks values (${Buffer.from([1, 2, 3, 4])}, 'bytes'), (${Buffer.from([0, 0, 0, 5])}, 'five')`.execute(db);
     await sql`insert into prices values (12.50, 'twelve and a half'), (5.00, 'five')`.execute(db);
     await sql`insert into moments values ('2026-10-01 12:00:00.000', 'noon')`.execute(db);
     await sql`insert into days values ('2026-10-01', 'day')`.execute(db);
+    await sql`insert into parents values (123456789012345678), (123456789012345679)`.execute(db);
+    await sql`insert into children values (1, 123456789012345679)`.execute(db);
+    await sql`insert into docs values (5), (6)`.execute(db);
+    await sql`insert into chips values (${Buffer.from([0xff, 1])}), (${Buffer.from([0xfe, 1])})`.execute(db);
+    await sql`insert into doc_chips values (5, ${Buffer.from([0xff, 1])}), (5, ${Buffer.from([0xfe, 1])}), (6, ${Buffer.from([0xff, 1])})`.execute(db);
+    await sql`insert into rates values (12.50), (13.00)`.execute(db);
+    await sql`insert into doc_rates values (5, 12.50), (5, 13.00)`.execute(db);
+    await sql`insert into huge values (1234567890123456789012345678901234567890, 'forty digits'), (12345678901234567890123456789012345678901234567890123456789012345, 'sixty five')`.execute(db);
     await sql`insert into bigs values (123456789012345678, 'low'), (123456789012345679, 'high')`.execute(db);
   }, 60_000);
   afterAll(async () => {
@@ -545,6 +679,44 @@ withMysql('keys of other types on MySQL, read from the catalog', () => {
     expect(await bigs.delete('123456789012345679')).toBe(true);
     expect(await bigs.find('123456789012345678')).toMatchObject({ label: 'low2' });
     expect(await bigs.find('123456789012345679')).toBeUndefined();
+  });
+
+  it('binds a child only to the parent whose decimal key is exactly the scope', async () => {
+    const children = repository('children');
+    const scope = (id: string) => ({ ctx: {}, scope: { param: 'parent', parent: { id }, column: 'parent_id' } });
+    expect(await children.resolveRouteBinding('1', scope('123456789012345678'))).toBeUndefined();
+    expect(await children.resolveRouteBinding('1', scope('123456789012345679'))).toMatchObject({ id: 1 });
+  });
+
+  it('detaches the link of one binary key, not of another that reads as the same text', async () => {
+    const docs = repository('docs');
+    expect(await docs.relation(5, 'chips').detach([Buffer.from([0xff, 1])])).toBe(1);
+    expect(await connections.get<any>().selectFrom('doc_chips').select('doc_id').where('doc_id', '=', 5).execute()).toHaveLength(1);
+    expect(await docs.relation(6, 'chips').detach([Buffer.from([0xfe, 1])])).toBe(0);
+  });
+
+  it('detaches no link of an integer related key for an id that merely starts with its digits', async () => {
+    const chips = repository('chips');
+    const db = connections.get<any>();
+    await db.deleteFrom('doc_chips').execute();
+    await db.insertInto('doc_chips').values({ doc_id: 5, chip_id: Buffer.from([0xfe, 1]) }).execute();
+    expect(await chips.relation(Buffer.from([0xfe, 1]), 'docs').detach('5abc')).toBe(0);
+    expect(await chips.relation(Buffer.from([0xfe, 1]), 'docs').detach('5')).toBe(1);
+  });
+
+  it('detaches the link of a decimal related key by its value, whatever the scale', async () => {
+    const docs = repository('docs');
+    expect(await docs.relation(5, 'rates').detach(['12.5', '99'])).toBe(1);
+    expect(await docs.relation(5, 'rates').detach('13.000')).toBe(1);
+  });
+
+  it('finds a decimal key of more digits than the cast of a default scale holds', async () => {
+    const huge = repository('huge');
+    expect(await huge.find('1234567890123456789012345678901234567890')).toMatchObject({ label: 'forty digits' });
+    expect(await huge.find('12345678901234567890123456789012345678901234567890123456789012345')).toMatchObject({ label: 'sixty five' });
+    expect(await huge.exists('1234567890123456789012345678901234567890')).toBe(true);
+    expect(await huge.find('1234567890123456789012345678901234567891')).toBeUndefined();
+    expect(await huge.delete('1234567890123456789012345678901234567890')).toBe(true);
   });
 
   it('finds a date key by its text', async () => {
