@@ -1483,3 +1483,268 @@ export async function secretTypes() {
   const all = await accountsDb.selectFrom('accounts').selectAll().executeTakeFirstOrThrow();
   expectTypeOf(all.password).toEqualTypeOf<never>();
 }
+
+// The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('secret column names outside ASCII on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+  let statements = 0;
+  // Counts what reaches the database: a refusal sends nothing.
+  const counted: KyselyPlugin = { transformQuery: ({ node }) => node, transformResult: async ({ result }) => ((statements += 1), result) };
+  const lockers = (): any => db.withPlugin(counted);
+
+  // İ (U+0130) is `i` to MySQL, the Kelvin sign (U+212A) is `k`.
+  const dotted = ['p\u0130n', 'P\u0130N'] as const;
+  const kelvin = '\u212aey';
+  const failure = (run: Promise<unknown>) => run.then(() => undefined, (error: unknown) => error as Error);
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await new Migrator({ modules: [{ name: 'lockers', migrations: fixtures('secret-names') }], root: '/' } as unknown as Application, connections).migrate();
+    db = connections.get<any>();
+    await db.insertInto('lockers').values({ pin: '4711', key: 'k-1', label: 'one', box: 'top', 'gr\u00f6\u00dfe': 'large' }).execute();
+    // Raw: the seed does not go through the checks the tests are about.
+    if (driver === 'mysql') await sql`insert into notes (label, ${sql.id('\u00e9t')}) values ('note', 'hidden')`.execute(db);
+  });
+  afterAll(() => close());
+  beforeEach(() => {
+    statements = 0;
+  });
+
+  it('reads a column named exactly as the migrations name it', async () => {
+    expect(await lockers().selectFrom('lockers').select('gr\u00f6\u00dfe').execute()).toEqual([{ 'gr\u00f6\u00dfe': 'large' }]);
+    expect(await lockers().selectFrom('lockers').select('lockers.gr\u00f6\u00dfe').where('gr\u00f6\u00dfe', '=', 'large').execute()).toEqual([{ 'gr\u00f6\u00dfe': 'large' }]);
+    expect(await lockers().selectFrom('lockers').selectAll().execute()).toEqual([{ id: expect.anything(), label: 'one', box: 'top', 'gr\u00f6\u00dfe': 'large' }]);
+  });
+
+  it('refuses an ASCII spelling of a secret column on every driver', async () => {
+    for (const run of [lockers().selectFrom('lockers').select('PIN').execute(), lockers().selectFrom('lockers').select('Key').execute()]) {
+      expect((await failure(run))?.message).toMatch(/^\[marmeon:D9\] /);
+    }
+    expect(statements).toBe(0);
+  });
+
+  if (driver === 'mysql') {
+    const refused = async (...runs: (() => Promise<unknown>)[]) => {
+      // A subquery is checked when it is built, so the refusal may come before the query is run.
+      for (const run of runs) expect((await failure((async () => run())()))?.message).toMatch(/^\[marmeon:D10\] .*outside ASCII/);
+      expect(statements).toBe(0);
+    };
+    const sub = () => db.selectFrom('lockers').select('label as p\u0130n');
+
+    it('refuses a name MySQL may fold into a secret column — before a statement is sent', async () => {
+      await refused(
+        () => lockers().selectFrom('lockers').select(dotted[0]).execute(),
+        () => lockers().selectFrom('lockers').select(dotted[1]).execute(),
+        () => lockers().selectFrom('lockers').select(kelvin).execute(),
+        () => lockers().selectFrom('lockers').select(`lockers.${dotted[0]}`).execute(),
+        () => lockers().selectFrom('lockers').select('label').where(dotted[0], '=', '4711').execute(),
+        () => lockers().selectFrom('lockers').select('label').where(`lockers.${kelvin}`, '=', 'k-1').execute(),
+        () => lockers().selectFrom('lockers').select('label').orderBy(dotted[0]).execute(),
+      );
+    });
+
+    it('does not take a table alias, a source of another name or a column of another scope for the column MySQL looks up', async () => {
+      await refused(
+        // MySQL looks a name up as a column, never as the name of a source.
+        () => lockers().selectFrom(['lockers', db.selectNoFrom(sql`1`.as('x')).as(dotted[0])]).select(dotted[0]).execute(),
+        // The select's own sources come first: `lockers` has `pin`, whatever a source around it has.
+        () => lockers().selectFrom(sub().as('s')).select((eb: any) => eb.selectFrom('lockers').select(dotted[0]).limit(1).as('leaked')).execute(),
+        () => lockers().selectFrom('lockers').select(sql`${sql.id(dotted[0])}`.as('leaked')).execute(),
+        () => lockers().updateTable('lockers').set({ label: (eb: any) => eb.selectFrom('lockers').select(dotted[0]).limit(1) }).where('id', '=', -1).execute(),
+      );
+    });
+
+    it('refuses a secret column asked for in a subquery or a common table expression when it is re-selected under another spelling', async () => {
+      const inner = (eb: any) => eb.selectFrom('lockers').select((qb: any) => secret(qb, 'pin' as never)).as('s');
+      await refused(
+        () => lockers().selectFrom(inner).select(dotted[0]).execute(),
+        () => lockers().selectFrom(inner).select(`s.${dotted[0]}`).execute(),
+        // A non-secret column is selected: it is the condition's name that is refused.
+        () => lockers().selectFrom(inner).where(dotted[0], '=', '4711').select('s.label' as never).execute(),
+        () => lockers().with('c', (qb: any) => qb.selectFrom('lockers').select((eb: any) => secret(eb as never, 'pin' as never))).selectFrom('c').select(dotted[0]).execute(),
+      );
+    });
+
+    it('refuses a secret column asked for under a name outside ASCII when it is read by an ASCII one', async () => {
+      // `secret()` takes a typed column name and so cannot write an alias outside ASCII: the node is built by hand.
+      const asked = db.selectFrom('lockers').select((eb) => secret(eb as never, 'pin' as never)).compile().query as any;
+      const renamed = { ...asked, selections: asked.selections.map((node: any) => ({ ...node, selection: { ...node.selection, alias: { ...node.selection.alias, name: dotted[0] } } })) };
+      const plugin: KyselyPlugin = { transformQuery: () => ({ kind: 'SelectQueryNode', from: { kind: 'FromNode', froms: [{ kind: 'AliasNode', node: renamed, alias: { kind: 'IdentifierNode', name: 's' } }] }, selections: [{ kind: 'SelectionNode', selection: { kind: 'ReferenceNode', column: { kind: 'ColumnNode', column: { kind: 'IdentifierNode', name: 'pin' } } } }] }) as never, transformResult: async ({ result }) => result };
+      await refused(() => lockers().selectFrom('lockers').select('label').withPlugin(plugin).execute());
+    });
+
+    it('refuses a table or alias that MySQL may take for another source, whichever is named first', async () => {
+      await refused(
+        () => lockers().selectFrom('l\u00e9ckers' as never).select('label').execute(),
+        () => lockers().selectFrom('lockers as v\u00e9').select('vi.label' as never).execute(),
+        // The qualifier is a common table expression's, but a source of the select may be what MySQL takes it for.
+        () => lockers().with('\u212aa', (qb: any) => qb.selectFrom('lockers').select('label as pin')).selectFrom('lockers as ka').select('\u212aa.pin').execute(),
+        // A table of the migrations named outside ASCII and an alias that may be it.
+        () => lockers().selectFrom('t\u00e9st').innerJoin('lockers as test', 'test.id', 't\u00e9st.id').select('test.label').execute(),
+        () => lockers().selectFrom('lockers as test').innerJoin('t\u00e9st', 'test.id', 't\u00e9st.id').select('test.label').execute(),
+      );
+    });
+
+    it('refuses two sources whose names MySQL may take for one, however they are added', async () => {
+      const labels = () => db.selectFrom('lockers').select('label');
+      await refused(
+        () => lockers().selectFrom(labels().as('l\u00e9')).innerJoin('lockers as lo', 'lo.label', 'l\u00e9.label').select('lo.label').execute(),
+        () => lockers().selectFrom('lockers').innerJoin(labels().as('l\u00e9'), 'l\u00e9.label', 'lockers.label').select('lockers.label').execute(),
+        () => lockers().with('x\u00e9', () => labels()).selectFrom('x\u00e9').innerJoin('lockers as x', 'x.label', 'x\u00e9.label').select('x.label').execute(),
+      );
+    });
+
+    it('does not take a name inside a derived table for a column of a derived table next to it', async () => {
+      // Built without the guard and replayed: a derived table is checked on its own when it is built, and alone it has no sibling.
+      const plain = db.withoutPlugins();
+      const labels = plain.selectFrom('t\u00e9st').select('label as p\u0130n').as('s');
+      const read = plain.selectNoFrom(sql`${sql.id('p\u0130n')}`.as('v')).as('d');
+      const node = plain.selectFrom('lockers as o').select((eb: any) => eb.selectFrom([labels, read]).select('d.v').limit(1).as('leaked')).toOperationNode();
+      const replay: KyselyPlugin = { transformQuery: () => node as never, transformResult: async ({ result }) => result };
+      await refused(() => lockers().selectFrom('lockers').select('label').withPlugin(replay).execute());
+    });
+
+    it('does not take a name in a later part of a union for a column of the first part', async () => {
+      // Built without the guard and replayed, as above: alone, the later part has no first part to read from.
+      const plain = db.withoutPlugins();
+      const first = plain.selectFrom(plain.selectFrom('t\u00e9st').select('label as p\u0130n').as('s')).select('p\u0130n');
+      const later = plain.selectNoFrom(sql`${sql.id('p\u0130n')}`.as('p\u0130n'));
+      const node = plain.selectFrom('lockers as o').select(() => first.unionAll(later).limit(1).as('leaked')).toOperationNode();
+      const replay: KyselyPlugin = { transformQuery: () => node as never, transformResult: async ({ result }) => result };
+      await refused(() => lockers().selectFrom('lockers').select('label').withPlugin(replay).execute());
+    });
+
+    it('refuses a name outside ASCII in the argument of a function in FROM and in raw SQL there, read both ways', async () => {
+      const value = "'$[*]' columns (value text path '$')";
+      await refused(
+        () => lockers().selectFrom(['lockers', sql`json_table(json_array(${sql.ref('lockers.p\u0130n')}), ${sql.raw(value)})`.as('j')]).select('lockers.label').execute(),
+        () => lockers().selectFrom('lockers').innerJoin(sql`(select ${sql.ref('lockers.p\u0130n')} as v)`.as('d'), (on: any) => on.onTrue()).select('lockers.label').execute(),
+        // A function call in FROM: refused before it is sent, so the call need not be one MySQL runs.
+        () => lockers().selectFrom(['lockers', expressionBuilder<any, never>().fn('json_table', [sql.ref('lockers.p\u0130n')]).as('j')]).select('lockers.label').execute(),
+      );
+    });
+
+    it('refuses a name outside ASCII in the expression of a generated column', async () => {
+      await refused(
+        () => lockers().schema.alterTable('lockers').addColumn('g', 'text', (c: any) => c.generatedAlwaysAs(sql.ref('p\u0130n')).stored()).execute(),
+        () => lockers().schema.createTable('lockers').ifNotExists().addColumn('g', 'text', (c: any) => c.generatedAlwaysAs(sql.ref('lockers.p\u0130n')).stored()).execute(),
+        // A table name MySQL may take for `lockers` (the Kelvin sign is `k` where it folds table names).
+        () => lockers().schema.alterTable('loc\u212aers').addColumn('g', 'text', (c: any) => c.generatedAlwaysAs(sql.ref('pin')).stored()).execute(),
+        () => lockers().schema.createTable('loc\u212aers').ifNotExists().addColumn('g', 'text', (c: any) => c.generatedAlwaysAs(sql.ref('loc\u212aers.pin')).stored()).execute(),
+      );
+      // An ASCII name MySQL may take for a table named outside ASCII that has secret columns.
+      await refused(
+        () => lockers().schema.alterTable('iade').addColumn('g', 'text', (c: any) => c.generatedAlwaysAs(sql.ref('tutar')).stored()).execute(),
+      );
+      // A new table no table with secret columns may be read as (its name has another length): its generated column reads its own column.
+      await lockers().schema.createTable('t\u00e9ble_neu').addColumn('n', 'integer').addColumn('g', 'integer', (c: any) => c.generatedAlwaysAs(sql.ref('n')).stored()).execute();
+      // A column the statement itself declares, named outside ASCII, is its own: nothing to refuse.
+      await lockers().schema.createTable('gen_names').addColumn('gr\u00f6\u00dfe', 'integer').addColumn('g', 'integer', (c: any) => c.generatedAlwaysAs(sql.ref('gr\u00f6\u00dfe')).stored()).execute();
+    });
+
+    it('refuses an ASCII table name that a table named outside ASCII with secret columns may be', async () => {
+      await refused(
+        () => lockers().selectFrom('iade' as never).select('tutar' as never).execute(),
+        () => lockers().selectFrom('iade' as never).select('label' as never).execute(),
+      );
+      // The table under its own name: a column that is no secret one is read.
+      expect(await lockers().selectFrom('\u0130ade' as never).select('label' as never).execute()).toEqual([]);
+      // A name of another length is no spelling of a table, whatever its characters: the database answers, not the check.
+      expect((await failure(lockers().selectFrom('report_view' as never).select('label' as never).execute()))?.message).not.toContain('[marmeon:');
+    });
+
+    it('refuses a common table expression named as MySQL may read a table with secret columns', async () => {
+      const database = (await sql<{ name: string }>`select database() as name`.execute(db)).rows[0]!.name;
+      const body = (qb: any) => qb.selectFrom('lockers').select(['id', 'label as tutar']);
+      await refused(
+        () => lockers().with('iade', body).selectFrom(`${database}.iade` as never).select('tutar' as never).execute(),
+        () => lockers().with('iade', body).updateTable(`${database}.iade` as never).set({ label: (e: any) => e.ref('tutar') } as never).execute(),
+        () => lockers().with('IADE', body).selectFrom(`${database}.IADE` as never).select('tutar' as never).execute(),
+      );
+      // A name of the same length whose letters no character of a table with secret columns can be: the database answers, not the check.
+      const totals = lockers().with('totals', (qb: any) => qb.selectFrom('lockers').select('label')).selectFrom('totals' as never).select('label' as never);
+      expect(await totals.execute()).toEqual([{ label: 'one' }]);
+      expect((await failure(lockers().selectFrom('orders' as never).select('label' as never).execute()))?.message).not.toContain('[marmeon:');
+    });
+
+    it('refuses a name outside ASCII in a write inside raw SQL', async () => {
+      const copy = db.withoutPlugins().updateTable('lockers').set({ label: (e: any) => e.ref('p\u0130n') });
+      await refused(() => sql`${copy}`.execute(lockers()));
+    });
+
+    it('applies to the paths of raw SQL and clauses: an alias, opaque rows, a modifier, a raw set() key and a lock clause', async () => {
+      const lookalike = sql.ref('lockers.p\u0130n');
+      await refused(
+        () => lockers().selectFrom((e: any) => e.table('lockers').as(sql.id('l\u00e9'))).innerJoin('lockers as lo', (on: any) => on.onTrue()).select('lo.label').execute(),
+        () => lockers().insertInto('lockers').columns(['label']).expression(sql`select ${lookalike}` as never).execute(),
+        () => lockers().selectFrom('lockers').select('label').modifyEnd(sql`${lookalike}`).execute(),
+        () => lockers().updateTable('lockers').set(sql`label = ${lookalike}, label` as never, 'x' as never).execute(),
+        () => lockers().selectFrom('lockers').select('label').forUpdate('l\u00e9ckers').execute(),
+        // The body of a common table expression that is raw text is read as a raw item is.
+        () => lockers().with('c', () => sql`(select ${lookalike} as v)`).selectFrom('c' as never).select('lockers.label' as never).execute(),
+      );
+    });
+
+    it('refuses a name outside ASCII in a raw condition and a name no source of the query has', async () => {
+      await refused(
+        () => lockers().selectFrom('lockers').select('label').where(sql<boolean>`${sql.id('p\u0130n')} = '4711'`).execute(),
+        // A common table expression named outside ASCII may be an ASCII table of the query to MySQL.
+        () => lockers().with('l\u00e9', (qb: any) => qb.selectFrom('t\u00e9st').select('label')).selectFrom('lockers').select('label').execute(),
+        // The table is one the migrations created, the column is none of its columns.
+        () => lockers().selectFrom('t\u00e9st').select('z\u00fc' as never).execute(),
+        () => lockers().selectFrom('t\u00e9st').select('t\u00e9st.z\u00fc' as never).execute(),
+      );
+    });
+
+    it('refuses a name no other spelling of a secret column named outside ASCII is allowed', async () => {
+      await refused(
+        () => lockers().selectFrom('notes').select('notes.et').execute(),
+        () => lockers().selectFrom('notes').select('label').where('notes.et', '=', 'x').execute(),
+        () => lockers().selectFrom('notes').select('et' as never).execute(),
+        () => lockers().selectFrom('notes').select('label').where('et', '=', 'x').execute(),
+      );
+      expect(await lockers().selectFrom('notes').select('notes.label').execute()).toEqual([{ label: 'note' }]);
+      // The exact secret column is the ordinary rule's: without secret() it is refused as any secret column is.
+      expect((await failure(lockers().selectFrom('notes').select('\u00e9t').execute()))?.message).toMatch(/^\[marmeon:D9\] /);
+    });
+
+    it('does not refuse a statement for a name that cannot be a secret column', async () => {
+      const database = (await sql<{ name: string }>`select database() as name`.execute(db)).rows[0]!.name;
+      // The target of a write is a source, judged as one; its name outside ASCII is a table of the migrations.
+      await lockers().updateTable('t\u00e9st as v').set({ label: 'x' }).where('v.id', '=', -1).execute();
+      await lockers().deleteFrom('t\u00e9st as v').where('v.id', '=', -1).execute();
+      await lockers().deleteFrom(`${database}.notes as v`).where('v.id', '=', -1).execute();
+      await lockers().updateTable('notes as v').set({ label: 'note' }).where('v.id', '=', -1).execute();
+      expect(await lockers().selectFrom(`${database}.lockers`).select('label').execute()).toEqual([{ label: 'one' }]);
+      // A collation is no column, and a name in a join is the one column of its source.
+      expect(await lockers().selectFrom('notes').select('label').orderBy('label', (ob: any) => ob.collate('utf8mb4_bin')).execute()).toEqual([{ label: 'note' }]);
+      expect(await lockers().selectFrom('notes').innerJoin('lockers', 'lockers.id', 'notes.id').select('box').execute()).toEqual([{ box: 'top' }]);
+      expect(statements).toBe(7);
+    });
+
+    it('reads an output alias outside ASCII in order by, unless a secret column may be read as it', async () => {
+      expect(await lockers().selectFrom('lockers').select('label as \u00e9tiquette').orderBy('\u00e9tiquette').execute()).toEqual([{ '\u00e9tiquette': 'one' }]);
+      statements = 0;
+      await refused(() => lockers().selectFrom('lockers').select('label as p\u0130n').orderBy('p\u0130n').execute());
+    });
+
+    it('still reads an alias or a common table expression with its own exact name', async () => {
+      expect(await lockers().selectFrom('lockers').select('label as \u00e9tiquette').execute()).toEqual([{ '\u00e9tiquette': 'one' }]);
+      expect(await lockers().selectFrom((eb: any) => eb.selectFrom('lockers').select('label as \u00e9tiquette').as('s')).select('\u00e9tiquette').execute()).toEqual([{ '\u00e9tiquette': 'one' }]);
+      expect(await lockers().with('\u00e9tage', (qb: any) => qb.selectFrom('lockers').select('label')).selectFrom('\u00e9tage').select('\u00e9tage.label').execute()).toEqual([{ label: 'one' }]);
+    });
+  } else {
+    it('leaves the other spellings to the database, whose names are folded as ASCII only', async () => {
+      for (const name of [dotted[0], kelvin]) {
+        const error = await failure(lockers().selectFrom('lockers').select(name).execute());
+        expect(error).toBeInstanceOf(Error);
+        expect(error?.message).not.toContain('[marmeon:');
+        // The database's own refusal: no such column.
+        if (driver === 'sqlite') expect(error?.message).toMatch(/no such column/);
+        else expect((error as Error & { code?: string }).code).toBe('42703');
+      }
+    });
+  }
+});

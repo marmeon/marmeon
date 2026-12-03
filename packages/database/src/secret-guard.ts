@@ -44,6 +44,9 @@ import { MANY, ONE, SECRET } from './placeholders.ts';
 // created stays `*`: there is nothing to enforce on it.
 // Names are compared without ASCII case, as SQLite does (`TOKEN` is `token` there); names in scope that differ only in case are
 // refused, since Postgres tells them apart.
+// On MySQL, which folds names by Unicode rules the guard does not imitate (`İ` is `i`, the Kelvin sign is `k`), a name with a character
+// outside ASCII is trusted only as exactly the name of a column or source in scope, and an ASCII name only where no secret column in
+// scope may be read as it; any other is refused (`#unicode`).
 
 /**
  * What a select (a subquery, a common table expression) outputs: its columns by position (`undefined` for one without a name), and
@@ -366,6 +369,9 @@ class Guard {
   readonly #targets: (Source | undefined)[] = [];
 
   readonly #tables: ReadonlyMap<string, Table>;
+  readonly #mysql: boolean;
+  /** The output aliases of the select whose `group by`, `having` and `order by` are being checked: MySQL looks a name up in them. */
+  #outputs: ReadonlySet<string> | undefined;
 
   /** The first table the migrations do not list that a statement on SQLite names, at any depth; `undefined` on another database. */
   unlisted: string | undefined;
@@ -376,6 +382,7 @@ class Guard {
 
   constructor(metadata: SchemaMetadata, fedBy?: string) {
     this.#metadata = metadata;
+    this.#mysql = metadata.driver === 'mysql';
     this.#tables = tablesOf(metadata);
     this.#fedBy = fedBy;
   }
@@ -404,6 +411,12 @@ class Guard {
     collectColumns(node, expressions, declared);
     if (expressions.length === 0) return;
     const name = tableParts(table).name;
+    // MySQL may take a new name for a table of the migrations that has secret columns (`İ` is `i`): the expressions would read that one.
+    if (this.#mysql && !this.#metadata.kinds.has(name)) {
+      const other = this.#secretTableLike(name);
+      if (other && outsideAscii(name)) this.#unknownTable(name);
+      if (other) this.#unicode(name, other);
+    }
     const known = this.#table(name);
     const sources: Source[] = [{ ref: name, table: name, names: [...(known?.names ?? []), ...declared], secret: known?.secret ?? new Set() }];
     this.#scopes.push(sources);
@@ -460,6 +473,8 @@ class Guard {
     const ctes = this.#with(node.with);
     const sources: Source[] = [];
     this.#scopes.push(sources);
+    const outer = this.#outputs;
+    this.#outputs = undefined;
     try {
       const joins = joinsOf(node.joins);
       const items = fromItems(fromsOf(node.from), joins);
@@ -469,7 +484,11 @@ class Guard {
       if (fed) this.#readConditions([...conditions, node.having], sources);
       else this.#scan(conditions);
       // The rest of the select hands no value out: a modifier is raw SQL that may (`modifyFront`, `modifyEnd`), so it is read.
-      this.#scan(this.#parts(node, shape, 'scan', ['where']));
+      this.#scan(this.#parts(node, shape, 'scan', ['where', 'groupBy', 'having', 'orderBy']));
+      // `group by`, `having` and `order by` may name an output alias of the select (MySQL looks one up there).
+      this.#outputs = this.#aliasesOf(node.selections ?? []);
+      this.#scan([node.groupBy, node.having, node.orderBy]);
+      this.#outputs = undefined;
       this.#read(this.#parts(node, shape, 'read'));
       const output = this.#selections(node, selectionsOf(node.selections), sources);
       // The parts of a union see none of the first part's sources: a name in one resolves in the selects around the compound.
@@ -483,9 +502,17 @@ class Guard {
       }
       return output;
     } finally {
+      this.#outputs = outer;
       this.#scopes.pop();
       if (ctes) this.#ctes.pop();
     }
+  }
+
+  /** The names a select gives its columns with `as`. */
+  #aliasesOf(selections: readonly SelectionNode[]): ReadonlySet<string> {
+    const names = new Set<string>();
+    for (const { selection } of selections) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) names.add(selection.alias.name);
+    return names;
   }
 
   /**
@@ -672,6 +699,9 @@ class Guard {
       const table = tableParts(name.table).name;
       this.#length(table);
       const named = name.columns?.map((column) => columnName(column));
+      // MySQL may read the expression's name as a table of the migrations named outside ASCII, where it folds table names.
+      const like = this.#mysql && !this.#tables.has(fold(table)) ? this.#secretTableLike(table) : undefined;
+      if (like) this.#unicode(table, like);
       const shadows = this.#tables.has(fold(table)) ? 'a table of the migrations' : this.#cte(table) ? 'a common table expression around it' : undefined;
       if (shadows) {
         throw new Error(
@@ -785,6 +815,7 @@ class Guard {
         if (feeds) this.unlisted ??= alias ?? name;
         return { ref, ...(cte.known ? { names: cte.names } : {}), secret: cte.secret, ...(cte.untyped ? { untyped: true } : {}), ...(feeds ? { unlisted: true } : {}) };
       }
+      if (this.#mysql) this.#tableName(name);
       const known = this.#table(name);
       if (!known && this.#metadata.driver === 'sqlite') this.unlisted ??= name;
       // The catalogs hold no data of the app, and a name they share with a table of the migrations is not that table. Another schema
@@ -832,6 +863,18 @@ class Guard {
    * Postgres — a reference to one could read the other's secret column on either: refused.
    */
   #add(sources: Source[], source: Source): Source {
+    if (source.ref && this.#mysql) {
+      // Two sources whose names MySQL may take for one, as it does with a table alias and a table of another spelling.
+      const migrated = (candidate: Source) => candidate.table === candidate.ref && this.#metadata.kinds.has(candidate.ref);
+      for (const scope of this.#scopes) {
+        for (const other of scope) {
+          if (!mayFold(source.ref, other.ref)) continue;
+          // Two tables of the migrations are what MySQL knows them as: it does not mix two real tables up.
+          if (migrated(source) && migrated(other)) continue;
+          this.#unicode(source.ref, other.ref);
+        }
+      }
+    }
     if (source.ref) {
       const key = fold(source.ref);
       for (const scope of this.#scopes) {
@@ -1032,7 +1075,11 @@ class Guard {
     // A lock clause (`for update of users`): the text is read, the tables it names are names, not rows.
     if (kind === 'SelectModifierNode') {
       // The tables a lock names are names, and each must be a table node: anything else there is no name.
-      for (const table of (node as { of?: readonly unknown[] }).of ?? []) tableParts(table);
+      for (const table of (node as { of?: readonly unknown[] }).of ?? []) {
+        const { name } = tableParts(table);
+        // MySQL folds the name a lock clause gives, too: it is judged as any reference to a table of the statement.
+        if (this.#mysql) this.#resolve(name);
+      }
       return this.#read((node as { rawModifier?: unknown }).rawModifier);
     }
     for (const value of childrenOf(node, this.#relation ?? 'This query')) this.#read(value);
@@ -1076,6 +1123,19 @@ class Guard {
     // What assigns is an assignment: a raw node there is written as `set …` and would hold whatever it likes.
     if (kind === 'OnConflictNode' || kind === 'OnDuplicateKeyNode' || kind === 'UpdateQueryNode') listOf((node as { updates?: unknown }).updates, (candidate) => candidate.kind === 'ColumnUpdateNode', 'an assignment');
     if (kind === 'ColumnUpdateNode') return this.#assigned(node as ColumnUpdateNode);
+    // A condition does not hand a value out, but it answers questions about one: its names are checked as exactly as a selection's.
+    if (this.#mysql && kind === 'ReferenceNode') return this.#exactReference(node as ReferenceNode);
+    if (this.#mysql && kind === 'ColumnNode') return this.#exactName(columnName(node));
+    if (this.#mysql && kind === 'IdentifierNode') return this.#exactName(identifier(node));
+    // A table is judged where it becomes a source; its name must still be the name of a table. The name of a collation is no column.
+    if (kind === 'TableNode') return void tableParts(node);
+    if (kind === 'CollateNode') return void identifier((node as { collation?: unknown }).collation);
+    // An alias names an output, which is checked where it is read; an alias that is raw text is walked.
+    if (kind === 'AliasNode') {
+      this.#scan((node as AliasNode).node);
+      if (aliasOf((node as AliasNode).alias) === undefined) this.#scan((node as AliasNode).alias);
+      return;
+    }
     // An insert of a merge: the table written is the merge's.
     if (kind === 'InsertQueryNode') return this.#scan(Object.values(this.#copy(node as InsertQueryNode)));
     if (kind === 'ValuesNode') {
@@ -1131,6 +1191,7 @@ class Guard {
     if (named === undefined) return this.#row(qualifier ?? '');
     if (qualifier === undefined) return this.#name(named);
     const source = this.#resolve(qualifier);
+    if (this.#mysql) this.#exactColumn(source, named);
     if (source.untyped) this.#unreadable(source);
     const column = named;
     this.#length(qualifier);
@@ -1147,6 +1208,7 @@ class Guard {
   /** A name without a table: any source in scope may have it as a column (over-strict on purpose) — or be it, as a whole row. */
   #name(name: string): void {
     this.#length(name);
+    if (this.#mysql) this.#exactName(name);
     for (const sources of this.#scopes.toReversed()) {
       for (const source of sources) {
         if (source.untyped) this.#unreadable(source);
@@ -1184,8 +1246,11 @@ class Guard {
       const source = sources.find((candidate) => fold(candidate.ref) === fold(name));
       if (source) return source;
     }
+    // Not a source of the select by this spelling: MySQL may still take it for one, whatever a common table expression of that name is.
+    if (this.#mysql) this.#qualifier(name);
     const cte = this.#cte(name);
     if (cte) return { ref: name, names: cte.names, secret: cte.secret, ...(cte.untyped ? { untyped: true } : {}) };
+    if (this.#mysql) this.#tableName(name);
     const known = this.#table(name);
     return { ref: name, table: name, ...(known?.names && this.#metadata.managed ? { spelled: true } : {}), ...(known ? {} : { unplaced: true }), secret: known?.secret ?? new Set() };
   }
@@ -1198,6 +1263,109 @@ class Guard {
           'columns cannot tell it from another that starts the same. Use a shorter name. See docs/migrations.md#secret-columns.'),
       );
     }
+  }
+
+  /** MySQL: refuses a qualifier that no source in scope has by this spelling when one in scope may be what MySQL takes it for. */
+  #qualifier(name: string): void {
+    for (const sources of this.#scopes) {
+      const other = sources.find((source) => mayFold(source.ref, name));
+      if (other) this.#unicode(name, other.ref);
+    }
+  }
+
+  /**
+   * MySQL: refuses a table name outside ASCII that no migration created, and an ASCII one that a common table expression, or a table of
+   * the migrations with secret columns named outside ASCII, may be taken for (where MySQL folds table names, `İade` is `iade`).
+   */
+  #tableName(name: string): void {
+    if (outsideAscii(name)) {
+      if (!this.#metadata.kinds.has(name)) this.#unknownTable(name);
+      return;
+    }
+    for (const ctes of this.#ctes) {
+      const other = [...ctes.keys()].find((cte) => mayFold(cte, name));
+      if (other) this.#unicode(name, other);
+    }
+    if (!this.#metadata.kinds.has(name)) {
+      const other = this.#secretTableLike(name);
+      if (other) this.#unicode(name, other);
+    }
+  }
+
+  /** MySQL: a table of the migrations with secret columns that MySQL may take `name` for, if it is not exactly that table. */
+  #secretTableLike(name: string): string | undefined {
+    return [...this.#metadata.secrets].find(([other, columns]) => columns.size > 0 && other !== name && tableMayFold(other, name))?.[0];
+  }
+
+  /** A reference as a condition or other part that hands out no value: only its spelling is checked (MySQL). */
+  #exactReference(node: ReferenceNode): void {
+    const { qualifier, column } = referenceParts(node);
+    if (column === undefined || this.#scopes.length === 0) return;
+    if (qualifier === undefined) return this.#exactName(column);
+    this.#exactColumn(this.#resolve(qualifier), column);
+  }
+
+  /**
+   * MySQL: a column of `source`. A name outside ASCII must be exactly one of the source's columns; an ASCII name that is not
+   * one must not be one a secret column of the source may be read as.
+   */
+  #exactColumn(source: Source, column: string): void {
+    if (source.names?.includes(column)) return;
+    if (outsideAscii(column)) this.#unicode(column);
+    this.#lookalike(column, [source]);
+  }
+
+  /**
+   * MySQL: a name without a table is looked up in the select's own sources first, then in the ones around it. In the first scope
+   * that has a column of exactly this name it is that column; a scope with a secret column MySQL may read it as is refused. A name
+   * outside ASCII that no scope has as a column is refused.
+   */
+  #exactName(name: string): void {
+    // No source: a statement of the schema (a create, an alter) names its own columns, and nothing in it reads one.
+    if (this.#scopes.length === 0) return;
+    for (const [at, sources] of this.#scopes.toReversed().entries()) {
+      if (!this.#hidden.includes(sources) && sources.some((source) => source.names?.includes(name))) return;
+      // An output alias of the select: where MySQL looks one up (`order by`), it is the select's own.
+      const alias = at === 0 && this.#outputs?.has(name) === true;
+      this.#lookalike(name, sources);
+      if (alias) return;
+    }
+    if (outsideAscii(name)) this.#unicode(name);
+  }
+
+  /** Refuses `name` when a secret column of one of `sources` is one MySQL may read it as. */
+  #lookalike(name: string, sources: readonly Source[]): void {
+    for (const source of sources) {
+      for (const secret of source.secret) if (mayFold(secret, name)) this.#unicode(name, secret);
+    }
+  }
+
+  /** Refuses a table named outside ASCII that the migrations do not list: MySQL may read it as another spelling, and its columns are unknown. */
+  #unknownTable(name: string): never {
+    throw new Error(
+      withCode('D10', `${this.#relation ?? 'This query'} reads the table ${JSON.stringify(name)}, which is named outside ASCII and which no migration created ` +
+        '(on a connection with `managed: false`: that the database does not list), so the check for secret columns cannot tell which table MySQL reads. ' +
+        'See docs/migrations.md#secret-columns.'),
+    );
+  }
+
+  /** Refuses a name the guard cannot match exactly on MySQL, before anything is sent. `other` is the name it may be taken for. */
+  #unicode(name: string, other?: string): never {
+    const subject = this.#relation ?? 'This query';
+    const advice = 'See docs/migrations.md#secret-columns.';
+    if (other === undefined) {
+      throw new Error(
+        withCode('D10', `${subject} names the column ${JSON.stringify(name)}, which has a character outside ASCII and is not exactly the name of a column of a source of the query. ` +
+          `MySQL may read it as another spelling (it folds İ to i), so the check for secret columns cannot tell. Write it exactly as the column has it. ${advice}`),
+      );
+    }
+    const reason = outsideAscii(name)
+      ? `${JSON.stringify(name)} is named outside ASCII and MySQL may read it as ${JSON.stringify(other)}`
+      : `${JSON.stringify(other)} is named outside ASCII and MySQL may read ${JSON.stringify(name)} as it`;
+    throw new Error(
+      withCode('D10', `${subject} is refused because ${reason}, and the check for secret columns cannot tell the two apart. ` +
+        `Rename the one outside ASCII, or write the other name exactly as the table or alias has it. ${advice}`),
+    );
   }
 
   #refuse(what: string): never {
@@ -1238,6 +1406,48 @@ interface Table {
   /** Unknown for a table with secret columns the catalog does not list (none, unless the books and the schema disagree). */
   readonly names?: readonly string[];
   readonly secret: ReadonlySet<string>;
+}
+
+/**
+ * Whether MySQL may take two table names for one where it folds table names: it lowercases them character by character, so the names
+ * have as many characters; two ASCII ones are the same letter, and a character outside ASCII may be an ASCII letter only where its
+ * lower or upper case starts with it (`İ` is `i`, the Kelvin sign `k`). Two characters outside ASCII may always be one.
+ */
+function tableMayFold(a: string, b: string): boolean {
+  const left = [...a];
+  const right = [...b];
+  if (left.length !== right.length) return false;
+  return left.every((character, at) => sameLetter(character, right[at]!));
+}
+
+function sameLetter(a: string, b: string): boolean {
+  if (outsideAscii(a) && outsideAscii(b)) return true;
+  if (!outsideAscii(a) && !outsideAscii(b)) return a.toLowerCase() === b.toLowerCase();
+  const [other, ascii] = outsideAscii(a) ? [a, b.toLowerCase()] : [b, a.toLowerCase()];
+  return [other.toLowerCase(), other.toUpperCase()].some((cased) => cased[0]!.toLowerCase() === ascii);
+}
+
+/**
+ * Whether MySQL may take the names `a` and `b` for one, which only a character outside ASCII can make it do: it folds to none or
+ * more ASCII ones, so the ASCII characters of the one occur, in order, in the other. Two names outside ASCII may always be one.
+ */
+function mayFold(a: string, b: string): boolean {
+  if (a === b) return false;
+  const [folded, plain] = outsideAscii(a) ? [a, b] : [b, a];
+  if (!outsideAscii(folded)) return false;
+  if (outsideAscii(plain)) return true;
+  const rest = [...plain.toLowerCase()];
+  let at = 0;
+  for (const character of [...folded].filter((c) => c.charCodeAt(0) <= 0x7f)) {
+    at = rest.indexOf(character.toLowerCase(), at) + 1;
+    if (at === 0) return false;
+  }
+  return true;
+}
+
+/** Whether `name` has a character outside ASCII. */
+export function outsideAscii(name: string): boolean {
+  return [...name].some((character) => character.charCodeAt(0) > 0x7f);
 }
 
 /** A name as SQLite compares it: ASCII letters in lower case (only those — SQLite folds no other letter by default). */

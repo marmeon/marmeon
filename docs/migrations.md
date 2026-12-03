@@ -1225,7 +1225,7 @@ A secret column is written like any other, but:
   migrations do not describe, such as one a migration of a newer release added while an older process still runs, or one raw SQL or
   another tool added, is not selected, so it can never be a secret column that went unnoticed. Name it in the query to read it. A
   table no migration created (one raw SQL or another tool made) keeps `select *`, and so does every table of a connection with
-  `managed: false`;
+  `managed: false`. On MySQL a name outside ASCII narrows this, as the MySQL rule below says;
 - a query reads it only with `secret(eb, 'password')`, in the one place that needs it. A query that names it otherwise, or reads the
   table's whole row as one value (`eb.table('users')` in a function), is refused before it is sent;
 - a subquery or a common table expression that reads it with `secret()` passes it on as a secret column: the query around it asks
@@ -1237,6 +1237,23 @@ A secret column is written like any other, but:
 - names count without regard to case, as SQLite reads them: `TOKEN` is the secret column `token`. Two names of a query that
   differ only in case — an alias `K` inside a query on `k`, a common table expression `USERS` — are refused, since Postgres tells
   them apart;
+- on MySQL, a name outside ASCII must be exactly one the check knows. The check does not imitate MySQL's Unicode folding (`İ` is
+  `i`), so it refuses any other name before the statement is sent (D10), in a selection, a `where()`, a join, a `set()` or the expression
+  of a generated column:
+  - an unqualified name outside ASCII must be a column of a source of the query, written exactly as it has it;
+  - a qualified name must name a source of the query, and a column of it, exactly;
+  - a table outside ASCII must be one the migrations created. On a connection with `managed: false` it must be one the database
+    lists. A column outside ASCII of a table no migration created is refused too, since the check does not know its columns;
+  - a common table expression is refused under a name MySQL may read as a table of the migrations with secret columns;
+  - a table alias or a common table expression named outside ASCII is refused next to a source whose name MySQL may read as it,
+    and so is an ASCII alias next to a table the migrations named outside ASCII;
+  - an ASCII name is refused where a secret column named outside ASCII in the query may be read as it;
+  - an ASCII table name that is no table of the migrations is refused where a table the migrations named outside ASCII with secret
+    columns may be read as it (`iade` for `İade`, where MySQL folds table names), and so is a table named outside ASCII in a
+    `db.schema.createTable()` or `db.schema.alterTable()` with a generated column, where a table with secret columns may be read as it (two table names may be one to the check when they have as
+    many characters, and each ASCII letter of the one is the same letter in the other or a character whose upper or lower case starts
+    with it);
+  - in `order by`, `group by` and `having` you may use an output alias of the select, unless a secret column may be read as it;
 - the value of a `set()` (an update's, an upsert's `doUpdateSet`, a merge's) and the values of an insert are read like a selection,
   so `set((eb) => ({ name: eb.ref('password') }))` is refused: the copy would sit in a readable column. A value may carry a secret
   when a secret column receives it, even one read from another table. `excluded` in an upsert is the row that was to be inserted and

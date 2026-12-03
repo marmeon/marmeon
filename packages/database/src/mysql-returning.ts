@@ -4,6 +4,7 @@ import { withCode } from '@marmeon/core/internal';
 import type { Connection } from './builder.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { mysqlDuplicateKey } from './mysql-duplicates.ts';
+import { outsideAscii } from './secret-guard.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
 
 // MySQL has no RETURNING. A write returns its row by reading it back by the primary key, in the transaction (or savepoint) the write ran
@@ -69,7 +70,7 @@ function isPlainKeyValue(value: unknown): boolean {
  */
 export function checkNames(key: ReadBackKey, names: readonly string[], method: string): void {
   for (const name of names) {
-    if ([...name].some((character) => character.charCodeAt(0) > 0x7f)) {
+    if (outsideAscii(name)) {
       if (!key.known.has(name)) refuse(`${method}() on MySQL reads the row back by its primary key, and ${key.table} has no column named ${JSON.stringify(name)}: MySQL may take it for another spelling of a key column.`);
       continue;
     }
