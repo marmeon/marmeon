@@ -213,7 +213,10 @@ The store writes through a connection of its own, never inside your app's transa
 is open survives its rollback. On Postgres it opens a small pool of its own. On SQLite, give the sessions a file of their own: the
 app's own file has a single connection, and a session written inside a transaction there fails with an error that says so.
 
-On MySQL, which cannot be selected yet ([MySQL](database.md#mysql)), a new session is a plain insert, and a duplicate id answers
+On MySQL, which cannot be selected yet ([MySQL](database.md#mysql)), the `id` and `user_id` columns must use the collation
+`utf8mb4_0900_bin`, so that ending the sessions of one user never ends those of another whose id differs in case. The migration of
+`marmeon make:session-table` creates them that way. On first use the store reads their collation and refuses a table of any other
+with error [D6](errors.md#server-error-codes). A new session is a plain insert, and a duplicate id answers
 with a conflict. A write over a stored session compares its version, as on the other databases.
 
 ### Expiry and clean-up

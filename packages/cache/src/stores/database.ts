@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { SystemClock, type Clock } from '@marmeon/core';
+import { withCode } from '@marmeon/core/internal';
 import type { Connection } from '@marmeon/database';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
 
@@ -55,6 +56,8 @@ export class DatabaseStore implements CacheStore, LockStore {
   readonly #connection: () => Promise<DatabaseStoreConnection>;
   readonly #clock: Clock;
   #database: Promise<Database> | undefined;
+  /** MySQL: the check of the key columns' collation, kept once it passed. */
+  #keyCollations: Promise<void> | undefined;
 
   /** `connection`: resolved on first use — the store is built before the database package's provider boots. */
   constructor(connection: DatabaseStoreConnection | (() => Promise<DatabaseStoreConnection>), clock: Clock = new SystemClock()) {
@@ -182,9 +185,11 @@ export class DatabaseStore implements CacheStore, LockStore {
     const k = storedKey(driver, name);
     const now = this.#clock.now();
     if (driver === 'mysql') {
-      // An expired lock goes first, then a plain insert; a duplicate key means a lock that is held: this owner's is extended
-      // (the update matches nothing for another owner), and the owner read back says whose it is. A deadlock victim (callers
-      // racing on a row just deleted) applied nothing: a live lock decides it, and without one it runs again, a bounded number of times.
+      // An expired lock goes first, then a plain insert. A duplicate key or a deadlock sends it to the owner's refresh: the update
+      // matches this owner's row (live or not) or nothing. The matched rows decide, not a read-back that may come from another
+      // connection: with CLIENT_FOUND_ROWS they count a row that matched, so an unchanged expiration still counts as 1, and this is
+      // a plain UPDATE, not an upsert. A duplicate key without a match fails closed (another owner holds it, or it is gone: false). A
+      // deadlock victim applied nothing and runs again, a bounded number of times, and is then thrown.
       for (let attempt = 1; ; attempt++) {
         try {
           await sql`delete from cache_locks where "key" = ${k} and expiration <= ${now}`.execute(db);
@@ -192,14 +197,10 @@ export class DatabaseStore implements CacheStore, LockStore {
           return true;
         } catch (error) {
           if (!isUniqueViolation(error) && !isDeadlock(error)) throw error;
-          await sql`update cache_locks set expiration = ${expires} where "key" = ${k} and owner = ${owner}`.execute(db);
-          const { rows } = await sql<{ owner: string; expiration: number | string }>`select owner, expiration from cache_locks where "key" = ${k}`.execute(db);
-          const row = rows[0];
-          if (row && Number(row.expiration) > now) return row.owner === owner;
-          if (attempt >= DEADLOCK_ATTEMPTS) {
-            if (isDeadlock(error)) throw error;
-            return false;
-          }
+          const refreshed = await sql`update cache_locks set expiration = ${expires} where "key" = ${k} and owner = ${owner}`.execute(db);
+          if (refreshed.numAffectedRows === 1n) return true;
+          if (!isDeadlock(error)) return false;
+          if (attempt >= DEADLOCK_ATTEMPTS) throw error;
         }
       }
     }
@@ -267,7 +268,45 @@ export class DatabaseStore implements CacheStore, LockStore {
     // Imported here, not at the top: @marmeon/database is an optional peer of the cache.
     this.#database ??= import('@marmeon/database');
     const [connection, database] = await Promise.all([this.#connection(), this.#database]);
+    // Before any keyed statement: on MySQL a key is the same key only when its column compares bytes.
+    if (connection.driver === 'mysql') await this.#requireBinaryKeys(connection.db, database.sql);
     return { ...connection, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
+  }
+
+  /** A failed check is made again on the next call; calls that arrive while one runs share it. */
+  #requireBinaryKeys(db: Connection<any>, sql: Sql): Promise<void> {
+    this.#keyCollations ??= checkKeyCollations(db, sql).catch((error: unknown) => {
+      this.#keyCollations = undefined;
+      throw error;
+    });
+    return this.#keyCollations;
+  }
+}
+
+/** The columns whose values the store compares as keys, and the collation MySQL must give them: exact, so `profile:aB3` and `profile:Ab3` stay two keys. */
+const MYSQL_KEY_COLUMNS = [
+  { table: CACHE_TABLE, column: 'key', type: 'varchar(768) not null' },
+  { table: CACHE_LOCKS_TABLE, column: 'key', type: 'varchar(768) not null' },
+  { table: CACHE_LOCKS_TABLE, column: 'owner', type: 'varchar(255) not null' },
+] as const;
+const MYSQL_KEY_COLLATION = 'utf8mb4_0900_bin';
+
+async function checkKeyCollations(db: Connection<any>, sql: Sql): Promise<void> {
+  const { rows } = await sql<{ table_name: string; column_name: string; collation_name: string | null }>`select table_name as table_name, column_name as column_name, collation_name as collation_name
+    from information_schema.columns where table_schema = database() and table_name in (${CACHE_TABLE}, ${CACHE_LOCKS_TABLE}) and column_name in ('key', 'owner')`.execute(db);
+  for (const { table, column, type } of MYSQL_KEY_COLUMNS) {
+    const found = rows.find((row) => row.table_name === table && row.column_name === column);
+    if (!found) {
+      throw new Error(withCode('D6', `There is no column ${table}.${column}, which CACHE_DRIVER=database needs: run the migration of \`marmeon make:cache-table\` (marmeon migrate).`));
+    }
+    if (found.collation_name === MYSQL_KEY_COLLATION) continue;
+    throw new Error(
+      withCode(
+        'D6',
+        `The column ${table}.${column} has the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}, and CACHE_DRIVER=database on MySQL needs ${MYSQL_KEY_COLLATION}: with another collation two keys that differ in case or trailing spaces are one key, and share a value, a count or a lock. ` +
+          `The migration of \`marmeon make:cache-table\` creates the table that way; for a table made otherwise, run alter table ${table} modify \`${column}\` ${type} collate ${MYSQL_KEY_COLLATION}.`,
+      ),
+    );
   }
 }
 

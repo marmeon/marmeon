@@ -1,4 +1,5 @@
 import { SystemClock, type Clock } from '@marmeon/core';
+import { withCode } from '@marmeon/core/internal';
 import type { Connection } from '@marmeon/database';
 import { SessionStore, type SessionWrite, type SessionWriteResult, type StoredSession } from '../store.ts';
 
@@ -38,6 +39,8 @@ export class DatabaseSessionStore extends SessionStore {
   readonly #lifetime: number;
   readonly #clock: Clock;
   #database: Promise<Database> | undefined;
+  /** MySQL: the check of the text columns' collation, kept once it passed. */
+  #collations: Promise<void> | undefined;
 
   /**
    * `connection`: resolved on first use — the store is built before the database package's provider boots.
@@ -112,6 +115,43 @@ export class DatabaseSessionStore extends SessionStore {
     // Imported here, not at the top: @marmeon/database is an optional peer of the session.
     this.#database ??= import('@marmeon/database');
     const [connection, database] = await Promise.all([this.#connection(), this.#database]);
+    // Before any statement: on MySQL an id or a user id is the same one only when its column compares bytes.
+    if (connection.driver === 'mysql') await this.#requireBinaryColumns(connection.db, database.sql);
     return { db: connection.db, driver: connection.driver, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
+  }
+
+  /** A failed check is made again on the next call; calls that arrive while one runs share it. */
+  #requireBinaryColumns(db: Connection<any>, sql: Sql): Promise<void> {
+    this.#collations ??= checkCollations(db, sql).catch((error: unknown) => {
+      this.#collations = undefined;
+      throw error;
+    });
+    return this.#collations;
+  }
+}
+
+/** The columns the store compares with `=`, and the collation MySQL must give them: exact, so `V1StGXR8` and `v1stgxr8` stay two users. */
+const MYSQL_COMPARED_COLUMNS = [
+  { column: 'id', type: 'varchar(64) not null' },
+  { column: 'user_id', type: 'varchar(255) null' },
+] as const;
+const MYSQL_COLLATION = 'utf8mb4_0900_bin';
+
+async function checkCollations(db: Connection<any>, sql: Sql): Promise<void> {
+  const { rows } = await sql<{ column_name: string; collation_name: string | null }>`select column_name as column_name, collation_name as collation_name
+    from information_schema.columns where table_schema = database() and table_name = ${SESSIONS_TABLE} and column_name in ('id', 'user_id')`.execute(db);
+  for (const { column, type } of MYSQL_COMPARED_COLUMNS) {
+    const found = rows.find((row) => row.column_name === column);
+    if (!found) {
+      throw new Error(withCode('D6', `There is no column ${SESSIONS_TABLE}.${column}, which SESSION_DRIVER=database needs: run the migration of \`marmeon make:session-table\` (marmeon migrate).`));
+    }
+    if (found.collation_name === MYSQL_COLLATION) continue;
+    throw new Error(
+      withCode(
+        'D6',
+        `The column ${SESSIONS_TABLE}.${column} has the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}, and SESSION_DRIVER=database on MySQL needs ${MYSQL_COLLATION}: with another collation two ids or user ids that differ in case or trailing spaces are one, and ending one user's sessions would end another's. ` +
+          `The migration of \`marmeon make:session-table\` creates the table that way; for a table made otherwise, run alter table ${SESSIONS_TABLE} modify \`${column}\` ${type} collate ${MYSQL_COLLATION}.`,
+      ),
+    );
   }
 }

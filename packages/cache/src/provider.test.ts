@@ -14,6 +14,7 @@ import { CacheConfig, cacheTablesConnection, CacheServiceProvider } from './inde
 import { Limit, RateLimiter, throttle } from './rate-limiter.ts';
 import { DatabaseStore } from './stores/database.ts';
 import { RedisStore } from './stores/redis.ts';
+import { withBinaryKeys } from './__fixtures__/mysql-on-sqlite.ts';
 import { freshTarget, migrate, PGSQL_URL, REDIS_URL } from './__fixtures__/stores.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { openRoutes } from './test-helpers/open-routes.ts';
@@ -133,7 +134,7 @@ describe('CACHE_DRIVER', () => {
     await migrate(connections);
     const queries: string[] = [];
     connections.onQuery((query) => queries.push(query.sql));
-    const again = asMysql(connections.get());
+    const again = asMysql(withBinaryKeys(connections.get()));
     try {
       expect(await app.container.make(Cache).add('k', 'v', 60)).toBe(true);
       expect(queries.some((query) => query.startsWith('insert into cache ("key"'))).toBe(true);
