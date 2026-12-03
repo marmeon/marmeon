@@ -17,7 +17,7 @@ AdonisJS describes itself as a backend-first, type-safe framework for building w
 | Routing | [Routes declared in each module's routes file](../../../../docs/routing.md#route-files) | Routes defined in one routes file with the router service |
 | Pages | [React components, rendered on the server and hydrated](../../../../docs/pages.md#server-rendering) | Edge templates, or Inertia with React or Vue and optional server rendering |
 | Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | VineJS validation at the controller level |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction) | Lucid, an Active Record ORM built on Knex, with MySQL, PostgreSQL, SQLite, MSSQL and Turso |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql) | Lucid, an Active Record ORM built on Knex, with MySQL, PostgreSQL, SQLite, MSSQL and Turso |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | Session and access-token guards; registration and password recovery are outside its scope |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Bouncer abilities and policies |
 | Jobs | [Queues with a database or Redis driver](../../../../docs/queues.md#drivers) | An experimental queue package with Redis, database and sync adapters |
@@ -29,7 +29,7 @@ AdonisJS describes itself as a backend-first, type-safe framework for building w
 
 AdonisJS ships Lucid, an Active Record ORM built on Knex, with models, migrations, seeders and factories, and with support for MySQL, PostgreSQL, Turso, SQLite and MSSQL.
 
-Marmeon talks to the database through [Kysely, a query builder that knows every table and column of your app as a type](../../../../docs/database.md#introduction), and reads and writes rows through [repositories](../../../../docs/queries.md#repositories). [Migrations](../../../../docs/migrations.md#introduction) are the history of the schema, and your table types are generated from them. A new app runs on SQLite, and Postgres works the same way once you install its driver. [MySQL cannot be selected yet](../../../../docs/database.md#mysql).
+Marmeon talks to the database through [Kysely, a query builder that knows every table and column of your app as a type](../../../../docs/database.md#introduction), and reads and writes rows through [repositories](../../../../docs/queries.md#repositories). [Migrations](../../../../docs/migrations.md#introduction) are the history of the schema, and your table types are generated from them. A new app runs on SQLite, and Postgres works once you install its driver. [MySQL 8.4 or newer](../../../../docs/database.md#mysql) works with the mysql2 driver, and its [migrations](../../../../docs/migrations.md#mysql) and [row writes](../../../../docs/queries.md#writing-on-mysql) differ.
 
 ### Pages and the front end
 
@@ -71,14 +71,14 @@ AdonisJS has Transmit, a Server-Sent Events module with channels that you can pr
 
 ## When AdonisJS is the better choice
 
-- You need SQL Server or libSQL as your app's database. Lucid supports both, and Marmeon's database layer takes [SQLite or Postgres](../../../../docs/database.md#configuration).
+- You need SQL Server or libSQL as your app's database. Lucid supports both, and Marmeon's [database layer](../../../../docs/database.md#configuration) does not.
 - You need an OAuth 2.1 authorization server for other apps, command-line tools or AI agents. AdonisJS has a package for it, and Marmeon's [OAuth package](../../../../docs/oauth.md#introduction) is the client side, for signing users in with a provider.
 - You already have a front end in Edge templates or in Inertia pages of another UI library. AdonisJS supports both, and Marmeon's pages are [React components](../../../../docs/pages.md#introduction).
 
 ## Moving from AdonisJS
 
 - **Routes and controllers.** The routes file becomes [routes in each module's routes file](../../../../docs/routing.md#route-files), and controllers become [classes with `handle()`](../../../../docs/controllers.md#introduction).
-- **Models and migrations.** Lucid models become [Kysely tables and repositories](../../../../docs/queries.md#repositories), migrations become [Marmeon migrations](../../../../docs/migrations.md#introduction), and seeders and factories become [seeders and factories](../../../../docs/seeding.md#introduction). A MySQL, SQL Server or libSQL database has no counterpart.
+- **Models and migrations.** Lucid models become [Kysely tables and repositories](../../../../docs/queries.md#repositories), migrations become [Marmeon migrations](../../../../docs/migrations.md#introduction), and seeders and factories become [seeders and factories](../../../../docs/seeding.md#introduction). A MySQL database can stay, and [migrations run on it](../../../../docs/migrations.md#mysql). A SQL Server or libSQL database has no counterpart.
 - **Validators.** VineJS validators become [validation rules](../../../../docs/validation.md#introduction) on the route's request.
 - **Auth.** The session and access-token guards become [sign-in](../../../../docs/authentication.md#introduction) and [API tokens](../../../../docs/api-tokens.md#introduction), and social sign-in becomes [OAuth providers](../../../../docs/oauth.md#the-built-in-providers).
 - **Bouncer.** Abilities and policies become [policies](../../../../docs/authorization.md#writing-policies).

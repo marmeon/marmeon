@@ -19,7 +19,7 @@ Next.js is a React framework. Its documentation describes file-system routing, w
 | Pages | [React components, rendered on the server and hydrated](../../../../docs/pages.md#server-rendering) | Server Components by default; only Client Components hydrate |
 | Handling a request | [Controllers](../../../../docs/controllers.md#introduction) | Server Actions and Route Handlers |
 | Request checks | [Middleware](../../../../docs/middleware.md#introduction) | Proxy, which is optional |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction) | Queries through an ORM or a database client of your choice, as the documentation shows |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql) | Queries through an ORM or a database client of your choice, as the documentation shows |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [remember me](../../../../docs/authentication.md#remember-me), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | An authentication library that you choose from the documentation's list |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Checks you write in each Server Function and Route Handler |
 | Caching | [A cache you read and write by key](../../../../docs/cache.md#using-the-cache) | Cache Components, on in new apps from create-next-app's recommended defaults |

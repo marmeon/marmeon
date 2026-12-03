@@ -19,7 +19,7 @@ Firebase groups its products under "Store data and set up server-side logic". [C
 | Validation | [Validation rules on a route's request](../../../../docs/validation.md#introduction) | Security Rules can check the data of a client's write |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [passkeys](../../../../docs/passkeys.md#introduction), [two-factor](../../../../docs/two-factor-authentication.md#introduction) and [social login](../../../../docs/oauth.md#the-built-in-providers) | Firebase Authentication: passwords, phone numbers, federated providers and anonymous sign-in |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Security Rules for Firestore, Realtime Database and Cloud Storage |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction), and [migrations](../../../../docs/migrations.md#introduction) | Firestore documents without a schema; SQL Connect on Postgres |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql), and [migrations](../../../../docs/migrations.md#introduction) | Firestore documents without a schema; SQL Connect on Postgres |
 | Jobs | [Jobs with workers](../../../../docs/queues.md#introduction) | Task queue functions on Google Cloud Tasks |
 | Scheduled work | [A scheduler](../../../../docs/scheduling.md#introduction) | Scheduled functions, run by Cloud Scheduler |
 | Mail | [Mail with views and previews](../../../../docs/mail.md#introduction) | Authentication sends its own emails; the Trigger Email extension sends others until March 2027 |

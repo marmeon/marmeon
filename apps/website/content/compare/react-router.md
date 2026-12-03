@@ -18,7 +18,7 @@ React Router calls itself a multi-strategy router for React, one that you can us
 | Pages | [React components, rendered on the server and hydrated](../../../../docs/pages.md#server-rendering) | Client rendering, server rendering or pre-rendering, as you choose |
 | Handling a request | [Controllers](../../../../docs/controllers.md#introduction) | Loaders for reading data and actions for changing it |
 | Request checks | [Middleware](../../../../docs/middleware.md#introduction) | Middleware on a route or a common ancestor |
-| Database | [Kysely, with SQLite or Postgres](../../../../docs/database.md#introduction) | A database client that your loaders and actions call |
+| Database | [Kysely](../../../../docs/database.md#introduction), with SQLite, Postgres or [MySQL 8.4 or newer](../../../../docs/database.md#mysql) | A database client that your loaders and actions call |
 | Sign-in | [Passwords](../../../../docs/authentication.md#signing-in), [remember me](../../../../docs/authentication.md#remember-me), [passkeys](../../../../docs/passkeys.md#passwordless-sign-in) and [two-factor](../../../../docs/two-factor-authentication.md#introduction) | Cookie and session storage; the sign-in itself you write |
 | Authorization | [Policies in TypeScript](../../../../docs/authorization.md#writing-policies), and [every route decides](../../../../docs/authorization.md#every-route-decides) | Checks you write in each loader and action |
 | Sessions | [A session store with several drivers](../../../../docs/session.md#introduction) | Cookie, memory, file and database-backed session storage, used in loaders and actions |
