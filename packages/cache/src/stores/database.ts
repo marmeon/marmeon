@@ -292,18 +292,19 @@ const MYSQL_KEY_COLUMNS = [
 const MYSQL_KEY_COLLATION = 'utf8mb4_0900_bin';
 
 async function checkKeyCollations(db: Connection<any>, sql: Sql): Promise<void> {
-  const { rows } = await sql<{ table_name: string; column_name: string; collation_name: string | null }>`select table_name as table_name, column_name as column_name, collation_name as collation_name
+  const { rows } = await sql<{ table_name: string; column_name: string; collation_name: string | null; data_type: string }>`select table_name as table_name, column_name as column_name, collation_name as collation_name, data_type as data_type
     from information_schema.columns where table_schema = database() and table_name in (${CACHE_TABLE}, ${CACHE_LOCKS_TABLE}) and column_name in ('key', 'owner')`.execute(db);
   for (const { table, column, type } of MYSQL_KEY_COLUMNS) {
     const found = rows.find((row) => row.table_name === table && row.column_name === column);
     if (!found) {
       throw new Error(withCode('D6', `There is no column ${table}.${column}, which CACHE_DRIVER=database needs: run the migration of \`marmeon make:cache-table\` (marmeon migrate).`));
     }
-    if (found.collation_name === MYSQL_KEY_COLLATION) continue;
+    if (found.collation_name === MYSQL_KEY_COLLATION && found.data_type === 'varchar') continue;
+    const what = found.collation_name === MYSQL_KEY_COLLATION ? `the type "${found.data_type}"` : `the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}`;
     throw new Error(
       withCode(
         'D6',
-        `The column ${table}.${column} has the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}, and CACHE_DRIVER=database on MySQL needs ${MYSQL_KEY_COLLATION}: with another collation two keys that differ in case or trailing spaces are one key, and share a value, a count or a lock. ` +
+        `The column ${table}.${column} has ${what}, and CACHE_DRIVER=database on MySQL needs a varchar with ${MYSQL_KEY_COLLATION}: with another collation, or a padded type such as char, two keys that differ in case or trailing spaces are one key, and share a value, a count or a lock. ` +
           `The migration of \`marmeon make:cache-table\` creates the table that way; for a table made otherwise, run alter table ${table} modify \`${column}\` ${type} collate ${MYSQL_KEY_COLLATION}.`,
       ),
     );

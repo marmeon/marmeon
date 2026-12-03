@@ -62,6 +62,23 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
     }
   }
 
+  for (const column of Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]) {
+    it(`refuses ${column} as a char in utf8mb4_0900_bin with D6, and writes nothing — a char pads, so 'a' and 'a ' would be one key`, async () => {
+      const [table, name] = column.split('.') as [string, string];
+      const alter = (to: string) => sql.raw(`alter table ${table} modify ${name === 'key' ? '"key"' : name} ${to}`).execute(db());
+      await alter('char(255) not null collate utf8mb4_0900_bin');
+      try {
+        const store = new DatabaseStore({ db: db(), driver: 'mysql' }, new TestClock());
+        const refused = await touch[column](store).then(() => undefined, (error: unknown) => error as Error);
+        expect(refused?.message).toMatch(new RegExp(`^\\[marmeon:D6\\] The column ${column.replace('.', '\\.')} has the type "char"`));
+        expect(refused?.message).toContain('varchar');
+        expect(await rows()).toBe(0);
+      } finally {
+        await alter(`${name === 'owner' ? 'varchar(255)' : 'varchar(768)'} not null collate utf8mb4_0900_bin`);
+      }
+    });
+  }
+
   it('prints a statement that can be run as it stands, and the store works after it', async () => {
     for (const column of Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]) {
       // A store that passed its check keeps the answer: each column gets a store of its own.

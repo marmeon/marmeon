@@ -27,7 +27,7 @@ describe('the database session store on MySQL, when the insert fails for another
     const db = connections.get<any>();
     const over = (rows: object[]) => new DatabaseSessionStore({ db: intercept(db, (query) => (query.sql.includes('information_schema.columns') ? { rows } : undefined)), driver: 'mysql' }, LIFETIME, new TestClock());
     await expect(over([]).read('id')).rejects.toThrow(/^\[marmeon:D6\] There is no column sessions\.id, which SESSION_DRIVER=database needs: run the migration of `marmeon make:session-table` \(marmeon migrate\)\.$/);
-    const rows = [{ column_name: 'id', collation_name: 'utf8mb4_0900_bin' }, { column_name: 'user_id', collation_name: 'utf8mb4_0900_ai_ci' }];
+    const rows = [{ column_name: 'id', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' }, { column_name: 'user_id', collation_name: 'utf8mb4_0900_ai_ci', data_type: 'varchar' }];
     await expect(over(rows).read('id')).rejects.toThrow('run alter table sessions modify `user_id` varchar(255) null collate utf8mb4_0900_bin.');
   });
 });

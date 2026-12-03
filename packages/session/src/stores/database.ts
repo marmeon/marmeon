@@ -138,18 +138,19 @@ const MYSQL_COMPARED_COLUMNS = [
 const MYSQL_COLLATION = 'utf8mb4_0900_bin';
 
 async function checkCollations(db: Connection<any>, sql: Sql): Promise<void> {
-  const { rows } = await sql<{ column_name: string; collation_name: string | null }>`select column_name as column_name, collation_name as collation_name
+  const { rows } = await sql<{ column_name: string; collation_name: string | null; data_type: string }>`select column_name as column_name, collation_name as collation_name, data_type as data_type
     from information_schema.columns where table_schema = database() and table_name = ${SESSIONS_TABLE} and column_name in ('id', 'user_id')`.execute(db);
   for (const { column, type } of MYSQL_COMPARED_COLUMNS) {
     const found = rows.find((row) => row.column_name === column);
     if (!found) {
       throw new Error(withCode('D6', `There is no column ${SESSIONS_TABLE}.${column}, which SESSION_DRIVER=database needs: run the migration of \`marmeon make:session-table\` (marmeon migrate).`));
     }
-    if (found.collation_name === MYSQL_COLLATION) continue;
+    if (found.collation_name === MYSQL_COLLATION && found.data_type === 'varchar') continue;
+    const what = found.collation_name === MYSQL_COLLATION ? `the type "${found.data_type}"` : `the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}`;
     throw new Error(
       withCode(
         'D6',
-        `The column ${SESSIONS_TABLE}.${column} has the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}, and SESSION_DRIVER=database on MySQL needs ${MYSQL_COLLATION}: with another collation two ids or user ids that differ in case or trailing spaces are one, and ending one user's sessions would end another's. ` +
+        `The column ${SESSIONS_TABLE}.${column} has ${what}, and SESSION_DRIVER=database on MySQL needs a varchar with ${MYSQL_COLLATION}: with another collation, or a padded type such as char, two ids or user ids that differ in case or trailing spaces are one, and ending one user's sessions would end another's. ` +
           `The migration of \`marmeon make:session-table\` creates the table that way; for a table made otherwise, run alter table ${SESSIONS_TABLE} modify \`${column}\` ${type} collate ${MYSQL_COLLATION}.`,
       ),
     );

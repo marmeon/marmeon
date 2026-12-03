@@ -66,9 +66,9 @@ describe('the database store on MySQL, when a statement fails', () => {
     it('prints the statement that fixes a collation, with the reserved word quoted and the whole type', async () => {
       const db = await open(CACHE);
       const rows = [
-        { table_name: 'cache', column_name: 'key', collation_name: 'utf8mb4_0900_ai_ci' },
-        { table_name: 'cache_locks', column_name: 'key', collation_name: 'utf8mb4_0900_bin' },
-        { table_name: 'cache_locks', column_name: 'owner', collation_name: 'utf8mb4_0900_bin' },
+        { table_name: 'cache', column_name: 'key', collation_name: 'utf8mb4_0900_ai_ci', data_type: 'varchar' },
+        { table_name: 'cache_locks', column_name: 'key', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
+        { table_name: 'cache_locks', column_name: 'owner', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
       ];
       const store = new DatabaseStore({ db: intercept(db, (query) => (query.sql.includes('information_schema.columns') ? { rows } : undefined)), driver: 'mysql' }, new TestClock());
       await expect(store.write('k', { value: 1, expires: null })).rejects.toThrow('run alter table cache modify `key` varchar(768) not null collate utf8mb4_0900_bin.');

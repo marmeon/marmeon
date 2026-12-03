@@ -25,8 +25,8 @@ export const withBinaryColumns = (db: Db): Db =>
     query.sql.includes('information_schema.columns')
       ? {
           rows: [
-            { column_name: 'id', collation_name: 'utf8mb4_0900_bin' },
-            { column_name: 'user_id', collation_name: 'utf8mb4_0900_bin' },
+            { column_name: 'id', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
+            { column_name: 'user_id', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
           ],
         }
       : undefined,

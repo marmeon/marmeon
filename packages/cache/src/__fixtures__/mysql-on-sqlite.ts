@@ -25,9 +25,9 @@ export const withBinaryKeys = (db: Db): Db =>
     query.sql.includes('information_schema.columns')
       ? {
           rows: [
-            { table_name: 'cache', column_name: 'key', collation_name: 'utf8mb4_0900_bin' },
-            { table_name: 'cache_locks', column_name: 'key', collation_name: 'utf8mb4_0900_bin' },
-            { table_name: 'cache_locks', column_name: 'owner', collation_name: 'utf8mb4_0900_bin' },
+            { table_name: 'cache', column_name: 'key', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
+            { table_name: 'cache_locks', column_name: 'key', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
+            { table_name: 'cache_locks', column_name: 'owner', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
           ],
         }
       : undefined,

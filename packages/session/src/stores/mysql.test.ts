@@ -81,6 +81,22 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
     }
   }
 
+  for (const column of ['id', 'user_id']) {
+    it(`refuses sessions.${column} as a char in utf8mb4_0900_bin with D6, and writes nothing`, async () => {
+      const type = column === 'id' ? 'not null' : 'null';
+      const alter = (to: string) => sql.raw(`alter table sessions modify ${column} ${to}`).execute(connections.get<any>());
+      await alter(`char(64) ${type} collate utf8mb4_0900_bin`);
+      try {
+        const fresh = new DatabaseSessionStore({ db: connections.get<any>(), driver: 'mysql' }, LIFETIME, new TestClock());
+        const refused = await fresh.write('char-refused', 'data', { expectedVersion: undefined, lifetimeSeconds: LIFETIME }).then(() => undefined, (error: unknown) => error as Error);
+        expect(refused?.message).toMatch(new RegExp(`^\\[marmeon:D6\\] The column sessions\\.${column} has the type "char"`));
+        expect(await row('char-refused')).toBeUndefined();
+      } finally {
+        await alter(`${column === 'id' ? 'varchar(64)' : 'varchar(255)'} ${type} collate utf8mb4_0900_bin`);
+      }
+    });
+  }
+
   it('prints a statement that can be run as it stands, and the store works after it', async () => {
     for (const column of ['id', 'user_id']) {
       const type = column === 'id' ? 'varchar(64) not null' : 'varchar(255) null';

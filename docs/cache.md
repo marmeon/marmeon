@@ -104,8 +104,8 @@ is taken. On a lock it means the lock is held: its owner extends it and gets `tr
 of several racing callers as a deadlock victim, the cache looks for a live row and tries again a few times before it throws.
 `unlock` and `forceUnlock` run a deadlocked delete again the same way, and throw only if every attempt deadlocks. A counter is one statement, and the count comes back with the statement's own result.
 
-The key columns must use the collation `utf8mb4_0900_bin`, so that `profile:aB3` and `profile:Ab3` stay two keys. The migration of
-`marmeon make:cache-table` creates them that way. On first use the cache reads the collation of `cache.key`, `cache_locks.key` and
+The key columns must be `varchar` with the collation `utf8mb4_0900_bin`, so that `profile:aB3` and `profile:Ab3` stay two keys (a `char` column would also merge keys that differ in trailing spaces). The migration of
+`marmeon make:cache-table` creates them that way. On first use the cache reads the type and the collation of `cache.key`, `cache_locks.key` and
 `cache_locks.owner` and refuses a table of any other with error [D6](errors.md#server-error-codes), before it writes anything.
 
 The key column is `varchar(768)`. A key of up to 767 code points is stored as it is (an emoji counts as one code point). A key of
