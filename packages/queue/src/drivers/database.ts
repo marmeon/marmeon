@@ -105,7 +105,7 @@ export interface DatabaseQueueConnection {
    */
   readonly hasTables?: (through?: Connection<any>) => Promise<boolean | { readonly found: boolean; readonly keep: boolean }>;
   /**
-   * MySQL: resolves once the columns the queue matches by `=` are checked to compare bytes. The driver `using(trx)` hands its child sets it to the outer driver's memoised
+   * MySQL: resolves once the shape of the queue's table has been checked (see `shapeProblem`). The driver `using(trx)` hands its child sets it to the outer driver's memoised
    * check, which then runs through the child's own `db` (the transaction) and is remembered on the outer driver: a second connection would need a second lease of the pool, and
    * with a pool of one a transaction that holds it never gets it. Reading the schema inside a transaction is harmless. A connection without it is checked through its own `db`.
    */
@@ -203,6 +203,17 @@ function ownTransaction<R>(connection: DatabaseQueueConnection, work: (db: Conne
       ? connection.transaction(() => work(connection.db), { isolationLevel: 'read committed' })
       : connection.db.transaction().setIsolationLevel('read committed').execute(work),
   );
+}
+
+/**
+ * MySQL: a queue name or a uuid that is no string is refused at the accepting side. MySQL compares a number with text numerically, so `size(0)` would count every
+ * queue (`'mail' = 0` is true) and `reserve([0])` would claim the mail job. The other databases compare a number with text by type, so `size(0)` counts no queue there.
+ */
+function onlyStrings(driver: QueueSqlDriver, values: readonly unknown[], what: string): void {
+  if (driver !== 'mysql') return;
+  for (const value of values) {
+    if (typeof value !== 'string') throw new QueueError(`${what} must be a string, not ${value === null ? 'null' : typeof value}: MySQL compares a number with text as a number, and would match other rows.`);
+  }
 }
 
 /** `retryDeadlock` for a single statement of MySQL that is no part of a transaction: inside one the statement is not repeated. */
@@ -445,21 +456,24 @@ async function claimPicked(
 
 /** The locking reads of {@link claimOnMysql}: for `reserve` the one of a queue, for `reserveAny` the expired claims, then the due jobs. Exported for the EXPLAIN test. */
 export function claimSelectStatements(sql: Sql, { now, expired, queue, except = [] }: { now: number; expired: number; queue?: string; except?: readonly string[] }) {
-  const columns = sql`id, queue, payload, attempts`;
+  const columns = sql`id, queue, payload, attempts, reserved_at`;
   if (queue !== undefined) {
-    return [sql<Claimed>`select ${columns} from jobs
+    return [sql<Claimed & { reserved_at: number | string | null }>`select ${columns} from jobs
       where queue = ${queue} and ((reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)}) or reserved_at <= ${asBigint(sql, 'mysql', expired)})
       order by id limit 1 ${skipLocked(sql, 'mysql')}`];
   }
   const others = except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`;
   return [
-    sql<Claimed>`select ${columns} from jobs where reserved_at <= ${asBigint(sql, 'mysql', expired)} ${others}
+    sql<Claimed & { reserved_at: number | string | null }>`select ${columns} from jobs where reserved_at <= ${asBigint(sql, 'mysql', expired)} ${others}
       order by reserved_at, available_at, id limit 1 ${skipLocked(sql, 'mysql')}`,
     // `reserved_at is null` is the same value for every row it matches: MySQL walks the index in order only when the order leaves that column out.
-    sql<Claimed>`select ${columns} from jobs where reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)} ${others}
+    sql<Claimed & { reserved_at: number | string | null }>`select ${columns} from jobs where reserved_at is null and available_at <= ${asBigint(sql, 'mysql', now)} ${others}
       order by available_at, id limit 1 ${skipLocked(sql, 'mysql')}`,
   ];
 }
+
+/** How many times a claim on MySQL picks in all: a write that finds its row changed since the read picks again, never in an endless loop. */
+const CLAIM_PICKS = 5;
 
 /**
  * The claim of one job on MySQL, without priorities: a locking read picks the job (`for update skip locked`: a row another worker holds is not
@@ -468,49 +482,161 @@ export function claimSelectStatements(sql: Sql, { now, expired, queue, except = 
  * the locked row had plus one — a locking read is never served from a snapshot, so it is the latest committed value.
  * `reserve` (a queue) takes the oldest claimable job by id, as the other databases do; `reserveAny` takes an expired claim first, then the job due first,
  * both through {@link FAIR_CLAIM_INDEX} in its order. A claim that deadlocks was rolled back whole and runs again (at most {@link DEADLOCK_ATTEMPTS} times
- * when this code owns the transaction); a claim that found nothing, or was refused, answers `undefined` or throws, never a job it did not take.
+ * when this code owns the transaction); a claim that found nothing answers `undefined`, and so does one whose write matched no row once the picks are used up — never a job it did not take.
  */
 async function claimOnMysql(connection: Used, args: { now: number; expired: number; queue?: string; except?: readonly string[] }): Promise<Claimed | undefined> {
   const { sql, driver } = connection;
   return ownTransaction(connection, async (db) => {
-    let picked: Claimed | undefined;
-    for (const select of claimSelectStatements(sql, args)) {
-      picked = (await select.execute(db)).rows[0];
-      if (picked) break;
+    for (let pick = 0; pick < CLAIM_PICKS; pick += 1) {
+      let picked: (Claimed & { reserved_at: number | string | null }) | undefined;
+      for (const select of claimSelectStatements(sql, args)) {
+        picked = (await select.execute(db)).rows[0];
+        if (picked) break;
+      }
+      if (!picked) return undefined;
+      // A compare-and-swap on what the read saw. Row locks do not make it one by themselves: a table without them (another engine) locks nothing, and two claims in one
+      // transaction of the app do not skip each other's locks, so both read the same job. The write matches only a row still in the state that was read (the same attempt count,
+      // the same claim time or none); no matched row is a claim that was not made — the job is not answered, the next candidate is picked.
+      const seen = picked.reserved_at === null ? sql`reserved_at is null` : sql`reserved_at = ${asBigint(sql, driver, Number(picked.reserved_at))}`;
+      const written = await sql`update jobs set reserved_at = ${asBigint(sql, driver, args.now)}, attempts = attempts + 1
+        where id = ${asBigint(sql, driver, Number(picked.id))} and attempts = ${asInteger(sql, driver, Number(picked.attempts))} and ${seen}`.execute(db);
+      if (written.numAffectedRows === 1n) return { id: picked.id, queue: picked.queue, payload: picked.payload, attempts: Number(picked.attempts) + 1 };
     }
-    if (!picked) return undefined;
-    const written = await sql`update jobs set reserved_at = ${asBigint(sql, driver, args.now)}, attempts = attempts + 1 where id = ${asBigint(sql, driver, Number(picked.id))}`.execute(db);
-    // An invariant, not a case: the row is locked by this transaction, so the write matches it. A claim that was not made must never be answered.
-    if (written.numAffectedRows !== 1n) throw new QueueError(`The job ${String(picked.id)} was picked but could not be claimed. Nothing was changed.`);
-    return { ...picked, attempts: Number(picked.attempts) + 1 };
+    return undefined;
   });
 }
 
-/** The collation MySQL must give the columns the queue matches by `=`: exact, so two names or ids that differ in case or in trailing spaces stay two. */
+/** The collation MySQL must give the text columns of the queue's tables: exact, so two names or ids that differ in case or in trailing spaces stay two. */
 const MYSQL_KEY_COLLATION = 'utf8mb4_0900_bin';
 
+interface ColumnShape {
+  /** `information_schema.columns.column_type`. */
+  readonly type: string;
+  readonly nullable?: true;
+  /** `auto_increment` where the stub has it. */
+  readonly auto?: true;
+}
+interface TableShape {
+  readonly columns: Readonly<Record<string, ColumnShape>>;
+  /** Index name (lower case) to its ordered columns; `unique` for the primary key and the unique ones. */
+  readonly indexes: Readonly<Record<string, { readonly parts: readonly string[]; readonly unique?: true }>>;
+}
+
+const varchar = (length: number): ColumnShape => ({ type: `varchar(${length})` });
+const longtext: ColumnShape = { type: 'longtext' };
+
 /**
- * MySQL: refuses (D6) a table that lacks one of `columns` or gives it another collation than {@link MYSQL_KEY_COLLATION}. `feature` is the setting
- * that needs them and `remedy` the command that creates the tables.
+ * The tables of the first migration of the queue as MySQL creates them (`stubs/migrations/…create_jobs_table.ts`), and `jobs` once the priority migration ran
+ * (`…add_priority_to_jobs_table.ts`): exactly these columns, text in {@link MYSQL_KEY_COLLATION}, and exactly these indexes. The MySQL database cannot be asked what a stub makes without
+ * running it, so this is the one place that says so, and a test migrates the real stubs into a database whose default collation is another and compares with it.
  */
-async function requireBinaryColumns(db: Connection<any>, sql: Sql, columns: readonly { table: string; column: string; type: string }[], feature: string, remedy: string): Promise<void> {
-  const tables = [...new Set(columns.map(({ table }) => table))];
-  const names = [...new Set(columns.map(({ column }) => column))];
-  const { rows } = await sql<{ table_name: string; column_name: string; collation_name: string | null }>`select table_name as table_name, column_name as column_name, collation_name as collation_name
-    from information_schema.columns where table_schema = database() and table_name in (${sql.join(tables)}) and column_name in (${sql.join(names)})`.execute(db);
-  for (const { table, column, type } of columns) {
-    // Column names are case-insensitive in MySQL (a column `Queue` is `queue`); table names are compared as given.
-    const found = rows.find((row) => row.table_name === table && row.column_name.toLowerCase() === column);
-    if (!found) throw new Error(withCode('D6', `There is no column ${table}.${column}, which ${feature} needs: run \`${remedy}\` and marmeon migrate.`));
-    if (found.collation_name === MYSQL_KEY_COLLATION) continue;
-    throw new Error(
-      withCode(
-        'D6',
-        `The column ${table}.${column} has the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}, and ${feature} on MySQL needs ${MYSQL_KEY_COLLATION}: with another collation two values that differ in case or trailing spaces are one value, and one job or failed job is taken for another. ` +
-          `The migration of \`${remedy}\` creates the table that way; for a table made otherwise, run alter table ${table} modify \`${column}\` ${type} collate ${MYSQL_KEY_COLLATION}.`,
-      ),
-    );
+export const QUEUE_TABLE_SHAPES = {
+  jobs: [
+    {
+      columns: { id: { type: 'bigint', auto: true }, queue: varchar(255), payload: longtext, attempts: { type: 'int' }, reserved_at: { type: 'bigint', nullable: true }, available_at: { type: 'bigint' }, created_at: { type: 'bigint' } },
+      indexes: {
+        primary: { parts: ['id'], unique: true },
+        jobs_queue_reserved_at_available_at_index: { parts: ['queue', 'reserved_at', 'available_at'] },
+        [FAIR_CLAIM_INDEX]: { parts: ['reserved_at', 'available_at', 'id'] },
+      },
+    },
+    {
+      columns: { id: { type: 'bigint', auto: true }, queue: varchar(255), payload: longtext, attempts: { type: 'int' }, reserved_at: { type: 'bigint', nullable: true }, available_at: { type: 'bigint' }, created_at: { type: 'bigint' }, priority: { type: 'int' } },
+      indexes: {
+        primary: { parts: ['id'], unique: true },
+        jobs_queue_reserved_at_available_at_index: { parts: ['queue', 'reserved_at', 'available_at'] },
+        [FAIR_CLAIM_INDEX]: { parts: ['reserved_at', 'available_at', 'id'] },
+        [PRIORITY_HEAD_INDEX]: { parts: ['queue', 'reserved_at', 'priority', 'available_at', 'id'] },
+      },
+    },
+  ],
+  failed_jobs: [
+    {
+      columns: { uuid: varchar(64), connection: varchar(255), queue: varchar(255), job: varchar(255), payload: longtext, exception: longtext, failed_at: { type: 'bigint' } },
+      indexes: { primary: { parts: ['uuid'], unique: true }, failed_jobs_failed_at_index: { parts: ['failed_at'] } },
+    },
+  ],
+} as const satisfies Record<string, readonly TableShape[]>;
+
+/** What `information_schema` says of one table, in the form {@link shapeProblem} reads. */
+export interface TableFacts {
+  readonly engine: string | null;
+  readonly columns: readonly { readonly name: string; readonly type: string; readonly nullable: boolean; readonly collation: string | null; readonly extra: string; readonly generated: string | null }[];
+  /** One entry per index part, in the order of the index; a functional part has no column. */
+  readonly indexes: readonly { readonly name: string; readonly seq: number; readonly column: string | null; readonly unique: boolean; readonly prefix: boolean }[];
+}
+
+const listOf = (parts: readonly string[]) => `(${parts.join(', ')})`;
+
+/**
+ * The first difference between `facts` and the shape the migrations give `table`, or `undefined` when it is exactly that shape. Order of the comparison: the engine, then each column
+ * of the shape in turn (present, type, collation, nullability, generated, `auto_increment`), then the columns it does not have, then each index of the shape (present, columns in order, uniqueness,
+ * no prefix) and last the indexes it does not have. `jobs` has two shapes (with and without the column `priority` and its index) and must be one of them whole:
+ * it is judged against the one with the priority when it has that column or that index, so a mix names what the whole lacks. Names of columns and indexes are compared in lower case.
+ */
+export function shapeProblem(table: keyof typeof QUEUE_TABLE_SHAPES, facts: TableFacts): string | undefined {
+  if (facts.engine !== 'InnoDB') return `The table ${table} uses the engine ${facts.engine === null ? 'none' : `"${facts.engine}"`}, not "InnoDB"`;
+  const shapes: readonly TableShape[] = QUEUE_TABLE_SHAPES[table];
+  const columns = new Map(facts.columns.map((column) => [column.name.toLowerCase(), column]));
+  const indexes = new Map<string, { parts: (string | null)[]; unique: boolean; prefix: boolean }>();
+  for (const part of [...facts.indexes].sort((a, b) => a.seq - b.seq)) {
+    const index = indexes.get(part.name.toLowerCase()) ?? { parts: [], unique: part.unique, prefix: false };
+    index.parts.push(part.column === null ? null : part.column.toLowerCase());
+    index.prefix ||= part.prefix;
+    indexes.set(part.name.toLowerCase(), index);
   }
+  const withPriority = shapes.length > 1 && (columns.has('priority') || indexes.has(PRIORITY_HEAD_INDEX));
+  const shape = shapes[withPriority ? 1 : 0]!;
+  for (const [name, want] of Object.entries(shape.columns) as [string, ColumnShape][]) {
+    const found = columns.get(name);
+    if (!found) return `There is no column ${table}.${name}`;
+    if (found.type.toLowerCase() !== want.type) return `The column ${table}.${name} has the type "${found.type.toLowerCase()}", not "${want.type}"`;
+    const collation = want.type.startsWith('varchar') || want.type.endsWith('text') ? MYSQL_KEY_COLLATION : null;
+    if (found.collation !== collation) return `The column ${table}.${name} has the collation ${found.collation === null ? 'none' : `"${found.collation}"`}, not ${collation === null ? 'none' : `"${collation}"`}`;
+    if (found.nullable !== (want.nullable === true)) return `The column ${table}.${name} is ${found.nullable ? 'nullable' : 'NOT NULL'} but the migration makes it ${want.nullable === true ? 'nullable' : 'NOT NULL'}`;
+    // Before the extra: MySQL says `VIRTUAL GENERATED` or `STORED GENERATED` in `extra` too, and the generated column is what to name.
+    if (found.generated !== null && found.generated !== '') return `The column ${table}.${name} is a generated column`;
+    const extra = found.extra.toLowerCase();
+    if (extra !== (want.auto === true ? 'auto_increment' : '')) return `The column ${table}.${name} has ${extra === '' ? 'no auto_increment' : `"${extra}"`} but the migration makes it ${want.auto === true ? 'auto_increment' : 'without auto_increment'}`;
+  }
+  for (const name of [...columns.keys()].sort()) if (!(name in shape.columns)) return `There is a column ${table}.${name} that the migration does not create${columns.get(name)!.generated ? ' (a generated column)' : ''}`;
+  for (const [name, want] of Object.entries(shape.indexes) as [string, { parts: readonly string[]; unique?: true }][]) {
+    const found = indexes.get(name);
+    if (!found) return `There is no index ${name} ${listOf(want.parts)} on ${table}`;
+    if (found.parts.length !== want.parts.length || found.parts.some((part, at) => part !== want.parts[at])) return `The index ${name} on ${table} is on ${listOf(found.parts.map((part) => part ?? '<expression>'))}, not ${listOf(want.parts)}`;
+    if (found.prefix) return `The index ${name} on ${table} uses a prefix of a column`;
+    if (found.unique !== (want.unique === true)) return `The index ${name} on ${table} is ${found.unique ? 'unique' : 'not unique'}, not ${want.unique === true ? 'unique' : 'not unique'}`;
+  }
+  for (const name of [...indexes.keys()].sort()) if (!(name in shape.indexes)) return `There is an index ${name} on ${table} that the migration does not create`;
+  return undefined;
+}
+
+/** What the database says of `table`, for {@link shapeProblem}. A table that is not there has no columns. */
+export async function tableFacts(db: Connection<any>, sql: Sql, table: string): Promise<TableFacts & { exists: boolean }> {
+  const engine = (await sql<{ engine: string | null }>`select engine as engine from information_schema.tables where table_schema = database() and table_name = ${table}`.execute(db)).rows[0];
+  const columns = (await sql<{ name: string; type: string; nullable: string; collation: string | null; extra: string; expression: string | null }>`select column_name as name, column_type as type, is_nullable as nullable, collation_name as collation, extra as extra, generation_expression as expression
+    from information_schema.columns where table_schema = database() and table_name = ${table} order by ordinal_position`.execute(db)).rows;
+  const indexes = (await sql<{ name: string; seq: number | string; part: string | null; non_unique: number | string; prefix: number | string | null }>`select index_name as name, seq_in_index as seq, column_name as part, non_unique as non_unique, sub_part as prefix
+    from information_schema.statistics where table_schema = database() and table_name = ${table}`.execute(db)).rows;
+  return {
+    exists: engine !== undefined,
+    engine: engine?.engine ?? null,
+    columns: columns.map(({ expression, ...column }) => ({ ...column, nullable: column.nullable === 'YES', generated: expression })),
+    indexes: indexes.map((index) => ({ name: index.name, seq: Number(index.seq), column: index.part, unique: Number(index.non_unique) === 0, prefix: index.prefix !== null })),
+  };
+}
+
+/**
+ * MySQL: refuses (D6) a table of the queue that is not exactly what the migration creates (see {@link shapeProblem}), naming the first difference, before the
+ * driver writes anything. `feature` is the setting that needs the table.
+ */
+async function requireShape(db: Connection<any>, sql: Sql, table: keyof typeof QUEUE_TABLE_SHAPES, feature: string): Promise<void> {
+  const facts = await tableFacts(db, sql, table);
+  const problem = facts.exists ? shapeProblem(table, facts) : `There is no table ${table}`;
+  if (problem === undefined) return;
+  throw new Error(
+    withCode('D6', `${problem}. ${feature} on MySQL needs the table ${table} exactly as the migrations of the queue create it (engine, columns, text collation, indexes): with another shape a claim, a count or a failed job can take one row for another. Create it with \`marmeon make:queue-table\` and \`marmeon migrate\`; a table made otherwise has to be brought to that shape (the stub migrations of the queue show it).`),
+  );
 }
 
 /**
@@ -695,8 +821,8 @@ export class DatabaseQueueDriver implements QueueDriver {
   readonly #cache: ModuleCache = {};
   #column: Promise<boolean> | undefined;
   #tables: Promise<boolean> | undefined;
-  /** MySQL: the check of the identity column's collation, kept once it passed. */
-  #keyCollations: Promise<void> | undefined;
+  /** MySQL: the check of the shape of `jobs`, kept once it passed. */
+  #shapeChecked: Promise<void> | undefined;
   /** The transaction of the app this driver writes through (`using(trx)`), if it is one. */
   #transaction: object | undefined;
 
@@ -713,7 +839,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   /** The same driver, writing through `db` — a transaction: its dispatches commit or roll back with it. It knows about the column and the tables from this driver. */
   using(db: Connection<any>): DatabaseQueueDriver {
     const outer = this.#connection;
-    const driver = new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true, hasPriority: (through) => this.priorities(through ?? db), hasTables: (through) => this.#hasTables(through ?? db), keysChecked: async () => { const parent = await use(outer, this.#cache); if (parent.driver === 'mysql') await this.#requireBinaryKeys(db, parent.sql); } }), {
+    const driver = new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true, hasPriority: (through) => this.priorities(through ?? db), hasTables: (through) => this.#hasTables(through ?? db), keysChecked: async () => { const parent = await use(outer, this.#cache); if (parent.driver === 'mysql') await this.#requireShape(db, parent.sql); } }), {
       retryAfterSeconds: this.#retryAfterSeconds,
       clock: this.#clock,
     });
@@ -787,7 +913,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   /** The connection and the database package's helpers. On MySQL the identity columns have been checked: asked first by every operation. */
   async #plain(): Promise<Used> {
     const connection = await use(this.#connection, this.#cache);
-    if (connection.driver === 'mysql') await (connection.keysChecked ?? (() => this.#requireBinaryKeys(connection.db, connection.sql)))();
+    if (connection.driver === 'mysql') await (connection.keysChecked ?? (() => this.#requireShape(connection.db, connection.sql)))();
     return connection;
   }
 
@@ -797,10 +923,10 @@ export class DatabaseQueueDriver implements QueueDriver {
     return { ...connection, column: await this.priorities(connection.db) };
   }
 
-  /** MySQL: `jobs.queue` is matched by `=`, so it must compare bytes; kept once it passed, a refusal is checked again by the next call. */
-  #requireBinaryKeys(db: Connection<any>, sql: Sql): Promise<void> {
-    return (this.#keyCollations ??= requireBinaryColumns(db, sql, [{ table: JOBS_TABLE, column: 'queue', type: 'varchar(255) not null' }], 'QUEUE_DRIVER=database', 'marmeon make:queue-table').catch((error: unknown) => {
-      this.#keyCollations = undefined;
+  /** MySQL: the shape check of `jobs` ({@link requireShape}); kept once it passed, a refusal is checked again by the next call. */
+  #requireShape(db: Connection<any>, sql: Sql): Promise<void> {
+    return (this.#shapeChecked ??= requireShape(db, sql, JOBS_TABLE, 'QUEUE_DRIVER=database').catch((error: unknown) => {
+      this.#shapeChecked = undefined;
       throw error;
     }));
   }
@@ -819,6 +945,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   push(queue: string, payload: string, delaySeconds: number, options: PushOptions = {}): Promise<string> {
     return this.#turn(async () => {
       const connection = await this.#use();
+      onlyStrings(connection.driver, [queue], 'A queue name');
       const priority = this.#priority(options.priority, connection.column);
       // A push is not repeated after a deadlock: inside a transaction of the app InnoDB rolled all of it back, and outside one the caller is told and decides (the job was not queued).
       return this.#insert(connection, connection.db, { queue, payload, delaySeconds, ...(connection.column ? { priority } : {}) });
@@ -834,6 +961,7 @@ export class DatabaseQueueDriver implements QueueDriver {
     return this.#turn(async () => {
       if (entries.length === 0) return;
       const connection = await this.#use();
+      onlyStrings(connection.driver, entries.map(({ queue }) => queue), 'A queue name');
       const now = this.#clock.now();
       // Every delay and priority is checked before the first statement, so a refused entry leaves no part of the batch behind.
       const available = entries.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
@@ -889,6 +1017,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   async reserve(queues: readonly string[]): Promise<ReservedJob | undefined> {
     const connection = await this.#use();
     const { db, sql, driver, column } = connection;
+    onlyStrings(driver, queues, 'A queue name');
     for (const queue of queues) {
       const now = this.#clock.now();
       const expired = now - this.#retryAfterSeconds * 1000;
@@ -926,6 +1055,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   async reserveAny(except: readonly string[] = []): Promise<ReservedJob | undefined> {
     const connection = await this.#use();
     const { db, sql, driver, column } = connection;
+    onlyStrings(driver, except, 'A queue name');
     const now = this.#clock.now();
     const expired = now - this.#retryAfterSeconds * 1000;
     if (driver === 'mysql') {
@@ -1091,14 +1221,16 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   async size(queue: string): Promise<number> {
-    const { db, sql } = await this.#plain();
+    const { db, sql, driver } = await this.#plain();
+    onlyStrings(driver, [queue], 'A queue name');
     const { rows } = await sql<{ count: number | string }>`select count(*) as count from jobs where queue = ${queue}`.execute(db);
     return Number(rows[0]?.count ?? 0);
   }
 
   clear(queue: string): Promise<number> {
     return this.#turn(async () => {
-      const { db, sql } = await this.#plain();
+      const { db, sql, driver } = await this.#plain();
+      onlyStrings(driver, [queue], 'A queue name');
       // Never a claimed row, also not an expired claim: judging expiry here would use this process's clock and retryAfterSeconds, and could
       // delete a job a worker still runs for good.
       const result = await sql`delete from jobs where queue = ${queue} and reserved_at is null`.execute(db);
@@ -1108,6 +1240,7 @@ export class DatabaseQueueDriver implements QueueDriver {
 
   async counts(queue: string): Promise<QueueCounts> {
     const { db, sql, driver } = await this.#plain();
+    onlyStrings(driver, [queue], 'A queue name');
     const now = this.#clock.now();
     // DELAYED is a reserved word on MySQL: the alias is quoted there (and nowhere else, so the statements of the other databases stay as they were).
     const delayed = driver === 'mysql' ? sql`"delayed"` : sql`delayed`;
@@ -1376,32 +1509,22 @@ export async function noStoreReason(driver: unknown): Promise<string> {
 export class DatabaseFailedJobStore implements FailedJobStore {
   readonly #connection: () => Promise<DatabaseQueueConnection>;
   readonly #cache: ModuleCache = {};
-  /** MySQL: the check of the identity columns' collation, kept once it passed. */
-  #keyCollations: Promise<void> | undefined;
+  /** MySQL: the check of the shape of `failed_jobs`, kept once it passed. */
+  #shapeChecked: Promise<void> | undefined;
 
   constructor(connection: DatabaseQueueConnection | (() => Promise<DatabaseQueueConnection>)) {
     this.#connection = typeof connection === 'function' ? connection : async () => connection;
   }
 
-  /** The connection; on MySQL the columns the store matches by `=` have been checked — a refusal is checked again by the next call. */
+  /** The connection; on MySQL the shape of `failed_jobs` has been checked — a refusal is checked again by the next call. */
   async #use(): Promise<Used> {
     const connection = await use(this.#connection, this.#cache);
     if (connection.driver === 'mysql') {
-      this.#keyCollations ??= requireBinaryColumns(
-        connection.db,
-        connection.sql,
-        [
-          { table: FAILED_JOBS_TABLE, column: 'uuid', type: 'varchar(64) not null' },
-          { table: FAILED_JOBS_TABLE, column: 'payload', type: 'longtext not null' },
-          { table: FAILED_JOBS_TABLE, column: 'exception', type: 'longtext not null' },
-        ],
-        'QUEUE_FAILED_DRIVER=database',
-        'marmeon make:queue-table',
-      ).catch((error: unknown) => {
-        this.#keyCollations = undefined;
+      this.#shapeChecked ??= requireShape(connection.db, connection.sql, FAILED_JOBS_TABLE, 'QUEUE_FAILED_DRIVER=database').catch((error: unknown) => {
+        this.#shapeChecked = undefined;
         throw error;
       });
-      await this.#keyCollations;
+      await this.#shapeChecked;
     }
     return connection;
   }
@@ -1409,6 +1532,7 @@ export class DatabaseFailedJobStore implements FailedJobStore {
   async record(job: FailedJob): Promise<void> {
     const connection = await this.#use();
     const { db, sql, driver } = connection;
+    onlyStrings(driver, [job.uuid], 'The uuid of a failed job');
     if (driver === 'mysql') {
       // A plain insert; a row of this uuid already there (a job that failed again) is updated in the same transaction — never decided on the
       // affected rows of an upsert. The failed insert leaves a shared lock on the row, so no delete takes it away before the update; two
@@ -1441,13 +1565,15 @@ export class DatabaseFailedJobStore implements FailedJobStore {
   }
 
   async find(uuid: string): Promise<FailedJob | undefined> {
-    const { db, sql } = await this.#use();
+    const { db, sql, driver } = await this.#use();
+    onlyStrings(driver, [uuid], 'The uuid of a failed job');
     const { rows } = await sql<Row>`select * from failed_jobs where uuid = ${uuid}`.execute(db);
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
   async forget(uuid: string): Promise<boolean> {
-    const { db, sql } = await this.#use();
+    const { db, sql, driver } = await this.#use();
+    onlyStrings(driver, [uuid], 'The uuid of a failed job');
     const result = await sql`delete from failed_jobs where uuid = ${uuid}`.execute(db);
     return result.numAffectedRows === 1n;
   }
@@ -1455,6 +1581,10 @@ export class DatabaseFailedJobStore implements FailedJobStore {
   /** Removes the row of `job.uuid` only while it is still `job`: same `failedAt`, `payload` and `exception`. Not on `FailedJobStore`: `queue:retry` uses it for the built-in stores. */
   async forgetIfUnchanged(job: FailedJob): Promise<boolean> {
     const { db, sql, driver } = await this.#use();
+    onlyStrings(driver, [job.uuid], 'The uuid of a failed job');
+    onlyStrings(driver, [job.payload, job.exception], 'The payload and the exception of a failed job');
+    // `cast(5.4 as signed)` rounds to 5: only a whole number can be the time a job failed at.
+    if (driver === 'mysql' && !Number.isSafeInteger(job.failedAt)) throw new QueueError('The time a failed job failed at must be a whole number of milliseconds: MySQL would round it and match another row.');
     const result = await sql`delete from failed_jobs where uuid = ${job.uuid} and failed_at = ${asBigint(sql, driver, job.failedAt)} and payload = ${job.payload} and exception = ${job.exception}`.execute(db);
     return result.numAffectedRows === 1n;
   }

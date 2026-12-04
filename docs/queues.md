@@ -642,7 +642,7 @@ InnoDB can pick one of several workers as a deadlock victim and take its transac
 
 A failed job is recorded with a plain `insert`. When the job's uuid is there already (it failed again), the row is replaced by an `update` in the same transaction, never decided on the affected rows of an upsert (MySQL reports a no-op `ON DUPLICATE KEY UPDATE` as a write). Two workers that record the same uuid at once leave one row, one of them.
 
-The columns the queue matches by `=` must use the collation `utf8mb4_0900_bin`, so that queues called `Mail` and `mail` stay two queues and two failed jobs whose uuids differ in case stay two: `jobs.queue`, and `failed_jobs.uuid`, `payload` and `exception`. On first use the queue reads their collation and refuses any other with error [D6](errors.md#server-error-codes), before it writes anything, and the message gives the `alter table` statement that fixes the column.
+The tables must be exactly the shape the first migration creates, or, for `jobs`, that shape with the column `priority` and its index added together by the priority migration: the engine InnoDB, the same columns and indexes, no more and no fewer, and `utf8mb4_0900_bin` on the text columns, so that queues called `Mail` and `mail` stay two queues, and a `char` column cannot pad two names into one. On first use the queue compares the table with that shape and refuses any difference with error [D6](errors.md#server-error-codes), naming the first one, before it writes anything. A queue name or a uuid that is not a string is refused with a `QueueError` on MySQL, which would compare a number with every text.
 
 ### Queue drivers and failed-job stores
 
