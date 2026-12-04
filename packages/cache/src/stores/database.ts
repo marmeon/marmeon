@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { SystemClock, type Clock } from '@marmeon/core';
-import { withCode } from '@marmeon/core/internal';
+import type { MysqlTableShape } from '@marmeon/database/internal';
 import type { Connection } from '@marmeon/database';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
 
@@ -56,8 +56,8 @@ export class DatabaseStore implements CacheStore, LockStore {
   readonly #connection: () => Promise<DatabaseStoreConnection>;
   readonly #clock: Clock;
   #database: Promise<Database> | undefined;
-  /** MySQL: the check of the key columns' collation, kept once it passed. */
-  #keyCollations: Promise<void> | undefined;
+  /** MySQL: the check of the tables' shape, kept once it passed. */
+  #shapeChecked: Promise<void> | undefined;
 
   /** `connection`: resolved on first use — the store is built before the database package's provider boots. */
   constructor(connection: DatabaseStoreConnection | (() => Promise<DatabaseStoreConnection>), clock: Clock = new SystemClock()) {
@@ -268,48 +268,49 @@ export class DatabaseStore implements CacheStore, LockStore {
     // Imported here, not at the top: @marmeon/database is an optional peer of the cache.
     this.#database ??= import('@marmeon/database');
     const [connection, database] = await Promise.all([this.#connection(), this.#database]);
-    // Before any keyed statement: on MySQL a key is the same key only when its column compares bytes.
-    if (connection.driver === 'mysql') await this.#requireBinaryKeys(connection.db, database.sql);
+    // Before any statement: on MySQL a key is the same key only in a table of exactly the shape the migration creates.
+    if (connection.driver === 'mysql') await this.#requireShape(connection.db);
     return { ...connection, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
   }
 
   /** A failed check is made again on the next call; calls that arrive while one runs share it. */
-  #requireBinaryKeys(db: Connection<any>, sql: Sql): Promise<void> {
-    this.#keyCollations ??= checkKeyCollations(db, sql).catch((error: unknown) => {
-      this.#keyCollations = undefined;
-      throw error;
-    });
-    return this.#keyCollations;
+  #requireShape(db: Connection<any>): Promise<void> {
+    this.#shapeChecked ??= import('@marmeon/database/internal')
+      .then(({ requireMysqlTables }) => requireMysqlTables(db, CACHE_TABLE_SHAPES, { what: 'CACHE_DRIVER=database', command: 'marmeon make:cache-table' }))
+      .catch((error: unknown) => {
+        this.#shapeChecked = undefined;
+        throw error;
+      });
+    return this.#shapeChecked;
   }
 }
 
-/** The columns whose values the store compares as keys, and the collation MySQL must give them: exact, so `profile:aB3` and `profile:Ab3` stay two keys. */
-const MYSQL_KEY_COLUMNS = [
-  { table: CACHE_TABLE, column: 'key', type: 'varchar(768) not null' },
-  { table: CACHE_LOCKS_TABLE, column: 'key', type: 'varchar(768) not null' },
-  { table: CACHE_LOCKS_TABLE, column: 'owner', type: 'varchar(255) not null' },
-] as const;
-const MYSQL_KEY_COLLATION = 'utf8mb4_0900_bin';
-
-async function checkKeyCollations(db: Connection<any>, sql: Sql): Promise<void> {
-  const { rows } = await sql<{ table_name: string; column_name: string; collation_name: string | null; data_type: string }>`select table_name as table_name, column_name as column_name, collation_name as collation_name, data_type as data_type
-    from information_schema.columns where table_schema = database() and table_name in (${CACHE_TABLE}, ${CACHE_LOCKS_TABLE}) and column_name in ('key', 'owner')`.execute(db);
-  for (const { table, column, type } of MYSQL_KEY_COLUMNS) {
-    const found = rows.find((row) => row.table_name === table && row.column_name === column);
-    if (!found) {
-      throw new Error(withCode('D6', `There is no column ${table}.${column}, which CACHE_DRIVER=database needs: run the migration of \`marmeon make:cache-table\` (marmeon migrate).`));
-    }
-    if (found.collation_name === MYSQL_KEY_COLLATION && found.data_type === 'varchar') continue;
-    const what = found.collation_name === MYSQL_KEY_COLLATION ? `the type "${found.data_type}"` : `the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}`;
-    throw new Error(
-      withCode(
-        'D6',
-        `The column ${table}.${column} has ${what}, and CACHE_DRIVER=database on MySQL needs a varchar with ${MYSQL_KEY_COLLATION}: with another collation, or a padded type such as char, two keys that differ in case or trailing spaces are one key, and share a value, a count or a lock. ` +
-          `The migration of \`marmeon make:cache-table\` creates the table that way; for a table made otherwise, run alter table ${table} modify \`${column}\` ${type} collate ${MYSQL_KEY_COLLATION}.`,
-      ),
-    );
-  }
-}
+/**
+ * The tables as the migration of `marmeon make:cache-table` creates them on MySQL. The store refuses a table that differs, on first
+ * use (D6): its statements rest on the exact shape. The test of the stub migration on MySQL compares this with the database.
+ */
+export const CACHE_TABLE_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: CACHE_TABLE,
+    columns: [
+      { name: 'key', type: 'varchar(768)', nullable: false, text: true },
+      { name: 'value', type: 'longtext', nullable: false, text: true },
+      { name: 'expiration', type: 'bigint', nullable: true, text: false },
+    ],
+    unique: ['key'],
+    indexes: [['expiration']],
+  },
+  {
+    table: CACHE_LOCKS_TABLE,
+    columns: [
+      { name: 'key', type: 'varchar(768)', nullable: false, text: true },
+      { name: 'owner', type: 'varchar(255)', nullable: false, text: true },
+      { name: 'expiration', type: 'bigint', nullable: false, text: false },
+    ],
+    unique: ['key'],
+    indexes: [],
+  },
+];
 
 /** The key as the table holds it: on MySQL a key of 768 code points or more in its fixed hashed form, which no key of at most 767 can equal. */
 export function storedKey(driver: DatabaseStoreConnection['driver'], key: string): string {

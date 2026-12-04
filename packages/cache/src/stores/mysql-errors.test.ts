@@ -2,7 +2,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { sql } from '@marmeon/database';
 import { afterEach, describe, expect, it } from 'vitest';
 import { databaseConnections } from '../__fixtures__/stores.ts';
-import { intercept, withBinaryKeys, type Db } from '../__fixtures__/mysql-on-sqlite.ts';
+import { intercept, shapeRows, withBinaryKeys, type Db } from '../__fixtures__/mysql-on-sqlite.ts';
 import { DatabaseStore } from './database.ts';
 
 const CACHE = 'create table cache ("key" text primary key, value text, expiration integer)';
@@ -56,21 +56,22 @@ describe('the database store on MySQL, when a statement fails', () => {
     });
   });
 
-  describe('whose key columns the check cannot accept', () => {
-    it('names a missing column in a message of its own', async () => {
+  describe('whose tables the check cannot accept', () => {
+    const answering = async (change: (row: Record<string, unknown>) => Record<string, unknown> | undefined) => {
       const db = await open(CACHE);
-      const store = new DatabaseStore({ db: intercept(db, (query) => (query.sql.includes('information_schema.columns') ? { rows: [] } : undefined)), driver: 'mysql' }, new TestClock());
-      await expect(store.write('k', { value: 1, expires: null })).rejects.toThrow(/^\[marmeon:D6\] There is no column cache\.key, which CACHE_DRIVER=database needs: run the migration of `marmeon make:cache-table` \(marmeon migrate\)\.$/);
+      return new DatabaseStore(
+        { db: intercept(db, (query) => { const answer = shapeRows(query.sql); return answer && { rows: answer.rows.map((row) => change(row as Record<string, unknown>)).filter((row) => row !== undefined) }; }), driver: 'mysql' },
+        new TestClock(),
+      );
+    };
+
+    it('names a missing table in a message of its own', async () => {
+      const store = await answering((row) => (row.table_name === 'cache' ? undefined : row));
+      await expect(store.write('k', { value: 1, expires: null })).rejects.toThrow(/^\[marmeon:D6\] The table cache is missing, which CACHE_DRIVER=database needs: run the migration of `marmeon make:cache-table` \(marmeon migrate\)\.$/);
     });
 
     it('prints the statement that fixes a collation, with the reserved word quoted and the whole type', async () => {
-      const db = await open(CACHE);
-      const rows = [
-        { table_name: 'cache', column_name: 'key', collation_name: 'utf8mb4_0900_ai_ci', data_type: 'varchar' },
-        { table_name: 'cache_locks', column_name: 'key', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
-        { table_name: 'cache_locks', column_name: 'owner', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
-      ];
-      const store = new DatabaseStore({ db: intercept(db, (query) => (query.sql.includes('information_schema.columns') ? { rows } : undefined)), driver: 'mysql' }, new TestClock());
+      const store = await answering((row) => (row.table_name === 'cache' && row.column_name === 'key' ? { ...row, collation_name: 'utf8mb4_0900_ai_ci' } : row));
       await expect(store.write('k', { value: 1, expires: null })).rejects.toThrow('run alter table cache modify `key` varchar(768) not null collate utf8mb4_0900_bin.');
     });
   });

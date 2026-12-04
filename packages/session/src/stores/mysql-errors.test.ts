@@ -1,7 +1,7 @@
 import { TestClock } from '@marmeon/core/testing';
 import { sql } from '@marmeon/database';
 import { afterEach, describe, expect, it } from 'vitest';
-import { intercept, withBinaryColumns } from '../__fixtures__/mysql-on-sqlite.ts';
+import { intercept, shapeRows, withBinaryColumns } from '../__fixtures__/mysql-on-sqlite.ts';
 import { databaseConnections, LIFETIME } from '../__fixtures__/stores.ts';
 import { DatabaseSessionStore } from './database.ts';
 
@@ -21,13 +21,13 @@ describe('the database session store on MySQL, when the insert fails for another
     await expect(store.write('id', 'data', { expectedVersion: undefined, lifetimeSeconds: LIFETIME })).rejects.toThrow(/payload/);
   });
 
-  it('names a missing column in a message of its own, and prints the statement that fixes a collation', async () => {
+  it('names a missing table in a message of its own, and prints the statement that fixes a collation', async () => {
     const connections = databaseConnections({ driver: 'sqlite', database: ':memory:' });
     opened.push(connections);
     const db = connections.get<any>();
-    const over = (rows: object[]) => new DatabaseSessionStore({ db: intercept(db, (query) => (query.sql.includes('information_schema.columns') ? { rows } : undefined)), driver: 'mysql' }, LIFETIME, new TestClock());
-    await expect(over([]).read('id')).rejects.toThrow(/^\[marmeon:D6\] There is no column sessions\.id, which SESSION_DRIVER=database needs: run the migration of `marmeon make:session-table` \(marmeon migrate\)\.$/);
-    const rows = [{ column_name: 'id', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' }, { column_name: 'user_id', collation_name: 'utf8mb4_0900_ai_ci', data_type: 'varchar' }];
-    await expect(over(rows).read('id')).rejects.toThrow('run alter table sessions modify `user_id` varchar(255) null collate utf8mb4_0900_bin.');
+    const over = (change: (row: Record<string, unknown>) => Record<string, unknown> | undefined) =>
+      new DatabaseSessionStore({ db: intercept(db, (query) => { const answer = shapeRows(query.sql); return answer && { rows: answer.rows.map((row) => change(row as Record<string, unknown>)).filter((row) => row !== undefined) }; }), driver: 'mysql' }, LIFETIME, new TestClock());
+    await expect(over(() => undefined).read('id')).rejects.toThrow(/^\[marmeon:D6\] The table sessions is missing, which SESSION_DRIVER=database needs: run the migration of `marmeon make:session-table` \(marmeon migrate\)\.$/);
+    await expect(over((row) => (row.column_name === 'user_id' ? { ...row, collation_name: 'utf8mb4_0900_ai_ci' } : row)).read('id')).rejects.toThrow('run alter table sessions modify `user_id` varchar(255) null collate utf8mb4_0900_bin.');
   });
 });

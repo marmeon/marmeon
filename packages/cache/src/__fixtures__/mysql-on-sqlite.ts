@@ -1,3 +1,4 @@
+import { CACHE_TABLE_SHAPES } from '../stores/database.ts';
 import type { databaseConnections } from './stores.ts';
 
 /** A connection of @marmeon/database, as the stores take it. */
@@ -19,17 +20,36 @@ export function intercept(db: Db, answer: (query: { sql: string }) => object | u
   return new Proxy(db as object, { get: (target, property) => (property === 'getExecutor' ? () => executor((target as { getExecutor(): object }).getExecutor()) : bound(target, property)) }) as Db;
 }
 
-/** SQLite has no information_schema: the store's check of the key collations gets the answer of a table made by the stub migration. */
-export const withBinaryKeys = (db: Db): Db =>
-  intercept(db, (query) =>
-    query.sql.includes('information_schema.columns')
-      ? {
-          rows: [
-            { table_name: 'cache', column_name: 'key', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
-            { table_name: 'cache_locks', column_name: 'key', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
-            { table_name: 'cache_locks', column_name: 'owner', collation_name: 'utf8mb4_0900_bin', data_type: 'varchar' },
-          ],
-        }
-      : undefined,
-  );
+/** What `information_schema` answers for the tables of `CACHE_TABLE_SHAPES` when they are made by the stub migration. */
+export function shapeRows(sql: string): { rows: object[] } | undefined {
+  if (sql.includes('information_schema.triggers') || sql.includes('information_schema.referential_constraints')) return { rows: [] };
+  if (sql.includes('information_schema.tables')) return { rows: CACHE_TABLE_SHAPES.map(({ table }) => ({ table_name: table, engine: 'InnoDB' })) };
+  if (sql.includes('information_schema.columns')) {
+    return {
+      rows: CACHE_TABLE_SHAPES.flatMap(({ table, columns }) =>
+        columns.map((column) => ({
+          table_name: table,
+          column_name: column.name,
+          column_type: column.type,
+          character_set_name: column.text ? 'utf8mb4' : null,
+          collation_name: column.text ? 'utf8mb4_0900_bin' : null,
+          is_nullable: column.nullable ? 'YES' : 'NO',
+          extra: '',
+          column_default: column.default ?? null,
+        })),
+      ),
+    };
+  }
+  if (sql.includes('information_schema.statistics')) {
+    return {
+      rows: CACHE_TABLE_SHAPES.flatMap(({ table, unique, indexes }) => [
+        ...unique.map((column, i) => ({ table_name: table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: i + 1, column_name: column, sub_part: null })),
+        ...indexes.flatMap((columns) => columns.map((column, i) => ({ table_name: table, index_name: `${table}_${columns.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
+      ]),
+    };
+  }
+  return undefined;
+}
 
+/** SQLite has no information_schema: the store's check of the tables' shape gets the answer of tables made by the stub migration. */
+export const withBinaryKeys = (db: Db): Db => intercept(db, (query) => shapeRows(query.sql));

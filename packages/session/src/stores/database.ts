@@ -1,5 +1,5 @@
 import { SystemClock, type Clock } from '@marmeon/core';
-import { withCode } from '@marmeon/core/internal';
+import type { MysqlTableShape } from '@marmeon/database/internal';
 import type { Connection } from '@marmeon/database';
 import { SessionStore, type SessionWrite, type SessionWriteResult, type StoredSession } from '../store.ts';
 
@@ -39,8 +39,8 @@ export class DatabaseSessionStore extends SessionStore {
   readonly #lifetime: number;
   readonly #clock: Clock;
   #database: Promise<Database> | undefined;
-  /** MySQL: the check of the text columns' collation, kept once it passed. */
-  #collations: Promise<void> | undefined;
+  /** MySQL: the check of the table's shape, kept once it passed. */
+  #shapeChecked: Promise<void> | undefined;
 
   /**
    * `connection`: resolved on first use — the store is built before the database package's provider boots.
@@ -115,44 +115,39 @@ export class DatabaseSessionStore extends SessionStore {
     // Imported here, not at the top: @marmeon/database is an optional peer of the session.
     this.#database ??= import('@marmeon/database');
     const [connection, database] = await Promise.all([this.#connection(), this.#database]);
-    // Before any statement: on MySQL an id or a user id is the same one only when its column compares bytes.
-    if (connection.driver === 'mysql') await this.#requireBinaryColumns(connection.db, database.sql);
+    // Before any statement: on MySQL an id or a user id is the same one only in a table of exactly the shape the migration creates.
+    if (connection.driver === 'mysql') await this.#requireShape(connection.db);
     return { db: connection.db, driver: connection.driver, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
   }
 
   /** A failed check is made again on the next call; calls that arrive while one runs share it. */
-  #requireBinaryColumns(db: Connection<any>, sql: Sql): Promise<void> {
-    this.#collations ??= checkCollations(db, sql).catch((error: unknown) => {
-      this.#collations = undefined;
-      throw error;
-    });
-    return this.#collations;
+  #requireShape(db: Connection<any>): Promise<void> {
+    this.#shapeChecked ??= import('@marmeon/database/internal')
+      .then(({ requireMysqlTables }) => requireMysqlTables(db, SESSION_TABLE_SHAPES, { what: 'SESSION_DRIVER=database', command: 'marmeon make:session-table' }))
+      .catch((error: unknown) => {
+        this.#shapeChecked = undefined;
+        throw error;
+      });
+    return this.#shapeChecked;
   }
 }
 
-/** The columns the store compares with `=`, and the collation MySQL must give them: exact, so `V1StGXR8` and `v1stgxr8` stay two users. */
-const MYSQL_COMPARED_COLUMNS = [
-  { column: 'id', type: 'varchar(64) not null' },
-  { column: 'user_id', type: 'varchar(255) null' },
-] as const;
-const MYSQL_COLLATION = 'utf8mb4_0900_bin';
 
-async function checkCollations(db: Connection<any>, sql: Sql): Promise<void> {
-  const { rows } = await sql<{ column_name: string; collation_name: string | null; data_type: string }>`select column_name as column_name, collation_name as collation_name, data_type as data_type
-    from information_schema.columns where table_schema = database() and table_name = ${SESSIONS_TABLE} and column_name in ('id', 'user_id')`.execute(db);
-  for (const { column, type } of MYSQL_COMPARED_COLUMNS) {
-    const found = rows.find((row) => row.column_name === column);
-    if (!found) {
-      throw new Error(withCode('D6', `There is no column ${SESSIONS_TABLE}.${column}, which SESSION_DRIVER=database needs: run the migration of \`marmeon make:session-table\` (marmeon migrate).`));
-    }
-    if (found.collation_name === MYSQL_COLLATION && found.data_type === 'varchar') continue;
-    const what = found.collation_name === MYSQL_COLLATION ? `the type "${found.data_type}"` : `the collation ${found.collation_name === null ? 'none' : `"${found.collation_name}"`}`;
-    throw new Error(
-      withCode(
-        'D6',
-        `The column ${SESSIONS_TABLE}.${column} has ${what}, and SESSION_DRIVER=database on MySQL needs a varchar with ${MYSQL_COLLATION}: with another collation, or a padded type such as char, two ids or user ids that differ in case or trailing spaces are one, and ending one user's sessions would end another's. ` +
-          `The migration of \`marmeon make:session-table\` creates the table that way; for a table made otherwise, run alter table ${SESSIONS_TABLE} modify \`${column}\` ${type} collate ${MYSQL_COLLATION}.`,
-      ),
-    );
-  }
-}
+/**
+ * The table as the migration of `marmeon make:session-table` creates it on MySQL. The store refuses a table that differs, on first use
+ * (D6): its statements rest on the exact shape. The test of the stub migration on MySQL compares this with the database.
+ */
+export const SESSION_TABLE_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: SESSIONS_TABLE,
+    columns: [
+      { name: 'id', type: 'varchar(64)', nullable: false, text: true },
+      { name: 'user_id', type: 'varchar(255)', nullable: true, text: true },
+      { name: 'payload', type: 'longtext', nullable: false, text: true },
+      { name: 'last_activity', type: 'bigint', nullable: false, text: false },
+      { name: 'version', type: 'int', nullable: false, text: false, default: '1' },
+    ],
+    unique: ['id'],
+    indexes: [['user_id'], ['last_activity']],
+  },
+];

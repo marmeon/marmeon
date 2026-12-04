@@ -59,57 +59,6 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
     expect(await infrastructure.read('survivor')).toEqual({ data: 'data', version: 1 });
   });
 
-  for (const [column, type] of [['id', 'varchar(64) not null'], ['user_id', 'varchar(255) null']] as const) {
-    for (const collation of ['utf8mb4_0900_ai_ci', 'utf8mb4_bin']) {
-      it(`refuses sessions.${column} in ${collation} with D6, and writes nothing`, async () => {
-        const alter = (to: string) => sql.raw(`alter table sessions modify ${column} ${type} collate ${to}`).execute(connections.get<any>());
-        await alter(collation);
-        try {
-          const fresh = new DatabaseSessionStore({ db: connections.get<any>(), driver: 'mysql' }, LIFETIME, new TestClock());
-          const options = { expectedVersion: undefined, lifetimeSeconds: LIFETIME };
-          const refused = await fresh.write('refused', 'data', options).then(() => undefined, (error: unknown) => error as Error);
-          expect(refused?.message).toMatch(new RegExp(`^\\[marmeon:D6\\] The column sessions\\.${column} has the collation "${collation}"`));
-          expect(refused?.message).toContain('utf8mb4_0900_bin');
-          expect(await row('refused')).toBeUndefined();
-          for (const call of [() => fresh.read('x'), () => fresh.destroy('x'), () => fresh.destroyUser('x'), () => fresh.gc(1)]) await expect(call()).rejects.toThrow(/^\[marmeon:D6\]/);
-          const count = await sql<{ n: string | number }>`select count(*) as n from sessions where id = 'refused'`.execute(connections.get<any>());
-          expect(Number(count.rows[0]!.n)).toBe(0);
-        } finally {
-          await alter('utf8mb4_0900_bin');
-        }
-      });
-    }
-  }
-
-  for (const column of ['id', 'user_id']) {
-    it(`refuses sessions.${column} as a char in utf8mb4_0900_bin with D6, and writes nothing`, async () => {
-      const type = column === 'id' ? 'not null' : 'null';
-      const alter = (to: string) => sql.raw(`alter table sessions modify ${column} ${to}`).execute(connections.get<any>());
-      await alter(`char(64) ${type} collate utf8mb4_0900_bin`);
-      try {
-        const fresh = new DatabaseSessionStore({ db: connections.get<any>(), driver: 'mysql' }, LIFETIME, new TestClock());
-        const refused = await fresh.write('char-refused', 'data', { expectedVersion: undefined, lifetimeSeconds: LIFETIME }).then(() => undefined, (error: unknown) => error as Error);
-        expect(refused?.message).toMatch(new RegExp(`^\\[marmeon:D6\\] The column sessions\\.${column} has the type "char"`));
-        expect(await row('char-refused')).toBeUndefined();
-      } finally {
-        await alter(`${column === 'id' ? 'varchar(64)' : 'varchar(255)'} ${type} collate utf8mb4_0900_bin`);
-      }
-    });
-  }
-
-  it('prints a statement that can be run as it stands, and the store works after it', async () => {
-    for (const column of ['id', 'user_id']) {
-      const type = column === 'id' ? 'varchar(64) not null' : 'varchar(255) null';
-      await sql.raw(`alter table sessions modify ${column} ${type} collate utf8mb4_0900_ai_ci`).execute(connections.get<any>());
-      const fresh = new DatabaseSessionStore({ db: connections.get<any>(), driver: 'mysql' }, LIFETIME, new TestClock());
-      const refused = await fresh.read('x').then(() => undefined, (error: unknown) => error as Error);
-      const statement = /run (alter table .+ collate utf8mb4_0900_bin)\.$/.exec(refused?.message ?? '')?.[1];
-      expect(statement, column).toContain(`modify \`${column}\` ${type} collate`);
-      await sql.raw(statement!).execute(connections.get<any>());
-      expect(await fresh.read('x')).toBeUndefined();
-    }
-  });
-
   it('runs the stub migration up and down through the Migrator', async () => {
     const { url, close } = await freshMysql({ root, record: true });
     const own = mysqlConnections(url);

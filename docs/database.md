@@ -549,6 +549,8 @@ as far as Marmeon can tell. That has five consequences:
   managed connection fails with error D32. Grant it `select` on both ([a migration that stopped halfway](migrations.md#a-migration-that-stopped-halfway)).
 - When an earlier migration's table is the one the role does not see, `migrate` stops before it runs anything, with error D3.
 
+The check of the cache and session tables ([the cache](cache.md#mysql)) refuses a trigger on them, but MySQL shows a trigger only to a role with the `TRIGGER` privilege on the table. Marmeon does not ask for that privilege, since it would let the app create triggers, so for a role without it the check finds none.
+
 `migrate:fresh` drops all tables with one `drop table`, with the foreign key checks on, and the views after them: the keys between the
 tables are no obstacle. A key from a table of another database is an obstacle: the server refuses (error 3730) and, on InnoDB, drops none
 of the tables, and the views stay too. Drop that table, or its key, first. Another storage engine may drop table by table. A table the role does
