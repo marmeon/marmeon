@@ -1,6 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
-import { withCode } from '@marmeon/core/internal';
 import type { Connection } from '@marmeon/database';
+import type { MysqlColumnShape, MysqlTableShape } from '@marmeon/database/internal';
 import { applyBatchEvent, batchDueForPrune, type BatchEvent, type BatchState, isCompositionId, type MemberState, MemberStateError, type MemberWrite, newBatchProblem, readBatchState, refusalOf, settlementEvent, settlementProblem, startBatch, toStoredBatch, toStoredState, withAvailableAt } from '../composition.ts';
 import type {
   FailedJob,
@@ -105,7 +105,7 @@ export interface DatabaseQueueConnection {
    */
   readonly hasTables?: (through?: Connection<any>) => Promise<boolean | { readonly found: boolean; readonly keep: boolean }>;
   /**
-   * MySQL: resolves once the shape of the queue's table has been checked (see `shapeProblem`). The driver `using(trx)` hands its child sets it to the outer driver's memoised
+   * MySQL: resolves once the shape of the queue's table has been checked (see `requireMysqlTables`). The driver `using(trx)` hands its child sets it to the outer driver's memoised
    * check, which then runs through the child's own `db` (the transaction) and is remembered on the outer driver: a second connection would need a second lease of the pool, and
    * with a pool of one a transaction that holds it never gets it. Reading the schema inside a transaction is harmless. A connection without it is checked through its own `db`.
    */
@@ -138,13 +138,14 @@ interface Modules {
   readonly sql: Sql;
   readonly isUniqueViolation: (error: unknown) => boolean;
   readonly requireDriver: (typeof import('@marmeon/database/internal'))['requireDriver'];
+  readonly requireMysqlTables: (typeof import('@marmeon/database/internal'))['requireMysqlTables'];
 }
 type ModuleCache = { modules?: Promise<Modules> };
 type Used = DatabaseQueueConnection & Modules;
 
 async function use(connection: () => Promise<DatabaseQueueConnection>, cache: ModuleCache): Promise<Used> {
   // Imported here, not at the top: @marmeon/database is an optional peer of the queue.
-  cache.modules ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(([module, internal]) => ({ sql: module.sql, isUniqueViolation: module.isUniqueViolation, requireDriver: internal.requireDriver }));
+  cache.modules ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(([module, internal]) => ({ sql: module.sql, isUniqueViolation: module.isUniqueViolation, requireDriver: internal.requireDriver, requireMysqlTables: internal.requireMysqlTables }));
   const [resolved, modules] = await Promise.all([connection(), cache.modules]);
   return { ...resolved, ...modules };
 }
@@ -506,138 +507,44 @@ async function claimOnMysql(connection: Used, args: { now: number; expired: numb
   });
 }
 
-/** The collation MySQL must give the text columns of the queue's tables: exact, so two names or ids that differ in case or in trailing spaces stay two. */
-const MYSQL_KEY_COLLATION = 'utf8mb4_0900_bin';
-
-interface ColumnShape {
-  /** `information_schema.columns.column_type`. */
-  readonly type: string;
-  readonly nullable?: true;
-  /** `auto_increment` where the stub has it. */
-  readonly auto?: true;
-}
-interface TableShape {
-  readonly columns: Readonly<Record<string, ColumnShape>>;
-  /** Index name (lower case) to its ordered columns; `unique` for the primary key and the unique ones. */
-  readonly indexes: Readonly<Record<string, { readonly parts: readonly string[]; readonly unique?: true }>>;
-}
-
-const varchar = (length: number): ColumnShape => ({ type: `varchar(${length})` });
-const longtext: ColumnShape = { type: 'longtext' };
+const queueColumn = (name: string, type: string, extra: { text?: boolean; nullable?: boolean; default?: string; autoIncrement?: boolean } = {}): MysqlColumnShape => ({ name, type, nullable: extra.nullable === true, text: extra.text === true, ...(extra.default === undefined ? {} : { default: extra.default }), ...(extra.autoIncrement ? { autoIncrement: true } : {}) });
 
 /**
- * The tables of the first migration of the queue as MySQL creates them (`stubs/migrations/…create_jobs_table.ts`), and `jobs` once the priority migration ran
- * (`…add_priority_to_jobs_table.ts`): exactly these columns, text in {@link MYSQL_KEY_COLLATION}, and exactly these indexes. The MySQL database cannot be asked what a stub makes without
- * running it, so this is the one place that says so, and a test migrates the real stubs into a database whose default collation is another and compares with it.
+ * `jobs` as the migrations of `marmeon make:queue-table` create it on MySQL: the first migration, and with `added` what the priority migration adds, the column and its index
+ * together. The queue refuses a table that differs, on first use (D6, see `requireMysqlTables`): its claims, counts and failed-job records rest on the exact shape. The tests of the stub
+ * migrations on MySQL compare this with the database.
  */
-export const QUEUE_TABLE_SHAPES = {
-  jobs: [
-    {
-      columns: { id: { type: 'bigint', auto: true }, queue: varchar(255), payload: longtext, attempts: { type: 'int' }, reserved_at: { type: 'bigint', nullable: true }, available_at: { type: 'bigint' }, created_at: { type: 'bigint' } },
-      indexes: {
-        primary: { parts: ['id'], unique: true },
-        jobs_queue_reserved_at_available_at_index: { parts: ['queue', 'reserved_at', 'available_at'] },
-        [FAIR_CLAIM_INDEX]: { parts: ['reserved_at', 'available_at', 'id'] },
-      },
-    },
-    {
-      columns: { id: { type: 'bigint', auto: true }, queue: varchar(255), payload: longtext, attempts: { type: 'int' }, reserved_at: { type: 'bigint', nullable: true }, available_at: { type: 'bigint' }, created_at: { type: 'bigint' }, priority: { type: 'int' } },
-      indexes: {
-        primary: { parts: ['id'], unique: true },
-        jobs_queue_reserved_at_available_at_index: { parts: ['queue', 'reserved_at', 'available_at'] },
-        [FAIR_CLAIM_INDEX]: { parts: ['reserved_at', 'available_at', 'id'] },
-        [PRIORITY_HEAD_INDEX]: { parts: ['queue', 'reserved_at', 'priority', 'available_at', 'id'] },
-      },
-    },
+export const JOBS_TABLE_SHAPE: MysqlTableShape = {
+  table: JOBS_TABLE,
+  columns: [
+    queueColumn('id', 'bigint', { autoIncrement: true }),
+    queueColumn('queue', 'varchar(255)', { text: true }),
+    queueColumn('payload', 'longtext', { text: true }),
+    queueColumn('attempts', 'int'),
+    queueColumn('reserved_at', 'bigint', { nullable: true }),
+    queueColumn('available_at', 'bigint'),
+    queueColumn('created_at', 'bigint'),
   ],
-  failed_jobs: [
-    {
-      columns: { uuid: varchar(64), connection: varchar(255), queue: varchar(255), job: varchar(255), payload: longtext, exception: longtext, failed_at: { type: 'bigint' } },
-      indexes: { primary: { parts: ['uuid'], unique: true }, failed_jobs_failed_at_index: { parts: ['failed_at'] } },
-    },
+  unique: ['id'],
+  indexes: [['queue', 'reserved_at', 'available_at'], ['reserved_at', 'available_at', 'id']],
+  added: { columns: [queueColumn('priority', 'int', { default: '0' })], indexes: [['queue', 'reserved_at', 'priority', 'available_at', 'id']] },
+};
+
+/** `failed_jobs` as the first migration of `marmeon make:queue-table` creates it on MySQL; see {@link JOBS_TABLE_SHAPE}. */
+export const FAILED_JOBS_TABLE_SHAPE: MysqlTableShape = {
+  table: FAILED_JOBS_TABLE,
+  columns: [
+    queueColumn('uuid', 'varchar(64)', { text: true }),
+    queueColumn('connection', 'varchar(255)', { text: true }),
+    queueColumn('queue', 'varchar(255)', { text: true }),
+    queueColumn('job', 'varchar(255)', { text: true }),
+    queueColumn('payload', 'longtext', { text: true }),
+    queueColumn('exception', 'longtext', { text: true }),
+    queueColumn('failed_at', 'bigint'),
   ],
-} as const satisfies Record<string, readonly TableShape[]>;
-
-/** What `information_schema` says of one table, in the form {@link shapeProblem} reads. */
-export interface TableFacts {
-  readonly engine: string | null;
-  readonly columns: readonly { readonly name: string; readonly type: string; readonly nullable: boolean; readonly collation: string | null; readonly extra: string; readonly generated: string | null }[];
-  /** One entry per index part, in the order of the index; a functional part has no column. */
-  readonly indexes: readonly { readonly name: string; readonly seq: number; readonly column: string | null; readonly unique: boolean; readonly prefix: boolean }[];
-}
-
-const listOf = (parts: readonly string[]) => `(${parts.join(', ')})`;
-
-/**
- * The first difference between `facts` and the shape the migrations give `table`, or `undefined` when it is exactly that shape. Order of the comparison: the engine, then each column
- * of the shape in turn (present, type, collation, nullability, generated, `auto_increment`), then the columns it does not have, then each index of the shape (present, columns in order, uniqueness,
- * no prefix) and last the indexes it does not have. `jobs` has two shapes (with and without the column `priority` and its index) and must be one of them whole:
- * it is judged against the one with the priority when it has that column or that index, so a mix names what the whole lacks. Names of columns and indexes are compared in lower case.
- */
-export function shapeProblem(table: keyof typeof QUEUE_TABLE_SHAPES, facts: TableFacts): string | undefined {
-  if (facts.engine !== 'InnoDB') return `The table ${table} uses the engine ${facts.engine === null ? 'none' : `"${facts.engine}"`}, not "InnoDB"`;
-  const shapes: readonly TableShape[] = QUEUE_TABLE_SHAPES[table];
-  const columns = new Map(facts.columns.map((column) => [column.name.toLowerCase(), column]));
-  const indexes = new Map<string, { parts: (string | null)[]; unique: boolean; prefix: boolean }>();
-  for (const part of [...facts.indexes].sort((a, b) => a.seq - b.seq)) {
-    const index = indexes.get(part.name.toLowerCase()) ?? { parts: [], unique: part.unique, prefix: false };
-    index.parts.push(part.column === null ? null : part.column.toLowerCase());
-    index.prefix ||= part.prefix;
-    indexes.set(part.name.toLowerCase(), index);
-  }
-  const withPriority = shapes.length > 1 && (columns.has('priority') || indexes.has(PRIORITY_HEAD_INDEX));
-  const shape = shapes[withPriority ? 1 : 0]!;
-  for (const [name, want] of Object.entries(shape.columns) as [string, ColumnShape][]) {
-    const found = columns.get(name);
-    if (!found) return `There is no column ${table}.${name}`;
-    if (found.type.toLowerCase() !== want.type) return `The column ${table}.${name} has the type "${found.type.toLowerCase()}", not "${want.type}"`;
-    const collation = want.type.startsWith('varchar') || want.type.endsWith('text') ? MYSQL_KEY_COLLATION : null;
-    if (found.collation !== collation) return `The column ${table}.${name} has the collation ${found.collation === null ? 'none' : `"${found.collation}"`}, not ${collation === null ? 'none' : `"${collation}"`}`;
-    if (found.nullable !== (want.nullable === true)) return `The column ${table}.${name} is ${found.nullable ? 'nullable' : 'NOT NULL'} but the migration makes it ${want.nullable === true ? 'nullable' : 'NOT NULL'}`;
-    // Before the extra: MySQL says `VIRTUAL GENERATED` or `STORED GENERATED` in `extra` too, and the generated column is what to name.
-    if (found.generated !== null && found.generated !== '') return `The column ${table}.${name} is a generated column`;
-    const extra = found.extra.toLowerCase();
-    if (extra !== (want.auto === true ? 'auto_increment' : '')) return `The column ${table}.${name} has ${extra === '' ? 'no auto_increment' : `"${extra}"`} but the migration makes it ${want.auto === true ? 'auto_increment' : 'without auto_increment'}`;
-  }
-  for (const name of [...columns.keys()].sort()) if (!(name in shape.columns)) return `There is a column ${table}.${name} that the migration does not create${columns.get(name)!.generated ? ' (a generated column)' : ''}`;
-  for (const [name, want] of Object.entries(shape.indexes) as [string, { parts: readonly string[]; unique?: true }][]) {
-    const found = indexes.get(name);
-    if (!found) return `There is no index ${name} ${listOf(want.parts)} on ${table}`;
-    if (found.parts.length !== want.parts.length || found.parts.some((part, at) => part !== want.parts[at])) return `The index ${name} on ${table} is on ${listOf(found.parts.map((part) => part ?? '<expression>'))}, not ${listOf(want.parts)}`;
-    if (found.prefix) return `The index ${name} on ${table} uses a prefix of a column`;
-    if (found.unique !== (want.unique === true)) return `The index ${name} on ${table} is ${found.unique ? 'unique' : 'not unique'}, not ${want.unique === true ? 'unique' : 'not unique'}`;
-  }
-  for (const name of [...indexes.keys()].sort()) if (!(name in shape.indexes)) return `There is an index ${name} on ${table} that the migration does not create`;
-  return undefined;
-}
-
-/** What the database says of `table`, for {@link shapeProblem}. A table that is not there has no columns. */
-export async function tableFacts(db: Connection<any>, sql: Sql, table: string): Promise<TableFacts & { exists: boolean }> {
-  const engine = (await sql<{ engine: string | null }>`select engine as engine from information_schema.tables where table_schema = database() and table_name = ${table}`.execute(db)).rows[0];
-  const columns = (await sql<{ name: string; type: string; nullable: string; collation: string | null; extra: string; expression: string | null }>`select column_name as name, column_type as type, is_nullable as nullable, collation_name as collation, extra as extra, generation_expression as expression
-    from information_schema.columns where table_schema = database() and table_name = ${table} order by ordinal_position`.execute(db)).rows;
-  const indexes = (await sql<{ name: string; seq: number | string; part: string | null; non_unique: number | string; prefix: number | string | null }>`select index_name as name, seq_in_index as seq, column_name as part, non_unique as non_unique, sub_part as prefix
-    from information_schema.statistics where table_schema = database() and table_name = ${table}`.execute(db)).rows;
-  return {
-    exists: engine !== undefined,
-    engine: engine?.engine ?? null,
-    columns: columns.map(({ expression, ...column }) => ({ ...column, nullable: column.nullable === 'YES', generated: expression })),
-    indexes: indexes.map((index) => ({ name: index.name, seq: Number(index.seq), column: index.part, unique: Number(index.non_unique) === 0, prefix: index.prefix !== null })),
-  };
-}
-
-/**
- * MySQL: refuses (D6) a table of the queue that is not exactly what the migration creates (see {@link shapeProblem}), naming the first difference, before the
- * driver writes anything. `feature` is the setting that needs the table.
- */
-async function requireShape(db: Connection<any>, sql: Sql, table: keyof typeof QUEUE_TABLE_SHAPES, feature: string): Promise<void> {
-  const facts = await tableFacts(db, sql, table);
-  const problem = facts.exists ? shapeProblem(table, facts) : `There is no table ${table}`;
-  if (problem === undefined) return;
-  throw new Error(
-    withCode('D6', `${problem}. ${feature} on MySQL needs the table ${table} exactly as the migrations of the queue create it (engine, columns, text collation, indexes): with another shape a claim, a count or a failed job can take one row for another. Create it with \`marmeon make:queue-table\` and \`marmeon migrate\`; a table made otherwise has to be brought to that shape (the stub migrations of the queue show it).`),
-  );
-}
+  unique: ['uuid'],
+  indexes: [['failed_at']],
+};
 
 /**
  * The last write of a driver on each transaction of an app: they run one after the other, since a savepoint takes back every statement sent
@@ -839,7 +746,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   /** The same driver, writing through `db` — a transaction: its dispatches commit or roll back with it. It knows about the column and the tables from this driver. */
   using(db: Connection<any>): DatabaseQueueDriver {
     const outer = this.#connection;
-    const driver = new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true, hasPriority: (through) => this.priorities(through ?? db), hasTables: (through) => this.#hasTables(through ?? db), keysChecked: async () => { const parent = await use(outer, this.#cache); if (parent.driver === 'mysql') await this.#requireShape(db, parent.sql); } }), {
+    const driver = new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true, hasPriority: (through) => this.priorities(through ?? db), hasTables: (through) => this.#hasTables(through ?? db), keysChecked: async () => { const parent = await use(outer, this.#cache); if (parent.driver === 'mysql') await this.#requireShape(db, parent.requireMysqlTables); } }), {
       retryAfterSeconds: this.#retryAfterSeconds,
       clock: this.#clock,
     });
@@ -910,10 +817,10 @@ export class DatabaseQueueDriver implements QueueDriver {
     return (await this.#connection()).driver === 'mysql';
   }
 
-  /** The connection and the database package's helpers. On MySQL the identity columns have been checked: asked first by every operation. */
+  /** The connection and the database package's helpers. On MySQL the shape of `jobs` has been checked: asked first by every operation. */
   async #plain(): Promise<Used> {
     const connection = await use(this.#connection, this.#cache);
-    if (connection.driver === 'mysql') await (connection.keysChecked ?? (() => this.#requireShape(connection.db, connection.sql)))();
+    if (connection.driver === 'mysql') await (connection.keysChecked ?? (() => this.#requireShape(connection.db, connection.requireMysqlTables)))();
     return connection;
   }
 
@@ -923,9 +830,9 @@ export class DatabaseQueueDriver implements QueueDriver {
     return { ...connection, column: await this.priorities(connection.db) };
   }
 
-  /** MySQL: the shape check of `jobs` ({@link requireShape}); kept once it passed, a refusal is checked again by the next call. */
-  #requireShape(db: Connection<any>, sql: Sql): Promise<void> {
-    return (this.#shapeChecked ??= requireShape(db, sql, JOBS_TABLE, 'QUEUE_DRIVER=database').catch((error: unknown) => {
+  /** MySQL: the shape check of `jobs` (`requireMysqlTables`); kept once it passed, a refusal is checked again by the next call. */
+  #requireShape(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<void> {
+    return (this.#shapeChecked ??= check(db, [JOBS_TABLE_SHAPE], { what: 'QUEUE_DRIVER=database', command: 'marmeon make:queue-table' }).catch((error: unknown) => {
       this.#shapeChecked = undefined;
       throw error;
     }));
@@ -1520,7 +1427,7 @@ export class DatabaseFailedJobStore implements FailedJobStore {
   async #use(): Promise<Used> {
     const connection = await use(this.#connection, this.#cache);
     if (connection.driver === 'mysql') {
-      this.#shapeChecked ??= requireShape(connection.db, connection.sql, FAILED_JOBS_TABLE, 'QUEUE_FAILED_DRIVER=database').catch((error: unknown) => {
+      this.#shapeChecked ??= connection.requireMysqlTables(connection.db, [FAILED_JOBS_TABLE_SHAPE], { what: 'QUEUE_FAILED_DRIVER=database', command: 'marmeon make:queue-table' }).catch((error: unknown) => {
         this.#shapeChecked = undefined;
         throw error;
       });

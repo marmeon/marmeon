@@ -5,7 +5,7 @@ import { connectionOptions, databaseConnections, mysqlManaged, mysqlMigrator, op
 import type { FailedJob, ReservedJob } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { queueTransaction } from '../connections.ts';
-import { DEADLOCK_ATTEMPTS, DatabaseFailedJobStore, DatabaseQueueDriver, isDeadlock, retryDeadlock, shapeProblem, tableFacts, type TableFacts } from './database.ts';
+import { DEADLOCK_ATTEMPTS, DatabaseFailedJobStore, DatabaseQueueDriver, isDeadlock, retryDeadlock, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
 // (a `jobs` table without priority; an app cannot select MySQL for the queue yet, so these suites drive the driver and the failed store directly).
@@ -535,7 +535,8 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
             const record = () => store.record({ uuid: 'u', connection: 'c', queue: 'q', job: 'j', payload: 'p', exception: 'e', failedAt: 1 });
             const touched = column.startsWith('jobs') ? () => queue.push('default', 'a', 0) : record;
             const refused = await touched().then(() => undefined, (error: unknown) => error as Error);
-            expect(refused?.message).toMatch(new RegExp(`^\\[marmeon:D6\\] The column ${column.replace('.', '\\.')} has the collation "${collation}"`));
+            const [table, name] = column.split('.');
+            expect(refused?.message).toContain(`[marmeon:D6] The table ${table} has the column ${name} with the collation "${collation}"`);
             expect(refused?.message).toContain('utf8mb4_0900_bin');
             const count = async () => Number((await sql<{ n: number | string }>`select (select count(*) from jobs) + (select count(*) from failed_jobs) as n`.execute(db)).rows[0]!.n);
             expect(await count()).toBe(0);
@@ -553,13 +554,35 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       }
     }
 
-    it('takes a column by its name in any case, as MySQL does: a column `Queue` is `queue`', async () => {
+    it('refuses an id named in another case, and prints a rename: dropping it would lose every job id', async () => {
+      await withQueue(async ({ connections, clock }) => {
+        const db = connections!.get<any>();
+        await sql`alter table jobs rename column id to Id`.execute(db);
+        const queue = new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+        const message = await queue.size('q').then(() => '', (error: unknown) => (error as Error).message);
+        expect(message).toContain('[marmeon:D6] The table jobs has the column Id, which is the column id of the migration under another case');
+        expect(message).not.toContain('drop column');
+        const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+        expect(statement).toBe('alter table jobs rename column `Id` to `id`');
+        await sql.raw(statement).execute(db);
+        await queue.push('q', 'a', 0);
+        expect(await queue.size('q')).toBe(1);
+      });
+    });
+
+    it('refuses a column named in another case, and prints a rename, not a drop: the statement puts the table right and keeps the data', async () => {
       await withQueue(async ({ connections, clock }) => {
         const db = connections!.get<any>();
         await sql`alter table jobs rename column queue to Queue`.execute(db);
         const queue = new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock });
-        await queue.push('default', 'a', 0);
-        expect((await queue.reserve(['default']))?.payload).toBe('a');
+        const message = await queue.push('q', 'a', 0).then(() => '', (error: unknown) => (error as Error).message);
+        expect(message).toContain('[marmeon:D6] The table jobs has the column Queue, which is the column queue of the migration under another case');
+        expect(message).not.toContain('drop column');
+        const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+        expect(statement).toBe('alter table jobs rename column `Queue` to `queue`');
+        await sql.raw(statement).execute(db);
+        await queue.push('q', 'a', 0);
+        expect(await queue.size('q')).toBe(1);
       });
     });
 
@@ -621,7 +644,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
         const db = connections!.get<any>();
         await sql`alter table jobs rename column queue to queue_name`.execute(db);
         const fresh = new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock });
-        await expect(fresh.size('default')).rejects.toThrow(/^\[marmeon:D6\] There is no column jobs\.queue\./);
+        await expect(fresh.size('default')).rejects.toThrow(/^\[marmeon:D6\] The table jobs has no column queue, and QUEUE_DRIVER=database/);
       });
     });
   });
@@ -649,7 +672,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     });
   });
 
-  describe('the exact shape of its tables', () => {
+  describe('tables that differ from the migrations', () => {
     const refused = async (touch: () => Promise<unknown>) => (await touch().then(() => undefined, (error: unknown) => error as Error))?.message ?? '';
     const record = (store: DatabaseFailedJobStore) => store.record({ uuid: 'u-1', connection: 'c', queue: 'q', job: 'j', payload: 'p', exception: 'e', failedAt: 1 });
 
@@ -664,26 +687,28 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       }, { priorities: true });
     });
 
-    // Each difference on a table of its own, refused with D6 naming that difference before any write.
+    // One test per class of difference, each on a table of its own: refused with D6 naming it, before any write; the statement the message prints puts the table right.
     const MYISAM = 'alter table jobs modify queue varchar(200) not null collate utf8mb4_0900_bin, engine = MyISAM';
-    const jobs: [label: string, statements: string[], message: RegExp, priorities?: true][] = [
-      ['a missing column', ['alter table jobs drop column created_at'], /^\[marmeon:D6\] There is no column jobs\.created_at\./],
-      ['an extra column', ['alter table jobs add column extra int null'], /^\[marmeon:D6\] There is a column jobs\.extra that the migration does not create/],
-      ['a column of another type (char pads)', ['alter table jobs modify queue char(255) not null collate utf8mb4_0900_bin'], /^\[marmeon:D6\] The column jobs\.queue has the type "char\(255\)", not "varchar\(255\)"/],
-      ['a column of another collation', ['alter table jobs modify queue varchar(255) not null collate utf8mb4_0900_ai_ci'], /^\[marmeon:D6\] The column jobs\.queue has the collation "utf8mb4_0900_ai_ci", not "utf8mb4_0900_bin"/],
-      ['a nullable column', ['alter table jobs modify attempts int null'], /^\[marmeon:D6\] The column jobs\.attempts is nullable but the migration makes it NOT NULL/],
-      ['a column that must not be nullable', ['alter table jobs modify available_at bigint null'], /available_at is nullable/],
-      ['no auto_increment on the id', ['alter table jobs modify id bigint not null'], /^\[marmeon:D6\] The column jobs\.id has no auto_increment but the migration makes it auto_increment/],
-      ['a shape column turned into a generated one', ['alter table jobs drop column created_at, add column created_at bigint generated always as (0) virtual not null'], /^\[marmeon:D6\] The column jobs\.created_at is a generated column/],
-      ['an extra generated column', ['alter table jobs add column gen int generated always as (attempts + 1) virtual'], /^\[marmeon:D6\] There is a column jobs\.gen that the migration does not create \(a generated column\)/],
-      ['a missing index', ['drop index jobs_reserved_at_available_at_id_index on jobs'], /^\[marmeon:D6\] There is no index jobs_reserved_at_available_at_id_index /],
-      ['an extra unique index', ['create unique index jobs_extra_unique on jobs (created_at, id)'], /^\[marmeon:D6\] There is an index jobs_extra_unique on jobs that the migration does not create/],
-      ['an extra functional index', ['create index jobs_functional on jobs ((attempts + 1))'], /^\[marmeon:D6\] There is an index jobs_functional on jobs that the migration does not create/],
-      ['an index in another column order', ['drop index jobs_reserved_at_available_at_id_index on jobs', 'create index jobs_reserved_at_available_at_id_index on jobs (reserved_at, id, available_at)'], /^\[marmeon:D6\] The index jobs_reserved_at_available_at_id_index on jobs is on \(reserved_at, id, available_at\), not \(reserved_at, available_at, id\)/],
-      ['a unique index where the migration has none', ['drop index jobs_queue_reserved_at_available_at_index on jobs', 'create unique index jobs_queue_reserved_at_available_at_index on jobs (queue, reserved_at, available_at)'], /The index jobs_queue_reserved_at_available_at_index on jobs is unique, not not unique/],
-      ['another engine', [MYISAM], /^\[marmeon:D6\] The table jobs uses the engine "MyISAM", not "InnoDB"/],
-      ['the priority column without its index', ['alter table jobs add column priority int not null default 0'], /^\[marmeon:D6\] There is no index jobs_queue_reserved_at_priority_available_at_id_index /],
-      ['the priority index without its column', ['alter table jobs drop column priority'], /^\[marmeon:D6\] There is no column jobs\.priority\./, true],
+    const jobs: [label: string, statements: string[], message: string, priorities?: true][] = [
+      ['a missing column', ['alter table jobs drop column created_at'], 'has no column created_at'],
+      ['an extra column', ['alter table jobs add column extra int null'], 'has a column, extra, that the migration does not create'],
+      ['a column of another type (char pads)', ['alter table jobs modify queue char(255) not null collate utf8mb4_0900_bin'], 'has the column queue with the type "char(255)", not "varchar(255)"'],
+      ['a column of another collation', ['alter table jobs modify queue varchar(255) not null collate utf8mb4_0900_ai_ci'], 'has the column queue with the collation "utf8mb4_0900_ai_ci", not utf8mb4_0900_bin'],
+      ['a nullable column', ['alter table jobs modify attempts int null'], 'has the column attempts nullable, where the migration makes it not null'],
+      ['a column that must be nullable and is not', ['alter table jobs modify reserved_at bigint not null'], 'has the column reserved_at not null, where the migration makes it nullable'],
+      ['a default the migration does not give', ['alter table jobs alter column attempts set default 5'], 'has the column attempts with the default "5", where the migration has none'],
+      ['no auto_increment on the id', ['alter table jobs modify id bigint not null'], 'has the column id without AUTO_INCREMENT'],
+      ['a generated column', ['alter table jobs drop column created_at, add column created_at bigint generated always as (0) virtual not null'], 'has the column created_at with the extra "VIRTUAL GENERATED"'],
+      ['a missing index', ['drop index jobs_reserved_at_available_at_id_index on jobs'], 'has no index on reserved_at, available_at, id, which the migration creates'],
+      ['an extra unique index', ['create unique index jobs_extra_unique on jobs (created_at, id)'], 'has a further unique index, jobs_extra_unique, besides PRIMARY'],
+      ['an extra functional index', ['create index jobs_functional on jobs ((attempts + 1))'], 'has an index, jobs_functional, on'],
+      ['an index in another column order', ['drop index jobs_reserved_at_available_at_id_index on jobs', 'create index jobs_reserved_at_available_at_id_index on jobs (reserved_at, id, available_at)'], 'has an index, jobs_reserved_at_available_at_id_index, on `reserved_at`, `id`, `available_at`, that the migration does not create'],
+      ['another engine', [MYISAM], 'uses the engine "MyISAM", not InnoDB'],
+      ['a foreign key onto the table', ['create table jobs_refs (j bigint not null, constraint jobs_refs_fk foreign key (j) references jobs (id))'], 'is the target of the foreign key jobs_refs_fk of jobs_refs'],
+      ['a trigger', ["create trigger jobs_before_insert before insert on jobs for each row set new.attempts = 0"], 'has the trigger jobs_before_insert'],
+      ['the priority column without its index', ['alter table jobs add column priority int not null default 0'], 'has no index on queue, reserved_at, priority, available_at, id, which the migration creates'],
+      ['the priority index without its column', ['alter table jobs drop column priority'], 'that the migration does not create', true],
+      ['the priority column with another default', ['alter table jobs alter column priority set default 1'], 'has the column priority with the default "1", where the migration has 0', true],
     ];
     for (const [label, statements, message, priorities] of jobs) {
       it(`refuses jobs with ${label}, and writes nothing`, async () => {
@@ -691,23 +716,29 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           const db = connections!.get<any>();
           for (const statement of statements) await sql.raw(statement).execute(db);
           const queue = new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock });
-          expect(await refused(() => queue.push('q', 'a', 0))).toMatch(message);
-          expect(await refused(() => queue.reserveAny!())).toMatch(message);
+          for (const call of [() => queue.push('q', 'a', 0), () => queue.reserveAny!(), () => queue.size('q')]) {
+            const text = await refused(call);
+            expect(text).toContain('[marmeon:D6] The table jobs ');
+            expect(text).toContain(message);
+            expect(text).toContain('QUEUE_DRIVER=database');
+            expect(text).toContain('marmeon make:queue-table');
+          }
           expect(Number((await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(db)).rows[0]!.n)).toBe(0);
         }, priorities === undefined ? {} : { priorities });
       });
     }
 
-    const failedJobs: [label: string, statements: string[], message: RegExp][] = [
-      ['no unique uuid (a non-unique index instead)', ['alter table failed_jobs drop primary key, add index failed_jobs_uuid_index (uuid)'], /^\[marmeon:D6\] There is no index primary \(uuid\) on failed_jobs/],
-      ['a composite unique uuid', ['alter table failed_jobs drop primary key, add primary key (uuid, `connection`)'], /^\[marmeon:D6\] The index primary on failed_jobs is on \(uuid, connection\), not \(uuid\)/],
-      ['a prefix on the uuid index', ['alter table failed_jobs drop primary key, add primary key (uuid(10))'], /^\[marmeon:D6\] The index primary on failed_jobs uses a prefix of a column/],
-      ['a uuid of another type', ['alter table failed_jobs drop primary key, modify uuid char(64) not null collate utf8mb4_0900_bin, add primary key (uuid)'], /^\[marmeon:D6\] The column failed_jobs\.uuid has the type "char\(64\)", not "varchar\(64\)"/],
-      ['a payload of another type', ['alter table failed_jobs modify payload text not null collate utf8mb4_0900_bin'], /^\[marmeon:D6\] The column failed_jobs\.payload has the type "text", not "longtext"/],
-      ['an extra unique index', ['create unique index failed_jobs_extra on failed_jobs (job, queue)'], /^\[marmeon:D6\] There is an index failed_jobs_extra on failed_jobs that the migration does not create/],
-      ['an extra column', ['alter table failed_jobs add column extra int null'], /^\[marmeon:D6\] There is a column failed_jobs\.extra that the migration does not create/],
-      ['an auto_increment where the migration has none', ['alter table failed_jobs modify failed_at bigint not null auto_increment'], /^\[marmeon:D6\] The column failed_jobs\.failed_at has "auto_increment" but the migration makes it without auto_increment/],
-      ['another engine', ['alter table failed_jobs engine = MyISAM'], /^\[marmeon:D6\] The table failed_jobs uses the engine "MyISAM", not "InnoDB"/],
+    const failedJobs: [label: string, statements: string[], message: string][] = [
+      ['no unique uuid (a non-unique index instead)', ['alter table failed_jobs drop primary key, add index failed_jobs_uuid_index (uuid)'], 'has no unique index on uuid'],
+      ['a composite unique uuid', ['alter table failed_jobs drop primary key, add primary key (uuid, `connection`)'], 'has the unique index PRIMARY on more than one column'],
+      ['a prefix on the uuid index', ['alter table failed_jobs drop primary key, add primary key (uuid(10))'], 'has the unique index PRIMARY on a prefix of `uuid`'],
+      ['a uuid of another type', ['alter table failed_jobs drop primary key, modify uuid char(64) not null collate utf8mb4_0900_bin, add primary key (uuid)'], 'has the column uuid with the type "char(64)", not "varchar(64)"'],
+      ['a payload of another type', ['alter table failed_jobs modify payload text not null collate utf8mb4_0900_bin'], 'has the column payload with the type "text", not "longtext"'],
+      ['an extra unique index', ['create unique index failed_jobs_extra on failed_jobs (job, queue)'], 'has a further unique index, failed_jobs_extra, besides PRIMARY'],
+      ['an extra column', ['alter table failed_jobs add column extra int null'], 'has a column, extra, that the migration does not create'],
+      ['an auto_increment where the migration has none', ['alter table failed_jobs modify failed_at bigint not null auto_increment'], 'has the column failed_at, which is AUTO_INCREMENT'],
+      ['another engine', ['alter table failed_jobs engine = MyISAM'], 'uses the engine "MyISAM", not InnoDB'],
+      ['a trigger', ['create trigger failed_before_insert before insert on failed_jobs for each row set new.job = \'x\''], 'has the trigger failed_before_insert'],
     ];
     for (const [label, statements, message] of failedJobs) {
       it(`refuses failed_jobs with ${label}, and writes nothing`, async () => {
@@ -715,18 +746,35 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           const db = connections!.get<any>();
           for (const statement of statements) await sql.raw(statement).execute(db);
           const store = new DatabaseFailedJobStore({ db, driver: 'mysql' });
-          expect(await refused(() => record(store))).toMatch(message);
-          expect(await refused(() => store.all())).toMatch(message);
+          for (const call of [() => record(store), () => store.all()]) {
+            const text = await refused(call);
+            expect(text).toContain('[marmeon:D6] The table failed_jobs ');
+            expect(text).toContain(message);
+            expect(text).toContain('QUEUE_FAILED_DRIVER=database');
+          }
           expect(Number((await sql<{ n: number | string }>`select count(*) as n from failed_jobs`.execute(db)).rows[0]!.n)).toBe(0);
         });
       });
     }
 
-    it('judges a table that is not there as missing, not as a shape', async () => {
+    it('refuses a table that is not there as missing', async () => {
       await withQueue(async ({ connections, clock }) => {
         const db = connections!.get<any>();
         await sql`drop table jobs`.execute(db);
-        expect(await refused(() => new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock }).size('q'))).toMatch(/^\[marmeon:D6\] There is no table jobs\./);
+        expect(await refused(() => new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock }).size('q'))).toContain('[marmeon:D6] The table jobs is missing');
+      });
+    });
+
+    it('puts a table right with the statement the message prints, and the queue works after it', async () => {
+      await withQueue(async ({ connections, clock }) => {
+        const db = connections!.get<any>();
+        await sql.raw('alter table jobs modify queue varchar(255) not null collate utf8mb4_0900_ai_ci').execute(db);
+        const queue = new DatabaseQueueDriver({ db, driver: 'mysql' }, { retryAfterSeconds: 90, clock });
+        const statement = /To make it so, run (.+)\.$/.exec(await refused(() => queue.push('q', 'a', 0)))?.[1];
+        expect(statement).toBe('alter table jobs modify `queue` varchar(255) not null collate utf8mb4_0900_bin');
+        await sql.raw(statement!).execute(db);
+        await queue.push('q', 'a', 0);
+        expect(await queue.size('q')).toBe(1);
       });
     });
   });
@@ -855,68 +903,50 @@ describe.runIf(MYSQL)('the stub migrations of the queue on MySQL', () => {
   }, 60_000);
 });
 
-// The golden shape and the real stubs cannot drift apart: the stubs run into databases whose default collation is another, and what MySQL made of them is compared with the constant.
-describe.runIf(MYSQL)('the golden shape of the queue tables', () => {
+// The golden shapes and the real stubs cannot drift apart: the stubs run into databases whose default collation is another, and what MySQL made of them is compared with the rows
+// the constants stand for, exactly.
+describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
+  const rowsOf = (shape: typeof JOBS_TABLE_SHAPE, withAdded: boolean) => {
+    const columns = [...shape.columns, ...(withAdded ? shape.added!.columns : [])];
+    const indexes = [...shape.indexes, ...(withAdded ? shape.added!.indexes : [])];
+    const key = (row: object) => JSON.stringify(Object.values(row));
+    return {
+      tables: [key({ table_name: shape.table, engine: 'InnoDB' })],
+      columns: columns.map((column) =>
+        key({ table_name: shape.table, column_name: column.name, column_type: column.type, character_set_name: column.text ? 'utf8mb4' : null, collation_name: column.text ? 'utf8mb4_0900_bin' : null, is_nullable: column.nullable ? 'YES' : 'NO', extra: column.autoIncrement ? 'auto_increment' : '', column_default: column.default ?? null }),
+      ),
+      statistics: [
+        ...shape.unique.map((column, i) => key({ table_name: shape.table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: i + 1, column_name: column, sub_part: null })),
+        ...indexes.flatMap((parts) => parts.map((column, i) => key({ table_name: shape.table, index_name: `${shape.table}_${parts.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
+      ],
+    };
+  };
+
   for (const withPriority of [false, true]) {
-    it(`is exactly what the stub migrations make${withPriority ? ' with the priority migration' : ''}`, async () => {
+    it(`are exactly what the stub migrations make${withPriority ? ' with the priority migration' : ''}`, async () => {
       const { QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } = await import('../commands/failed.ts');
       const { freshMysql } = await import('../__fixtures__/targets.ts');
       const fresh = await freshMysql(withPriority ? [QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION] : [QUEUE_MIGRATION], { collation: 'utf8mb4_0900_ai_ci' });
       const own = databaseConnections(connectionOptions({ kind: 'mysql', url: fresh.url }));
       try {
-        for (const table of ['jobs', 'failed_jobs'] as const) {
-          const facts = await tableFacts(own.get(), sql, table);
-          expect(facts.exists).toBe(true);
-          expect(shapeProblem(table, facts), table).toBeUndefined();
+        const db = own.get<any>();
+        for (const [shape, added] of [[JOBS_TABLE_SHAPE, withPriority], [FAILED_JOBS_TABLE_SHAPE, false]] as const) {
+          const where = sql`table_schema = database() and table_name = ${shape.table}`;
+          const key = (row: object) => JSON.stringify(Object.values(row));
+          const actual = {
+            tables: (await sql`select table_name as table_name, engine as engine from information_schema.tables where ${where}`.execute(db)).rows.map((row) => key(row as object)),
+            columns: (await sql`select table_name as table_name, column_name as column_name, column_type as column_type, character_set_name as character_set_name, collation_name as collation_name, is_nullable as is_nullable, extra as extra, column_default as column_default from information_schema.columns where ${where}`.execute(db)).rows.map((row) => key(row as object)),
+            statistics: (await sql`select table_name as table_name, index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part from information_schema.statistics where ${where}`.execute(db)).rows.map((row) => key(row as object)),
+          };
+          const expected = rowsOf(shape, added);
+          for (const part of ['tables', 'columns', 'statistics'] as const) expect(actual[part].sort(), `${shape.table} ${part}`).toEqual(expected[part].sort());
         }
-        // And exactly: it is no weaker than the stub, since a column the stub lacks is a difference.
-        const facts = await tableFacts(own.get(), sql, 'jobs');
-        expect(shapeProblem('jobs', { ...facts, columns: facts.columns.filter((column) => column.name !== 'created_at') })).toMatch(/There is no column jobs\.created_at/);
       } finally {
         await own.destroy();
         await fresh.close();
       }
     }, 60_000);
   }
-});
-
-describe('shapeProblem', () => {
-  const column = (name: string, type: string, extra = '', nullable = false) => ({ name, type, nullable, collation: /^(varchar|longtext)/.test(type) ? 'utf8mb4_0900_bin' : null, extra, generated: null });
-  const failedJobs = (): TableFacts => ({
-    engine: 'InnoDB',
-    columns: [column('uuid', 'varchar(64)'), column('connection', 'varchar(255)'), column('queue', 'varchar(255)'), column('job', 'varchar(255)'), column('payload', 'longtext'), column('exception', 'longtext'), column('failed_at', 'bigint')],
-    indexes: [
-      { name: 'PRIMARY', seq: 1, column: 'uuid', unique: true, prefix: false },
-      { name: 'failed_jobs_failed_at_index', seq: 1, column: 'failed_at', unique: false, prefix: false },
-    ],
-  });
-
-  it('accepts the shape of the migration, names in any case', () => {
-    expect(shapeProblem('failed_jobs', failedJobs())).toBeUndefined();
-    const facts = failedJobs();
-    expect(shapeProblem('failed_jobs', { ...facts, columns: facts.columns.map((c) => ({ ...c, name: c.name.toUpperCase() })) })).toBeUndefined();
-  });
-
-  it('takes a functional index part (no column) as a difference, never a type error', () => {
-    const facts = failedJobs();
-    expect(shapeProblem('failed_jobs', { ...facts, indexes: [...facts.indexes, { name: 'f', seq: 1, column: null, unique: false, prefix: false }] })).toMatch(/index f on failed_jobs that the migration does not create/);
-    expect(shapeProblem('failed_jobs', { ...facts, indexes: [{ name: 'PRIMARY', seq: 1, column: null, unique: true, prefix: false }, facts.indexes[1]!] })).toMatch(/index primary on failed_jobs is on \(<expression>\), not \(uuid\)/);
-  });
-
-  it('names a generated column as generated, before its extra', () => {
-    const facts = failedJobs();
-    const generated = facts.columns.map((c) => (c.name === 'failed_at' ? { ...c, extra: 'VIRTUAL GENERATED', generated: '0' } : c));
-    expect(shapeProblem('failed_jobs', { ...facts, columns: generated })).toMatch(/^The column failed_jobs\.failed_at is a generated column$/);
-  });
-
-  it('names the first difference in a fixed order: the engine, the columns of the migration, extra columns, the indexes, extra indexes', () => {
-    const facts = failedJobs();
-    const broken: TableFacts = { ...facts, engine: 'MyISAM', columns: [...facts.columns.slice(1), column('extra', 'int')], indexes: [] };
-    expect(shapeProblem('failed_jobs', broken)).toMatch(/uses the engine "MyISAM"/);
-    expect(shapeProblem('failed_jobs', { ...broken, engine: 'InnoDB' })).toMatch(/There is no column failed_jobs\.uuid/);
-    expect(shapeProblem('failed_jobs', { ...broken, engine: 'InnoDB', columns: [...facts.columns, column('extra', 'int')] })).toMatch(/There is a column failed_jobs\.extra/);
-    expect(shapeProblem('failed_jobs', { ...facts, indexes: [] })).toMatch(/There is no index primary/);
-  });
 });
 
 // The deadlock helpers need no database: the rules the claims, statements and recordings above follow.

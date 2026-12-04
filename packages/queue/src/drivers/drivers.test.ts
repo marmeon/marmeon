@@ -939,7 +939,8 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
   it('hands a chain on in one transaction: when queuing the next job fails, the job stays claimed (and runs again)', async () => {
     await withQueue(kind, async ({ driver, connections }) => {
       const db = connections!.get();
-      // The next job cannot be inserted — a failure between the acknowledgement and the hand-off.
+      // The next job cannot be inserted — a failure between the acknowledgement and the hand-off. (A driver on MySQL refuses a table with a trigger at its first use: it has made that check already.)
+      await driver.size('default');
       await refuseExplode(db, kind);
       await driver.push('default', 'first', 0);
       const job = (await driver.reserve(['default']))!;
@@ -975,7 +976,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
         transformResult: async ({ result }) => result,
       });
       const driver = new DatabaseQueueDriver({ db: counting, driver: kind }, { retryAfterSeconds: 90, clock });
-      // The first statement of a driver on MySQL checks the collation of its key column: not one of pushMany's.
+      // The first statement of a driver on MySQL checks the shape of its table: not one of pushMany's.
       await driver.size('default');
       const entries = Array.from({ length: 1200 }, (_, n) => ({ queue: 'default', payload: `job ${n}`, delaySeconds: 0 }));
       statements = 0;
@@ -1007,8 +1008,9 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
     it('uses a second statement and leaves no job when the second fails — without a transaction', async () => {
       await withQueue(kind, async ({ connections, clock }) => {
         const db = connections!.get();
-        await refuseExplode(db, kind);
         const driver = new DatabaseQueueDriver({ db, driver: kind }, { retryAfterSeconds: 90, clock });
+        await driver.size('default');
+        await refuseExplode(db, kind);
         await expect(driver.pushMany(entries('explode'))).rejects.toThrow(/refused/);
         expect(await driver.size('default')).toBe(0);
         await driver.pushMany(entries());
@@ -1019,11 +1021,12 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
     it('leaves no job when the second statement fails, through the connection an app hands the driver (its own transaction())', async () => {
       await withQueue(kind, async ({ connections, clock }) => {
         const db = connections!.get();
-        await refuseExplode(db, kind);
         const driver = new DatabaseQueueDriver(
           { db, driver: kind, transaction: (work) => connections!.transaction(() => work()), inTransaction: () => connections!.inTransaction() },
           { retryAfterSeconds: 90, clock },
         );
+        await driver.size('default');
+        await refuseExplode(db, kind);
         await expect(driver.pushMany(entries('explode'))).rejects.toThrow(/refused/);
         expect(await driver.size('default')).toBe(0);
       });
