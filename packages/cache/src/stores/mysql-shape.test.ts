@@ -45,6 +45,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
 
   const BIN = 'collate utf8mb4_0900_bin';
   refused('refuses an extra column', ['alter table cache add column note text'], write, 'has a column, note, that the migration does not create', 'alter table cache drop column `note`');
+  refused('renames a column that differs from the migration only in case, never drops it', ['alter table cache rename column value to Value'], write, 'has the column Value, which is the column value of the migration under another case', 'alter table cache rename column `Value` to `value`');
   refused('refuses a missing column', ['alter table cache drop column value'], write, 'has no column value', `alter table cache add column \`value\` longtext not null ${BIN}`);
   refused('refuses an AUTO_INCREMENT column that owns the insert id', ['alter table cache add column id bigint not null auto_increment, add key (id)'], (store) => store.increment('k', 1, null), 'has the column id, which is AUTO_INCREMENT', 'alter table cache drop column `id`');
   refused(

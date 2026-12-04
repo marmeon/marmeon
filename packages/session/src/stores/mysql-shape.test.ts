@@ -41,6 +41,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
 
   const BIN = 'collate utf8mb4_0900_bin';
   refused('refuses an extra column', ['alter table sessions add column note text'], 'has a column, note, that the migration does not create', 'alter table sessions drop column `note`');
+  refused('renames a column that differs from the migration only in case, never drops it', ['alter table sessions rename column payload to Payload'], 'has the column Payload, which is the column payload of the migration under another case', 'alter table sessions rename column `Payload` to `payload`');
   refused('refuses an id that may be null', [`alter table sessions drop primary key, modify id varchar(64) null ${BIN}`], 'has the column id nullable, where the migration makes it not null', `alter table sessions modify \`id\` varchar(64) not null ${BIN}`, false);
   refused('refuses an id that is a char', [`alter table sessions modify id char(64) not null ${BIN}`], 'has the column id with the type "char(64)", not "varchar(64)"', `alter table sessions modify \`id\` varchar(64) not null ${BIN}`);
   refused('refuses a user id of the collation utf8mb4_0900_ai_ci', ['alter table sessions modify user_id varchar(255) null collate utf8mb4_0900_ai_ci'], 'has the column user_id with the collation "utf8mb4_0900_ai_ci"', `alter table sessions modify \`user_id\` varchar(255) null ${BIN}`);

@@ -11,6 +11,8 @@ export interface MysqlColumnShape {
   readonly text: boolean;
   /** The default as SQL spells it (`1`), when the migration gives one. */
   readonly default?: string;
+  /** The column is AUTO_INCREMENT, as the migration of a table with a generated id makes it: exactly that extra is what the column has. Without it, any extra is refused. */
+  readonly autoIncrement?: boolean;
 }
 
 /** A table as the migration of a package creates it on MySQL: the columns, one unique index and the non-unique ones. Foreign keys and triggers are never part of a shape. */
@@ -21,6 +23,12 @@ export interface MysqlTableShape {
   readonly unique: readonly string[];
   /** The columns of each non-unique index. */
   readonly indexes: readonly (readonly string[])[];
+  /**
+   * What a later migration adds to the table, columns and indexes together. The table is judged against the shape with them when it has one of those columns or an
+   * index on one, and against the shape without them otherwise: each passes as a whole, and a table with part of it (the column without its index) is refused
+   * for the index it lacks.
+   */
+  readonly added?: { readonly columns: readonly [MysqlColumnShape, ...MysqlColumnShape[]]; readonly indexes: readonly (readonly string[])[] };
 }
 
 /** What the store needs its tables to be named in a message. */
@@ -31,8 +39,8 @@ export interface MysqlShapeFeature {
   readonly command: string;
 }
 
-/** The columns whose values the stores compare with `=`: keys, lock owners, session ids and user ids. */
-const COMPARED = new Set(['key', 'owner', 'id', 'user_id']);
+/** The columns whose values the stores compare with `=`: keys, lock owners, session ids and user ids, queue names and the uuids of failed jobs. */
+const COMPARED = new Set(['key', 'owner', 'id', 'user_id', 'queue', 'uuid']);
 const COLLATION = 'utf8mb4_0900_bin';
 const CHARACTER_SET = 'utf8mb4';
 
@@ -98,9 +106,10 @@ export async function requireMysqlTables(db: Kysely<any>, shapes: readonly Mysql
       constraint_schema = database() as local from information_schema.referential_constraints
       where (constraint_schema = database() and table_name in (${names})) or (unique_constraint_schema = database() and referenced_table_name in (${names}))`.execute(db),
   ]);
-  for (const shape of shapes) {
-    const engine = engines.rows.find((row) => row.table_name === shape.table);
-    if (!engine) throw refusal(`The table ${shape.table} is missing, which ${feature.what} needs: run the migration of \`${feature.command}\` (marmeon migrate).`);
+  for (const declared of shapes) {
+    const engine = engines.rows.find((row) => row.table_name === declared.table);
+    if (!engine) throw refusal(`The table ${declared.table} is missing, which ${feature.what} needs: run the migration of \`${feature.command}\` (marmeon migrate).`);
+    const shape = withAdded(declared, columns.rows.filter((row) => row.table_name === declared.table), indexes.rows.filter((row) => row.table_name === declared.table));
     const found = new Difference(shape, feature);
     found.engine(engine.engine);
     found.triggers(triggers.rows.filter((row) => row.event_object_table === shape.table));
@@ -110,12 +119,22 @@ export async function requireMysqlTables(db: Kysely<any>, shapes: readonly Mysql
   }
 }
 
+/** The shape the table is judged against: with what a later migration adds when the table has any of it, without it otherwise. */
+function withAdded(shape: MysqlTableShape, columns: readonly ColumnRow[], indexes: readonly IndexRow[]): MysqlTableShape {
+  const { added } = shape;
+  if (!added) return shape;
+  const names = new Set(added.columns.map(({ name }) => name));
+  if (!columns.some((row) => names.has(row.column_name)) && !indexes.some((row) => names.has(row.column_name))) return shape;
+  return { ...shape, columns: [...shape.columns, ...added.columns], indexes: [...shape.indexes, ...added.indexes] };
+}
+
 function refusal(message: string): Error {
   return new Error(withCode('D6', message));
 }
 
 const quote = (name: string) => `\`${name}\``;
-const definition = ({ type, nullable, text, default: fallback }: MysqlColumnShape) => `${type} ${nullable ? 'null' : 'not null'}${text ? ` collate ${COLLATION}` : ''}${fallback === undefined ? '' : ` default ${fallback}`}`;
+const definition = ({ type, nullable, text, default: fallback, autoIncrement }: MysqlColumnShape) =>
+  `${type} ${nullable ? 'null' : 'not null'}${text ? ` collate ${COLLATION}` : ''}${fallback === undefined ? '' : ` default ${fallback}`}${autoIncrement ? ' auto_increment' : ''}`;
 
 /** Compares one table with its shape, and throws at the first difference. */
 class Difference {
@@ -148,32 +167,48 @@ class Difference {
   columns(rows: readonly ColumnRow[]): void {
     const { table } = this.#shape;
     const known = new Map(this.#shape.columns.map((column) => [column.name, column]));
+    const unknown = rows.filter(({ column_name }) => !known.has(column_name));
+    const missing = this.#shape.columns.filter(({ name }) => !rows.some(({ column_name }) => column_name === name));
+    // A column that is a column of the shape under another case (MySQL does not tell them apart) is renamed, never dropped: dropping it would lose its data. This comes first,
+    // also for a column that carries an extra (an AUTO_INCREMENT `Id`), which the loop below would otherwise take for an unknown one.
+    for (const row of unknown) {
+      const same = missing.find(({ name }) => name === row.column_name.toLowerCase());
+      if (same) this.#refuse(`has the column ${row.column_name}, which is the column ${same.name} of the migration under another case`, `alter table ${table} rename column ${quote(row.column_name)} to ${quote(same.name)}`);
+    }
+    // A column of the shape that is missing comes before an unknown one: the unknown column may be its data under another name, and dropping it first would lose it.
+    if (missing[0]) {
+      const column = missing[0];
+      // MySQL accepts an AUTO_INCREMENT column only as a key: when it is the whole unique key, it is added as the primary key (`add column … auto_increment` alone is error 1075). A table that
+      // already has an AUTO_INCREMENT column of another name is better put right by renaming it, which keeps its data.
+      const key = column.autoIncrement && this.#shape.unique.length === 1 && this.#shape.unique[0] === column.name;
+      this.#refuse(`has no column ${column.name}${column.autoIncrement ? ' (or rename the column that holds it)' : ''}`, `alter table ${table} add column ${quote(column.name)} ${definition(column)}${key ? ' primary key' : ''}`);
+    }
     // An AUTO_INCREMENT column would own the insert id a statement reports, and a generated or invisible one is not what the migration creates.
-    // A column of the table is put right where it is, so that its data stays; a column that is not of the table goes.
+    // A column of the table is put right where it is, so that its data stays; a column that is not of the table is reported below, with a warning.
     for (const row of rows.filter(({ extra }) => (extra ?? '') !== '')) {
-      const auto = row.extra!.toLowerCase().includes('auto_increment');
       const column = known.get(row.column_name);
+      if (!column) continue;
+      const auto = row.extra!.toLowerCase().includes('auto_increment') && !column.autoIncrement;
+      // An AUTO_INCREMENT column is an extra unless the migration makes the column AUTO_INCREMENT (`autoIncrement`); anything else on that column still is.
+      if (column.autoIncrement && row.extra!.toLowerCase() === 'auto_increment') continue;
       const problem = auto ? `has the column ${row.column_name}, which is AUTO_INCREMENT` : `has the column ${row.column_name} with the extra ${JSON.stringify(row.extra)}`;
       // MySQL does not change a generated column to a plain one with `modify`: it is dropped and added again.
       const generated = /(virtual|stored) generated/i.test(row.extra!);
       this.#refuse(
         problem,
-        !column
-          ? `alter table ${table} drop column ${quote(row.column_name)}`
-          : generated
-            ? `alter table ${table} drop column ${quote(column.name)}, add column ${quote(column.name)} ${definition(column)}`
-            : `alter table ${table} modify ${quote(column.name)} ${definition(column)}`,
+        generated
+          ? `alter table ${table} drop column ${quote(column.name)}, add column ${quote(column.name)} ${definition(column)}`
+          : `alter table ${table} modify ${quote(column.name)} ${definition(column)}`,
       );
     }
-    for (const row of rows.filter(({ column_name }) => !known.has(column_name))) {
-      this.#refuse(`has a column, ${row.column_name}, that the migration does not create`, `alter table ${table} drop column ${quote(row.column_name)}`);
+    for (const row of unknown) {
+      // An AUTO_INCREMENT column that is not of the table would own the insert id a statement reports: that is what is named, and the warning follows.
+      const auto = (row.extra ?? '').toLowerCase().includes('auto_increment');
+      this.#refuse(`${auto ? `has the column ${row.column_name}, which is AUTO_INCREMENT` : `has a column, ${row.column_name}, that the migration does not create`}. Dropping it loses its data: move the data first if it matters`, `alter table ${table} drop column ${quote(row.column_name)}`);
     }
     for (const column of this.#shape.columns) {
-      const row = rows.find(({ column_name }) => column_name === column.name);
+      const row = rows.find(({ column_name }) => column_name === column.name)!;
       const modify = `alter table ${table} modify ${quote(column.name)} ${definition(column)}`;
-      if (!row) {
-        return this.#refuse(`has no column ${column.name}`, `alter table ${table} add column ${quote(column.name)} ${definition(column)}`);
-      }
       const compared = COMPARED.has(column.name);
       if (column.text && (row.character_set_name !== CHARACTER_SET || row.collation_name !== COLLATION)) {
         this.#refuse(
@@ -186,6 +221,9 @@ class Difference {
           `has the column ${column.name} with the type ${JSON.stringify(row.column_type)}, not ${JSON.stringify(column.type)}: ${compared ? 'a padded or shorter type changes what one key is' : 'that changes what the store reads and writes'}`,
           modify,
         );
+      }
+      if (column.autoIncrement && (row.extra ?? '').toLowerCase() !== 'auto_increment') {
+        this.#refuse(`has the column ${column.name} without AUTO_INCREMENT, which the migration makes it`, modify);
       }
       if ((row.column_default ?? null) !== (column.default ?? null)) {
         this.#refuse(`has the column ${column.name} with the default ${row.column_default === null ? 'none' : JSON.stringify(row.column_default)}, where the migration has ${column.default === undefined ? 'none' : column.default}`, modify);
