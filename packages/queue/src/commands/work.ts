@@ -161,6 +161,7 @@ export class QueueWorkCommand {
     try {
       const pool = await this.#connections.poolLimit(connection);
       if (!pool) return;
+      // MySQL shares the Postgres branch: both are pools, not one connection.
       if (pool.driver === 'sqlite') {
         output.warn(`--concurrency=${jobs} on SQLite: the database connection "${pool.database}" is one connection, so the jobs' statements run one after the other. Use PostgreSQL or Redis for the queue to gain from it.`);
       } else if (jobs >= pool.limit) {

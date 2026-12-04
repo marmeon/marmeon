@@ -3,7 +3,7 @@ import { Application, Clock, durationToSeconds, ErrorReports, EventDispatcher, L
 import { collectDrivers } from '@marmeon/core/internal';
 import { QueueConfig } from './config.ts';
 import type { FailedJobStore, FailedJobStoreFactory, QueueConnection, QueueDriver, QueueDriverFactory } from './driver.ts';
-import { DATABASE_QUEUE_DRIVERS, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_DATABASE_DRIVER, JOBS_TABLE, PRIORITY_COLUMN, QUEUE_DATABASE_DRIVER, tablesFound, type DatabaseQueueConnection } from './drivers/database.ts';
+import { DATABASE_QUEUE_DRIVERS, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_DATABASE_DRIVER, JOBS_TABLE, PRIORITY_COLUMN, QUEUE_DATABASE_DRIVER, tablesFound, type DatabaseQueueConnection, type QueueSqlDriver } from './drivers/database.ts';
 import { NullFailedJobStore } from './drivers/memory.ts';
 import { queueNameProblem, RedisQueueDriver } from './drivers/redis.ts';
 import type { JobEvent } from './events.ts';
@@ -369,17 +369,17 @@ export class QueueConnections {
 
   /**
    * @internal The pool of the database connection a queue connection keeps its jobs on, for the warning of `queue:work --concurrency`:
-   * `sqlite` (one connection, statements one after the other) or `pgsql` with the size of its pool (`poolMax`); `undefined` for Redis, a
+   * `sqlite` (one connection, statements one after the other) or `pgsql` or `mysql` with the size of its pool (`poolMax`); `undefined` for Redis, a
    * custom driver, and a database driver the queue does not run on.
    */
-  async poolLimit(connection: string): Promise<{ readonly driver: 'sqlite' | 'pgsql'; readonly limit: number; readonly database: string } | undefined> {
+  async poolLimit(connection: string): Promise<{ readonly driver: QueueSqlDriver; readonly limit: number; readonly database: string } | undefined> {
     const options = this.options(connection);
     if (options.driver !== 'database') return undefined;
     const { Connections } = await importDatabase();
     const database = this.#container.make(Connections).options(options.connection);
     if (database.driver === 'sqlite') return { driver: 'sqlite', limit: 1, database: options.connection };
-    // 10 is the pool's size without a `poolMax` (see postgres.ts); the app's own connections always carry one (DB_POOL_MAX).
-    return database.driver === 'pgsql' ? { driver: 'pgsql', limit: database.poolMax ?? 10, database: options.connection } : undefined;
+    // 10 is the pool's size without a `poolMax` (see postgres.ts and mysql.ts); the app's own connections always carry one (DB_POOL_MAX).
+    return database.driver === 'pgsql' || database.driver === 'mysql' ? { driver: database.driver, limit: database.poolMax ?? 10, database: options.connection } : undefined;
   }
 
   async #database(connection: string, feature: { readonly what: string; readonly instead: string }): Promise<DatabaseQueueConnection> {
@@ -392,11 +392,19 @@ export class QueueConnections {
       db: connections.get(connection),
       driver,
       inTransaction: () => connections.inTransaction(connection),
-      transaction: (work) => connections.transaction(() => work(), { connection }),
+      transaction: queueTransaction(connections, connection),
       hasPriority: (through) => tableHasColumn(connections, connection, JOBS_TABLE, PRIORITY_COLUMN, 'integer', through),
       hasTables: (through) => tablesFound((table, column) => tableHasColumn(connections, connection, table, column, undefined, through)),
     };
   }
+}
+
+/**
+ * @internal The `transaction` of a database queue connection: `connections.transaction()` on `connection`, with the isolation level the driver asks for (the
+ * claim of MySQL asks for READ COMMITTED) and none when it asks for none.
+ */
+export function queueTransaction(connections: { transaction: (work: () => any, options?: { connection?: string; isolationLevel?: 'read committed' }) => Promise<any> }, connection: string): NonNullable<DatabaseQueueConnection['transaction']> {
+  return (work, options) => connections.transaction(() => work(), { connection, ...(options?.isolationLevel === undefined ? {} : { isolationLevel: options.isolationLevel }) });
 }
 
 /** A limit as the worker counts it, or `null` for `Limit.none()`; anything the queue cannot honour is a `QueueSetupError` (`Q4`). */
