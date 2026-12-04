@@ -2,7 +2,18 @@ import { existsSync, rmSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { tempDir, workspaceTempDir } from './temp-dir.js';
 
-const fake = vi.hoisted(() => ({ skip: 0 }));
+const fake = vi.hoisted(() => ({ skip: 0, finished: undefined as (() => void)[] | undefined }));
+
+vi.mock('vitest', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vitest')>();
+  return {
+    ...actual,
+    onTestFinished: (callback: () => void) => {
+      if (fake.finished) fake.finished.push(callback);
+      else actual.onTestFinished(callback);
+    },
+  };
+});
 
 // Stands in for the silent Linux behaviour: `rmSync` returns without an error and leaves the directory.
 vi.mock('node:fs', async (importOriginal) => {
@@ -20,31 +31,39 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 describe('tempDir', () => {
-  let made = '';
-
-  it('makes a directory', () => {
-    made = tempDir('marmeon-temp-dir-');
+  it('removes its directory when rmSync initially leaves it behind', ({ onTestFinished }) => {
+    // Completion hooks run in reverse registration order, so this observes the helper's cleanup.
+    onTestFinished(() => {
+      try {
+        expect(fake.skip).toBe(0);
+        expect(existsSync(made)).toBe(false);
+      } finally {
+        fake.skip = 0;
+        rmSync(made, { recursive: true, force: true });
+      }
+    });
+    const made = tempDir('marmeon-temp-dir-');
     expect(existsSync(made)).toBe(true);
     fake.skip = 2;
   });
 
-  it('removed it although rmSync returned without removing it', () => {
-    expect(fake.skip).toBe(0);
-    expect(existsSync(made)).toBe(false);
-  });
-
-  let stuck = '';
-
-  // `it.fails` expects the failure that `remove` throws from `onTestFinished` when every attempt leaves the directory.
-  it.fails('throws when the directory is still there after every attempt', () => {
-    stuck = tempDir('marmeon-temp-dir-');
-    fake.skip = 3;
-  });
-
-  it('left that directory in place', () => {
-    expect(existsSync(stuck)).toBe(true);
-    rmSync(stuck, { recursive: true, force: true });
-    expect(existsSync(stuck)).toBe(false);
+  it('reports the directory that is still there after every attempt', () => {
+    const finished: (() => void)[] = [];
+    fake.finished = finished;
+    let stuck: string | undefined;
+    try {
+      stuck = tempDir('marmeon-temp-dir-');
+      expect(existsSync(stuck)).toBe(true);
+      expect(finished).toHaveLength(1);
+      fake.skip = 3;
+      expect(finished[0]).toThrow(`tempDir: could not remove ${stuck}`);
+      expect(fake.skip).toBe(0);
+      expect(existsSync(stuck)).toBe(true);
+    } finally {
+      fake.finished = undefined;
+      fake.skip = 0;
+      if (stuck) rmSync(stuck, { recursive: true, force: true });
+    }
   });
 });
 

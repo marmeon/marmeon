@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CsrfProtection } from './csrf.ts';
 import { SessionConfig, sessionCookieName } from './config.ts';
 import { SessionServiceProvider } from './provider.ts';
-import { SessionStore } from './store.ts';
+import { sessionKey, SessionStore } from './store.ts';
 import { Session } from './session.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
@@ -36,6 +36,19 @@ class RegenerateController extends Controller {
   }
   handle() {
     this.#session.regenerate();
+    return { ok: true };
+  }
+}
+
+class InvalidateController extends Controller {
+  readonly #session: Session;
+  constructor(session: Session) {
+    super();
+    this.#session = session;
+  }
+  handle() {
+    this.#session.invalidate();
+    this.#session.put('visits', 0);
     return { ok: true };
   }
 }
@@ -73,6 +86,28 @@ class SlowCountController extends Controller {
   }
 }
 
+class HeldVisit {
+  readonly read = Promise.withResolvers<number>();
+  readonly release = Promise.withResolvers<void>();
+}
+
+class HeldCountController extends Controller {
+  readonly #session: Session;
+  readonly #visit: HeldVisit;
+  constructor(session: Session, visit: HeldVisit) {
+    super();
+    this.#session = session;
+    this.#visit = visit;
+  }
+  async handle() {
+    const visits = Number(this.#session.get('visits') ?? 0);
+    this.#visit.read.resolve(visits);
+    await this.#visit.release.promise;
+    this.#session.put('visits', visits + 1);
+    return { visits: visits + 1 };
+  }
+}
+
 // Module routes join the `web` group, where the session provider put StartSession.
 const routes = openRoutes((Route) => {
   Route.get('/count', CountVisitsController);
@@ -82,6 +117,8 @@ const routes = openRoutes((Route) => {
   Route.post('/save', SaveController);
   Route.post('/fail', FailingController);
   Route.post('/regenerate', RegenerateController);
+  Route.post('/invalidate', InvalidateController);
+  Route.get('/held-count', HeldCountController);
   // Pages that ask shared caches to keep them: one that never touches the session, one that keeps it.
   Route.middleware(cacheControl('public, max-age=60')).get('/public', () => ({ plans: ['basic'] }));
   Route.middleware(cacheControl('public, max-age=60')).get('/public/:id', CountVisitsController);
@@ -91,6 +128,8 @@ const apiRoutes = openRoutes((Route) => {
 });
 
 const sessionCookie = (response: Response) => response.headers.getSetCookie().find((header) => header.startsWith('marmeon_session='));
+const sealedSession = (response: Response) => decodeURIComponent(sessionCookie(response)!.split(';')[0]!.split('=')[1]!);
+const oldKeyEncrypter = (key: string) => new AesGcmEncrypter(Buffer.from(key.slice('base64:'.length), 'base64'));
 
 async function boot(env: Record<string, string> = {}, kernelOptions: { assetVersion?: string } = {}, extra: { providers?: ServiceProviderClass[]; schedule?: ModuleDefinition['schedule']; middleware?: { global: (new (...args: never[]) => unknown)[] } } = {}) {
   const application = await createApplication({
@@ -182,9 +221,9 @@ describe('StartSession and shared caches', () => {
     const retired = generateKey();
     const { send, application } = await boot({ APP_PREVIOUS_KEYS: retired });
     const first = await send('/count');
-    const current = decodeURIComponent(sessionCookie(first)!.split(';')[0]!.split('=')[1]!);
+    const current = sealedSession(first);
     const id = await application.container.make(Encrypter).decrypt(current, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
-    const old = await new AesGcmEncrypter(Buffer.from(retired.slice('base64:'.length), 'base64')).encrypt(id, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
+    const old = await oldKeyEncrypter(retired).encrypt(id, `cookie:${sessionCookieName(application.container.make(SessionConfig))}`);
     const again = await send('/count', { headers: { cookie: `marmeon_session=${encodeURIComponent(old)}` } });
     expect(await again.json()).toMatchObject({ visits: 2 }); // the old cookie still works
     const fresh = sessionCookie(again);
@@ -200,6 +239,43 @@ describe('StartSession and shared caches', () => {
     await send('/count');
     expect(sessionCookie(await send('/count'))).toBeUndefined();
     expect(sessionCookie(await send('/regenerate', { method: 'POST' }))).toBeDefined();
+  });
+
+  it('does not reissue a stale cookie if another request invalidated its session while it was in use', async () => {
+    const retired = generateKey();
+    const { send, application, cookieHeader } = await boot({ APP_PREVIOUS_KEYS: retired });
+    const visit = new HeldVisit();
+    application.container.instance(HeldVisit, visit);
+    try {
+      const first = await send('/count');
+      expect(await first.json()).toMatchObject({ visits: 1 });
+      const encrypter = application.container.make(Encrypter);
+      const cookieContext = 'cookie:marmeon_session';
+      const id = await encrypter.decrypt(sealedSession(first), cookieContext);
+      const stale = await oldKeyEncrypter(retired).encrypt(id, cookieContext);
+      const late = send('/held-count', { headers: { cookie: `marmeon_session=${encodeURIComponent(stale)}` } });
+      try {
+        expect(await Promise.race([visit.read.promise, late.then((response) => `response completed with ${response.status}`)])).toBe(1);
+        const ended = await send('/invalidate', { method: 'POST' });
+        expect(ended.status).toBe(200);
+        expect(await encrypter.decrypt(sealedSession(ended), cookieContext)).not.toBe(id);
+        const replacement = cookieHeader();
+
+        visit.release.resolve();
+        const response = await late;
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ visits: 2 });
+        expect(sessionCookie(response)).toBeUndefined();
+        expect(cookieHeader()).toBe(replacement);
+        expect(await application.container.make(SessionStore).read(sessionKey(id))).toBeUndefined();
+        expect(await (await send('/count')).json()).toMatchObject({ visits: 1 });
+      } finally {
+        visit.release.resolve();
+        await late;
+      }
+    } finally {
+      await application.shutdown();
+    }
   });
 
   it('keeps state across requests through an encrypted, HttpOnly session cookie', async () => {

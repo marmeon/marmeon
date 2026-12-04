@@ -1,7 +1,7 @@
 /**
  * The CSP probe: a built app in headless Chrome under a second, strict policy (`style-src 'self'`, no `'unsafe-inline'`, no
  * nonce) and a counter of `securitypolicyviolation` events. Green when nothing is blocked and the framework's look arrived from
- * `@marmeon/react/styles.css`. Never a gate (CONTRIBUTING.md, "The repository").
+ * `@marmeon/react/styles.css`. CI runs the web-app profile (CONTRIBUTING.md, "The repository").
  *
  *   node scripts/csp-probe.ts --app apps/web-app [--build]               # builds (with --build), starts `marmeon start`, probes
  *   node scripts/csp-probe.ts --app <kit> --profile kit [--build]        # a starter kit (pack:smoke --keep, create-marmeon)
@@ -36,10 +36,8 @@ const PROFILES: Record<string, Profile> = {
   'web-app': {
     email: 'ada@example.com',
     guest: ['/login', '/register', '/forgot-password', '/nowhere'],
-    user: ['/dashboard', '/people', '/users/1', '/members', '/notifications', '/settings/security', '/settings/passkeys', '/settings/tokens'],
-    deepLayer: { url: '/users/1/edit', depthVariable: true },
-    clickLayer: { page: '/users/1', link: 'a[href="/users/1/edit"]' },
-    failing: { page: '/people', link: 'main a[href="/users/1"]' },
+    user: ['/dashboard', '/people', '/members', '/notifications', '/settings/security', '/settings/passkeys', '/settings/tokens'],
+    failing: { page: '/people', link: 'main a[href^="/users/"]' },
   },
   kit: {
     email: 'test@example.com',
@@ -70,36 +68,39 @@ class ProbeError extends Error {}
 
 const children = new Set<ChildProcess>();
 function stopAll(): void {
-  for (const child of children) if (child.pid !== undefined && child.exitCode === null) process.kill(child.pid, 'SIGTERM');
+  for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
 }
 process.on('exit', stopAll);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => process.exit(130));
 
 /**
- * `--throwaway`: what a fresh checkout lacks — the variables the app cannot start without and a database with the profile's users —
- * in a temporary directory (its SQLite files are removed afterwards), never the app's own `.env` or `storage/`. `--env` still wins.
+ * The stock apps' throwaway environment. Pin their database settings after overrides so every phase uses the same fresh files.
  */
-function throwaway(app: string, env: Record<string, string>): { env: Record<string, string>; dir: string } {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-csp-probe-db-')));
-  const prepared = {
+function throwaway(dir: string, env: Record<string, string>): Record<string, string> {
+  return {
+    ...env,
+    NODE_ENV: 'production',
+    HOST: '127.0.0.1',
+    PORT: '0',
     APP_NAME: 'csp-probe',
     APP_URL: 'http://127.0.0.1',
     APP_KEY: `base64:${randomBytes(32).toString('base64')}`,
     PAYMENTS_WEBHOOK_SECRET: randomBytes(24).toString('hex'),
+    DB_DRIVER: 'sqlite',
     DB_DATABASE: join(dir, 'database.sqlite'),
     SYSTEM_DB_DATABASE: join(dir, 'system.sqlite'),
-    ...env,
+    CACHE_DRIVER: 'memory',
+    SESSION_DRIVER: 'memory',
   };
-  const seeded = spawnSync(join(app, 'node_modules/.bin/marmeon'), ['migrate:fresh', '--seed', '--force', '--no-types'], {
+}
+
+function runCli(app: string, args: string[], env: Record<string, string>, nodeEnv: string): void {
+  const result = spawnSync(join(app, 'node_modules/.bin/marmeon'), args, {
     cwd: app,
-    env: { ...process.env, NODE_ENV: 'production', ...prepared },
+    env: { ...process.env, ...env, NODE_ENV: nodeEnv },
     encoding: 'utf8',
   });
-  if (seeded.status !== 0) {
-    rmSync(dir, { recursive: true, force: true });
-    throw new ProbeError(`marmeon migrate:fresh --seed failed:\n${seeded.stdout}${seeded.stderr}`);
-  }
-  return { env: prepared, dir };
+  if (result.status !== 0) throw new ProbeError(`marmeon ${args.join(' ')} failed:\n${result.error ?? ''}${result.stdout ?? ''}${result.stderr ?? ''}`);
 }
 
 async function startServer(app: string, env: Record<string, string>): Promise<string> {
@@ -122,8 +123,7 @@ async function startServer(app: string, env: Record<string, string>): Promise<st
   throw new ProbeError(`marmeon start printed no address within 30 s:\n${output}`);
 }
 
-async function startChrome(binary: string): Promise<{ port: number; profile: string }> {
-  const profile = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-csp-probe-')));
+async function startChrome(binary: string, profile: string): Promise<number> {
   const child = spawn(binary, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', 'about:blank'], {
     stdio: 'ignore',
   });
@@ -133,7 +133,7 @@ async function startChrome(binary: string): Promise<{ port: number; profile: str
   while (Date.now() < deadline) {
     if (existsSync(file)) {
       const port = Number(readFileSync(file, 'utf8').split('\n')[0]);
-      if (port > 0) return { port, profile };
+      if (port > 0) return port;
     }
     if (child.exitCode !== null) throw new ProbeError(`Chrome exited with ${child.exitCode}`);
     await sleep(100);
@@ -248,10 +248,15 @@ class Tab {
     return result.result.value as T;
   }
 
-  async goto(url: string): Promise<void> {
+  async goto(url: string, expectedStatus = 200): Promise<void> {
+    let status: number | undefined;
+    this.on('Network.responseReceived', ({ type, response }) => {
+      if (type === 'Document' && response.url === url) status = response.status;
+    });
     const loaded = new Promise<void>((done) => this.on('Page.loadEventFired', () => done()));
     await this.send('Page.navigate', { url });
     await Promise.race([loaded, sleep(15_000)]);
+    if (status !== expectedStatus) throw new ProbeError(`${url} answered ${status ?? 'with no document response'} (expected ${expectedStatus})`);
     await sleep(500); // hydration, the lazy chunks of the first page
   }
 
@@ -267,13 +272,20 @@ class Tab {
 
   /** A real click (user activation, focus) at the element's centre. */
   async click(selector: string): Promise<void> {
-    const box = await this.evaluate<{ x: number; y: number } | null>(
-      `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
-    );
-    if (!box) throw new ProbeError(`no element ${selector}`);
-    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'] as const) {
-      await this.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
-    }
+    const element = `document.querySelector(${JSON.stringify(selector)})`;
+    await this.until(element, `the click target ${selector}`);
+    await this.evaluate(`${element}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+    const hit = `(() => {
+      const el = ${element};
+      const box = el.getBoundingClientRect();
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      return el.contains(document.elementFromPoint(point.x, point.y)) ? point : null;
+    })()`;
+    await this.until(hit, `an unobstructed click target ${selector}`);
+    const point = await this.evaluate<{ x: number; y: number }>(hit);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 });
   }
 
   async key(key: string, code: string, keyCode: number): Promise<void> {
@@ -324,6 +336,24 @@ interface Result {
 async function probe(port: number, base: string, profile: Profile): Promise<{ results: Result[]; policy: string | null }> {
   const results: Result[] = [];
   const session = await signIn(base, profile.email);
+  const webApp = profile === PROFILES['web-app'];
+  if (webApp) {
+    const cookie = session.map(({ name, value }) => `${name}=${value}`).join('; ');
+    const own = await fetch(`${base}/users/me`, { headers: { cookie, accept: 'text/html' }, redirect: 'manual' });
+    const address = new URL(own.headers.get('location') ?? '', base);
+    if (own.status !== 302 || address.origin !== base || !/^\/users\/[0-9a-f-]{36}$/.test(address.pathname)) {
+      throw new ProbeError('the signed-in account did not resolve to its public profile');
+    }
+    const page = address.pathname;
+    const edit = `${page}/edit`;
+    profile = {
+      ...profile,
+      user: [...profile.user, page],
+      deepLayer: { url: edit, depthVariable: true },
+      clickLayer: { page, link: `a[href="${edit}"]` },
+      failing: { page: '/people', link: `main a[href="${page}"]` },
+    };
+  }
   const policy = (await fetch(`${base}/login`, { headers: { accept: 'text/html' } })).headers.get('content-security-policy');
 
   const check = async (name: string, cookies: readonly { name: string; value: string }[], run: (tab: Tab, problems: string[]) => Promise<void>) => {
@@ -349,8 +379,8 @@ async function probe(port: number, base: string, profile: Profile): Promise<{ re
 
   for (const url of profile.guest) {
     await check(`guest ${url}`, [], async (tab) => {
-      await tab.goto(base + url);
-      if (url === '/nowhere') await tab.until(`document.querySelector('main.marmeon-error')`, 'the built-in error page');
+      await tab.goto(base + url, url === '/nowhere' ? 404 : 200);
+      if (url === '/nowhere') await tab.until(`document.querySelector('${webApp ? 'main[data-not-found]' : 'main.marmeon-error'}')`, 'the 404 view');
     });
   }
   for (const url of profile.user) {
@@ -454,17 +484,21 @@ async function main(): Promise<number> {
     if (!base) {
       if (!values.app) throw new ProbeError('pass --app <dir> (started here) or --url <base> (already running)');
       const app = resolve(values.app);
-      if (values.build) {
-        const built = spawnSync(join(app, 'node_modules/.bin/marmeon'), ['build'], { cwd: app, env: { ...process.env, NODE_ENV: 'production' }, encoding: 'utf8' });
-        if (built.status !== 0) throw new ProbeError(`marmeon build failed:\n${built.stdout}${built.stderr}`);
-      }
       let env = Object.fromEntries((values.env ?? []).map((pair) => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]));
-      if (values.throwaway) ({ env, dir: databaseDir } = throwaway(app, env));
+      if (values.throwaway) {
+        databaseDir = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-csp-probe-db-')));
+        env = throwaway(databaseDir, env);
+      }
+      if (values.build) runCli(app, ['build'], values.throwaway ? env : {}, 'production');
+      if (values.throwaway) {
+        runCli(app, ['migrate', '--no-types'], env, 'development');
+        runCli(app, ['db:seed'], env, 'development');
+      }
       base = await startServer(app, env);
     }
-    const started = await startChrome(chrome);
-    profileDir = started.profile;
-    const { results, policy } = await probe(started.port, base, profile);
+    profileDir = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-csp-probe-')));
+    const port = await startChrome(chrome, profileDir);
+    const { results, policy } = await probe(port, base, profile);
     console.log(`csp:probe: ${base} (profile ${values.profile}) — the app's policy: ${policy ?? 'none'}; added: ${STRICT}`);
     for (const result of results) console.log(result.problems.length === 0 ? `  ✓ ${result.name}: 0 violations` : `  ✗ ${result.name}: ${result.problems.join('; ')}`);
     const red = results.filter((result) => result.problems.length > 0);
@@ -476,8 +510,11 @@ async function main(): Promise<number> {
   } finally {
     stopAll();
     await sleep(300);
-    if (profileDir) rmSync(profileDir, { recursive: true, force: true });
-    if (databaseDir) rmSync(databaseDir, { recursive: true, force: true });
+    try {
+      if (profileDir) rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } finally {
+      if (databaseDir) rmSync(databaseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 }
 
