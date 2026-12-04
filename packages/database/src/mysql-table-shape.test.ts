@@ -2,7 +2,7 @@ import { Kysely, sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { freshDatabase, withMysql } from './__fixtures__/databases.ts';
 import { createMysqlDialect } from './mysql.ts';
-import { requireMysqlTables, type MysqlTableShape } from './mysql-table-shape.ts';
+import { foldIdentifier, requireMysqlTables, type MysqlTableShape } from './mysql-table-shape.ts';
 
 // Runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the file is skipped without it. What the helper does for the stores of the cache and the sessions is
 // tested with their stores; this file tests what it does for a table with a generated id and for a table with a later migration.
@@ -133,5 +133,58 @@ withMysql('requireMysqlTables, for a table with a generated id and a later migra
   it('says of a missing AUTO_INCREMENT column that the column that holds it can be renamed instead', async () => {
     const message = (await judged([BASE, 'alter table things change column id job_id bigint not null auto_increment']))!;
     expect(message).toContain('has no column id (or rename the column that holds it)');
+  });
+
+  const settle = async (message: string, expected: string) => {
+    expect(message).not.toContain('drop column');
+    const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+    expect(statement).toBe(expected);
+    await sql.raw(statement).execute(db);
+    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+  };
+  const WITH_RANK = `${BASE.slice(0, -1)}, \`rank\` int not null default 0, index (name, \`rank\`))`;
+
+  it('recognises a case variant of the column a later migration adds, and renames it', async () => {
+    const message = (await judged(['create table things (id bigint not null auto_increment primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, `Rank` int not null default 0, index (name, `Rank`), index (name))']))!;
+    expect(message).toContain('has the column Rank, which is the column rank of the migration under another case');
+    await settle(message, 'alter table things rename column `Rank` to `rank`');
+  });
+
+  it('renames a column MySQL takes for the same name though JavaScript lower-cases it differently: İD for id, and the Kelvin sign in rank', async () => {
+    const dotted = `${String.fromCodePoint(0x130)}D`;
+    const first = (await judged([BASE, `alter table things rename column id to \`${dotted}\``]))!;
+    expect(first).toContain(`has the column ${dotted}, which is the column id of the migration under another case`);
+    await settle(first, `alter table things rename column \`${dotted}\` to \`id\``);
+    const kelvin = `ran${String.fromCodePoint(0x212a)}`;
+    const second = (await judged([WITH_RANK, `alter table things rename column \`rank\` to \`${kelvin}\``]))!;
+    expect(second).toContain(`has the column ${kelvin}, which is the column rank of the migration under another case`);
+    await settle(second, `alter table things rename column \`${kelvin}\` to \`rank\``);
+  });
+
+  it('folds names as MySQL compares them: the pairs it calls the same fold equal, the pairs it keeps apart fold apart', () => {
+    const c = (...points: number[]) => String.fromCodePoint(...points);
+    const same: [string, string][] = [['id', 'ID'], ['id', `${c(0x130)}d`], ['k', c(0x212a)], ['a', 'A'], [c(0xe9), c(0xc9)], [c(0x3c3), c(0x3a3)], [c(0xc5), c(0x212b)], [c(0x3a9), c(0x2126)], [c(0x1c4), c(0x1c5)], [c(0x1c5), c(0x1c6)]];
+    const apart: [string, string][] = [['i', c(0x131)], ['ss', c(0xdf)], [c(0xdf), c(0x1e9e)], [c(0x3c3), c(0x3c2)], ['s', c(0x17f)], [c(0x65, 0x301), c(0xe9)], [c(0x130), c(0x131)], [c(0x23a), c(0x2c65)], [c(0x370), c(0x371)]];
+    for (const [a, b] of same) expect(foldIdentifier(a), `${a} ${b}`).toBe(foldIdentifier(b));
+    for (const [a, b] of apart) expect(foldIdentifier(a), `${a} ${b}`).not.toBe(foldIdentifier(b));
+  });
+
+  it('folds every character of the basic plane as MySQL does: its comparison of identifiers and the fold agree on which characters are one', async () => {
+    const { rows } = await sql<{ cp: number; weight: string }>`with recursive n(cp) as (select 1 union all select cp + 1 from n where cp < 65535)
+      select /*+ SET_VAR(cte_max_recursion_depth = 70000) */ cp as cp, hex(weight_string(convert(char(cp using ucs2) using utf8mb3) collate utf8mb3_tolower_ci)) as weight from n where cp not between 55296 and 57343`.execute(db);
+    const byWeight = new Map<string, Set<string>>();
+    for (const row of rows) {
+      const folded = foldIdentifier(String.fromCodePoint(Number(row.cp)));
+      byWeight.set(row.weight, (byWeight.get(row.weight) ?? new Set()).add(folded));
+    }
+    expect([...byWeight.values()].filter((folds) => folds.size > 1), 'characters MySQL calls one that fold apart').toEqual([]);
+    const byFold = new Map<string, Set<string>>();
+    for (const row of rows) byFold.set(foldIdentifier(String.fromCodePoint(Number(row.cp))), (byFold.get(foldIdentifier(String.fromCodePoint(Number(row.cp)))) ?? new Set()).add(row.weight));
+    expect([...byFold.values()].filter((weights) => weights.size > 1), 'characters that fold alike that MySQL keeps apart').toEqual([]);
+  }, 60_000);
+
+  it('refuses a functional index (a key part without a column) on a table that has a later migration, as an index the migration does not create', async () => {
+    const message = (await judged([BASE, 'alter table things add index things_functional ((length(name)))']))!;
+    expect(message).toContain('has an index, things_functional, on <expression>, that the migration does not create');
   });
 });
