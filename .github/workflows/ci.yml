@@ -1,6 +1,6 @@
 # The same parts as `pnpm run ci` (scripts/ci.ts) — the tests in three shards, one job per suite that needs a database (Postgres in
 # two shards behind one check, test:pgsql), one for the tarballs, one for the image, one for zizmor (the action installs it, hash-checked),
-# so they run side by side on their own runners.
+# so they run side by side on their own runners. The check job also runs the Chrome probe.
 # Locally `pnpm run ci` runs them all, one after the other.
 name: CI
 
@@ -53,6 +53,8 @@ jobs:
       - run: pnpm run ci --only build,typecheck,lint,size,types:check,api:check,website:check,check-release
         env:
           MARMEON_SIZE_BASE: ${{ github.event.pull_request.base.sha }}
+      - name: Browser smoke test
+        run: pnpm csp:probe --app apps/web-app --build --throwaway --chrome "$(command -v google-chrome)"
 
   test:
     # Vitest's --shard splits the files into thirds; each runner builds for itself (about ten seconds, less than waiting for an artifact).

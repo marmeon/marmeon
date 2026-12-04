@@ -106,29 +106,6 @@ describe('the featured link of a profile', () => {
     expect((await rename(first.id, seenFirst))?.ok).toBe(true);
   });
 
-  it('never lets a rename that saved be overwritten with the version it started from, however the write and the rename interleave', async () => {
-    const ada = await verified();
-    for (const [name, change] of [
-      ['unfeature', (row: { id: string; user_id: number }) => links().unfeature(row.id)],
-      ['feature', (row: { id: string; user_id: number }) => links().feature(row)],
-    ] as const) {
-      for (let offset = 0; offset <= 40; offset++) {
-        const row = await link(ada.id, `${name} ${offset}`, name === 'unfeature');
-        const seen = new Date(row.updated_at);
-        const changing = change(row);
-        for (let tick = 0; tick < offset; tick++) await Promise.resolve();
-        const renaming = links().renameIfCurrent(row.id, 'Renamed', seen, new Date(seen.getTime() + 1000));
-        const [, renamed] = await Promise.all([changing, renaming]);
-        const after = (await links().find(row.id))!;
-        if (renamed?.ok) {
-          expect(new Date(after.updated_at).getTime(), `${name} at offset ${offset}`).toBeGreaterThan(seen.getTime());
-          expect(after.label).toBe('Renamed');
-        }
-        await links().delete(row.id);
-      }
-    }
-  });
-
   it('unfeatures a link', async () => {
     const ada = await verified();
     const featured = await link(ada.id, 'A', true);

@@ -66,10 +66,11 @@ describe.skipIf(process.env.DB_DRIVER !== 'pgsql')('the version of a link while 
       const links = app.make(ProfileLinkRepository);
       const ada = await app.factory(UserFactory).create();
       const link = await links.insert({ user_id: ada.id, label: 'Before', url: 'https://example.com', featured: name === 'unfeature' });
-      const renamedAt = new Date(new Date(link.updated_at).getTime() + 60_000);
+      const seen = new Date(link.updated_at);
+      const renamedAt = new Date(seen.getTime() + 60_000);
 
       const release = await holdRow(connections, 'profile_links', link.id, async () => {
-        await connections.get().updateTable('profile_links').set({ label: 'Renamed', updated_at: renamedAt.toISOString() }).where('id', '=', link.id).execute();
+        expect(await links.renameIfCurrent(link.id, 'Renamed', seen, renamedAt)).toMatchObject({ ok: true, value: { label: 'Renamed' } });
       });
       const change = name === 'unfeature' ? links.unfeature(link.id) : links.feature(link);
       try {

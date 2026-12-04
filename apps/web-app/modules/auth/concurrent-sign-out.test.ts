@@ -4,6 +4,7 @@ import { createTestApp, type TestApp } from '@marmeon/testing';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
 import { UserFactory } from './factories/UserFactory.ts';
+import { ProfileActivity } from '../user-profile/ProfileActivity.ts';
 import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 import { WARM_UP_TIMEOUT, warmUpDatabase } from './warm-up.ts';
 
@@ -59,8 +60,17 @@ describe.each(drivers)('signing out while a deferred prop is still loading (%s s
   });
 
   it('the slower request does not sign the browser back in', async () => {
-    // The activity takes a while — long enough for the sign-out to overtake it.
-    app = await createTestApp(application, { database: 'refresh', env: { PROFILE_ACTIVITY_DELAY: '150', ...env() } });
+    const entered = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    app = await createTestApp(application, { database: 'refresh', env: env() });
+    const activity = app.make(ProfileActivity);
+    app.container.scoped(ProfileActivity, () => Object.assign(Object.create(activity) as ProfileActivity, {
+      recent: async (id: number, limit?: number) => {
+        entered.resolve(id);
+        await release.promise;
+        return activity.recent(id, limit);
+      },
+    }));
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
     const browser = new Browser(createHttpKernel(app.application));
     const form = { 'content-type': 'application/x-www-form-urlencoded' };
@@ -71,9 +81,16 @@ describe.each(drivers)('signing out while a deferred prop is still loading (%s s
     const deferred = browser.request(`/users/${ada.public_id}`, {
       headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-partial-component': 'user-profile/Show', 'x-marmeon-partial-data': 'activity' },
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect((await browser.request('/logout', { method: 'POST' })).status).toBe(303);
-    await deferred;
+    try {
+      expect(await Promise.race([entered.promise, deferred.then((response) => `response completed with ${response.status}`)])).toBe(ada.id);
+      expect((await browser.request('/logout', { method: 'POST' })).status).toBe(303);
+    } finally {
+      release.resolve();
+      await deferred;
+    }
+    const resumed = await deferred;
+    expect(resumed.status).toBe(200);
+    expect(await resumed.json()).toMatchObject({ props: { activity: expect.arrayContaining([expect.objectContaining({ kind: 'joined' })]) } });
 
     // Signed out — whatever the slower response did with its session.
     const after = await browser.request(`/users/${ada.public_id}`, { headers: { accept: 'text/html' } });

@@ -118,12 +118,13 @@ pnpm pack:smoke        # create-marmeon from the tarballs, outside the repositor
 pnpm api:check         # every package's public surface against its api.md (after a build); pnpm api:update rewrites the files
 pnpm template:sync     # apps/blank-app → the template of create-marmeon (a test fails while they differ)
 pnpm release:prepare   # the next version, changelogs and upgrade-guide heading from the merged pull requests (below); pnpm check-release checks the release rules
-pnpm csp:probe --app apps/web-app --build   # a built app in headless Chrome under style-src 'self': 0 CSP violations (never a gate)
+pnpm csp:probe --app apps/web-app --build --throwaway   # the CI check in headless Chrome under style-src 'self'
 ```
 
-`pnpm csp:probe` with `--build` builds, then starts the app (or probes `--url`; `--throwaway`: generated keys and a seeded temporary SQLite, for a fresh checkout),
-signs in over HTTP and visits the guest and signed-in pages, a layer by deep link and by click, and a failing visit — in headless
-Chrome under a second `style-src 'self'` policy; it needs Chrome (`--chrome <path>` or `CHROME`).
+`pnpm csp:probe` checks guest and signed-in pages, a layer opened by deep link and by click, and failed visits in headless Chrome under a second
+`style-src 'self'` policy. It needs Chrome (`--chrome <path>` or `CHROME`). With `--build` it builds the app before starting it. Pass `--url` to
+probe an already running app. For the workspace web app, `--throwaway` pins the database settings to fresh SQLite files and seeds them
+in development mode before starting the built app in production mode. CI runs this command in the check job.
 
 `pnpm run ci` runs 18 parts one after the other, each with its exit code and time, and fails when one is red: `build`,
 `typecheck`, `lint`, `check:source` ([below](#rules-over-the-source-pnpm-checksource)), `test`, then `test:pgsql`, `test:redis`,

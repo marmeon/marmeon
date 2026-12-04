@@ -89,16 +89,26 @@ describe.skipIf(!PGSQL_URL)('temporary uploads on Postgres, beside the app’s t
     expect(rows).toEqual([{ name: '\ufffd.png' }]);
   });
 
-  it('40 targets at once on the real pool leave at most 20 open uploads for the session', async () => {
+  it('caps concurrent uploads at 20 and still lets the session use every available slot', async () => {
     const uploads = app.container.make(TemporaryUploads);
-    const answers = await Promise.allSettled(
-      Array.from({ length: 40 }, () => uploads.target({ route: 'avatar.update', field: 'avatar', rule: { maxBytes: 100, mime: undefined }, session: 'racing', name: 'a.png', size: 10 })),
-    );
-    for (const answer of answers) if (answer.status === 'rejected') expect((answer.reason as { status?: number }).status).toBe(429);
-    const { rows } = await sql<{ n: string }>`select count(*) as n from ${sql.table(UPLOADS_TABLE)} where session = 'racing'`.execute(app.container.make(Connections).get());
-    expect(Number(rows[0]!.n)).toBeLessThanOrEqual(20);
-    expect(answers.filter((answer) => answer.status === 'fulfilled').length).toBe(Number(rows[0]!.n));
-    expect(Number(rows[0]!.n)).toBeGreaterThan(0);
+    const target = () => uploads.target({ route: 'avatar.update', field: 'avatar', rule: { maxBytes: 100, mime: undefined }, session: 'racing', name: 'a.png', size: 10 });
+    const count = async () => {
+      const { rows } = await sql<{ n: string }>`select count(*) as n from ${sql.table(UPLOADS_TABLE)} where session = 'racing'`.execute(app.container.make(Connections).get());
+      return Number(rows[0]!.n);
+    };
+    const answers = await Promise.allSettled(Array.from({ length: 40 }, target));
+    const accepted = answers.filter((answer) => answer.status === 'fulfilled').length;
+    for (const answer of answers) {
+      if (answer.status === 'rejected') expect(answer.reason).toMatchObject({ status: 429 });
+    }
+    expect(accepted).toBeGreaterThan(0);
+    expect(accepted).toBeLessThanOrEqual(20);
+    expect(await count()).toBe(accepted);
+
+    // Contention can refuse an attempt before all slots are filled. The remaining slots must be usable once the burst settles.
+    for (let open = accepted; open < 20; open++) await target();
+    await expect(target()).rejects.toMatchObject({ status: 429 });
+    expect(await count()).toBe(20);
   });
 
   it('keep() and staged() on the real database: a round trip, the 24-hour cap, and the other session finds nothing', async () => {
