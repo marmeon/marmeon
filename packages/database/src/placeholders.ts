@@ -32,8 +32,8 @@ export function hasPlaceholder(node: unknown, func?: string | readonly string[],
   if (node === null || typeof node !== 'object') return false;
   if (Array.isArray(node)) return node.some((item) => hasPlaceholder(item, func, shallow));
   const kind = (node as { kind?: unknown }).kind;
-  // Values hold data, never nodes of the query (and may be large).
-  if (kind === 'ValueNode' || kind === 'ValueListNode' || kind === 'PrimitiveValueListNode') return false;
+  // A value holds data, never a node of the query (and may be large); a value list may hold expressions, and is walked.
+  if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
   if (shallow && kind === 'SelectQueryNode') return false;
   if (kind === 'FunctionNode') {
     const name = (node as FunctionNode).func;
@@ -53,14 +53,17 @@ export interface Source {
   readonly query?: OperationNode;
 }
 
+/** The source a FROM item or a join's table is: a table, or any aliased item (its node as `query`); `undefined` for an unaliased one. */
+export function sourceOf(item: OperationNode): Source | undefined {
+  if (TableNode.is(item)) return { table: item.table.identifier.name, ref: item.table.identifier.name };
+  if (AliasNode.is(item) && IdentifierNode.is(item.alias)) {
+    return TableNode.is(item.node) ? { table: item.node.table.identifier.name, ref: item.alias.name } : { ref: item.alias.name, query: item.node };
+  }
+  return undefined;
+}
+
 /** The tables of a select's FROM and joins. */
 export function sourcesOf(node: SelectQueryNode): Source[] {
   const items = [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join) => join.table)];
-  return items.flatMap((item): Source[] => {
-    if (TableNode.is(item)) return [{ table: item.table.identifier.name, ref: item.table.identifier.name }];
-    if (AliasNode.is(item) && IdentifierNode.is(item.alias)) {
-      return [TableNode.is(item.node) ? { table: item.node.table.identifier.name, ref: item.alias.name } : { ref: item.alias.name, query: item.node }];
-    }
-    return [];
-  });
+  return items.flatMap((item) => sourceOf(item) ?? []);
 }

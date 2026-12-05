@@ -2,27 +2,38 @@ import { withCode } from '@marmeon/core/internal';
 import {
   AliasNode,
   ColumnNode,
+  CommonTableExpressionNameNode,
+  CommonTableExpressionNode,
+  FromNode,
   FunctionNode,
+  JoinNode,
+  ListNode,
   IdentifierNode,
+  ParensNode,
   RawNode,
   ReferenceNode,
+  ReturningNode,
+  SelectAllNode,
   SelectionNode,
   SelectQueryNode,
   TableNode,
+  UsingNode,
+  ValueNode,
   ValuesNode,
+  WithNode,
   type AggregateFunctionNode,
   type ColumnUpdateNode,
   type DeleteQueryNode,
   type InsertQueryNode,
+  type JoinType,
   type MergeQueryNode,
   type OperationNode,
-  type ReturningNode,
   type RootOperationNode,
+  type SetOperationNode,
   type UpdateQueryNode,
-  type ValueNode,
-  type WithNode,
 } from 'kysely';
 import type { SchemaMetadata } from './metadata.ts';
+import { childrenOf, EXPECTED_KINDS, STATEMENT_SHAPES, type Mode } from './secret-guard-nodes.ts';
 import { MANY, ONE, SECRET } from './placeholders.ts';
 
 // A secret column leaves the database only where a query asks for it with `secret()`. Every source of a query — a table, a common
@@ -47,6 +58,178 @@ interface Output {
   readonly untyped?: boolean;
 }
 
+/**
+ * Whether each join type lets its table refer to the tables before it. `satisfies` makes a join type Kysely adds a compile error
+ * here, and {@link isLateral} refuses one that still gets through at runtime.
+ */
+const LATERAL = {
+  InnerJoin: false,
+  LeftJoin: false,
+  RightJoin: false,
+  FullJoin: false,
+  CrossJoin: false,
+  Using: false,
+  LateralInnerJoin: true,
+  LateralLeftJoin: true,
+  LateralCrossJoin: true,
+  OuterApply: true,
+  CrossApply: true,
+} as const satisfies Record<JoinType, boolean>;
+
+/** @internal — whether a join of this type may refer to the tables before it; throws for a join type the guard does not know. */
+export function isLateral(joinType: string): boolean {
+  // `hasOwn`: a type named like an Object method (`constructor`) is no entry.
+  if (!Object.hasOwn(LATERAL, joinType)) {
+    throw new Error(withCode('D10', `The secret guard does not know the join type ${JSON.stringify(joinType)}, so it cannot tell which tables the joined one sees — the query was not sent. Report it as a bug. See docs/migrations.md#secret-columns.`));
+  }
+  return LATERAL[joinType as JoinType];
+}
+
+/** Whether a raw node is `column = <bound value>`, the text `secretEquals()` makes. */
+function isBoundComparison(node: RawNode): boolean {
+  const [column, value] = node.parameters;
+  return (
+    node.sqlFragments.length === 3 && node.sqlFragments[0] === '' && node.sqlFragments[1] === ' = ' && node.sqlFragments[2] === '' && node.parameters.length === 2 &&
+    ReferenceNode.is(column!) && ColumnNode.is(column.column) && ValueNode.is(value!) && value.immediate !== true
+  );
+}
+
+/** The refusal of something where the guard expected another node: it is never skipped, and never read for a name it happens to carry. */
+function wrongNode(what: string, node: unknown): Error {
+  const kind = (node as { kind?: unknown } | null | undefined)?.kind;
+  return new Error(withCode('D10', `This query holds ${typeof kind === 'string' ? `a ${kind}` : 'something that is no node'} where the secret guard expects ${what}, so it cannot check it for secret columns — the query was not sent. Report it as a bug. See docs/migrations.md#secret-columns.`));
+}
+
+/**
+ * What `node` is when it is only a name: the node itself for a column, an identifier or a reference (whose column the caller checks), and the one node inside
+ * the text `sql.id()` and `sql.ref()` make (a raw node with empty text around a single identifier or reference). `undefined` for anything else.
+ */
+function namesOnly(node: unknown): OperationNode | undefined {
+  if (ColumnNode.is(node as OperationNode) || IdentifierNode.is(node as OperationNode) || ReferenceNode.is(node as OperationNode)) return node as OperationNode;
+  if (RawNode.is(node as OperationNode)) {
+    const { sqlFragments, parameters } = node as RawNode;
+    const [only] = parameters;
+    if (parameters.length === 1 && sqlFragments.every((fragment) => fragment === '') && (IdentifierNode.is(only!) || (ReferenceNode.is(only!) && ColumnNode.is(only.column)))) return only;
+  }
+  return undefined;
+}
+
+/**
+ * The name an alias gives: an identifier, or the text `sql.id('x')` makes (a raw node with nothing around one identifier but dots).
+ * `undefined` for any other node, whose raw text is read like a value. An alias of several names (`sql.id('a', 'b')`, "a"."b") is none:
+ * it is refused. Where the alias is a table's or a subquery's, `undefined` is refused as well, since the name it is called by is unknown.
+ */
+function aliasOf(alias: unknown): string | undefined {
+  if (IdentifierNode.is(alias as OperationNode)) return identifier(alias);
+  if (!RawNode.is(alias as OperationNode)) return undefined;
+  const { sqlFragments, parameters } = alias as RawNode;
+  if (parameters.length === 0 || !parameters.every((parameter) => IdentifierNode.is(parameter)) || !sqlFragments.every((fragment) => fragment === '' || fragment === '.')) return undefined;
+  if (parameters.length > 1) throw new Error(withCode('D10', 'This query gives something an alias of several names ("a"."b"), which no table or column has, so the check for secret columns cannot tell what it names — the query was not sent. Use one name. See docs/migrations.md#secret-columns.'));
+  return identifier(parameters[0]);
+}
+
+/** The name an identifier holds. Every name the guard reads comes out of the node a builder makes, kind by kind: a node of another kind that carries the same properties is refused. */
+function identifier(node: unknown): string {
+  if (!IdentifierNode.is(node as OperationNode) || typeof (node as IdentifierNode).name !== 'string') throw wrongNode('an identifier', node);
+  return (node as IdentifierNode).name;
+}
+
+/** The name of a column node. */
+function columnName(node: unknown): string {
+  if (!ColumnNode.is(node as OperationNode)) throw wrongNode('a column', node);
+  return identifier((node as ColumnNode).column);
+}
+
+/** The schema and the name of a table node. */
+function tableParts(node: unknown): { readonly schema: string | undefined; readonly name: string } {
+  if (!TableNode.is(node as OperationNode)) throw wrongNode('a table', node);
+  const { table } = node as TableNode;
+  if ((table as { kind?: unknown } | undefined)?.kind !== 'SchemableIdentifierNode') throw wrongNode('a name of a table', table);
+  return { schema: table.schema === undefined ? undefined : identifier(table.schema), name: identifier(table.identifier) };
+}
+
+/** The qualifier and the column of a reference: its column is a column or `*`, its table a table node. */
+function referenceParts(node: ReferenceNode): { readonly qualifier: string | undefined; readonly column: string | undefined } {
+  const { column, table } = node;
+  if (!ColumnNode.is(column) && !SelectAllNode.is(column)) throw wrongNode('a column or *', column);
+  return { qualifier: table === undefined ? undefined : tableParts(table).name, column: SelectAllNode.is(column) ? undefined : columnName(column) };
+}
+
+/** The expressions of the generated columns in DDL, and the names of the columns it declares. */
+function collectColumns(node: unknown, expressions: unknown[], declared: string[]): void {
+  if (node === null || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectColumns(item, expressions, declared);
+    return;
+  }
+  const kind = (node as { kind?: unknown }).kind;
+  if (kind === 'GeneratedNode' && (node as { expression?: unknown }).expression !== undefined) expressions.push((node as { expression: unknown }).expression);
+  if (kind === 'ColumnDefinitionNode') declared.push(columnName((node as { column: unknown }).column));
+  for (const value of childrenOf(node)) collectColumns(value, expressions, declared);
+}
+
+/** The node inside parentheses, however many pairs there are: Kysely wraps an operand of a set operation or an insert's select in them. */
+function unwrapParens(node: OperationNode | undefined): OperationNode | undefined {
+  while (node !== undefined && ParensNode.is(node)) node = node.node;
+  return node;
+}
+
+/** The longest name Postgres keeps: it cuts a longer one, so two names that differ only after it are one. */
+const MAX_NAME_BYTES = 63;
+
+/** What a FROM item is, with or without an alias: a table, a subquery, a function call, or anything else (raw SQL, parentheses). */
+function itemKind(item: OperationNode): 'table' | 'subquery' | 'function' | 'other' {
+  const node = unwrapParens(AliasNode.is(item) ? item.node : item)!;
+  if (TableNode.is(node)) return 'table';
+  if (SelectQueryNode.is(node)) return 'subquery';
+  return FunctionNode.is(node) || node.kind === 'AggregateFunctionNode' ? 'function' : 'other';
+}
+
+/**
+ * The slots the guard reads by property name hold the node a builder makes there, kind by kind: a raw node that carries the same
+ * properties would be written by the compiler as text with whatever it holds, and nothing would have been read of it.
+ */
+function listOf(value: unknown, is: (node: OperationNode) => boolean, what: string): any[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw wrongNode(`a list of ${what}`, value);
+  for (const item of value) if (!is(item)) throw wrongNode(what, item);
+  return value;
+}
+const joinsOf = (joins: unknown): JoinNode[] => listOf(joins, (node) => JoinNode.is(node), 'a join');
+const selectionsOf = (selections: unknown): SelectionNode[] => listOf(selections, (node) => SelectionNode.is(node), 'a selection');
+/** The tables of a FROM clause, which is a FROM clause. */
+function fromsOf(from: unknown): OperationNode[] {
+  if (from === undefined) return [];
+  if (!FromNode.is(from as OperationNode)) throw wrongNode('a FROM clause', from);
+  return listOf((from as FromNode).froms, () => true, 'a table');
+}
+/** The selections of a returning clause, which is a returning clause. */
+function returnedBy(returning: unknown): SelectionNode[] {
+  if (!ReturningNode.is(returning as OperationNode)) throw wrongNode('a returning clause', returning);
+  return selectionsOf((returning as ReturningNode).selections);
+}
+
+/** The table of a DELETE's `using`, which is a USING clause. */
+function usedBy(using: unknown): OperationNode[] {
+  if (using === undefined) return [];
+  if (!UsingNode.is(using as OperationNode)) throw wrongNode('a USING clause', using);
+  return listOf((using as UsingNode).tables, () => true, 'a table');
+}
+/** The `using` of a merge, which is a join. */
+function mergeUsing(using: unknown): JoinNode | undefined {
+  if (using === undefined) return undefined;
+  if (!JoinNode.is(using as OperationNode)) throw wrongNode('a join', using);
+  return using as JoinNode;
+}
+
+/** The tables of a select's FROM clause and joins, each with whether it is a lateral join. */
+function fromItems(froms: readonly OperationNode[] | undefined, joins: readonly JoinNode[] | undefined): { table: OperationNode; lateral: boolean }[] {
+  return [
+    ...(froms ?? []).map((table) => ({ table, lateral: false })),
+    ...(joins ?? []).map((join) => ({ table: join.table, lateral: isLateral(join.joinType) })),
+  ];
+}
+
 /** A table, common table expression or subquery a select reads from, under the name it is referred to by. */
 interface Source {
   readonly ref: string;
@@ -59,6 +242,14 @@ interface Source {
   readonly untyped?: boolean;
   /** A `selectAll()` of it is spelled out as `names`: a table of the migrations the guard can name the columns of. */
   readonly spelled?: boolean;
+  /**
+   * A table the migrations do not list and no common table expression is. On SQLite it may be a table function (`json_each`) or a
+   * virtual table of an extension, whose hidden columns take values from the conditions of the statement; the guard cannot ask SQLite's
+   * catalog which, so every such table counts.
+   */
+  readonly unlisted?: boolean;
+  /** A name that names no source in scope and no common table expression, taken as a table of that name. */
+  readonly unplaced?: boolean;
 }
 
 /** The schemas of the database's own catalog: no table of the migrations is in one, whatever its name. */
@@ -144,7 +335,12 @@ function askedOf(node: OperationNode): OperationNode | undefined {
 export function guardSecrets(root: RootOperationNode, metadata: SchemaMetadata): Spelled {
   const guard = new Guard(metadata);
   guard.root(root);
-  return guard.spelled;
+  // SQLite flattens derived tables and common table expressions, and moves a condition into a table function wherever it stands: when a
+  // table the migrations do not list occurs at any depth of the statement, the statement is checked again with every condition read.
+  if (guard.unlisted === undefined) return guard.spelled;
+  const strict = new Guard(metadata, guard.unlisted);
+  strict.root(root);
+  return strict.spelled;
 }
 
 class Guard {
@@ -157,14 +353,31 @@ class Guard {
   /** The relation being checked (its label). */
   #relation: string | undefined;
 
+  /**
+   * The sources of the selects whose FROM item or set-operation part is being checked, when that item is no lateral one: a derived
+   * table, or a later part of a union, does not see them, so a qualified name inside it resolves in the selects around — never to
+   * these. An unqualified name, and names that differ only in case, still count them: those checks stay as strict as they are.
+   */
+  readonly #hidden: Source[][] = [];
+  /** How many tables' DDL the scan is inside: a generated column is read there, and refused anywhere else. */
+  #ddl = 0;
+
   /** The table each statement being checked writes — innermost last. */
   readonly #targets: (Source | undefined)[] = [];
 
   readonly #tables: ReadonlyMap<string, Table>;
 
-  constructor(metadata: SchemaMetadata) {
+  /** The first table the migrations do not list that a statement on SQLite names, at any depth; `undefined` on another database. */
+  unlisted: string | undefined;
+  /** Set for the second pass over a statement that names one: every condition is read like a selection. */
+  readonly #fedBy: string | undefined;
+  /** Above zero while the conditions of a statement are read: a comparison of a column with a bound value hands nothing out. */
+  #conditions = 0;
+
+  constructor(metadata: SchemaMetadata, fedBy?: string) {
     this.#metadata = metadata;
     this.#tables = tablesOf(metadata);
+    this.#fedBy = fedBy;
   }
 
   root(node: RootOperationNode): void {
@@ -179,22 +392,153 @@ class Guard {
     else this.#scan(node);
   }
 
+  /**
+   * A generated column's expression (`generatedAlwaysAs(sql.ref('password'))`) is read like a selection, with the table as a source:
+   * its rows hold what the expression computes from the table's columns, and the columns the statement declares count as the table's.
+   */
+  #generated(node: OperationNode): void {
+    const table = (node as { table?: OperationNode }).table;
+    if (!table || !TableNode.is(table)) return;
+    const expressions: unknown[] = [];
+    const declared: string[] = [];
+    collectColumns(node, expressions, declared);
+    if (expressions.length === 0) return;
+    const name = tableParts(table).name;
+    const known = this.#table(name);
+    const sources: Source[] = [{ ref: name, table: name, names: [...(known?.names ?? []), ...declared], secret: known?.secret ?? new Set() }];
+    this.#scopes.push(sources);
+    try {
+      for (const expression of expressions) this.#read(expression);
+    } finally {
+      this.#scopes.pop();
+    }
+  }
+
+  /**
+   * The select a table or a view is made from (`createTable().as(select)`, `createView().as(select)`) is rows copied into a table that
+   * is readable: a secret column in its output is refused, as an insert refuses it. What is not a select is read as it stands.
+   */
+  #copiedInto(node: { selectQuery?: unknown }): void {
+    const query = unwrapParens(node.selectQuery as OperationNode | undefined);
+    if (query === undefined) return;
+    if (!SelectQueryNode.is(query)) return this.#read(query);
+    const output = this.#select(query);
+    if (output.secret.size) this.#refuse(`${[...output.secret].join(', ')} of a subquery, copied into a table`);
+  }
+
+  /** Refuses a property of a statement that the guard has no rule for, and returns what it does with the others. */
+  #shape(node: object, kind: keyof typeof STATEMENT_SHAPES): Readonly<Record<string, Mode>> {
+    const shape: Readonly<Record<string, Mode>> = STATEMENT_SHAPES[kind];
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'kind' || value === undefined || Object.hasOwn(shape, key)) continue;
+      throw new Error(withCode('D10', `The secret guard does not know the property ${JSON.stringify(key)} of ${kind}, so it cannot check what it holds for secret columns — the query was not sent. Report it as a bug. See docs/migrations.md#secret-columns.`));
+    }
+    // What a property holds is the kind of node a builder puts there, not a node that merely carries the same properties.
+    for (const [key, expected] of Object.entries(EXPECTED_KINDS[kind])) {
+      const value = (node as Record<string, unknown>)[key];
+      if (value === undefined || expected === '*' || (Array.isArray(expected) && expected[0] === '*')) {
+        if (value !== undefined && Array.isArray(expected) && !Array.isArray(value)) throw wrongNode(`a list of nodes in ${key}`, value);
+        continue;
+      }
+      if (Array.isArray(expected)) {
+        if (!Array.isArray(value)) throw wrongNode(`a list of ${expected[0]} in ${key}`, value);
+        for (const item of value) if ((item as { kind?: unknown } | null)?.kind !== expected[0]) throw wrongNode(`${expected[0]} in ${key}`, item);
+      } else if ((value as { kind?: unknown } | null)?.kind !== expected) {
+        throw wrongNode(`${expected} in ${key}`, value);
+      }
+    }
+    return shape;
+  }
+
+  /** The properties of `node` that the guard treats the way `mode` says, as a list of values to read or scan. */
+  #parts(node: object, shape: Readonly<Record<string, Mode>>, mode: Mode, except: readonly string[] = []): unknown[] {
+    return Object.entries(node).flatMap(([key, value]) => (shape[key] === mode && !except.includes(key) && value !== undefined ? [value] : []));
+  }
+
   #select(node: SelectQueryNode): Output {
+    const shape = this.#shape(node, 'SelectQueryNode');
     const ctes = this.#with(node.with);
     const sources: Source[] = [];
     this.#scopes.push(sources);
     try {
-      // A joined subquery may refer to the sources before it (lateral): each sees the ones already known.
-      for (const item of [...(node.from?.froms ?? []), ...(node.joins ?? []).map((join) => join.table)]) this.#add(sources, this.#source(item));
-      // Conditions and orders read columns, but nothing of them leaves the database: only their subqueries are checked.
-      this.#scan([node.joins?.map((join) => join.on), node.where, node.groupBy, node.having, node.orderBy, node.distinctOn]);
-      const output = this.#selections(node, node.selections ?? [], sources);
-      for (const operation of node.setOperations ?? []) this.#union(output, this.#select(operation.expression as SelectQueryNode));
+      const joins = joinsOf(node.joins);
+      const items = fromItems(fromsOf(node.from), joins);
+      const added = items.map(({ table, lateral }) => this.#addItem(sources, table, lateral));
+      const conditions = [joins.map((join) => join.on), node.where];
+      const fed = this.#sqliteRules(sources, items.map(({ table }) => table), added) || this.#fedBy !== undefined;
+      if (fed) this.#readConditions([...conditions, node.having], sources);
+      else this.#scan(conditions);
+      // The rest of the select hands no value out: a modifier is raw SQL that may (`modifyFront`, `modifyEnd`), so it is read.
+      this.#scan(this.#parts(node, shape, 'scan', ['where']));
+      this.#read(this.#parts(node, shape, 'read'));
+      const output = this.#selections(node, selectionsOf(node.selections), sources);
+      // The parts of a union see none of the first part's sources: a name in one resolves in the selects around the compound.
+      this.#hidden.push(sources);
+      try {
+        for (const operation of listOf(node.setOperations, (candidate) => candidate.kind === 'SetOperationNode', 'a set operation') as SetOperationNode[]) {
+          this.#union(output, this.#operand(operation.expression));
+        }
+      } finally {
+        this.#hidden.pop();
+      }
       return output;
     } finally {
       this.#scopes.pop();
       if (ctes) this.#ctes.pop();
     }
+  }
+
+  /**
+   * What SQLite does with the items of a FROM that the other databases do not. A table function sees every item, the ones after it
+   * too: once they are all known, a function or raw item is read again — among the others, not among itself, whose name its own text
+   * may use. And a table function takes values for its hidden columns from the conditions of the statement: they are to be read like
+   * selections, which this returns. Used for a select, and for the FROM and joins of any statement that writes.
+   */
+  #sqliteRules(sources: Source[], tables: readonly OperationNode[], added: readonly Source[]): boolean {
+    if (this.#metadata.driver !== 'sqlite') return false;
+    tables.forEach((table, at) => {
+      if (itemKind(table) === 'table' || itemKind(table) === 'subquery') return;
+      // The slot that holds `sources`: a write has the rows of an upsert or a returning clause after it.
+      const scope = this.#scopes.lastIndexOf(sources);
+      this.#scopes[scope] = sources.filter((source) => source !== added[at]);
+      try {
+        this.#source(table);
+      } finally {
+        this.#scopes[scope] = sources;
+      }
+    });
+    return sources.some((source) => source.unlisted);
+  }
+
+  /**
+   * Reads the conditions of a statement like selections, as SQLite may feed them into a table function. A comparison of a column with
+   * a value that is bound (`secretEquals()`) is none that hands the column out: the value is what the caller gave, and the only way
+   * the column reaches a function is a condition that names it, which is read.
+   */
+  #readConditions(conditions: readonly unknown[], sources: readonly Source[]): void {
+    const by = this.#fedBy ?? ((found) => found?.table ?? (found?.ref || undefined))(sources.find((source) => source.unlisted)) ?? 'a function or raw item';
+    this.#conditions += 1;
+    try {
+      this.#read(conditions);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('[marmeon:D9]') && !error.message.includes('A condition is read like a selection here')) {
+        throw new Error(`${error.message} A condition is read like a selection here: \`${by}\` may be a table function, which SQLite feeds from a condition.`, { cause: error });
+      }
+      throw error;
+    } finally {
+      this.#conditions -= 1;
+    }
+  }
+
+  /**
+   * What an operand of a set operation outputs. Kysely wraps one in parentheses (`unionAll((eb) => eb.parens(…))`): the select
+   * inside is checked, and its `selectAll()` spelled out, like any other. Any other operand is read, and its width is not known.
+   */
+  #operand(expression: OperationNode): Output {
+    const inner = unwrapParens(expression);
+    if (inner !== undefined && SelectQueryNode.is(inner)) return this.#select(inner);
+    this.#read(expression);
+    return { names: [], secret: new Set(), known: false };
   }
 
   /**
@@ -220,36 +564,55 @@ class Guard {
     });
   }
 
-  #write(node: InsertQueryNode | UpdateQueryNode | DeleteQueryNode | MergeQueryNode): void {
+  #write(node: InsertQueryNode | UpdateQueryNode | DeleteQueryNode | MergeQueryNode): MutableOutput | undefined {
+    const shape = this.#shape(node, node.kind);
+    // The compiler visits it as a node: it is the keyword node it is meant to be, and nothing else.
+    if (node.kind === 'InsertQueryNode' && node.orAction !== undefined && ((node.orAction as { kind?: unknown }).kind !== 'OrActionNode' || typeof node.orAction.action !== 'string')) throw wrongNode('an `or` keyword', node.orAction);
     const ctes = this.#with(node.with);
+    // A table written is a source of its own; MySQL's multi-table update names several in a list.
+    const tableItems = (table: OperationNode | undefined): (OperationNode | undefined)[] => (table !== undefined && ListNode.is(table) ? [...table.items] : [table]);
     const items =
       node.kind === 'InsertQueryNode'
         ? [node.into]
         : node.kind === 'UpdateQueryNode'
-          ? [node.table, ...(node.from?.froms ?? []), ...(node.joins ?? []).map((join) => join.table)]
+          ? [...tableItems(node.table), ...fromsOf(node.from), ...joinsOf(node.joins).map((join) => join.table)]
           : node.kind === 'MergeQueryNode'
-            ? [node.into, node.using?.table]
-            : [...node.from.froms, ...(node.using?.tables ?? []), ...(node.joins ?? []).map((join) => join.table)];
+            ? [node.into, mergeUsing(node.using)?.table]
+            : [...fromsOf(node.from), ...usedBy(node.using), ...joinsOf(node.joins).map((join) => join.table)];
     const sources: Source[] = [];
     this.#scopes.push(sources);
-    // `excluded` of an upsert is the row that was to be inserted: it carries the secret columns of the table written.
-    const excluded: Source[] = [];
-    this.#scopes.push(excluded);
+    // `excluded` of an upsert is the row that was to be inserted, `old` and `new` of a `returning` are the row before and after: they
+    // carry the secret columns of the table written.
+    const rows: Source[] = [];
+    this.#scopes.push(rows);
     this.#targets.push(undefined);
     try {
-      for (const item of items) if (item) this.#add(sources, this.#source(item));
+      const added: Source[] = [];
+      for (const item of items) if (item) added.push(this.#add(sources, this.#source(item)));
       this.#targets[this.#targets.length - 1] = sources[0];
-      if (node.kind === 'InsertQueryNode' && node.onConflict && sources[0]) {
-        const { names, secret } = sources[0];
-        excluded.push({ ref: 'excluded', ...(names ? { names } : {}), secret });
+      // SQLite's table functions: the FROM and joins of any statement that writes are read as a select's are.
+      const fed = this.#sqliteRules(sources, items.filter((item): item is OperationNode => item !== undefined), added);
+      if (fed || this.#fedBy !== undefined) this.#readConditions([node.kind === 'MergeQueryNode' ? undefined : (node as { where?: unknown }).where, 'joins' in node ? joinsOf(node.joins).map((join) => join.on) : undefined], sources);
+      const target = sources[0];
+      if (target) {
+        const { names: columns, secret } = target;
+        const row = (ref: string) => ({ ref, ...(target.table ? { table: target.table } : {}), ...(columns ? { names: columns } : {}), secret });
+        if (node.kind === 'InsertQueryNode' && node.onConflict) rows.push(row('excluded'));
+        if ('returning' in node && node.returning) for (const ref of ['old', 'new']) if (!sources.some((source) => fold(source.ref) === ref)) rows.push(row(ref));
       }
-      const { returning, with: _, ...rest } = node as typeof node & { returning?: ReturningNode };
-      // A merge's using clause is a source; only its `on` is a part to scan.
-      if (node.kind === 'MergeQueryNode') (rest as { using?: unknown }).using = node.using?.on;
-      let scanned: unknown[] = Object.values(rest);
-      if (node.kind === 'InsertQueryNode') scanned = Object.values(this.#copy(rest as InsertQueryNode));
-      this.#scan(scanned);
-      if (returning) this.#selections(returning, returning.selections, sources);
+      const { returning } = node as typeof node & { returning?: ReturningNode };
+      // An insert's values are checked as rows (`#copy`); a merge's using clause is a source whose `on` is a part to scan.
+      if (node.kind === 'InsertQueryNode') this.#copy(node);
+      const handled = ['returning', 'with', 'values', 'using'];
+      const parts = [...this.#parts(node, shape, 'scan', handled), ...this.#parts(node, shape, 'source', handled)];
+      if (node.kind === 'MergeQueryNode' && node.using) parts.push(mergeUsing(node.using)!.on);
+      if (node.kind === 'DeleteQueryNode' && node.using) {
+        usedBy(node.using);
+        parts.push(node.using);
+      }
+      this.#scan(parts);
+      this.#read(this.#parts(node, shape, 'read'));
+      return returning ? this.#selections(returning, returnedBy(returning), sources) : undefined;
     } finally {
       this.#targets.pop();
       this.#scopes.pop();
@@ -265,8 +628,9 @@ class Guard {
   #copy(node: InsertQueryNode): InsertQueryNode {
     const target = this.#targets.at(-1);
     const into = (column: string | undefined) => column !== undefined && target?.secret.has(fold(column)) === true;
-    const column = (at: number) => node.columns?.[at]?.column.name;
-    const { values } = node;
+    const column = (at: number) => (node.columns?.[at] === undefined ? undefined : columnName(node.columns[at]));
+    // `expression((eb) => eb.parens(…))`: the select inside the parentheses is the rows.
+    const values = unwrapParens(node.values);
     if (values && SelectQueryNode.is(values)) {
       const output = this.#select(values);
       output.names.forEach((name, at) => {
@@ -274,7 +638,8 @@ class Guard {
       });
     } else if (values && ValuesNode.is(values)) {
       for (const row of values.values) {
-        if (row.kind !== 'ValueListNode') continue;
+        if (row.kind === 'PrimitiveValueListNode') continue;
+        if (row.kind !== 'ValueListNode') throw this.#unexpected('a row of values', row);
         row.values.forEach((value, at) => {
           if (value.kind === 'ValueNode') return;
           if (into(column(at))) this.#scan(value);
@@ -282,7 +647,8 @@ class Guard {
         });
       }
     } else if (values) {
-      this.#scan(values);
+      // Rows the guard cannot line up with columns (raw SQL, a select among them): what they read leaves the table as it is.
+      this.#read(values);
     }
     return { ...node, values: undefined };
   }
@@ -299,9 +665,13 @@ class Guard {
     const ctes = new Map<string, Output>();
     this.#ctes.push(ctes);
     const bodies: { name: string; expression: SelectQueryNode; named: readonly string[] | undefined; self: Output; mentions: ReadonlySet<string> }[] = [];
-    for (const { name, expression } of node.expressions) {
-      const table = name.table.table.identifier.name;
-      const named = name.columns?.map((column) => column.column.name);
+    if (!WithNode.is(node)) throw wrongNode('a WITH clause', node);
+    for (const entry of listOf(node.expressions, (n) => CommonTableExpressionNode.is(n), 'a common table expression') as CommonTableExpressionNode[]) {
+      if (!CommonTableExpressionNameNode.is(entry.name)) throw wrongNode('the name of a common table expression', entry.name);
+      const { name, expression } = entry;
+      const table = tableParts(name.table).name;
+      this.#length(table);
+      const named = name.columns?.map((column) => columnName(column));
       const shadows = this.#tables.has(fold(table)) ? 'a table of the migrations' : this.#cte(table) ? 'a common table expression around it' : undefined;
       if (shadows) {
         throw new Error(
@@ -311,8 +681,14 @@ class Guard {
       }
       if (!SelectQueryNode.is(expression)) {
         // A statement with `returning` as a common table expression: its columns are not followed — it cannot be read from.
-        if (rootKind(expression) === 'writes') this.#write(expression as InsertQueryNode);
-        else this.#scan(expression);
+        if (rootKind(expression) === 'writes') {
+          const returned = this.#write(expression as InsertQueryNode);
+          // What it returns under `secret()` leaves the statement into a source nobody can follow: refused, as a subquery's is.
+          if (returned?.secret.size) this.#refuse(`${[...returned.secret].join(', ')} of a subquery`);
+        } else {
+          // Raw text, or anything else that is no select: read as a raw item is, so a select inside it that asks for a secret is refused.
+          this.#readText(expression);
+        }
         ctes.set(fold(table), { names: [], secret: new Set(), known: false, untyped: true });
         continue;
       }
@@ -363,26 +739,76 @@ class Guard {
     }
   }
 
+  /**
+   * Adds a FROM item or a join's table to `sources`. A lateral join, and a function call (a table function sees the items before it on every
+   * database, in a comma list and in any join), may refer to the sources before it; a table or subquery sees none of the sources next to it. Anything else
+   * (raw SQL, parentheses) is checked both ways, since the guard cannot tell which one the database takes: either refusal stands —
+   * unless it is the table of a lateral join, which is read only as one that sees the items before it.
+   */
+  #addItem(sources: Source[], table: OperationNode, lateral: boolean): Source {
+    const kind = itemKind(table);
+    const hidden = !lateral && kind !== 'function';
+    const visible = lateral || kind === 'function' || kind === 'other';
+    let source: Source | undefined;
+    if (hidden) {
+      this.#hidden.push(sources);
+      try {
+        source = this.#source(table);
+      } finally {
+        this.#hidden.pop();
+      }
+    }
+    if (visible) source = this.#source(table);
+    this.#add(sources, source!);
+    return source!;
+  }
+
   #source(item: OperationNode): Source {
-    const alias = AliasNode.is(item) && IdentifierNode.is(item.alias) ? item.alias.name : undefined;
-    const node = AliasNode.is(item) ? item.node : item;
+    const alias = AliasNode.is(item) ? aliasOf(item.alias) : undefined;
+    const node = unwrapParens(AliasNode.is(item) ? item.node : item)!;
+    if (alias !== undefined) this.#length(alias);
+    // An alias that is no plain name (`.as(sql`x, …`)`) is text of the statement: what it holds is read.
+    if (AliasNode.is(item) && alias === undefined) this.#readText(item.alias);
+    // A table or a subquery is called what its alias says: when that is raw text, the guard cannot know the name it is referred to by.
+    if (AliasNode.is(item) && alias === undefined && (TableNode.is(node) || SelectQueryNode.is(node))) {
+      throw new Error(withCode('D10', `${this.#relation ?? 'This query'} gives ${TableNode.is(node) ? 'a table' : 'a subquery'} an alias that is raw text, so the check for secret columns cannot tell what it is called — the query was not sent. Give it a plain alias, or sql.id('name'). See docs/migrations.md#secret-columns.`));
+    }
     if (TableNode.is(node)) {
-      const name = node.table.identifier.name;
+      const parts = tableParts(node);
+      const name = parts.name;
+      this.#length(name);
       const ref = alias ?? name;
       const cte = this.#cte(name);
-      if (cte) return { ref, ...(cte.known ? { names: cte.names } : {}), secret: cte.secret, ...(cte.untyped ? { untyped: true } : {}) };
+      if (cte) {
+        // A body of raw text (or a write with `returning`) may hold a table function, which SQLite feeds from the conditions around it.
+        const feeds = cte.untyped === true && this.#metadata.driver === 'sqlite';
+        if (feeds) this.unlisted ??= alias ?? name;
+        return { ref, ...(cte.known ? { names: cte.names } : {}), secret: cte.secret, ...(cte.untyped ? { untyped: true } : {}), ...(feeds ? { unlisted: true } : {}) };
+      }
       const known = this.#table(name);
+      if (!known && this.#metadata.driver === 'sqlite') this.unlisted ??= name;
       // The catalogs hold no data of the app, and a name they share with a table of the migrations is not that table. Another schema
       // of the app is the app's: the migrations know its tables by name only.
-      const plain = node.table.schema === undefined || !CATALOG_SCHEMAS.has(fold(node.table.schema.name));
-      return { ref, table: name, ...(known?.names ? { names: known.names } : {}), ...(known?.names && plain && this.#metadata.managed ? { spelled: true } : {}), secret: known?.secret ?? new Set() };
+      const plain = parts.schema === undefined || !CATALOG_SCHEMAS.has(fold(parts.schema));
+      return {
+        ref,
+        table: name,
+        ...(known?.names ? { names: known.names } : {}),
+        ...(known?.names && plain && this.#metadata.managed ? { spelled: true } : {}),
+        ...(known ? {} : { unlisted: true }),
+        secret: known?.secret ?? new Set(),
+      };
     }
     if (SelectQueryNode.is(node)) {
       const output = this.#select(node);
       return { ref: alias ?? '', ...(output.known ? { names: output.names } : {}), secret: output.secret };
     }
-    this.#scan(node);
-    return { ref: alias ?? '', secret: new Set(), untyped: true };
+    // The columns a function or raw item is given are read like a selection's: its rows may hold their values. A table passed straight
+    // into the text of a raw item is a name (`sql.table('users')`), not the row of the table; anything else in it is read as it stands.
+    this.#readText(node);
+    // On SQLite a function or raw item may be a table function: its hidden columns take their values from the conditions of the statement.
+    if (this.#metadata.driver === 'sqlite') this.unlisted ??= alias ?? 'a function or raw item';
+    return { ref: alias ?? '', secret: new Set(), untyped: true, ...(this.#metadata.driver === 'sqlite' ? { unlisted: true } : {}) };
   }
 
   #cte(name: string): Output | undefined {
@@ -405,7 +831,7 @@ class Guard {
    * Adds a source to the select's. Two names in scope that differ only in case would mean one source on SQLite and two on
    * Postgres — a reference to one could read the other's secret column on either: refused.
    */
-  #add(sources: Source[], source: Source): void {
+  #add(sources: Source[], source: Source): Source {
     if (source.ref) {
       const key = fold(source.ref);
       for (const scope of this.#scopes) {
@@ -419,6 +845,7 @@ class Guard {
       }
     }
     sources.push(source);
+    return source;
   }
 
   /** Checks the selections of a select (or a returning), and records them spelled out where they must be. */
@@ -428,7 +855,7 @@ class Guard {
     let changed = false;
     for (const node of selections) {
       const { selection } = node;
-      const all = selection.kind === 'SelectAllNode' ? sources : ReferenceNode.is(selection) && selection.column.kind === 'SelectAllNode' ? [this.#own(selection.table!.table.identifier.name, sources)] : undefined;
+      const all = selection.kind === 'SelectAllNode' ? sources : ReferenceNode.is(selection) && selection.column.kind === 'SelectAllNode' ? [this.#own(referenceParts(selection).qualifier ?? '', sources)] : undefined;
       if (all) {
         for (const source of all) if (source.untyped) this.#untyped(source);
         if (all.every((source) => source.secret.size === 0 && !source.spelled)) {
@@ -465,10 +892,13 @@ class Guard {
         continue;
       }
       const name = outputName(selection);
+      if (name !== undefined) this.#length(name);
       const column = AliasNode.is(selection) ? askedOf(selection) : undefined;
       if (column) {
         // Asked for: it leaves this select as a secret column — and a relation's JSON never holds one.
         if (this.#relation !== undefined) this.#read(column);
+        // An alias that is no plain name is text of the select list: what it holds is read here as well.
+        if (AliasNode.is(selection) && aliasOf(selection.alias) === undefined) this.#read(selection.alias);
         if (name !== undefined) output.secret.add(fold(name));
       } else {
         this.#read(selection);
@@ -525,6 +955,40 @@ class Guard {
     return source;
   }
 
+  /**
+   * Whether `node` is a statement with a table of its own, such as an update inside raw SQL: it is checked as a write. The
+   * root of a statement takes its own way in `root`. A statement nested in raw SQL or in an expression reaches `#write` here.
+   */
+  #owns(node: object, kind: unknown): boolean {
+    const n = node as { into?: unknown; table?: unknown; from?: { froms?: readonly unknown[] } };
+    // The parts of a merge (`whenMatched().thenUpdateSet()`) have no table of their own: the merge's is theirs.
+    return (
+      (kind === 'InsertQueryNode' && n.into !== undefined) ||
+      (kind === 'UpdateQueryNode' && n.table !== undefined) ||
+      (kind === 'DeleteQueryNode' && (n.from?.froms?.length ?? 0) > 0) ||
+      kind === 'MergeQueryNode'
+    );
+  }
+
+  /** The text of a raw item: a table that is one of its parameters is a name, every other parameter is read. */
+  #readText(node: OperationNode): void {
+    if (!RawNode.is(node)) return this.#read(node);
+    for (const parameter of node.parameters) {
+      if (TableNode.is(parameter)) {
+        tableParts(parameter);
+        continue;
+      }
+      if (RawNode.is(parameter)) this.#readText(parameter);
+      else this.#read(parameter);
+    }
+  }
+
+  /** The refusal of something where the guard expected another node: it is never skipped. */
+  #unexpected(what: string, node: unknown): Error {
+    const kind = (node as { kind?: unknown } | null)?.kind;
+    return new Error(withCode('D10', `${this.#relation ?? 'This query'} holds ${typeof kind === 'string' ? `a ${kind}` : 'something that is no node'} where the secret guard expects ${what}, so it cannot check it for secret columns — the query was not sent. Report it as a bug. See docs/migrations.md#secret-columns.`));
+  }
+
   /** What a selection reads: every column and whole row in it, and the subqueries and relations in it. */
   #read(node: unknown): void {
     if (node === null || typeof node !== 'object') return;
@@ -533,7 +997,11 @@ class Guard {
       return;
     }
     const kind = (node as { kind?: unknown }).kind;
-    if (kind === 'ValueNode' || kind === 'ValueListNode' || kind === 'PrimitiveValueListNode') return;
+    // A value list holds expressions when an operator's right side is an array with one in it: it is read.
+    if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return;
+    // DDL and a generated column are not valid in an expression on the databases Marmeon supports; they are judged as in a scan all the same.
+    if (kind === 'CreateTableNode' || kind === 'AlterTableNode' || kind === 'GeneratedNode') return this.#scan(node);
+    if (this.#owns(node, kind)) return void this.#write(node as InsertQueryNode);
     if (kind === 'SelectQueryNode') {
       const output = this.#select(node as SelectQueryNode);
       if (output.secret.size) this.#refuse(`${[...output.secret].join(', ')} of a subquery`);
@@ -548,13 +1016,26 @@ class Guard {
       for (const value of Object.values(rest)) if (value !== null && typeof value === 'object') this.#read(value);
       return;
     }
+    // `column = ?` in a condition: the column is named and compared with what was bound, and nothing comes out but a boolean.
+    if (this.#conditions > 0 && kind === 'RawNode' && isBoundComparison(node as RawNode)) return void referenceParts((node as RawNode).parameters[0] as ReferenceNode);
     if (kind === 'ReferenceNode') return this.#reference(node as ReferenceNode);
-    if (kind === 'ColumnNode') return this.#name((node as ColumnNode).column.name);
+    if (kind === 'ColumnNode') return this.#name(columnName(node));
     // A table as a value is its whole row (`eb.table('users')`, `sql.table()`); `sql.id()` is a name, a column's or a source's.
-    if (kind === 'TableNode') return this.#row((node as TableNode).table.identifier.name);
+    if (kind === 'TableNode') return this.#row(tableParts(node).name);
     if (kind === 'IdentifierNode') return this.#name((node as IdentifierNode).name);
-    if (kind === 'AliasNode') return this.#read((node as AliasNode).node);
-    for (const value of Object.values(node)) if (value !== null && typeof value === 'object') this.#read(value);
+    if (kind === 'AliasNode') {
+      this.#read((node as AliasNode).node);
+      // An alias that is no plain name is text of the select list: a table in it is a whole row, as any other value.
+      if (aliasOf((node as AliasNode).alias) === undefined) this.#read((node as AliasNode).alias);
+      return;
+    }
+    // A lock clause (`for update of users`): the text is read, the tables it names are names, not rows.
+    if (kind === 'SelectModifierNode') {
+      // The tables a lock names are names, and each must be a table node: anything else there is no name.
+      for (const table of (node as { of?: readonly unknown[] }).of ?? []) tableParts(table);
+      return this.#read((node as { rawModifier?: unknown }).rawModifier);
+    }
+    for (const value of childrenOf(node, this.#relation ?? 'This query')) this.#read(value);
   }
 
   /** A part of the query whose values do not leave the database: only its subqueries and relations are checked. */
@@ -565,18 +1046,47 @@ class Guard {
       return;
     }
     const kind = (node as { kind?: unknown }).kind;
-    if (kind === 'ValueNode' || kind === 'ValueListNode' || kind === 'PrimitiveValueListNode') return;
+    // A value list holds expressions when an operator's right side is an array with one in it: it is read.
+    if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return;
     if (kind === 'SelectQueryNode') return void this.#select(node as SelectQueryNode);
+    // A table's DDL, at any depth (a schema builder passed into raw SQL included), is scanned for the selects and functions in it with
+    // no source: it names its own columns, tables and indexes. Its generated columns are read with the table as a source.
+    if (kind === 'CreateTableNode' || kind === 'AlterTableNode') {
+      this.#ddl += 1;
+      try {
+        for (const value of childrenOf(node, this.#relation ?? 'This query')) this.#scan(value);
+      } finally {
+        this.#ddl -= 1;
+      }
+      this.#copiedInto(node as { selectQuery?: unknown });
+      return this.#generated(node as OperationNode);
+    }
+    // A view is a table that holds what its select returns.
+    if (kind === 'CreateViewNode') {
+      for (const value of childrenOf(node, this.#relation ?? 'This query')) this.#scan(value);
+      return this.#copiedInto({ selectQuery: (node as { as?: unknown }).as });
+    }
+    // A generated column outside a table's DDL (a column definition written into raw SQL): the table it computes from is not known.
+    if (kind === 'GeneratedNode' && (node as { expression?: unknown }).expression !== undefined && this.#ddl === 0) {
+      throw new Error(withCode('D10', `${this.#relation ?? 'This query'} has a generated column outside the DDL of a table, so the check for secret columns cannot tell which table its expression reads — the query was not sent. Build it with db.schema.createTable() or db.schema.alterTable(). See docs/migrations.md#secret-columns.`));
+    }
+    if (this.#owns(node, kind)) return void this.#write(node as InsertQueryNode);
     if (kind === 'FunctionNode' || kind === 'AggregateFunctionNode') this.#named(node as FunctionNode);
     if (kind === 'FunctionNode' && ((node as FunctionNode).func === MANY || (node as FunctionNode).func === ONE)) return this.#relationOf(node as FunctionNode);
+    // What assigns is an assignment: a raw node there is written as `set …` and would hold whatever it likes.
+    if (kind === 'OnConflictNode' || kind === 'OnDuplicateKeyNode' || kind === 'UpdateQueryNode') listOf((node as { updates?: unknown }).updates, (candidate) => candidate.kind === 'ColumnUpdateNode', 'an assignment');
     if (kind === 'ColumnUpdateNode') return this.#assigned(node as ColumnUpdateNode);
     // An insert of a merge: the table written is the merge's.
     if (kind === 'InsertQueryNode') return this.#scan(Object.values(this.#copy(node as InsertQueryNode)));
     if (kind === 'ValuesNode') {
-      for (const row of (node as ValuesNode).values) if (row.kind === 'ValueListNode') for (const value of row.values) if (value.kind !== 'ValueNode') this.#read(value);
+      for (const row of (node as ValuesNode).values) {
+        if (row.kind === 'PrimitiveValueListNode') continue;
+        if (row.kind !== 'ValueListNode') throw this.#unexpected('a row of values', row);
+        for (const value of row.values) if (value.kind !== 'ValueNode') this.#read(value);
+      }
       return;
     }
-    for (const value of Object.values(node)) if (value !== null && typeof value === 'object') this.#scan(value);
+    for (const value of childrenOf(node, this.#relation ?? 'This query')) this.#scan(value);
   }
 
   /**
@@ -584,8 +1094,25 @@ class Guard {
    * selection — unless a secret column of the table written receives it.
    */
   #assigned(node: ColumnUpdateNode): void {
-    const name = ColumnNode.is(node.column) ? node.column.column.name : undefined;
-    if (name !== undefined && this.#targets.at(-1)?.secret.has(fold(name))) this.#scan(node.value);
+    // The column written is a name: a plain column, `sql.ref()` or `sql.id()` of one, or a qualified reference whose table is a source of
+    // the statement. Any other key (raw text) holds assignments of its own: it is read.
+    const key = namesOnly(node.column);
+    let source = this.#targets.at(-1);
+    let name: string | undefined;
+    if (key !== undefined && ColumnNode.is(key)) name = columnName(key);
+    else if (key !== undefined && IdentifierNode.is(key)) name = identifier(key);
+    else if (key !== undefined && ReferenceNode.is(key)) {
+      const { qualifier, column } = referenceParts(key);
+      if (column === undefined) throw wrongNode('a column', key);
+      if (qualifier !== undefined) {
+        if (!this.#scopes.some((sources) => sources.some((candidate) => fold(candidate.ref) === fold(qualifier)))) {
+          throw new Error(withCode('D10', `${this.#relation ?? 'This query'} sets a column of \`${qualifier}\`, which is no table or alias of this statement — name one of its tables. See docs/migrations.md#secret-columns.`));
+        }
+        source = this.#resolve(qualifier);
+      }
+      name = column;
+    } else this.#read(node.column);
+    if (name !== undefined && source?.secret.has(fold(name))) this.#scan(node.value);
     else this.#read(node.value);
   }
 
@@ -593,26 +1120,36 @@ class Guard {
     const relation = this.#relation;
     this.#relation = String((node.arguments[1] as ValueNode | undefined)?.value ?? 'A relation');
     try {
-      this.#select(node.arguments[0] as SelectQueryNode);
+      this.#operand(node.arguments[0] as OperationNode);
     } finally {
       this.#relation = relation;
     }
   }
 
   #reference(node: ReferenceNode): void {
-    const qualifier = node.table?.table.identifier.name;
-    if (node.column.kind === 'SelectAllNode') return this.#row(qualifier ?? '');
-    if (qualifier === undefined) return this.#name(node.column.column.name);
+    const { qualifier, column: named } = referenceParts(node);
+    if (named === undefined) return this.#row(qualifier ?? '');
+    if (qualifier === undefined) return this.#name(named);
     const source = this.#resolve(qualifier);
-    if (source.untyped) this.#untyped(source);
-    if (source.secret.has(fold(node.column.column.name))) this.#refuse(`${source.table ?? source.ref}.${node.column.column.name}`);
+    if (source.untyped) this.#unreadable(source);
+    const column = named;
+    this.#length(qualifier);
+    this.#length(column);
+    if (source.secret.has(fold(column))) this.#refuse(`${source.table ?? source.ref}.${column}`);
+    // A qualifier that names nothing here may be a row Postgres 18 adds (`old`, `new`) or an alias the text of a template defines: a column
+    // that is secret in any source in scope is not read through it.
+    if (source.unplaced) {
+      const holder = this.#scopes.flat().find((other) => other.secret.has(fold(column)));
+      if (holder) this.#refuse(`${holder.table ?? holder.ref}.${column}`);
+    }
   }
 
   /** A name without a table: any source in scope may have it as a column (over-strict on purpose) — or be it, as a whole row. */
   #name(name: string): void {
+    this.#length(name);
     for (const sources of this.#scopes.toReversed()) {
       for (const source of sources) {
-        if (source.untyped) this.#untyped(source);
+        if (source.untyped) this.#unreadable(source);
         if (source.secret.has(fold(name))) this.#refuse(`${source.table ?? source.ref}.${name}`);
         // A column of that name is a column, not the row (a table `status` with a column `status`).
         if (fold(source.ref) === fold(name) && !source.names?.some((column) => column !== undefined && fold(column) === fold(name))) this.#row(name);
@@ -622,7 +1159,7 @@ class Guard {
 
   #row(name: string): void {
     const source = this.#resolve(name);
-    if (source.untyped) this.#untyped(source);
+    if (source.untyped) this.#unreadable(source);
     if (source.secret.size || source.spelled) this.#wholeRow(source);
   }
 
@@ -639,16 +1176,28 @@ class Guard {
     );
   }
 
-  /** The source a name refers to: innermost scope first, then a common table expression; an unknown name is taken as a table's. */
+  /** The source a name refers to: innermost scope first (a hidden scope is skipped), then a common table expression; an unknown name is taken as a table's. */
   #resolve(name: string): Source {
+    this.#length(name);
     for (const sources of this.#scopes.toReversed()) {
+      if (this.#hidden.includes(sources)) continue;
       const source = sources.find((candidate) => fold(candidate.ref) === fold(name));
       if (source) return source;
     }
     const cte = this.#cte(name);
     if (cte) return { ref: name, names: cte.names, secret: cte.secret, ...(cte.untyped ? { untyped: true } : {}) };
     const known = this.#table(name);
-    return { ref: name, table: name, ...(known?.names && this.#metadata.managed ? { spelled: true } : {}), secret: known?.secret ?? new Set() };
+    return { ref: name, table: name, ...(known?.names && this.#metadata.managed ? { spelled: true } : {}), ...(known ? {} : { unplaced: true }), secret: known?.secret ?? new Set() };
+  }
+
+  /** Postgres cuts a name at 63 bytes: two names that differ only after it are one to the database and two to the guard. */
+  #length(name: string): void {
+    if (this.#metadata.driver === 'pgsql' && Buffer.byteLength(name) > MAX_NAME_BYTES) {
+      throw new Error(
+        withCode('D10', `${this.#relation ?? 'This query'} names "${name.slice(0, 40)}…", which is longer than ${MAX_NAME_BYTES} bytes: Postgres cuts a name there, so the check for secret ` +
+          'columns cannot tell it from another that starts the same. Use a shorter name. See docs/migrations.md#secret-columns.'),
+      );
+    }
   }
 
   #refuse(what: string): never {
@@ -662,6 +1211,16 @@ class Guard {
       withCode('D9', `This query selects ${what}, a secret column, without secret() — read it with secret(eb, …) where it is needed, at every level ` +
         'of the query that passes it on. See docs/migrations.md#secret-columns.'),
     );
+  }
+
+  /**
+   * A column of a source whose columns are not known (raw text, a function) is refused when it is read. In a condition, whose value stays
+   * in the database, it is a name: the guard knows no secret column inside raw text, and a secret column of a typed source in the same
+   * condition is refused all the same.
+   */
+  #unreadable(source: Source): void {
+    if (this.#conditions > 0) return;
+    this.#untyped(source);
   }
 
   #untyped(source: Source): never {
@@ -726,8 +1285,8 @@ interface MutableOutput {
 /** Every table name a node mentions — a source, a qualifier, a whole row — at any depth (more rather than fewer, on purpose). */
 function tablesIn(node: unknown, into = new Set<string>()): Set<string> {
   if (node === null || typeof node !== 'object') return into;
-  if (TableNode.is(node as OperationNode)) into.add(fold((node as TableNode).table.identifier.name));
-  else for (const value of Object.values(node)) if (value !== null && typeof value === 'object') tablesIn(value, into);
+  if (TableNode.is(node as OperationNode)) into.add(fold(tableParts(node).name));
+  else for (const value of childrenOf(node)) tablesIn(value, into);
   return into;
 }
 
@@ -751,8 +1310,8 @@ function reaches(from: string, to: string, bodies: readonly { name: string; ment
 
 /** The name a selection gets in the result. */
 export function outputName(node: OperationNode): string | undefined {
-  if (AliasNode.is(node) && IdentifierNode.is(node.alias)) return node.alias.name;
-  if (ReferenceNode.is(node) && ColumnNode.is(node.column)) return node.column.column.name;
-  if (ColumnNode.is(node)) return node.column.name;
+  if (AliasNode.is(node)) return aliasOf(node.alias);
+  if (ReferenceNode.is(node) && ColumnNode.is(node.column)) return columnName(node.column);
+  if (ColumnNode.is(node)) return columnName(node);
   return undefined;
 }

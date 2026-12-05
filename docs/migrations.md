@@ -1243,9 +1243,25 @@ A secret column is written like any other, but:
   carries the table's secret columns, so `doUpdateSet({ email: eb.ref('excluded.password') })` is refused too. Rows an insert copies from a
   select may carry a column read with `secret()` only into a secret column. Statements on a table with secret columns are marked
   for observability whatever the case of its name, since SQLite reads `Users` as `users`;
+- a function or table function in `FROM` that is given one is refused, as a selection of it is: its rows hold the value. A function
+  call such as `eb.fn('json_each', …)` sees the items written before it, in a comma list and in any join, and a column it names is
+  read like a selected one. On SQLite a table function sees the items written after it too, and it takes the values of its hidden columns from the conditions of the statement, wherever they stand: SQLite flattens a derived table or a common table expression into the select around it, and moves a `having` term. So when a table the migrations do not list (`json_each` is one, and so is a virtual table of an extension) occurs anywhere in a statement, at any depth, every `where`, `join … on` and `having` of the whole statement is read like a selection. A condition on a secret column in such a statement is therefore refused, also next to a view made by raw SQL; only a comparison of a column with a bound value, which is what `secretEquals()` makes, is allowed, since the value is what you gave and the column is not handed to a function; a plain `where(column, '=', value)` on a secret column is refused there too. A function call or raw text in `FROM` counts as such a table on SQLite, and so does a common table expression whose body is raw text or a write with `returning`. Raw SQL and parentheses in `FROM`, such as ``sql`json_each(json_array(${sql.ref('a.password')}))` ``, are read
+  both ways, as one that sees the items before it and as one that does not, and a refusal of either stands — unless it is the table
+  of a lateral join, which is read only as one that sees the items before it. A table passed straight into the text of a raw item (`sql.table('users')`) is taken as a name, not as the row of the table. The key of a `set()` is a name when it is a column, `sql.ref()`, `sql.id()` or a qualified column of the statement. An alias is a name when it is a plain name or `sql.id('x')`. Raw text in either is read like a value, an alias of several names is refused, and so is a table or subquery under an alias that is raw text. The text of a ``sql`…` `` template is not read. A column you
+  pass into it with `sql.ref()` is checked only as far as the query builder places it, so the text can bind it somewhere else: read a
+  secret column with the query builder or `secret()`. The text of a raw statement you run on its own is not read, and neither is a column
+  reference you pass into it; its selects, writes and function names are. An update, delete, insert or merge inside raw SQL is checked as a
+  write, and a list with an expression in it, such as `eb(eb.val(''), 'in', [eb.ref('password')])`, is read too. So is the expression of a
+  generated column (`generatedAlwaysAs(sql.ref('password'))`) in `db.schema.createTable()` or `db.schema.alterTable()`; a generated
+  column in `schema.raw()` is raw SQL and is not read, and a column definition with a generated expression passed into raw SQL is refused
+  (D10), since the check cannot tell which table it reads;
+- `db.schema.createTable().as(select)` and `db.schema.createView().as(select)` refuse a select that outputs a secret column, whatever the table: the new table is readable;
 - a subquery that selects it in a `where()` is refused too, although its value stays in the database. Filter on a key instead:
   `where('id', 'in', (eb) => eb.selectFrom('accounts').select('id').where(…))`;
-- a statement of a kind the check does not know is refused, never let through unchecked, and so is a function whose name is not a
+- an operand of a set operation or an insert's select written in parentheses (`eb.parens(…)`) is checked like one without them; the
+  modifiers, limit and offset of a select are read or scanned like the rest of it; and on Postgres 18 `old` and `new` in a `returning`
+  carry the secret columns of the table written, like `excluded` does in an upsert;
+- a statement of a kind the check does not know, a clause of a statement or a node of a kind it has no rule for, or a join in a select of a type it does not know, is refused, never let through unchecked, and so is a name of more than 63 bytes on Postgres (which cuts it), and so is a function whose name is not a
   plain identifier (`fn('…')` and `fn.agg('…')` send the name as written): a quoted name (`fn('"MyFunc"')`) is refused, a
   schema-qualified one (`pg_catalog.lower`) still works.
 

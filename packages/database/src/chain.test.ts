@@ -3,7 +3,7 @@ import type { ModuleDefinition } from '@marmeon/core';
 import { DummyDriver, expressionBuilder, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type KyselyPlugin, type SelectQueryBuilder } from 'kysely';
 import { jsonArrayFrom as pgArrayFrom } from 'kysely/helpers/postgres';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { appOf, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { appOf, drivers, freshDatabase, silent, unfresh } from './__fixtures__/databases.ts';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
@@ -274,6 +274,19 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       { name: 'Alan', comments: [{ body: 'one' }] },
       { name: 'Gone', comments: [] },
     ]);
+  });
+
+  it('resolves the soft-delete filter of a repository query inside a list of an operator', async () => {
+    const users = new UserRepository(connections);
+    // While the metadata is not fresh nothing is resolved on building: the filter is still in the list when the connection runs it.
+    const fresh = unfresh(connections);
+    try {
+      // An array with an expression in it is a list of nodes, not of values.
+      const listed = db.selectFrom('users').select('name').where('id', 'in', [users.query().select('id')] as never).orderBy('id');
+      expect((await listed.execute()).map((row) => row.name)).toEqual(['Ada', 'Alan']);
+    } finally {
+      fresh();
+    }
   });
 
   it('works on Repository.query(), in an ambient transaction, with using(trx), and as a stream', async () => {
@@ -1177,6 +1190,30 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       await expect(
         posts().whereHas('comments', (q) => q.where((eb) => eb.exists(eb.selectFrom((e) => e.selectFrom('tags').select(outer).as('d')).select('d.title').where('d.title' as never, '=', 'First' as never)))).execute(),
       ).rejects.toThrow(leaks);
+      // A lateral item sees the tables in front of it, not a join written after it: that join's column is the outer query's.
+      const lateral = (eb: any) => eb.selectFrom('tags').select('slug').whereRef('slug', '!=', 'views' as never).as('s');
+      const after = {
+        innerJoinLateral: (q: any) => q.innerJoinLateral(lateral, (join: any) => join.onTrue()),
+        leftJoinLateral: (q: any) => q.leftJoinLateral(lateral, (join: any) => join.onTrue()),
+        crossJoinLateral: (q: any) => q.crossJoinLateral(lateral),
+      };
+      for (const join of Object.values(after)) {
+        await expect(posts().whereHas('comments', (q: any) => join(q).innerJoin('post_stats', (on: any) => on.onTrue())).execute()).rejects.toThrow('"views" is not a column of');
+      }
+      // A later part of a union sees none of the first part's tables.
+      await expect(
+        posts()
+          .whereHas('comments', (q) =>
+            q.where((eb) => eb.exists(eb.selectFrom('posts as p2').select('id').where('p2.id', '=', -1).unionAll(eb.selectFrom('tags').select('id').where('title' as never, '=', 'First' as never)))),
+          )
+          .execute(),
+      ).rejects.toThrow('"title" is not a column of');
+      if (driver === 'sqlite') {
+        // SQLite has no LATERAL: a join it may see the tables of is its own error.
+        await expect(
+          posts().whereHas('comments', (q: any) => q.crossJoinLateral((eb: any) => eb.selectFrom('tags').select('slug').whereRef('slug', '!=', 'body' as never).as('s'))).execute(),
+        ).rejects.toThrow(/syntax error/);
+      }
       if (driver === 'pgsql') {
         await expect(
           posts().whereHas('comments', (q: any) => q.innerJoinLateral((eb: any) => eb.selectFrom('tags').select(outer).as('s'), (join: any) => join.onTrue()).where('s.title', '=', 'First')).execute(),
@@ -1184,6 +1221,10 @@ describe.each(drivers)('loading relations on %s', (driver) => {
         // A lateral subquery sees the tables before it.
         expect(
           await posts().whereHas('comments', (q: any) => q.innerJoinLateral((eb: any) => eb.selectFrom('tags').select('slug').where('slug', '!=', 'nope').whereRef('slug', '!=', 'comments.body').as('s'), (join: any) => join.onTrue())).execute(),
+        ).toEqual([{ title: 'First' }]);
+        // `body` is the comments' column: a cross join lateral sees the tables before it, as the other lateral joins do.
+        expect(
+          await posts().whereHas('comments', (q: any) => q.crossJoinLateral((eb: any) => eb.selectFrom('tags').select('slug').whereRef('slug', '!=', 'body' as never).as('s'))).execute(),
         ).toEqual([{ title: 'First' }]);
       }
       // A column the related table has, and a nested relation still work.

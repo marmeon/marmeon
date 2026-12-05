@@ -235,6 +235,22 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
       expect(await refused(query)).toMatch(/users\.password|has secret columns/);
     });
 
+    // Forms in which a reader of the text resolves a name to another table than the database does.
+    // The plan names the columns read, so each is refused.
+    it.each([
+      'select (select d.v from (select email as password from users) as s, (select s.password as v) as d limit 1) as v from users as s',
+      'select (select d.v from (select email as password from users) as s join (select s.password as v) as d on true limit 1) as v from users as s',
+      'select (select s.password from (select email as password from users) as s where false union all select s.password as password limit 1) as v from users as s',
+      'select j.value from users as a, jsonb_array_elements_text(jsonb_build_array(a.password)) as j(value)',
+      'select j.value from users as a join jsonb_array_elements_text(jsonb_build_array(a.password)) as j(value) on true',
+      'select (select d.v from (select u.password as v) as d) as v from users as u',
+      "select '' || (password) from users",
+      "select '' in (password, 'x') from users",
+      'select (select x.password as v from users as x) as v',
+    ])('refuses a secret column read in a form the query builder missed: %s', async (query) => {
+      expect(await refused(query)).toMatch(/users\.password|has secret columns/);
+    });
+
     it('refuses a stored generated column of a table with a secret column', async () => {
       expect(await refused('select pw_prefix from gen')).toContain('gen.pw_prefix is a secret column');
       expect(await run('select id from gen')).toMatchObject({ ok: true });

@@ -154,6 +154,22 @@ describe('a read-only query on SQLite', () => {
     expect(refused(sql)).toContain('users.password');
   });
 
+  // Forms in which a reader of the text resolves a name to another table than the database does.
+  // The authorizer names the columns read, so each is refused.
+  it.each([
+    'select (select d.v from (select email as password from users) as s, (select s.password as v) as d limit 1) as v from users as s',
+    'select (select d.v from (select email as password from users) as s join (select s.password as v) as d on 1 limit 1) as v from users as s',
+    'select (select s.password from (select email as password from users) as s where 0 union all select s.password as password limit 1) as v from users as s',
+    'select j.value from users as a, json_each(json_array(a.password)) as j',
+    'select j.value from users as a join json_each(json_array(a.password)) as j on 1',
+    'select (select d.v from (select u.password as v) as d) as v from users as u',
+    "select '' || (password) from users",
+    "select '' in (password, 'x') from users",
+    'select (select x.password as v from users as x) as v',
+  ])('refuses a secret column read in a form the query builder missed: %s', (sql) => {
+    expect(refused(sql)).toContain('users.password');
+  });
+
   it('refuses the statistics of the data', () => {
     expect(refused('select * from sqlite_stat1')).toContain('sqlite_stat1');
   });

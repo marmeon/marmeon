@@ -584,7 +584,7 @@ In the callback of `whereHas()`, `whereDoesntHave()`, `with()`, `withCount()` an
 related table's: one it does not have is refused with an error before the query runs, never read from the outer table. Name the
 table to reach the outer row (`users.email`). A selection's alias counts only in `orderBy()`. Subqueries in the callback are
 checked too: a column is a table of the subquery's own, or one of the callback's. A subquery in FROM or a join sees neither the
-callback's tables nor its other subqueries; a lateral join sees the tables before it. Raw SQL is not read, and a select with a
+callback's tables nor its other subqueries; a lateral join sees the tables before it, and no later one. A later part of a union sees none of the first part's tables. Raw SQL is not read, and a select with a
 common table expression or a subquery without named columns (`selectAll()`) is left to the database.
 
 ### Writing through relations
@@ -699,8 +699,8 @@ is raw SQL of a migration, so a view over a table with secret columns returns wh
 
 ### Rows the database makes up
 
-A list of days, a run of numbers or a calendar has no table. Raw SQL in `FROM` is refused with error D10, because the connection cannot see which columns it
-passes on; a set-returning function belongs in the select list of a query of its own, and the query becomes a derived table. That works on
+A list of days, a run of numbers or a calendar has no table. Selecting a column of raw SQL in `FROM` is refused with error D10, because the connection cannot see which columns it
+passes on. A secret column that you pass into it with `sql.ref()`, naming a table or alias of the query, is refused with D9. A set-returning function belongs in the select list of a query of its own, and the query becomes a derived table. That works on
 `Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
 
 ```ts

@@ -36,14 +36,15 @@ import {
   type ReturningNode,
   type RootOperationNode,
   type SelectQueryBuilder,
+  type SetOperationNode,
   type UnknownRow,
 } from 'kysely';
 import { jsonArrayFrom as pgArray, jsonObjectFrom as pgObject } from 'kysely/helpers/postgres';
 import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'kysely/helpers/sqlite';
 import type { Relation } from './introspection.ts';
 import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
-import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
-import { asked, guardSecrets, outputName, type Spelled } from './secret-guard.ts';
+import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
+import { asked, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
@@ -170,19 +171,35 @@ function refuseOuterColumns(query: SelectQueryNode, label: string, metadata: Sch
 
 /**
  * What a select's unqualified column may be: the columns and whole rows of its tables and of its subqueries in FROM or a join
- * (`undefined` if not all are known), and the aliases an order may use. `hidden` is set while a FROM or join item is walked:
- * a derived table sees neither its siblings (`all`) — nor, lateral, their derived columns (`derived`).
+ * (`undefined` if not all are known), and the aliases an order may use. `hidden` is set while a FROM or join item or a later part of
+ * a union is walked: a derived table sees neither its siblings (`all`) — nor, lateral, the derived columns of the items before it,
+ * and only the tables before its position (`before`: the number of items in front of it).
  */
 interface Scope {
   readonly tables: string[];
   readonly own: ReadonlySet<string> | undefined;
   readonly derived: ReadonlySet<string> | undefined;
   readonly aliases: ReadonlySet<string>;
+  /** The columns and names of each FROM item and joined table, in order: `null` for an item that is no table (a subquery or any other expression), `undefined` for a table with unknown columns. */
+  readonly items: readonly (ReadonlySet<string> | null | undefined)[];
+  /** The joins of the select, to find the position of one. */
+  readonly joins: readonly JoinNode[];
+  readonly froms: number;
   ordering: boolean;
-  hidden?: 'all' | 'derived';
+  hidden?: 'all' | { readonly before: number };
 }
 
-const LATERAL = ['LateralInnerJoin', 'LateralLeftJoin', 'CrossApply', 'OuterApply'];
+/** The columns a scope's tables offer: all of them, or only those of the first `before` items. `undefined` when one is not known. */
+function ownOf(scope: Scope): ReadonlySet<string> | undefined {
+  if (scope.hidden === undefined || scope.hidden === 'all') return scope.own;
+  const own = new Set<string>();
+  for (const item of scope.items.slice(0, scope.hidden.before)) {
+    if (item === null) continue;
+    if (item === undefined) return undefined;
+    for (const name of item) own.add(name);
+  }
+  return own;
+}
 
 /** Refuses each column a select of the node names without a table that its tables, and the selects around it, lack — not in nested relations. */
 class Unknown extends OperationNodeTransformer {
@@ -200,29 +217,36 @@ class Unknown extends OperationNodeTransformer {
 
   #scopeOf(node: SelectQueryNode): Scope {
     const sources = sourcesOf(node);
+    const froms = node.from?.froms ?? [];
+    const joins = node.joins ?? [];
+    const items = [...froms, ...joins.map((join) => join.table)].map((item) => {
+      const source = sourceOf(item);
+      if (source?.table === undefined) return null;
+      const columns = this.#metadata.kinds.get(source.table)?.keys();
+      return columns ? new Set([...columns, source.ref]) : undefined;
+    });
     let own: Set<string> | undefined = new Set();
     let derived: Set<string> | undefined = new Set();
+    for (const item of items) {
+      if (item === null) continue;
+      if (item === undefined || !own) own = undefined;
+      else for (const name of item) own.add(name);
+    }
     for (const source of sources) {
-      if (source.table !== undefined) {
-        const columns = this.#metadata.kinds.get(source.table)?.keys();
-        if (!columns || !own) own = undefined;
-        else for (const column of columns) own.add(column);
-        own?.add(source.ref);
-      } else {
-        const columns = outputsOf(source.query);
-        if (!columns || !derived) derived = undefined;
-        else for (const column of columns) derived.add(column);
-        derived?.add(source.ref);
-      }
+      if (source.table !== undefined) continue;
+      const columns = outputsOf(source.query);
+      if (!columns || !derived) derived = undefined;
+      else for (const column of columns) derived.add(column);
+      derived?.add(source.ref);
     }
     const aliases = new Set<string>();
     if (this.#scopes.length > 0 || this.#ordered) {
       for (const { selection } of node.selections ?? []) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) aliases.add(selection.alias.name);
     }
-    return { tables: sources.map((source) => source.table ?? source.ref), own, derived, aliases, ordering: false };
+    return { tables: sources.map((source) => source.table ?? source.ref), own, derived, aliases, items, joins, froms: froms.length, ordering: false };
   }
 
-  #hiding<T>(hidden: 'all' | 'derived', walk: () => T): T {
+  #hiding<T>(hidden: NonNullable<Scope['hidden']>, walk: () => T): T {
     const scope = this.#scopes.at(-1)!;
     scope.hidden = hidden;
     try {
@@ -241,13 +265,22 @@ class Unknown extends OperationNodeTransformer {
     }
   }
 
+  protected override transformSetOperation(node: SetOperationNode, queryId?: QueryId): SetOperationNode {
+    // A later part of a union sees none of the first part's tables.
+    return this.#hiding('all', () => super.transformSetOperation(node, queryId));
+  }
+
   protected override transformFrom(node: FromNode, queryId?: QueryId): FromNode {
     return this.#hiding('all', () => super.transformFrom(node, queryId));
   }
 
   protected override transformJoin(node: JoinNode, queryId?: QueryId): JoinNode {
     // Only the joined item is cut off from its siblings; the ON condition sees them all.
-    const table = this.#hiding(LATERAL.includes(node.joinType) ? 'derived' : 'all', () => this.transformNode(node.table, queryId));
+    const scope = this.#scopes.at(-1)!;
+    // A lateral item sees only the items in front of it: a join written after it is not visible to it, so its columns resolve in the outer query.
+    const at = scope.joins.indexOf(node);
+    const position = at < 0 ? 0 : scope.froms + at;
+    const table = this.#hiding(isLateral(node.joinType) ? { before: position } : 'all', () => this.transformNode(node.table, queryId));
     return { ...node, table, ...(node.on ? { on: this.transformNode(node.on, queryId) } : {}) };
   }
 
@@ -271,9 +304,9 @@ class Unknown extends OperationNodeTransformer {
     const inner = this.#scopes.at(-1)!;
     // A column the select may not see is no column; one of a source with unknown columns may be the name.
     const visible = this.#scopes.filter((scope) => scope.hidden !== 'all');
-    const may = visible.some((scope) => scope.own === undefined || (scope.hidden === undefined && scope.derived === undefined));
+    const may = visible.some((scope) => ownOf(scope) === undefined || (scope.hidden === undefined && scope.derived === undefined));
     const found =
-      visible.some((scope) => scope.own?.has(name) || (scope.hidden === undefined && scope.derived?.has(name))) || (inner.ordering && inner.aliases.has(name));
+      visible.some((scope) => ownOf(scope)?.has(name) || (scope.hidden === undefined && scope.derived?.has(name))) || (inner.ordering && inner.aliases.has(name));
     if (!found && !may) {
       const tables = [...visible].reverse().flatMap((scope) => scope.tables);
       throw new Error(
