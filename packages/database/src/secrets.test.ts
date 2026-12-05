@@ -1440,6 +1440,89 @@ describe.each(driversWithMysql)('a name or a clause the guard resolved the way t
   });
 });
 
+// The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('secret columns in a relation on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<AccountTables>;
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await migrator(connections).migrate();
+    db = connections.get<AccountTables>();
+    await db.insertInto('users').values({ name: 'Ada', email: 'ada@example.com' }).execute();
+    await db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH, totp_secret: 'JBSWY3DP', recovery_code: 'recover-me' }).execute();
+  });
+  afterAll(() => close());
+
+  const users = () => db.selectFrom('users').select('users.name');
+  const relation = (callback: (q: any) => any) => users().withRelation('accounts', { table: 'accounts', foreignKey: 'email', localKey: 'email' }, callback);
+
+  it.each([
+    ['selectAll()', (q: any) => q.selectAll()],
+    ['selectAll() of the table', (q: any) => q.selectAll('accounts')],
+    ['selectAll() next to a column', (q: any) => q.selectAll().select('accounts.id as number')],
+    ['the columns it names', (q: any) => q.select(['accounts.id', 'accounts.email'])],
+  ])('leaves the secret columns out of the JSON of a relation that selects %s', async (_label, callback) => {
+    const [ada] = await relation(callback).execute();
+    expect(ada!.accounts).toHaveLength(1);
+    const text = JSON.stringify(ada);
+    for (const leaked of [HASH, 'JBSWY3DP', 'recover-me', 'password', 'totp_secret', 'recovery_code']) expect(text).not.toContain(leaked);
+    expect(ada!.accounts[0]).toMatchObject({ email: 'ada@example.com' });
+  });
+
+  // A plugin added after the connection's own hands on another node (a copy, a renamed one): the relations were turned into JSON already,
+  // and on MySQL each ordered one carries a window whose order is the relation's own — ordering by a secret column is allowed, reading it is not.
+  describe('through a plugin that hands on another node', () => {
+    const peers = (target: Kysely<any>, callback: (q: any) => any) =>
+      target
+        .selectFrom('accounts')
+        .select('accounts.email')
+        .withRelation('peers', { table: 'accounts', foreignKey: 'created_at', localKey: 'created_at' }, callback)
+        .where('accounts.email', 'like', 'peer-%')
+        .orderBy('accounts.email');
+    const copying = () => (db as Kysely<any>).withPlugin({ transformQuery: ({ node }) => ({ ...node }), transformResult: async ({ result }) => result });
+    const camel = () => (db as Kysely<any>).withPlugin(new CamelCasePlugin());
+
+    beforeAll(async () => {
+      const at = new Date('2026-01-01T00:00:00.000Z');
+      await db
+        .insertInto('accounts')
+        .values([
+          { email: 'peer-a@example.com', password: 'p1', created_at: at },
+          { email: 'peer-b@example.com', password: 'p3', created_at: at },
+          { email: 'peer-c@example.com', password: 'p2', created_at: at },
+        ] as never)
+        .execute();
+    });
+
+    it.each([
+      ['a plugin that copies the node', copying],
+      ['CamelCasePlugin', camel],
+    ])('runs a relation ordered by a secret column through %s, sorted, without the key or the secret', async (_label, plugin) => {
+      const rows = await peers(plugin(), (q) => q.select(['accounts.email']).orderBy('accounts.password', 'desc')).execute();
+      expect(rows).toHaveLength(3);
+      for (const row of rows) expect(row.peers.map((peer: any) => peer.email)).toEqual(['peer-b@example.com', 'peer-c@example.com', 'peer-a@example.com']);
+      const text = JSON.stringify(rows);
+      for (const leaked of ['__marmeon', 'p1', 'p2', 'p3', 'password']) expect(text).not.toContain(leaked);
+    });
+
+    it.each([
+      ['a plugin that copies the node', copying],
+      ['CamelCasePlugin', camel],
+    ])('still refuses a relation that selects the secret through %s', async (_label, plugin) => {
+      await expect(peers(plugin(), (q) => q.select(['accounts.password']).orderBy('accounts.password')).execute()).rejects.toThrow(/password/);
+    });
+  });
+
+  it('refuses a secret column that a relation names, by its own name, through an alias or with secret()', async () => {
+    await expect(relation((q) => q.select(['accounts.password'])).execute()).rejects.toThrow(/password/);
+    await expect(relation((q) => q.select(['accounts.password as pw'])).execute()).rejects.toThrow(/password/);
+    await expect(relation((q) => q.select((eb: any) => [secret(eb as never, 'accounts.password' as never)])).execute()).rejects.toThrow(/password/);
+    await expect(relation((q) => q.select(['accounts.id']).orderBy('accounts.id').select((eb: any) => eb.ref('accounts.totp_secret').as('t'))).execute()).rejects.toThrow(/totp_secret/);
+  });
+});
+
 // --- Type guarantees (never called: `declare const` values are undefined at runtime) ---------
 
 declare const accountsDb: Kysely<AccountTables>;

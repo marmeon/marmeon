@@ -127,8 +127,7 @@ describe.each(driversWithMysql)('finders of a repository on %s', (driver) => {
     await expect(keys.pluck('token' as never)).rejects.toThrow('This query selects api_keys.token, a secret column, without secret()');
   });
 
-  // A relation inside a query does not run on MySQL yet.
-  it.runIf(driver !== 'mysql')('findOrFail(id, { with }) loads relations in the same query — soft-deleted related rows left out — and answers 404', async () => {
+  it('findOrFail(id, { with }) loads relations in the same query — soft-deleted related rows left out — and answers 404', async () => {
     const { result: post, sql } = await logged(() => posts.findOrFail(ids.first, { with: ['author', 'comments', 'tags'] }));
     expect(sql).toHaveLength(1);
     expect(post).toMatchObject({ id: ids.first, title: 'First', author: { id: ids.ada, name: 'Ada', is_admin: true, balance: '12.50' }, tags: [{ slug: 'sql' }] });
@@ -156,7 +155,7 @@ describe.each(driversWithMysql)('finders of a repository on %s', (driver) => {
     expectTypeOf(await posts.findOrFail(ids.first)).toEqualTypeOf<NonNullable<Awaited<ReturnType<PostRepository['find']>>>>();
   });
 
-  it.runIf(driver !== 'mysql')('binds a route parameter with the relations its binding names — in the same query, scoped as before', async () => {
+  it('binds a route parameter with the relations its binding names — in the same query, scoped as before', async () => {
     class CommentRepository extends Repository<'comments', FixtureTables> {
       static table = 'comments' as const;
     }
@@ -204,7 +203,7 @@ describe.each(driversWithMysql)('finders of a repository on %s', (driver) => {
       }
     });
 
-    it.runIf(driver !== 'mysql')('narrows with its callback — conditions, relations — and types the batches by it', async () => {
+    it('narrows with its callback — conditions, relations — and types the batches by it', async () => {
       const batches: { id: number; title: string; comments_count: number; author: { name: string } | null }[][] = [];
       const { sql } = await logged(async () => {
         for await (const rows of posts.chunk(1, (query) => query.where('featured', '=', true).withCount('comments').with('author', (author) => author.select('name')))) {

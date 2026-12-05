@@ -190,6 +190,20 @@ withMysql('keys and timestamps on MySQL', () => {
     expect(connections.metadata().kinds.get('tags')?.get('slug')).toBe('other');
   });
 
+  it('refuses a relation from a uuid() column to a string column with D29, and loads one between two uuid() columns', async () => {
+    const owner = await teams.insert({ name: 'Core' });
+    await db().insertInto('members').values({ team_id: owner.id, name: 'Ada' }).execute();
+    await expect(
+      db().selectFrom('teams').select('teams.name').withRelation('members', { table: 'members', foreignKey: 'name', localKey: 'id' }, (q: any) => q.select(['members.name'])).execute(),
+    ).rejects.toThrow(/^\[marmeon:D29\] withRelation\('members'\) joins members.name to teams.id on MySQL, and Marmeon cannot tell that they hold the same kind of key \(text and uuid\)/);
+    const rows = await db()
+      .selectFrom('teams')
+      .select('teams.name')
+      .withRelation('members', { table: 'members', foreignKey: 'team_id', localKey: 'id' }, (q: any) => q.select(['members.name']))
+      .execute();
+    expect(rows).toEqual([{ name: 'Core', members: [{ name: 'Ada' }] }]);
+  });
+
   describe('an integer key', () => {
     it('finds no row for a value that is no whole number, and sends nothing', async () => {
       const row = await ledger.insert({ body: 'five' });
@@ -214,10 +228,12 @@ withMysql('keys and timestamps on MySQL', () => {
       await expect(ledger.findOrFail('05')).rejects.toBeInstanceOf(RecordNotFoundError);
     });
 
-    it('refuses with() as it does on every MySQL read, before a row is chosen', async () => {
+    it('loads a relation with with(), on the key the row has', async () => {
       await db().insertInto('clubs').values({ slug: 'with-me', label: 'c' }).execute();
-      await expect(clubs.findOrFail('with-me', { with: ['club_items'] })).rejects.toThrow(/D29/);
+      await db().insertInto('club_items').values({ club_slug: 'with-me', name: 'n' }).execute();
+      expect(await clubs.findOrFail('with-me', { with: ['club_items'] })).toEqual({ slug: 'with-me', label: 'c', club_items: [{ id: expect.any(Number), club_slug: 'with-me', name: 'n' }] });
       expect(await clubs.findOrFail('with-me')).toEqual({ slug: 'with-me', label: 'c' });
+      await db().deleteFrom('club_items').execute();
       await db().deleteFrom('clubs').execute();
     });
 

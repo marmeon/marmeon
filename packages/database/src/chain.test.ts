@@ -3,7 +3,7 @@ import type { ModuleDefinition } from '@marmeon/core';
 import { DummyDriver, expressionBuilder, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type KyselyPlugin, type SelectQueryBuilder } from 'kysely';
 import { jsonArrayFrom as pgArrayFrom } from 'kysely/helpers/postgres';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { appOf, drivers, freshDatabase, silent, unfresh } from './__fixtures__/databases.ts';
+import { appOf, driversWithMysql, freshDatabase, silent, unfresh } from './__fixtures__/databases.ts';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
@@ -30,7 +30,8 @@ class UserRepository extends Repository<'users', FixtureTables> {
   static table = 'users' as const;
 }
 
-describe.each(drivers)('loading relations on %s', (driver) => {
+// The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('loading relations on %s', (driver) => {
   let options: ConnectionOptions;
   let drop: () => Promise<void>;
   let connections: Connections;
@@ -47,13 +48,16 @@ describe.each(drivers)('loading relations on %s', (driver) => {
     connections = new Connections({ connections: { default: options }, root, logger: silent, app });
     await new Migrator(app, connections).migrate();
     db = connections.get<FixtureTables>();
-    const user = (values: { name: string; email: string; is_admin?: boolean; settings?: string; balance?: string; deleted_at?: Date }) =>
-      db.insertInto('users').values(values).returning('id').executeTakeFirstOrThrow().then((row) => row.id);
+    // MySQL has no RETURNING: the id of the row it inserted comes with the result.
+    const insert = async (table: string, values: Record<string, unknown>): Promise<number> => {
+      const into = (db as Kysely<any>).insertInto(table).values(values);
+      return driver === 'mysql' ? Number((await into.executeTakeFirstOrThrow()).insertId) : (await into.returning('id').executeTakeFirstOrThrow()).id;
+    };
+    const user = (values: { name: string; email: string; is_admin?: boolean; settings?: string; balance?: string; deleted_at?: Date }) => insert('users', values);
     ids.ada = await user({ name: 'Ada', email: 'ada@example.com', is_admin: true, settings: JSON.stringify({ theme: 'dark' }), balance: '12.50' });
     ids.alan = await user({ name: 'Alan', email: 'alan@example.com' });
     ids.gone = await user({ name: 'Gone', email: 'gone@example.com', deleted_at: new Date() });
-    const post = (values: { author_id: number; editor_id?: number; title: string; featured?: boolean; rating?: string }) =>
-      db.insertInto('posts').values(values).returning('id').executeTakeFirstOrThrow().then((row) => row.id);
+    const post = (values: { author_id: number; editor_id?: number; title: string; featured?: boolean; rating?: string }) => insert('posts', values);
     ids.first = await post({ author_id: ids.ada, editor_id: ids.alan, title: 'First', featured: true, rating: '4.50' });
     ids.second = await post({ author_id: ids.gone, title: 'Second' });
     await db
@@ -64,7 +68,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
         { post_id: ids.first, user_id: ids.alan, body: 'deleted', approved: true, deleted_at: new Date() },
       ])
       .execute();
-    const tag = (slug: string) => db.insertInto('tags').values({ slug }).returning('id').executeTakeFirstOrThrow().then((row) => row.id);
+    const tag = (slug: string) => insert('tags', { slug });
     ids.kysely = await tag('kysely');
     ids.sql = await tag('sql');
     await db
@@ -85,8 +89,8 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       ])
       .execute();
     await db.insertInto('api_keys').values({ user_id: ids.ada, name: 'cli', token: 'the-secret-token' }).execute();
-    ids.root = (await db.insertInto('categories').values({ name: 'root' }).returning('id').executeTakeFirstOrThrow()).id;
-    ids.child = (await db.insertInto('categories').values({ name: 'child', parent_id: ids.root }).returning('id').executeTakeFirstOrThrow()).id;
+    ids.root = await insert('categories', { name: 'root' });
+    ids.child = await insert('categories', { name: 'child', parent_id: ids.root });
     await db.insertInto('categories').values({ name: 'grandchild', parent_id: ids.child }).execute();
     connections.onQuery((query) => queries.push(query));
   });
@@ -95,6 +99,8 @@ describe.each(drivers)('loading relations on %s', (driver) => {
     await drop();
   });
 
+  /** The statement text as the driver writes identifiers: Postgres and SQLite in double quotes, MySQL in backticks. */
+  const quoted = (text: string) => (driver === 'mysql' ? text.replaceAll('"', '`') : text);
   const logged = async <T>(run: () => Promise<T>): Promise<{ result: T; sql: string[] }> => {
     queries.length = 0;
     const result = await run();
@@ -144,7 +150,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       { id: ids.sql, slug: 'sql' },
       { id: ids.kysely, slug: 'kysely' },
     ]);
-    expect(sql[0]).toContain('order by "tags"."id" desc');
+    expect(sql[0]).toContain(quoted('order by "tags"."id" desc'));
   });
 
   it('types a belongsTo as present when its foreign key is NOT NULL and its table has no soft deletes', async () => {
@@ -225,12 +231,23 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       .select('name')
       .withRelation('own_comments', { table: 'comments', foreignKey: 'user_id' }, (q) => q.select('body').orderBy('id'))
       .withRelation('latest_comment', { table: 'comments', foreignKey: 'user_id', one: true }, (q) => q.select(['body', 'approved']).orderBy('id', 'desc'))
-      .withRelation('nothing', { table: 'comments', foreignKey: 'post_id', localKey: 'balance', one: true })
       .where('id', '=', ids.alan)
       .execute();
-    expect(ada).toEqual({ name: 'Alan', own_comments: [{ body: 'one' }], latest_comment: { body: 'one', approved: true }, nothing: null });
+    expect(ada).toEqual({ name: 'Alan', own_comments: [{ body: 'one' }], latest_comment: { body: 'one', approved: true } });
     expectTypeOf(ada!.own_comments).toEqualTypeOf<{ body: string }[]>();
     expectTypeOf(ada!.latest_comment).toEqualTypeOf<{ body: string; approved: boolean } | null>();
+  });
+
+  // An integer joined to a decimal: Postgres and SQLite find no row; MySQL compares them as numbers and refuses the join.
+  it('loads nothing for a withRelation() whose keys match no row — MySQL refuses the join before it sends it', async () => {
+    const nothing = () => db.selectFrom('users').select('name').withRelation('nothing', { table: 'comments', foreignKey: 'post_id', localKey: 'balance', one: true }).where('id', '=', ids.alan);
+    if (driver === 'mysql') {
+      const { sql } = await logged(() => nothing().execute().catch(() => undefined));
+      expect(sql).toEqual([]);
+      await expect(nothing().execute()).rejects.toThrow(/^\[marmeon:D29\] withRelation\('nothing'\) joins comments.post_id to users.balance/);
+      return;
+    }
+    expect(await nothing().execute()).toEqual([{ name: 'Alan', nothing: null }]);
   });
 
   it('relates a table to itself — the parent and the children of a category', async () => {
@@ -641,6 +658,8 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       const raw = db.selectFrom(sql<{ day: number }>`(select 1 as day)`.as('days')).selectAll();
       await expect(raw.execute()).rejects.toThrow(/^\[marmeon:D10\] This query reads "days", raw SQL or a function in FROM/);
       await expect(raw.execute()).rejects.toThrow('db.selectFrom(db.selectNoFrom(sql`generate_series(1, 7)`.as(\'day\')).as(\'days\'))');
+      // MySQL has no generate_series: the refusals above are what runs there.
+      if (driver === 'mysql') return;
       // The example the message gives passes the guard; the message gives it for Postgres (SQLite has no such function in a select list).
       const days = driver === 'sqlite' ? sql<number>`1` : sql<number>`generate_series(1, 7)`;
       const rows = await db.selectFrom(db.selectNoFrom(days.as('day')).as('days')).select('day').execute();
@@ -754,6 +773,8 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       const from = () => db.selectFrom('api_keys').select((eb) => secret(eb, 'token'));
       await expect(db.insertInto('users').columns(['name']).expression(from()).execute()).rejects.toThrow(unasked('token of a subquery, copied into name'));
       expect(queries).toEqual([]);
+      // MySQL has no RETURNING: the refusals above are what runs there.
+      if (driver === 'mysql') return;
       // Into a secret column it stays secret.
       const copied = await db.insertInto('api_keys').columns(['user_id', 'name', 'token']).expression(db.selectFrom('api_keys').select((eb) => ['user_id', 'name', secret(eb, 'token')])).returning('id').execute();
       expect(copied.length).toBeGreaterThan(0);
@@ -797,6 +818,8 @@ describe.each(drivers)('loading relations on %s', (driver) => {
           .with('comments', (c: any) => c.innerJoin('a', 'a.user_id', 'comments.user_id').select(['body', 'a.name']))
           .execute(),
       ).rejects.toThrow(refused(`with('comments')`, 'a.name'));
+      // MySQL reads a name only after its definition, so what follows would fail there for a reason of its own.
+      if (driver === 'mysql') return;
       expect(await forward(db).selectFrom('a').select((e) => [secret(e, 'a.name' as never)]).execute()).toEqual([{ name: 'the-secret-token' }]);
       // Read in `a` without asking: refused where it happens.
       const plain = (db as unknown as Kysely<any>)
@@ -884,8 +907,10 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       expect(queries).toEqual([]);
       // A selectAll() of the table in another case is spelled out without the secret column.
       const all = any.selectFrom('API_KEYS').selectAll();
-      const returned = any.updateTable('API_KEYS').set({ name: 'cli' }).returningAll();
       expect(sent(all)).not.toContain('token');
+      // MySQL has no RETURNING: it refuses the statement before it is compiled.
+      if (driver === 'mysql') return;
+      const returned = any.updateTable('API_KEYS').set({ name: 'cli' }).returningAll();
       expect(sent(returned)).not.toContain('token');
       if (driver === 'sqlite') {
         expect(await all.execute()).toEqual([{ id: expect.any(Number), user_id: ids.ada, name: 'cli' }]);
@@ -965,9 +990,10 @@ describe.each(drivers)('loading relations on %s', (driver) => {
         .selectFrom('a')
         .selectAll();
       const compiled = sent(query);
-      expect(compiled).toContain('"b"."user_id"');
-      expect(compiled).not.toContain('"b".*');
-      expect(await query.execute()).toEqual([{ user_id: ids.ada }]);
+      expect(compiled).toContain(quoted('"b"."user_id"'));
+      expect(compiled).not.toContain(quoted('"b".*'));
+      // MySQL reads a name only after its definition: the statement it is sent is the one asserted above.
+      if (driver !== 'mysql') expect(await query.execute()).toEqual([{ user_id: ids.ada }]);
     });
   });
 
@@ -978,7 +1004,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       );
       expect(sql).toHaveLength(1);
       expect(sql[0]).not.toContain('__marmeon');
-      expect(sql[0]).toContain('as bigint'); // a count past 2^31 must not overflow on Postgres
+      if (driver !== 'mysql') expect(sql[0]).toContain('as bigint'); // a count past 2^31 must not overflow on Postgres; MySQL's count is a bigint already
       expect(rows).toEqual([
         { id: ids.first, title: 'First', comments_count: 2, tags_count: 2, readers: 1 },
         { id: ids.second, title: 'Second', comments_count: 0, tags_count: 1, readers: 1 },
@@ -1043,7 +1069,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       const { result: has, sql } = await logged(() => titles(posts().whereHas('comments')));
       expect(has).toEqual(['First']);
       expect(sql).toHaveLength(1);
-      expect(sql[0]).toContain('exists (select 1 from "comments"');
+      expect(sql[0]).toContain(quoted('exists (select 1 from "comments"'));
       expect(await titles(posts().whereDoesntHave('comments'))).toEqual(['Second']);
       expect(await titles(posts().whereHas('comments', (q) => q.where('body', '=', 'deleted')))).toEqual([]);
       expect(await titles(posts().whereHas('comments', (q) => q.where('body', '=', 'deleted').withTrashed()))).toEqual(['First']);
