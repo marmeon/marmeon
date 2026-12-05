@@ -44,7 +44,7 @@ export function shapeRows(sql: string): { rows: object[] } | undefined {
     return {
       rows: SESSION_TABLE_SHAPES.flatMap(({ table, unique, indexes }) => [
         ...unique.map((column, i) => ({ table_name: table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: i + 1, column_name: column, sub_part: null })),
-        ...indexes.flatMap((columns) => columns.map((column, i) => ({ table_name: table, index_name: `${table}_${columns.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
+        ...indexes.map((index) => (Array.isArray(index) ? (index as readonly string[]) : (index as { columns: readonly string[] }).columns)).flatMap((columns) => columns.map((column, i) => ({ table_name: table, index_name: `${table}_${columns.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
       ]),
     };
   }

@@ -8,7 +8,7 @@ import { queueTransaction } from '../connections.ts';
 import { DEADLOCK_ATTEMPTS, DatabaseFailedJobStore, DatabaseQueueDriver, isDeadlock, retryDeadlock, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
-// (a `jobs` table without priority; an app cannot select MySQL for the queue yet, so these suites drive the driver and the failed store directly).
+// (a `jobs` table with or without the priority column; an app cannot select MySQL for the queue yet, so these suites drive the driver and the failed store directly).
 const MYSQL = process.env.MARMEON_TEST_MYSQL_URL !== undefined;
 
 type MysqlQueue = QueueUnderTest<MysqlTarget | QueueUnderTest['target']>;
@@ -709,6 +709,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       ['the priority column without its index', ['alter table jobs add column priority int not null default 0'], 'has no index on queue, reserved_at, priority, available_at, id, which the migration creates'],
       ['the priority index without its column', ['alter table jobs drop column priority'], 'that the migration does not create', true],
       ['the priority column with another default', ['alter table jobs alter column priority set default 1'], 'has the column priority with the default "1", where the migration has 0', true],
+      ['a nullable priority column', ['alter table jobs modify priority int null default 0'], 'has the column priority nullable, where the migration makes it not null', true],
     ];
     for (const [label, statements, message, priorities] of jobs) {
       it(`refuses jobs with ${label}, and writes nothing`, async () => {
@@ -725,6 +726,37 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
           }
           expect(Number((await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(db)).rows[0]!.n)).toBe(0);
         }, priorities === undefined ? {} : { priorities });
+      });
+    }
+
+    // The statements of the queue name their indexes (`force index`): a table whose index has the right columns under another name is refused, and the statement printed fixes it.
+    const HEAD = 'jobs_queue_reserved_at_priority_available_at_id_index';
+    const DUE = 'jobs_queue_reserved_at_available_at_index';
+    const indexes: [label: string, statements: string[], message: string][] = [
+      ['the priority index under the name the advice of the shape check used to give', [`drop index ${HEAD} on jobs`, 'alter table jobs add index (queue, reserved_at, priority, available_at, id)'], `rename index \`queue\` to \`${HEAD}\``],
+      ['the due index under another name', [`alter table jobs rename index ${DUE} to jobs_due`], `rename index \`jobs_due\` to \`${DUE}\``],
+      ['a missing priority index', [`drop index ${HEAD} on jobs`], `add index \`${HEAD}\` (\`queue\`, \`reserved_at\`, \`priority\`, \`available_at\`, \`id\`)`],
+      ['a missing due index', [`drop index ${DUE} on jobs`], `add index \`${DUE}\` (\`queue\`, \`reserved_at\`, \`available_at\`)`],
+      ['an invisible due index', [`alter table jobs alter index ${DUE} invisible`], `alter index \`${DUE}\` visible`],
+      ['an invisible priority index', [`alter table jobs alter index ${HEAD} invisible`], `alter index \`${HEAD}\` visible`],
+    ];
+    for (const [label, statements, message] of indexes) {
+      it(`refuses jobs with ${label}, and the statement it prints makes every claim work`, async () => {
+        await withQueue(async ({ connections, clock }) => {
+          const db = connections!.get<any>();
+          for (const statement of statements) await sql.raw(statement).execute(db);
+          const queue = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+          const text = await refused(() => queue.reserveAny!());
+          expect(text).toContain('[marmeon:D6] The table jobs ');
+          expect(text).toContain(message);
+          expect(await refused(() => queue.reserve(['q']))).toContain(message);
+          const fix = /To make it so, run (.+)\.$/.exec(text)![1]!;
+          await sql.raw(fix).execute(db);
+          await queue.push('q', 'a', 0, { priority: 2 });
+          await queue.push('r', 'b', 0, { priority: -2 });
+          expect((await queue.reserve(['q']))?.payload).toBe('a');
+          expect((await queue.reserveAny!())?.payload).toBe('b');
+        }, { priorities: true });
       });
     }
 
@@ -816,24 +848,24 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     });
   });
 
-  describe('what it has no SQL for on MySQL yet', () => {
-    it('refuses priorities and batches with D29, and writes nothing', async () => {
+  describe('what it has no SQL for on MySQL yet: batches', () => {
+    it('takes priorities, and refuses a settlement of batches with D29, and writes nothing', async () => {
       await withQueue(
         async ({ driver, connections, failed }) => {
           expect(await driver.priorities?.()).toBe(true);
           const message = /^\[marmeon:D29\] .* needs a sqlite or pgsql connection, not "mysql"/;
-          await expect(driver.push('default', 'a', 0)).rejects.toThrow(message);
-          await expect(driver.push('default', 'a', 0, { priority: 3 })).rejects.toThrow(message);
-          await expect(driver.pushMany!([{ queue: 'default', payload: 'a', delaySeconds: 0 }])).rejects.toThrow(message);
-          await expect(driver.reserve(['default'])).rejects.toThrow(message);
-          await expect(driver.reserveAny!()).rejects.toThrow(message);
+          await driver.push('default', 'a', 0, { priority: 3 });
+          await driver.pushMany!([{ queue: 'default', payload: 'b', delaySeconds: 0, priority: -3 }]);
+          expect((await driver.reserve(['default']))?.payload).toBe('b');
+          expect((await driver.reserveAny!())?.payload).toBe('a');
           // The store is none on MySQL (the batch tables exist here): a worker sees a connection that keeps no batches, never the SQL of another database.
           expect(await driver.composition!()).toBeUndefined();
           const uuid = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
           const settlement = { batch: { id: uuid(1), member: uuid(2), job: uuid(2), outcome: 'succeeded' as const } };
-          await expect(driver.ack({ id: '1', queue: 'default', payload: '', attempts: 1, reservedAt: 0 }, [], settlement)).rejects.toThrow(/^\[marmeon:D29\]/);
+          const before = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(connections!.get());
+          await expect(driver.ack({ id: '1', queue: 'default', payload: '', attempts: 1, reservedAt: 0 }, [], settlement)).rejects.toThrow(message);
           const { rows } = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(connections!.get());
-          expect(Number(rows[0]!.n)).toBe(0);
+          expect(Number(rows[0]!.n)).toBe(Number(before.rows[0]!.n));
           // The failed-job store has no priorities or batches: it works.
           await failed.record({ uuid: 'u', connection: 'c', queue: 'q', job: 'j', payload: 'p', exception: 'e', failedAt: 1 });
           expect((await failed.all()).length).toBe(1);
@@ -908,7 +940,7 @@ describe.runIf(MYSQL)('the stub migrations of the queue on MySQL', () => {
 describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
   const rowsOf = (shape: typeof JOBS_TABLE_SHAPE, withAdded: boolean) => {
     const columns = [...shape.columns, ...(withAdded ? shape.added!.columns : [])];
-    const indexes = [...shape.indexes, ...(withAdded ? shape.added!.indexes : [])];
+    const indexes = [...shape.indexes, ...(withAdded ? shape.added!.indexes : [])].map((index) => (Array.isArray(index) ? { columns: index as readonly string[], name: undefined } : (index as { columns: readonly string[]; name: string | undefined })));
     const key = (row: object) => JSON.stringify(Object.values(row));
     return {
       tables: [key({ table_name: shape.table, engine: 'InnoDB' })],
@@ -917,7 +949,7 @@ describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
       ),
       statistics: [
         ...shape.unique.map((column, i) => key({ table_name: shape.table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: i + 1, column_name: column, sub_part: null })),
-        ...indexes.flatMap((parts) => parts.map((column, i) => key({ table_name: shape.table, index_name: `${shape.table}_${parts.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
+        ...indexes.flatMap(({ columns: parts, name }) => parts.map((column, i) => key({ table_name: shape.table, index_name: name ?? `${shape.table}_${parts.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
       ],
     };
   };

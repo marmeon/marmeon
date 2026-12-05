@@ -1,13 +1,13 @@
 import { sql, type Connection } from '@marmeon/database';
 import { tableHasColumn } from '@marmeon/database/internal';
 import { describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, databaseKindsAndMysql, queueKinds, queueKindsAndMysql, queueUnderTest, type MysqlTarget, type QueueTarget, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
+import { connectionOptions, databaseConnections, databaseKindsAndMysql, openDriver, queueKinds, queueKindsAndMysql, queueUnderTest, type MysqlTarget, type QueueTarget, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
 import type { FailedJob, FailedJobStore, ReservedJob } from '../driver.ts';
 import { MAX_DELAY_SECONDS, QueueError } from '../registry.ts';
 import { MemoryQueueDriver } from './memory.ts';
-import { claimAnyStatement, claimByIdStatement, claimSelectStatements, claimFallbackStatement, DatabaseQueueDriver, FAIR_CLAIM_INDEX, PICK_ATTEMPTS, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX } from './database.ts';
+import { beyondHeadsStatement, claimAnyStatement, claimByIdStatement, claimSelectStatements, claimFallbackStatement, DatabaseQueueDriver, expiredAnyStatement, expiredCandidateStatement, FAIR_CLAIM_INDEX, laneHeadStatement, lockPickedStatement, nextPriorityStatement, PICK_ATTEMPTS, type PickBounds, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX, queueDueStatement, queueHeadsStatement, queueLevelStatement } from './database.ts';
 
-// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the contract suite, the settling and failed jobs of a `jobs` table without priority.
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the contract suite, the settling and failed jobs of a `jobs` table (without the priority column unless a suite asks for it).
 async function withQueue(kind: (typeof queueKindsAndMysql)[number], test: (queue: QueueUnderTest<QueueTarget | MysqlTarget>) => Promise<void>, options: { retryAfterSeconds?: number; priorities?: boolean } = {}): Promise<void> {
   const queue = await queueUnderTest(kind, options);
   try {
@@ -17,8 +17,14 @@ async function withQueue(kind: (typeof queueKindsAndMysql)[number], test: (queue
   }
 }
 
-/** Whether a driver orders by priority: `priorities()` of a driver without it is `undefined` (every driver of the suite orders). */
+/** `withQueue` with a jobs table that has the column `priority`: on MySQL the default table has none. */
+const withColumn: typeof withQueue = (kind, test, options = {}) => withQueue(kind, test, { priorities: true, ...options });
+
+/** What `priorities()` answers: `undefined` for a driver without it (every driver of the suite has it), and `false` for MySQL, whose default table here has no column `priority`. */
 const ORDERS_BY_PRIORITY: Record<(typeof queueKindsAndMysql)[number], boolean | undefined> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: false };
+
+/** Whether a driver orders by priority once its table has the column: every driver does. */
+const ORDERS_WITH_COLUMN: Record<(typeof queueKindsAndMysql)[number], boolean> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: true };
 
 /** What a driver that orders by priority does among jobs of one priority: `due` takes the one that became due first (an expired claim by its time too), `list` is redis — see `docs/queues.md#priorities`. */
 const ORDER_WITHIN_PRIORITY: Record<(typeof queueKindsAndMysql)[number], 'due' | 'list'> = { memory: 'due', sqlite: 'due', pgsql: 'due', redis: 'list', mysql: 'due' };
@@ -59,7 +65,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
   });
 
-  describe.runIf(ORDERS_BY_PRIORITY[kind] === true)('that orders by priority', () => {
+  describe.runIf(ORDERS_WITH_COLUMN[kind])('that orders by priority', () => {
     const labels = (jobs: (ReservedJob | undefined)[]) => jobs.map((job) => job?.payload);
     const reserveEach = async (driver: QueueUnderTest['driver'], count: number) => {
       const jobs: (ReservedJob | undefined)[] = [];
@@ -69,7 +75,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     const reserveAll = async (driver: QueueUnderTest['driver']) => labels([await driver.reserve(['default']), await driver.reserve(['default']), await driver.reserve(['default']), await driver.reserve(['default'])]);
 
     it('hands out the lowest priority first, and among equals the oldest', async () => {
-      await withQueue(kind, async ({ driver, clock }) => {
+      await withColumn(kind, async ({ driver, clock }) => {
         // A millisecond between the pushes: what a driver may leave to chance is jobs that are due in the same one.
         clock.freeze();
         for (const [payload, priority] of [['a', 0], ['b', -2], ['c', 0], ['d', -2], ['e', 3], ['f', 3]] as const) {
@@ -81,7 +87,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('takes the priority of the entries of pushMany', async () => {
-      await withQueue(kind, async ({ driver }) => {
+      await withColumn(kind, async ({ driver }) => {
         await driver.pushMany!([
           { queue: 'default', payload: 'a', delaySeconds: 0 },
           { queue: 'default', payload: 'b', delaySeconds: 0, priority: -3 },
@@ -93,7 +99,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('takes the priority of the entries ack(job, next) queues', async () => {
-      await withQueue(kind, async ({ driver }) => {
+      await withColumn(kind, async ({ driver }) => {
         await driver.push('default', 'seed', 0);
         const seed = await driver.reserve(['default']);
         await driver.ack(seed!, [
@@ -107,13 +113,13 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
   });
 
-  describe.runIf(ORDERS_BY_PRIORITY[kind] === true)('that orders by priority within a queue only', () => {
+  describe.runIf(ORDERS_WITH_COLUMN[kind])('that orders by priority within a queue only', () => {
     // A delayed job keeps its priority in its record, which is where a driver may read it from when the job is due.
     const record = (label: string, priority?: number) => JSON.stringify({ label, ...(priority === undefined ? {} : { priority }) });
     const labelOf = (job: ReservedJob | undefined) => (job === undefined ? undefined : (JSON.parse(job.payload) as { label: string }).label);
 
     it('gives a queue by priority and still takes the queues in the order given', async () => {
-      await withQueue(kind, async ({ driver }) => {
+      await withColumn(kind, async ({ driver }) => {
         await driver.push('default', 'urgent', 0, { priority: -5 });
         await driver.push('mail', 'plain', 0);
         await driver.push('mail', 'late', 0, { priority: 5 });
@@ -122,7 +128,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('leaves out the queues in except when it picks the heads', async () => {
-      await withQueue(kind, async ({ driver }) => {
+      await withColumn(kind, async ({ driver }) => {
         await driver.push('a', 'a1', 0, { priority: -5 });
         await driver.push('b', 'b1', 0);
         await driver.push('c', 'c1', 0);
@@ -133,7 +139,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('keeps a delayed job of a better priority back until its time, and it blocks no job behind it', async () => {
-      await withQueue(kind, async ({ driver, clock }) => {
+      await withColumn(kind, async ({ driver, clock }) => {
         clock.freeze();
         await driver.push('default', record('delayed urgent', -5), 30, { priority: -5 });
         await driver.push('default', record('now'), 0);
@@ -148,7 +154,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('puts a due delayed job of a better priority before the jobs that wait', async () => {
-      await withQueue(kind, async ({ driver, clock }) => {
+      await withColumn(kind, async ({ driver, clock }) => {
         clock.freeze();
         await driver.push('default', record('delayed urgent', -5), 5, { priority: -5 });
         await driver.push('default', record('delayed late', 9), 5, { priority: 9 });
@@ -159,7 +165,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('keeps the priority of a job that is released', async () => {
-      await withQueue(kind, async ({ driver }) => {
+      await withColumn(kind, async ({ driver }) => {
         await driver.push('default', record('urgent', -2), 0, { priority: -2 });
         await driver.push('default', record('plain'), 0);
         const urgent = (await driver.reserve(['default']))!;
@@ -171,9 +177,9 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
   });
 
   // Memory and the databases take the job that became due first among equal priorities, an expired claim competing by its priority and due time.
-  describe.runIf(ORDERS_BY_PRIORITY[kind] === true && ORDER_WITHIN_PRIORITY[kind] === 'due')('that orders equal priorities by when the jobs became due', () => {
+  describe.runIf(ORDERS_WITH_COLUMN[kind] && ORDER_WITHIN_PRIORITY[kind] === 'due')('that orders equal priorities by when the jobs became due', () => {
     it('lets an expired claim compete with its own priority in reserve — it does not come first', async () => {
-      await withQueue(
+      await withColumn(
         kind,
         async ({ driver, clock }) => {
           clock.freeze();
@@ -193,7 +199,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('gives an expired claim first in reserveAny, whatever its priority', async () => {
-      await withQueue(
+      await withColumn(
         kind,
         async ({ driver, clock }) => {
           clock.freeze();
@@ -209,7 +215,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('lets every queue offer its head in reserveAny: the head that became due first goes out, whatever the numbers of other queues', async () => {
-      await withQueue(kind, async ({ driver, clock }) => {
+      await withColumn(kind, async ({ driver, clock }) => {
         clock.freeze();
         await driver.push('a', 'a1 (p5, first due)', 0, { priority: 5 });
         clock.travel({ seconds: 1 });
@@ -224,7 +230,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('orders equal priorities by when the jobs became due, then by arrival: a delayed job pushed first comes after a job that is due sooner', async () => {
-      await withQueue(kind, async ({ driver, clock }) => {
+      await withColumn(kind, async ({ driver, clock }) => {
         clock.freeze();
         await driver.push('default', 'pushed first, due in 5 s', 5);
         await driver.push('default', 'pushed second, due now', 0);
@@ -238,7 +244,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('lets expired claims compete by priority, then by when they became due — not by arrival', async () => {
-      await withQueue(
+      await withColumn(
         kind,
         async ({ driver, clock }) => {
           clock.freeze();
@@ -260,12 +266,12 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
   });
 
   // Redis keeps priority 0 in a list (arrival order, due delayed jobs and expired claims at its end) and other priorities in a sorted set by due time.
-  describe.runIf(ORDERS_BY_PRIORITY[kind] === true && ORDER_WITHIN_PRIORITY[kind] === 'list')('that keeps priority 0 in a list', () => {
+  describe.runIf(ORDERS_WITH_COLUMN[kind] && ORDER_WITHIN_PRIORITY[kind] === 'list')('that keeps priority 0 in a list', () => {
     const record = (label: string, priority?: number) => JSON.stringify({ label, ...(priority === undefined ? {} : { priority }) });
     const labelOf = (job: ReservedJob | undefined) => (job === undefined ? undefined : (JSON.parse(job.payload) as { label: string }).label);
 
     it('takes the queues of reserveAny in turn, each by priority', async () => {
-      await withQueue(kind, async ({ driver }) => {
+      await withColumn(kind, async ({ driver }) => {
         await driver.push('a', 'a1 (p-5)', 0, { priority: -5 });
         await driver.push('a', 'a2 (p0)', 0);
         await driver.push('b', 'b1 (p0)', 0);
@@ -330,7 +336,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
 
     it('puts a delayed job of priority 0 that came due behind the jobs in the list, at the next claim', async () => {
-      await withQueue(kind, async ({ driver, clock }) => {
+      await withColumn(kind, async ({ driver, clock }) => {
         clock.freeze();
         await driver.push('default', 'delayed', 5);
         await driver.push('default', 'first', 0);
@@ -655,8 +661,8 @@ describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
     });
   });
 
-  it.skipIf(ORDERS_BY_PRIORITY[kind] === false)('clear: removes the unclaimed jobs of every priority, waiting and delayed, and keeps the claimed ones of every priority', async () => {
-    await withQueue(kind, async ({ driver, clock }) => {
+  it('clear: removes the unclaimed jobs of every priority, waiting and delayed, and keeps the claimed ones of every priority', async () => {
+    await withColumn(kind, async ({ driver, clock }) => {
       clock.freeze();
       // A delayed job keeps its priority in its record (redis reads it there when the job is due).
       const record = (label: string, priority = 0) => JSON.stringify({ label, ...(priority === 0 ? {} : { priority }) });
@@ -1131,12 +1137,12 @@ async function planOf(connections: NonNullable<QueueUnderTest['connections']>, k
     });
 }
 
-describe.each(databaseKinds)('the database queue driver on %s, with a priority column', (kind) => {
+describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a priority column', (kind) => {
   const open = (connections: NonNullable<QueueUnderTest['connections']>, clock?: QueueUnderTest['clock']) =>
     new DatabaseQueueDriver({ db: connections.get(), driver: kind, hasPriority: (through) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through) }, { retryAfterSeconds: 90, ...(clock ? { clock } : {}) });
 
   it('stores the priority of a job, 0 when it has none', async () => {
-    await withQueue(kind, async ({ driver, connections }) => {
+    await withColumn(kind, async ({ driver, connections }) => {
       await driver.push('default', 'plain', 0);
       await driver.push('default', 'urgent', 0, { priority: -7 });
       await driver.pushMany!([{ queue: 'default', payload: 'many', delaySeconds: 0, priority: 9 }]);
@@ -1146,7 +1152,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('refuses a priority that is not a whole number from -1000 to 1000 before any SQL', async () => {
-    await withQueue(kind, async ({ driver }) => {
+    await withColumn(kind, async ({ driver }) => {
       for (const priority of [1.5, 1001, -1001, Number.NaN, Number.POSITIVE_INFINITY]) {
         await expect(driver.push('default', 'a', 0, { priority })).rejects.toBeInstanceOf(QueueError);
         await expect(driver.pushMany!([{ queue: 'default', payload: 'a', delaySeconds: 0 }, { queue: 'default', payload: 'b', delaySeconds: 0, priority }])).rejects.toBeInstanceOf(QueueError);
@@ -1156,7 +1162,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('takes the priority of the entries ack(job, next) queues, and refuses a bad one before it acknowledges', async () => {
-    await withQueue(kind, async ({ driver }) => {
+    await withColumn(kind, async ({ driver }) => {
       await driver.push('default', 'seed', 0);
       const seed = (await driver.reserve(['default']))!;
       await expect(driver.ack(seed, [{ queue: 'default', payload: 'bad', delaySeconds: 0, priority: 5000 }])).rejects.toBeInstanceOf(QueueError);
@@ -1167,7 +1173,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('writes pushMany in as few statements as five bound values a row allow', async () => {
-    await withQueue(kind, async ({ connections, clock }) => {
+    await withColumn(kind, async ({ connections, clock }) => {
       let statements = 0;
       const counting = connections!.get().withPlugin({
         transformQuery: ({ node }) => (statements++, node),
@@ -1178,6 +1184,8 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
       // One row more than a statement binds: a second statement, and the boundary row keeps its priority.
       const rows = size + 1;
       const entries = Array.from({ length: rows }, (_, n) => ({ queue: 'default', payload: `job ${n}`, delaySeconds: 0, ...(n === rows - 1 ? { priority: -3 } : {}) }));
+      // The first use of a MySQL driver checks the shape of `jobs`: that is no statement of the push.
+      await driver.size('default');
       statements = 0;
       await driver.pushMany(entries);
       expect(statements, 'statements of pushMany').toBe(2);
@@ -1188,9 +1196,11 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('leaves no job when the second statement of pushMany fails, and checks the priorities before the first', async () => {
-    await withQueue(kind, async ({ connections, clock }) => {
+    await withColumn(kind, async ({ connections, clock }) => {
       const db = connections!.get();
-      await refuseExplode(db, kind);
+      // A trigger would fail the shape check of MySQL, which checks nothing about a constraint.
+      if (kind === 'mysql') await sql.raw("alter table jobs add constraint refused check (payload <> 'explode')").execute(db);
+      else await refuseExplode(db, kind);
       const driver = open(connections!, clock);
       const size = Math.floor(PARAMETER_LIMIT[kind] / 5);
       const entries = (last: string) => Array.from({ length: size + 5 }, (_, n) => ({ queue: 'default', payload: n === size + 4 ? last : `job ${n}`, delaySeconds: 0, priority: n % 3 }));
@@ -1263,15 +1273,16 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     [`${HEAD} (queue=? AND reserved_at<?)`]: 17,
   };
 
-  it.each([
-    ['reserve', (now: number, expired: number) => pickQueueStatement(sql, kind, { queue: 'a', now, expired }), RESERVE],
-    ['reserveAny', (now: number, expired: number) => pickAnyStatement(sql, kind, { now, expired, except: [] }), ANY],
-    ['reserveAny with except', (now: number, expired: number) => pickAnyStatement(sql, kind, { now, expired, except: ['z'] }), ANY],
+  // Postgres and SQLite plans; the MySQL plans are checked in the describe of the statements of the priority column.
+  (kind === 'mysql' ? it.skip : it).each([
+    ['reserve', (now: number, expired: number) => pickQueueStatement(sql, kind as 'pgsql' | 'sqlite', { queue: 'a', now, expired }), RESERVE],
+    ['reserveAny', (now: number, expired: number) => pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired, except: [] }), ANY],
+    ['reserveAny with except', (now: number, expired: number) => pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired, except: ['z'] }), ANY],
   ])('picks for %s through seeks — no sort, no scan, and none of the delayed jobs read, however many there are (EXPLAIN)', async (_name, statement, expected) => {
-    await withQueue(kind, async ({ driver, connections }) => {
+    await withColumn(kind, async ({ driver, connections }) => {
       await withBacklog(driver, connections!);
       // Postgres plans the NULL lane of a column that cannot be NULL as an empty result under a sort of nothing: that is no sort of jobs.
-      const plan = (await planOf(connections!, kind, statement(NOW, 1_000_000))).replace(/->\s+Sort\s+\(cost=[^)]*rows=0 width=0\) \| Sort Key: [^|]*\| ->\s+Result\s+\(cost=0\.00\.\.0\.00 rows=0 width=0\) \| One-Time Filter: false/g, '');
+      const plan = (await planOf(connections!, kind as 'pgsql' | 'sqlite', statement(NOW, 1_000_000))).replace(/->\s+Sort\s+\(cost=[^)]*rows=0 width=0\) \| Sort Key: [^|]*\| ->\s+Result\s+\(cost=0\.00\.\.0\.00 rows=0 width=0\) \| One-Time Filter: false/g, '');
       // Postgres may walk the older index for one head and sort a single row (`Incremental Sort` under a `Limit`): the pages below bound that work.
       expect(plan, `no sort and no full scan: ${plan}`).not.toMatch(kind === 'sqlite' ? /TEMP B-TREE|Sort|SCAN jobs/ : /->\s+Sort\s|Seq Scan/);
       if (kind === 'sqlite') {
@@ -1291,7 +1302,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('claims one picked job on Postgres with the whole condition on the locking level (EXPLAIN)', async () => {
-    await withQueue(kind, async ({ connections }) => {
+    await withColumn(kind, async ({ connections }) => {
       if (kind !== 'pgsql') return;
       const plan = await planOf(connections!, kind, claimByIdStatement(sql, { id: 1, now: 2_000_000, expired: 1_000_000 }));
       expect(plan.split('LockRows').length - 1, `the subquery locks its row: ${plan}`).toBe(1);
@@ -1300,7 +1311,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('picks the right jobs through the seeks: the head of each queue by priority, with a backlog of delayed jobs', async () => {
-    await withQueue(kind, async ({ connections, clock }) => {
+    await withColumn(kind, async ({ connections, clock }) => {
       const driver = open(connections!, clock);
       await withBacklog(driver, connections!, 3000);
       // Queue a: its head is the urgent job, behind thousands of due jobs of priority 5 and delayed ones of 0. Queue b: priority -9 is delayed, so 7.
@@ -1312,7 +1323,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('takes the new job of a small number ahead of a large backlog of big numbers in the same queue', async () => {
-    await withQueue(kind, async ({ connections, clock }) => {
+    await withColumn(kind, async ({ connections, clock }) => {
       const driver = open(connections!, clock);
       await driver.pushMany(Array.from({ length: 3000 }, (_, n) => ({ queue: 'a', payload: `old ${n}`, delaySeconds: 0, priority: 500 })));
       await driver.push('a', 'new', 0, { priority: -1 });
@@ -1323,7 +1334,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('never hands one job to two workers, and no claim comes back empty while a job waits: as many claims as jobs, all of them find one', async () => {
-    await withQueue(kind, async ({ driver, target }) => {
+    await withColumn(kind, async ({ driver, target }) => {
       const queues = ['a', 'b', 'c'];
       const workerCount = 8;
       const perWorker = 12;
@@ -1355,7 +1366,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('knows the column inside a transaction too: using(trx) takes the answer of the outer driver, and writes the priority', async () => {
-    await withQueue(kind, async ({ driver, connections }) => {
+    await withColumn(kind, async ({ driver, connections }) => {
       const database = driver as DatabaseQueueDriver;
       await connections!
         .get()
@@ -1378,14 +1389,14 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
         .get()
         .transaction()
         .execute(async (trx) => {
-          const picked = (await pickAnyStatement(sql, kind, { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
+          const picked = (await pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
           expect((await claimByIdStatement(sql, { id: picked, now, expired: now - 90_000 }).execute(trx)).rows).toHaveLength(1);
           await during();
         });
     };
 
     it('takes the head of another queue, which its claim did not lock', async () => {
-      await withQueue(kind, async ({ connections, clock, target }) => {
+      await withColumn(kind, async ({ connections, clock, target }) => {
         clock.freeze();
         const first = open(connections!, clock);
         await first.push('a', 'head of a', 0);
@@ -1406,7 +1417,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     });
 
     it('finds nothing, in a bounded number of statements, when the only job is the one that is locked', async () => {
-      await withQueue(kind, async ({ connections, clock, target }) => {
+      await withColumn(kind, async ({ connections, clock, target }) => {
         clock.freeze();
         const first = open(connections!, clock);
         await first.push('a', 'only job', 0);
@@ -1431,7 +1442,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     });
 
     it('still finds the job behind more locked jobs than it picks again for: the fallback claim chooses and locks one itself', async () => {
-      await withQueue(kind, async ({ connections, clock, target }) => {
+      await withColumn(kind, async ({ connections, clock, target }) => {
         clock.freeze();
         const first = open(connections!, clock);
         // As many jobs are held as a claim picks again, two more wait behind them.
@@ -1448,7 +1459,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
             .transaction()
             .execute(async (trx) => {
               for (let held = 0; held < PICK_ATTEMPTS; held += 1) {
-                const id = (await pickAnyStatement(sql, kind, { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
+                const id = (await pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
                 expect((await claimByIdStatement(sql, { id, now, expired: now - 90_000 }).execute(trx)).rows).toHaveLength(1);
               }
               const taken = [(await second.reserveAny())?.payload, (await second.reserve(['a']))?.payload];
@@ -1461,7 +1472,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     });
 
     it('takes a job it excluded after another worker let it go without claiming it', async () => {
-      await withQueue(kind, async ({ connections, clock, target }) => {
+      await withColumn(kind, async ({ connections, clock, target }) => {
         clock.freeze();
         const first = open(connections!, clock);
         await first.push('a', 'only job', 0);
@@ -1502,20 +1513,20 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     });
 
     it('claims by one statement that locks one row, through the index of the first migration, when the picks lost (EXPLAIN)', async () => {
-      await withQueue(kind, async ({ driver, connections }) => {
+      await withColumn(kind, async ({ driver, connections }) => {
         await withBacklog(driver, connections!);
         for (const queue of [undefined, 'a']) {
-          const plan = await planOf(connections!, kind, claimFallbackStatement(sql, { ...(queue === undefined ? {} : { queue }), now: NOW, expired: 1_000_000 }));
+          const plan = await planOf(connections!, 'pgsql', claimFallbackStatement(sql, { ...(queue === undefined ? {} : { queue }), now: NOW, expired: 1_000_000 }));
           expect(plan.split('LockRows').length - 1, `both subqueries lock one row: ${plan}`).toBe(2);
           expect(plan, `no sort and no full scan: ${plan}`).not.toMatch(/Sort|Seq Scan/);
         }
-        const plan = await planOf(connections!, kind, claimFallbackStatement(sql, { queue: 'a', now: NOW, expired: 1_000_000 }));
+        const plan = await planOf(connections!, 'pgsql', claimFallbackStatement(sql, { queue: 'a', now: NOW, expired: 1_000_000 }));
         expect(plan, `the queue's due job through the index of the first migration: ${plan}`).toContain('jobs_queue_reserved_at_available_at_index');
       });
     });
 
     it('takes the next job of the queue when the head is locked, in reserveAny and in reserve', async () => {
-      await withQueue(kind, async ({ connections, clock, target }) => {
+      await withColumn(kind, async ({ connections, clock, target }) => {
         clock.freeze();
         const first = open(connections!, clock);
         await first.push('a', 'head', 0);
@@ -1539,8 +1550,9 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     });
   });
 
-  it('loads the column through the transaction the driver writes into: a query of the pool would wait for its lock', { timeout: 10_000 }, async () => {
-    await withQueue(kind, async ({ driver, connections }) => {
+  // MySQL ends a transaction at a schema change: it cannot add a column inside one, or roll one back.
+  it.skipIf(kind === 'mysql')('loads the column through the transaction the driver writes into: a query of the pool would wait for its lock', { timeout: 10_000 }, async () => {
+    await withColumn(kind, async ({ driver, connections }) => {
       await connections!
         .get()
         .transaction()
@@ -1553,7 +1565,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     });
   });
 
-  describe('with a nullable column priority of the app\'s own', () => {
+  describe.runIf(kind !== 'mysql')('with a nullable column priority of the app\'s own', () => {
     // The column an app made itself may allow NULL: such a job is claimed, after every job that has a number.
     const nullable = async (test: (driver: DatabaseQueueDriver, insert: (queue: string, payload: string, priority: number | null, reservedAt?: number, delaySeconds?: number) => Promise<void>) => Promise<void>) => {
       const queue = await queueUnderTest(kind, { priorities: false });
@@ -1612,8 +1624,8 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
     });
   });
 
-  it('does not remember a column a transaction added and rolled back: the answer is taken again afterwards', async () => {
-    await withQueue(
+  it.skipIf(kind === 'mysql')('does not remember a column a transaction added and rolled back: the answer is taken again afterwards', async () => {
+    await withColumn(
       kind,
       async ({ driver, connections }) => {
         const database = driver as DatabaseQueueDriver;
@@ -1641,7 +1653,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('gives every caller that shares an answer that cannot be kept the answer no, so a claim outside the transaction runs without the column', async () => {
-    await withQueue(
+    await withColumn(
       kind,
       async ({ connections, clock }) => {
         let release!: () => void;
@@ -1676,7 +1688,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('asks the connection once and keeps a yes or a no — but not a failed load', async () => {
-    await withQueue(kind, async ({ connections }) => {
+    await withColumn(kind, async ({ connections }) => {
       const db = connections!.get();
       let asked = 0;
       let outage = true;
@@ -1705,7 +1717,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 
   it('claims and writes in the order of a table without priorities through a driver that does not know the column', async () => {
-    await withQueue(kind, async ({ connections, clock }) => {
+    await withColumn(kind, async ({ connections, clock }) => {
       const unaware = new DatabaseQueueDriver({ db: connections!.get(), driver: kind }, { retryAfterSeconds: 90, clock });
       const aware = open(connections!, clock);
       await aware.push('default', 'first', 0, { priority: 5 });
@@ -1732,5 +1744,617 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with the 
       const { rows } = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(connections!.get());
       expect(Number(rows[0]!.n)).toBe(3);
     }, { priorities: false });
+  });
+});
+
+describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver on mysql, with the statements of the priority column', () => {
+  const NOW = 2_000_000;
+  const EXPIRED = 1_000_000;
+  /** After every job of the table is due: the lock of a job by its key is then planned for a row that matches. */
+  const LATER = 9_000_000_000_000_000;
+
+  /** Every access to `jobs` in an `EXPLAIN FORMAT=JSON` plan, whether any node sorts, and whether a loose index scan (`using_index_for_group_by`) runs. */
+  const accesses = (plan: unknown): { tables: { table: string; access: string; key: string | undefined }[]; sorts: boolean; groupBy: boolean } => {
+    const tables: { table: string; access: string; key: string | undefined }[] = [];
+    let sorts = false;
+    let groupBy = false;
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(walk);
+      if (typeof node !== 'object' || node === null) return;
+      const entry = node as Record<string, unknown>;
+      if (entry.using_filesort === true) sorts = true;
+      if (entry.using_index_for_group_by === true) groupBy = true;
+      if (typeof entry.table_name === 'string') tables.push({ table: entry.table_name, access: String(entry.access_type), key: typeof entry.key === 'string' ? entry.key : undefined });
+      Object.values(entry).forEach(walk);
+    };
+    walk(plan);
+    return { tables, sorts, groupBy };
+  };
+
+  const explain = async (connections: NonNullable<QueueUnderTest['connections']>, statement: unknown) => {
+    const { rows } = await sql<Record<string, string>>`explain format=json ${statement as ReturnType<typeof claimAnyStatement>}`.execute(connections.get());
+    return JSON.parse(String(Object.values(rows[0]!)[0])) as unknown;
+  };
+
+  /** A driver over `db` that skips the shape check, for a table the app changed: `jobs` with a `priority` that allows NULL. */
+  const nullable = async (test: (driver: DatabaseQueueDriver, insert: (queue: string, payload: string, priority: number | null, reservedAt?: number) => Promise<void>) => Promise<void>) => {
+    await withColumn('mysql', async ({ connections, clock }) => {
+      const db = connections!.get();
+      await sql`alter table jobs modify priority int null`.execute(db);
+      const driver = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true, keysChecked: async () => {} }, { retryAfterSeconds: 90, clock });
+      const insert = async (queue: string, payload: string, priority: number | null, reservedAt?: number) => {
+        const now = clock.now();
+        await sql`insert into jobs (queue, payload, attempts, reserved_at, available_at, created_at, priority)
+          values (${queue}, ${payload}, ${reservedAt === undefined ? 0 : 1}, ${reservedAt === undefined ? null : sql`cast(${reservedAt} as signed)`}, cast(${now} as signed), cast(${now} as signed), ${priority})`.execute(db);
+      };
+      await test(driver, insert);
+    });
+  };
+
+  it('claims a job with NULL after the jobs that have a number, in reserve and reserveAny', async () => {
+    await nullable(async (driver, insert) => {
+      await insert('a', 'null first', null);
+      await insert('a', 'high number', 900);
+      await insert('b', 'null of b', null);
+      await insert('a', 'low number', -5);
+      expect([(await driver.reserve(['a']))?.payload, (await driver.reserve(['a']))?.payload, (await driver.reserve(['a']))?.payload, await driver.reserve(['a'])]).toEqual(['low number', 'high number', 'null first', undefined]);
+      expect((await driver.reserveAny!())?.payload).toBe('null of b');
+    });
+  });
+
+  it('takes the due NULL job of a queue whose numbered job is not due yet, and an expired claim with NULL after the numbers', async () => {
+    await nullable(async (driver, insert) => {
+      await driver.push('a', 'numbered, later', 60, { priority: -9 });
+      await insert('a', 'null, due', null);
+      expect((await driver.reserve(['a']))?.payload).toBe('null, due');
+      await insert('c', 'null, expired', null, 1);
+      await insert('c', 'number, expired', 5, 1);
+      await insert('c', 'null, due', null);
+      await insert('c', 'number, due', 7);
+      expect([(await driver.reserve(['c']))?.payload, (await driver.reserve(['c']))?.payload, (await driver.reserve(['c']))?.payload, (await driver.reserve(['c']))?.payload]).toEqual(['number, expired', 'number, due', 'null, expired', 'null, due']);
+    });
+  });
+
+  it('hands every job to one of several workers on connections of their own, with priorities, and counts the attempt once', async () => {
+    await withColumn('mysql', async ({ driver, target, connections, clock }) => {
+      const jobs = 60;
+      await driver.pushMany!(Array.from({ length: jobs }, (_, n) => ({ queue: n % 3 === 0 ? 'mail' : 'default', payload: `job ${n}`, delaySeconds: 0, priority: (n % 5) - 2 })));
+      const workers = Array.from({ length: 6 }, (_, n) => {
+        const own = databaseConnections(connectionOptions(target as MysqlTarget, 3));
+        return { own, queue: openDriver(target as MysqlTarget, own, { clock }).driver, any: n % 2 === 0 };
+      });
+      try {
+        const claimed = await Promise.all(
+          workers.map(async ({ queue, any }) => {
+            const mine: ReservedJob[] = [];
+            // A claim that finds nothing while a job waits is a defect: a worker stops only when two rounds in a row find none.
+            for (let idle = 0; idle < 2; ) {
+              const job = any ? await queue.reserveAny!() : await queue.reserve(['default', 'mail']);
+              if (job) {
+                mine.push(job);
+                idle = 0;
+              } else idle += 1;
+            }
+            return mine;
+          }),
+        );
+        const ids = claimed.flat().map((job) => job.id);
+        expect(ids).toHaveLength(jobs);
+        expect(new Set(ids).size, 'every job is claimed by one worker only').toBe(jobs);
+        expect(claimed.flat().every((job) => job.attempts === 1)).toBe(true);
+        const { rows } = await sql<{ n: number | string; reserved: number | string }>`select count(*) as n, sum(attempts) as reserved from jobs where reserved_at is not null and attempts = 1`.execute(connections!.get());
+        expect([Number(rows[0]!.n), Number(rows[0]!.reserved)]).toEqual([jobs, jobs]);
+      } finally {
+        for (const { own } of workers) await own.destroy();
+      }
+    });
+  }, 60_000);
+
+  it('never gives the same job twice inside one transaction of the app, with priorities', async () => {
+    await withColumn('mysql', async ({ connections, clock }) => {
+      const db = connections!.get<any>();
+      const database = new DatabaseQueueDriver({ db, driver: 'mysql', inTransaction: () => connections!.inTransaction(), transaction: (work, options) => connections!.transaction(() => work(), options), hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+      await database.push('q', 'a', 0, { priority: 3 });
+      await database.push('q', 'b', 0, { priority: -3 });
+      const claimed = (jobs: (ReservedJob | undefined)[]) => jobs.flatMap((job) => (job === undefined ? [] : [job.id])).sort();
+      const settled = async (label: string, jobs: (ReservedJob | undefined)[]) => {
+        expect.soft(claimed(jobs), label).toHaveLength(2);
+        expect.soft(new Set(claimed(jobs)).size, label).toBe(2);
+        const { rows } = await sql<{ attempts: number; reserved_at: unknown }>`select attempts, reserved_at from jobs order by id`.execute(db);
+        expect.soft(rows.map((row) => [row.attempts, row.reserved_at !== null]), label).toEqual([[1, true], [1, true]]);
+        await sql`update jobs set reserved_at = null, attempts = 0`.execute(db);
+      };
+      await settled('connections.transaction', await connections!.transaction(() => Promise.all([database.reserve(['q']), database.reserve(['q'])])));
+      await settled('using(trx)', await db.transaction().execute((trx: Connection<any>) => Promise.all([database.using(trx).reserve(['q']), database.using(trx).reserve(['q'])])));
+      await settled('reserveAny', await connections!.transaction(() => Promise.all([database.reserveAny(), database.reserveAny(), database.reserveAny()])));
+    });
+  });
+
+  it('never gives the same expired claim twice inside one transaction of the app, with priorities, and counts the second attempt', async () => {
+    await withColumn('mysql', async ({ connections, clock }) => {
+      clock.freeze();
+      const db = connections!.get<any>();
+      const database = new DatabaseQueueDriver({ db, driver: 'mysql', inTransaction: () => connections!.inTransaction(), transaction: (work, options) => connections!.transaction(() => work(), options), hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+      await database.push('q', 'a', 0, { priority: 3 });
+      await database.push('q', 'b', 0, { priority: -3 });
+      expect(await database.reserve(['q'])).toBeDefined();
+      expect(await database.reserve(['q'])).toBeDefined();
+      clock.travel({ seconds: 91 });
+      for (const take of [() => Promise.all([database.reserve(['q']), database.reserve(['q'])]), () => Promise.all([database.reserveAny(), database.reserveAny()])]) {
+        const jobs = (await connections!.transaction(take)).flatMap((job) => (job === undefined ? [] : [job]));
+        expect(jobs.map((job) => job.id).sort(), 'two claims, two jobs').toHaveLength(2);
+        expect(new Set(jobs.map((job) => job.id)).size).toBe(2);
+        const { rows } = await sql<{ attempts: number }>`select attempts from jobs order by id`.execute(db);
+        expect(rows.map((row) => Number(row.attempts))).toEqual([2, 2]);
+        await sql`update jobs set reserved_at = 1, attempts = 1`.execute(db);
+      }
+    });
+  });
+
+  it('keeps queues called Mail, mail, a and "a " apart, with priorities: each job once, each queue its own', async () => {
+    await withColumn('mysql', async ({ driver }) => {
+      const queues = ['Mail', 'mail', 'a', 'a '];
+      for (const [n, queue] of queues.entries()) {
+        await driver.push(queue, `${queue}|late`, 0, { priority: 5 - n });
+        await driver.push(queue, `${queue}|early`, 0, { priority: -5 + n });
+      }
+      for (const queue of queues) {
+        expect([(await driver.reserve([queue]))?.payload, (await driver.reserve([queue]))?.payload]).toEqual([`${queue}|early`, `${queue}|late`]);
+        expect(await driver.reserve([queue])).toBeUndefined();
+      }
+      expect(await driver.reserveAny!()).toBeUndefined();
+    });
+    await withColumn('mysql', async ({ driver }) => {
+      const queues = ['Mail', 'mail', 'a', 'a '];
+      for (const [n, queue] of queues.entries()) for (const priority of [n, -n]) await driver.push(queue, `${queue}|${priority}`, 0, { priority });
+      const seen: string[] = [];
+      for (let job = await driver.reserveAny!(); job; job = await driver.reserveAny!()) seen.push(job.payload);
+      expect(seen.sort()).toEqual(queues.flatMap((queue, n) => [`${queue}|${n}`, `${queue}|${-n}`]).sort());
+    });
+  });
+
+  it('hands one worker 60 jobs in the order of (priority, available_at, id), with reserve and with reserveAny', async () => {
+    for (const how of ['reserve', 'reserveAny'] as const) {
+      await withColumn('mysql', async ({ driver, clock, connections }) => {
+        clock.freeze();
+        for (let n = 0; n < 60; n += 1) {
+          await driver.push('q', `job ${n}`, (n * 7) % 5, { priority: ((n * 13) % 7) - 3 });
+          if (n % 4 === 0) clock.travel({ seconds: 1 });
+        }
+        clock.travel({ seconds: 30 });
+        const expected = (await sql<{ id: number | string }>`select id from jobs order by priority, available_at, id`.execute(connections!.get())).rows.map((row) => String(row.id));
+        const taken: string[] = [];
+        for (let job = how === 'reserve' ? await driver.reserve(['q']) : await driver.reserveAny!(); job; job = how === 'reserve' ? await driver.reserve(['q']) : await driver.reserveAny!()) taken.push(job.id);
+        expect(taken, how).toEqual(expected);
+      });
+    }
+  });
+
+  it('skips the job another worker holds locked and takes the next one, in reserve and reserveAny', async () => {
+    await withColumn('mysql', async ({ driver, connections }) => {
+      await driver.push('q', 'urgent', 0, { priority: -5 });
+      await driver.push('q', 'next', 0, { priority: 1 });
+      await driver.push('other', 'elsewhere', 0, { priority: 9 });
+      const db = connections!.get<any>();
+      const holder = await db.transaction().execute(async (trx: Connection<any>) => {
+        const urgent = (await sql<{ id: number | string }>`select id from jobs where payload = 'urgent'`.execute(trx)).rows[0]!.id;
+        await sql`select id from jobs where id = ${urgent} for update`.execute(trx);
+        const [one, any] = [await driver.reserve(['q']), await driver.reserveAny!()];
+        return [one?.payload, any?.payload];
+      });
+      expect(holder[0]).toBe('next');
+      expect(holder[1]).toBe('elsewhere');
+      expect((await driver.reserveAny!())?.payload).toBe('urgent');
+    });
+  });
+
+  /** Every row the engine read (`Handler_read_*`) while `run` ran on one connection of its own. */
+  const reads = (connections: NonNullable<QueueUnderTest['connections']>, prepare: (db: Connection<any>) => Promise<() => Promise<unknown>>) =>
+    connections
+      .get<any>()
+      .connection()
+      .execute(async (db: Connection<any>) => {
+        // With index condition pushdown the engine filters inside the index and counts no read for a row it drops: the rows a plan visits are then counted by `Handler_read_next`.
+        await sql`set session optimizer_switch = 'index_condition_pushdown=off'`.execute(db);
+        // What `prepare` does (the first use of a driver checks the shape of the table) is no part of the claim.
+        const run = await prepare(db);
+        await sql`flush status`.execute(db);
+        await run();
+        const { rows } = await sql<{ Variable_name: string; Value: string }>`show session status like 'Handler_read%'`.execute(db);
+        return rows.reduce((sum, row) => sum + Number(row.Value), 0);
+      });
+  const READS = 60;
+
+  it('claims from a queue by seeks: the reads of reserve do not grow with the delayed jobs ahead of a due one', async () => {
+    await withColumn('mysql', async ({ driver, connections, clock }) => {
+      await driver.pushMany!(Array.from({ length: 100_000 }, () => ({ queue: 'a', payload: 'later', delaySeconds: 3600, priority: -5 })));
+      await driver.push('a', 'due', 0, { priority: 5 });
+      await driver.pushMany!(Array.from({ length: 5 }, (_, n) => ({ queue: 'b', payload: `b ${n}`, delaySeconds: 0, priority: n })));
+      await sql`analyze table jobs`.execute(connections!.get());
+      let claimed: string | undefined;
+      const read = await reads(connections!, async (db) => {
+        const queue = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+        await queue.size('a');
+        return async () => void (claimed = (await queue.reserve(['a']))?.payload);
+      });
+      expect(claimed).toBe('due');
+      expect(read, 'rows read by one claim while 100000 delayed jobs of a better priority wait').toBeLessThan(READS);
+    });
+  }, 120_000);
+
+  it('claims for reserveAny by seeks: the reads do not grow with the number of jobs, nor with the delayed ones', async () => {
+    const measure = async (jobs: number) => {
+      let read = 0;
+      await withColumn('mysql', async ({ driver, connections, clock }) => {
+        const per = jobs / 3;
+        await driver.pushMany!(['a', 'b', 'c'].flatMap((queue) => Array.from({ length: per }, (_, n) => ({ queue, payload: `${queue} ${n}`, delaySeconds: n === 0 ? 0 : 3600, priority: n === 0 ? 3 : -1 }))));
+        await sql`analyze table jobs`.execute(connections!.get());
+        read = await reads(connections!, async (db) => {
+          const queue = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+          await queue.size('a');
+          return async () => expect((await queue.reserveAny())?.payload).toMatch(/ 0$/);
+        });
+      });
+      return read;
+    };
+    const small = await measure(3_000);
+    const large = await measure(12_000);
+    expect(small, 'rows read for 3 queues of 1000 jobs').toBeLessThan(READS * 3);
+    expect(Math.abs(large - small), `rows read for 3 queues of 1000 jobs: ${small}, of 4000: ${large}`).toBeLessThan(READS);
+  }, 120_000);
+
+  it('reads only the queue that goes beyond the bound by its ordered range read: a flooded queue does not make reserveAny read the backlog of another', async () => {
+    await withColumn('mysql', async ({ driver, connections, clock }) => {
+      await driver.pushMany!(Array.from({ length: 100_000 }, () => ({ queue: 'bulk', payload: 'later', delaySeconds: 3600, priority: -5 })));
+      await driver.push('bulk', 'bulk due', 0, { priority: 0 });
+      // 17 priorities without a due job in one queue: one more than the walk of a queue allows.
+      await driver.pushMany!(Array.from({ length: 17 }, (_, n) => ({ queue: 'flood', payload: 'later', delaySeconds: 3600, priority: n - 20 })));
+      await driver.push('flood', 'flood due', 0, { priority: 5 });
+      await sql`analyze table jobs`.execute(connections!.get());
+      let claimed: string | undefined;
+      const read = await reads(connections!, async (db) => {
+        const queue = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+        await queue.size('bulk');
+        return async () => void (claimed = (await queue.reserveAny())?.payload);
+      });
+      expect(claimed).toBe('bulk due');
+      expect(read, 'rows read by reserveAny: the bulk queue by seeks, the flooded one by its statement').toBeLessThan(1_000);
+    });
+  }, 120_000);
+
+  /** The statements one `reserveAny` sends and the rows it reads, on the jobs `fill` pushes. */
+  const pollWith = async (fill: (driver: QueueUnderTest['driver'], clock: QueueUnderTest['clock']) => Promise<void>, pickBounds?: PickBounds, except: readonly string[] = [], only?: string) => {
+    let result = { statements: 0, read: 0, claimed: undefined as string | undefined, single: false };
+    await withColumn('mysql', async ({ driver, connections, clock }) => {
+      await fill(driver, clock);
+      await sql`analyze table jobs`.execute(connections!.get());
+      let statements = 0;
+      let single = false;
+      let claimed: string | undefined;
+      const read = await reads(connections!, async (db) => {
+        // The beyond-bound statement is the one that names the lane of NULL as `nul`.
+        const counted = db.withPlugin({ transformQuery: ({ node }) => (statements++, (single ||= JSON.stringify(node).includes(' as nul')), node), transformResult: async ({ result }) => result });
+        const queue = new DatabaseQueueDriver({ db: counted as Connection<any>, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock, ...(pickBounds === undefined ? {} : { pickBounds }) });
+        await queue.size('queue 000');
+        return async () => {
+          statements = 0;
+          single = false;
+          claimed = (only === undefined ? await queue.reserveAny(except) : await queue.reserve([only]))?.payload;
+        };
+      });
+      result = { statements, read, claimed, single };
+    });
+    return result;
+  };
+
+  /** The statements one `reserveAny` sends on `jobs` with `queues` queues of one job each, and the rows it reads. */
+  const poll = (queues: number, dueEvery: number) =>
+    pollWith((driver) => driver.pushMany!(Array.from({ length: queues }, (_, n) => ({ queue: `queue ${String(n).padStart(3, '0')}`, payload: `job ${n}`, delaySeconds: n % dueEvery === 0 ? 0 : 3600, priority: n % 5 }))));
+
+  /** `queues` queues that each have a delayed job at priority -1 (`later` of them) and a due one at 0: the walk has to pass the better priority. */
+  const behind = (queues: number, later = 1) => (driver: QueueUnderTest['driver']) =>
+    driver.pushMany!(Array.from({ length: queues }, (_, n) => `queue ${String(n).padStart(3, '0')}`).flatMap((queue) => [...Array.from({ length: later }, () => ({ queue, payload: `${queue} later`, delaySeconds: 3600, priority: -1 })), { queue, payload: `${queue} due`, delaySeconds: 0, priority: 0 }]));
+
+  it('does not send queues to the beyond-bound read because other queues have better priorities with nothing due', async () => {
+    const mixed = await pollWith(async (driver) => {
+      await driver.pushMany!(Array.from({ length: 100_000 }, () => ({ queue: 'bulk', payload: 'later', delaySeconds: 3600, priority: -5 })));
+      await driver.push('bulk', 'bulk due', 0, { priority: 0 });
+      await behind(70)(driver);
+    });
+    expect(mixed.claimed).toBe('bulk due');
+    expect(mixed.statements, 'statements for bulk and 70 queues behind a better priority').toBeLessThanOrEqual(20);
+    expect(mixed.read, 'rows read: the queues by seeks, none of the 100000 delayed jobs').toBeLessThan(2_000);
+    const many = await pollWith(behind(200));
+    expect(many.statements, 'statements for 200 queues behind a better priority').toBeLessThanOrEqual(20);
+  }, 180_000);
+
+  /** `queues` queues that each have `later` delayed jobs at distinct priorities below 0, and one due job at 0. */
+  const deep = (queues: number, later: number) => (driver: QueueUnderTest['driver']) =>
+    driver.pushMany!(Array.from({ length: queues }, (_, n) => `queue ${String(n).padStart(3, '0')}`).flatMap((queue) => [...Array.from({ length: later }, (_, p) => ({ queue, payload: `${queue} later`, delaySeconds: 3600, priority: p - later })), { queue, payload: `${queue} due`, delaySeconds: 0, priority: 0 }]));
+
+  it('picks 300 queues that are all beyond the bound of priorities with a constant number of statements for each hundred', async () => {
+    const many = await pollWith(deep(300, 17));
+    expect(many.claimed).toBe('queue 000 due');
+    // The expired claim, the heads, 15 levels of 3 statements each (300 queues at 100 a statement), the one statement for all of them, the head, the lock and the write.
+    expect(many.statements, 'statements for 300 queues beyond the bound').toBeLessThanOrEqual(60);
+    expect(many.single, 'the beyond-bound statement runs above the bound').toBe(true);
+  }, 180_000);
+
+  it('crosses the size of a level statement: more queues than it answers for take more statements, and the same job', async () => {
+    const whole = await pollWith(behind(7));
+    const chunked = await pollWith(behind(7), { priorities: 16, levelQueues: 2 });
+    expect(chunked.claimed).toBe(whole.claimed);
+    // 7 queues at 2 a statement: 4 level statements instead of 1.
+    expect(chunked.statements - whole.statements, `statements: ${whole.statements} whole, ${chunked.statements} in chunks of 2`).toBe(3);
+  }, 120_000);
+
+  it('never claims a job of an excluded queue, whatever path picks: an expired claim of `mail` is left alone while another queue is beyond the bound', async () => {
+    const result = await pollWith(
+      async (driver, clock) => {
+        clock.freeze();
+        await driver.push('mail', 'mail job', 0);
+        expect(await driver.reserve(['mail'])).toBeDefined();
+        clock.travel({ seconds: 91 });
+        await deep(1, 17)(driver);
+      },
+      undefined,
+      ['mail'],
+    );
+    expect(result.single, 'the queue beyond the bound was picked by the beyond-bound statement').toBe(true);
+    expect(result.claimed).toBe('queue 000 due');
+  }, 120_000);
+
+  it('refuses at the lock a job of an excluded queue, even when a pick names it', async () => {
+    await withColumn('mysql', async ({ driver, connections }) => {
+      await driver.push('mail', 'a', 0);
+      const id = (await sql<{ id: number | string }>`select id from jobs`.execute(connections!.get())).rows[0]!.id;
+      const lock = (except: string[]) => lockPickedStatement(sql, { id, now: Date.now() + 60_000, expired: 1_000_000, except }).execute(connections!.get());
+      expect((await lock([])).rows).toHaveLength(1);
+      expect((await lock(['mail'])).rows, 'the queue is excluded').toHaveLength(0);
+      expect((await lock(['other'])).rows).toHaveLength(1);
+    });
+  });
+
+  /** `bulk` has `priorities` priorities of `each` delayed jobs ahead of one due job; `mail` has one due job, pushed first. */
+  const backlog = (priorities: number, each: number) => async (driver: QueueUnderTest['driver']) => {
+    await driver.push('mail', 'mail due', 0, { priority: 0 });
+    for (let p = 0; p < priorities; p += 1) await driver.pushMany!(Array.from({ length: each }, () => ({ queue: 'bulk', payload: 'later', delaySeconds: 3600, priority: p - priorities - 10 })));
+    await driver.push('bulk', 'bulk due', 0, { priority: 5 });
+  };
+
+  it('reads the not-due jobs of the better priorities of a queue beyond the bound once, not once for each priority it passes', async () => {
+    const jobs = 30 * 1_000;
+    const own = await pollWith(backlog(30, 1_000), undefined, [], 'bulk');
+    expect(own.claimed).toBe('bulk due');
+    expect(own.read, `rows read by reserve of a queue with ${jobs} delayed jobs on 30 priorities ahead of the due one`).toBeLessThan(jobs * 2);
+    const any = await pollWith(backlog(30, 1_000));
+    expect(any.claimed, 'the due job pushed first goes first').toBe('mail due');
+    expect(any.read, 'rows read by reserveAny while another queue has that backlog').toBeLessThan(jobs * 2);
+    expect(any.statements, 'statements of reserveAny').toBeLessThanOrEqual(20);
+  }, 180_000);
+
+  it.each(['reserve', 'reserveAny'] as const)('claims in a transaction of the app, with %s, a job that was committed after its first read, when the pick finds nothing', async (how) => {
+    await withColumn('mysql', async ({ connections, clock, driver }) => {
+      const db = connections!.get<any>();
+      const database = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+      const claimed = await db.transaction().execute(async (trx: Connection<any>) => {
+        // The snapshot of this transaction (REPEATABLE READ) is taken at its first read.
+        await sql`select count(*) as n from jobs`.execute(trx);
+        await driver.push('mail', 'committed since', 0, { priority: 1 });
+        const through = database.using(trx);
+        return (how === 'reserve' ? await through.reserve(['mail']) : await through.reserveAny())?.payload;
+      });
+      expect(claimed, 'a claimable job was committed since: the claim takes it').toBe('committed since');
+    });
+  });
+
+  it('walks at most 15 levels of a queue with 40 priorities that are not due, and reads a head by the beyond-bound statement only above the bound', async () => {
+    const above = await pollWith(deep(2, 40));
+    expect(above.claimed).toBe('queue 000 due');
+    expect(above.single, 'above the bound').toBe(true);
+    expect(above.statements, 'statements: 2 + 15 levels + the beyond-bound read, the lock and the write').toBeLessThanOrEqual(25);
+    const below = await pollWith(deep(2, 5));
+    expect(below.single, 'below the bound the beyond-bound statement never runs').toBe(false);
+  }, 120_000);
+
+  it('reads for reserveAny do not grow with the jobs that are not due: 200 queues with 20 of them each read what 200 queues with one read', async () => {
+    const small = await pollWith(behind(200, 1));
+    const large = await pollWith(behind(200, 20));
+    // 20 times the not-due jobs read no more (the plans of the seeks differ a little with the table's statistics: about one row a queue).
+    expect(large.read - small.read, `rows read with 1 not-due job per queue: ${small.read}, with 20: ${large.read}`).toBeLessThan(READS);
+    expect(large.read, 'about 15 rows a queue').toBeLessThan(200 * 20);
+  }, 180_000);
+
+  it('sends a number of statements for reserveAny that does not grow with the idle queues', async () => {
+    const idle = await poll(200, 1000);
+    expect(idle.claimed, 'only queue 000 has a due job').toBe('job 0');
+    const alone = await poll(2, 1000);
+    // begin, the expired claim, the heads of the queues, the lock, the write, commit: the same for 2 queues as for 200.
+    expect(idle.statements, `statements for 200 queues: ${idle.statements}, for 2: ${alone.statements}`).toBe(alone.statements);
+    expect(idle.read, 'rows read for 200 queues').toBeLessThan(READS * 20);
+  }, 120_000);
+
+  it('sends a number of statements for reserveAny that does not grow with the queues that are due', async () => {
+    const some = await poll(4, 1);
+    const many = await poll(60, 1);
+    expect(many.claimed).toBe('job 0');
+    expect(many.statements, `statements for 60 due queues: ${many.statements}, for 4: ${some.statements}`).toBe(some.statements);
+    expect(many.read, 'rows read for 60 due queues').toBeLessThan(READS * 20);
+  }, 120_000);
+
+  it('takes the lower id when an expired claim and a due job have the same priority and became due together', async () => {
+    await withColumn('mysql', async ({ driver, clock }) => {
+      clock.freeze();
+      await driver.push('q', 'first', 0, { priority: 2 });
+      await driver.push('q', 'second', 0, { priority: 2 });
+      expect((await driver.reserve(['q']))?.payload).toBe('first');
+      clock.travel({ seconds: 91 });
+      // The claim of `first` has run out and `second` is due: equal in everything but the id.
+      expect((await driver.reserve(['q']))?.payload).toBe('first');
+      expect((await driver.reserve(['q']))?.payload).toBe('second');
+    });
+  });
+
+  it('reads the due head of a queue by its ordered range read above the bound of priorities without a due job, and by seeks below it', async () => {
+    const claimWith = async (pickBounds: PickBounds | undefined) => {
+      let read = 0;
+      let claimed: string | undefined;
+      const recursive: boolean[] = [];
+      await withColumn('mysql', async ({ driver, connections, clock }) => {
+        // 20 priorities that are not due, 150 jobs each, ahead of the due one.
+        await driver.pushMany!(Array.from({ length: 3_000 }, (_, n) => ({ queue: 'a', payload: 'later', delaySeconds: 3600, priority: (n % 20) - 30 })));
+        await driver.push('a', 'due', 0, { priority: 5 });
+        await sql`analyze table jobs`.execute(connections!.get());
+        read = await reads(connections!, async (db) => {
+          // The beyond-bound statement is the one that names the lane of NULL as `nul`.
+          const traced = db.withPlugin({ transformQuery: ({ node }) => (recursive.push(JSON.stringify(node).includes(' as nul')), node), transformResult: async ({ result }) => result });
+          const queue = new DatabaseQueueDriver({ db: traced as Connection<any>, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock, ...(pickBounds === undefined ? {} : { pickBounds }) });
+          await queue.size('a');
+          recursive.length = 0;
+          return async () => void (claimed = (await queue.reserve(['a']))?.payload);
+        });
+      });
+      expect(claimed).toBe('due');
+      return { read, single: recursive.some(Boolean) };
+    };
+    const above = await claimWith(undefined);
+    expect(above.single, 'above the bound the statement of the ordered range read runs').toBe(true);
+    expect(above.read, 'rows read above the bound: the ordered read reads the not-due jobs of the better priorities').toBeGreaterThan(1_000);
+    const below = await claimWith({ priorities: 25 });
+    expect(below.single, 'below the bound it never runs').toBe(false);
+    expect(below.read, 'rows read below the bound: seeks only').toBeLessThan(READS * 4);
+  }, 120_000);
+
+  it('picks the same job on the seeks and on the beyond-bound read, in the order of Postgres: NULL last, expired claims at their own priority, delays', async () => {
+    const drain = async (pickBounds: PickBounds, how: 'reserve' | 'reserveAny') => {
+      const order: string[] = [];
+      await withColumn('mysql', async ({ connections, clock }) => {
+        clock.freeze();
+        const db = connections!.get<any>();
+        await sql`alter table jobs modify priority int null`.execute(db);
+        const driver = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true, keysChecked: async () => {} }, { retryAfterSeconds: 90, clock, pickBounds });
+        const insert = async (queue: string, priority: number | null, delay: number, label: string) => {
+          const at = clock.now() + delay * 1000;
+          await sql`insert into jobs (queue, payload, attempts, reserved_at, available_at, created_at, priority) values (${queue}, ${label}, 0, null, ${at}, ${clock.now()}, ${priority})`.execute(db);
+        };
+        // Delays of 3600 stay not due for the whole drain.
+        const rows: [string, number | null, number][] = [['q', 3, 0], ['q', null, 0], ['q', -2, 0], ['q', 3, 0], ['q', -2, 4], ['q', 0, 0], ['q', null, 0], ['q', 7, 0], ['q', -8, 3600], ['r', -9, 0], ['r', 1, 2], ['r', null, 0], ['r', 1, 0], ['r', -4, 3600], ['s', 4, 0], ['t', 2, 3600]];
+        for (const [n, [queue, priority, delay]] of rows.entries()) {
+          await insert(queue, priority, delay, `${queue}${n}:${priority}`);
+          if (n % 3 === 0) clock.travel({ seconds: 1 });
+        }
+        // Three claims that run out: they come back at their own priority (reserveAny: first, the oldest claim first).
+        for (let n = 0; n < 3; n += 1) expect(await driver.reserve(['q'])).toBeDefined();
+        clock.travel({ seconds: 91 });
+        const now = clock.now();
+        const claimed = (await sql<{ id: number | string; payload: string }>`select id, payload from jobs where reserved_at is not null order by reserved_at, available_at, id`.execute(db)).rows;
+        const due = (await sql<{ id: number | string; queue: string; payload: string; priority: number | null; available_at: number | string }>`select id, queue, payload, priority, available_at from jobs where available_at <= ${now} order by id`.execute(db)).rows;
+        const rank = (job: { priority: number | null; available_at: number | string; id: number | string }) => [job.priority === null ? 1 : 0, job.priority ?? 0, Number(job.available_at), Number(job.id)];
+        const byRank = (a: (typeof due)[number], b: (typeof due)[number]) => { const [x, y] = [rank(a), rank(b)]; return x.findIndex((v, i) => v !== y[i]) < 0 ? 0 : x[x.findIndex((v, i) => v !== y[i])]! - y[x.findIndex((v, i) => v !== y[i])]!; };
+        for (let job = how === 'reserve' ? await driver.reserve(['q']) : await driver.reserveAny(); job; job = how === 'reserve' ? await driver.reserve(['q']) : await driver.reserveAny()) order.push(job.payload);
+        // The order of Postgres, computed here: reserve takes queue q by (NULL last, priority, due time, id), expired claims included at their own priority and not-due jobs left;
+        // reserveAny takes the oldest expired claim first, then the head of each queue (its lowest priority, by due time, id) that became due first.
+        const expected: string[] = [];
+        if (how === 'reserve') expected.push(...due.filter((job) => job.queue === 'q').sort(byRank).map((job) => job.payload));
+        else {
+          expected.push(...claimed.map((job) => job.payload));
+          const left = due.filter((job) => !claimed.some((c) => c.id === job.id));
+          for (;;) {
+            const heads = [...new Set(left.map((job) => job.queue))].map((queue) => left.filter((job) => job.queue === queue).sort(byRank)[0]!);
+            if (heads.length === 0) break;
+            const next = heads.sort((a, b) => Number(a.available_at) - Number(b.available_at) || Number(a.id) - Number(b.id))[0]!;
+            expected.push(next.payload);
+            left.splice(left.indexOf(next), 1);
+          }
+        }
+        expect(order, `${how}: the order of Postgres`).toEqual(expected);
+      });
+      return order;
+    };
+    for (const how of ['reserve', 'reserveAny'] as const) {
+      const seeks = await drain({ priorities: 16 }, how);
+      expect(seeks.length).toBeGreaterThan(5);
+      expect(await drain({ priorities: 0 }, how), `${how}: every queue beyond the bound`).toEqual(seeks);
+      expect(await drain({ priorities: 1 }, how), `${how}: one level`).toEqual(seeks);
+      expect(await drain({ priorities: 2 }, how), `${how}: two levels`).toEqual(seeks);
+    }
+  }, 180_000);
+
+  it('claims past more than a thousand priorities that are not due, by the beyond-bound read, whatever the number of them', async () => {
+    await withColumn('mysql', async ({ driver }) => {
+      await driver.pushMany!(Array.from({ length: 1001 }, (_, n) => ({ queue: 'a', payload: `later ${n}`, delaySeconds: 3600, priority: n - 1000 })));
+      await driver.push('a', 'due a', 0, { priority: 1 });
+      await driver.push('b', 'due b', 0, { priority: 0 });
+      expect((await driver.reserve(['a']))?.payload).toBe('due a');
+      expect((await driver.reserveAny!())?.payload).toBe('due b');
+      await driver.push('a', 'due again', 0, { priority: 1 });
+      expect((await driver.reserveAny!())?.payload).toBe('due again');
+    });
+  }, 60_000);
+
+  describe('while other workers hold claims that ran out locked', () => {
+    it.each(['reserve', 'reserveAny'] as const)('still claims the due job in %s after its picks went to claims it found locked', async (how) => {
+      await withColumn('mysql', async ({ driver, clock, connections, target }) => {
+        clock.freeze();
+        for (let n = 0; n < 5; n += 1) await driver.push('q', `lapsed ${n}`, 0, { priority: -1 });
+        for (let n = 0; n < 5; n += 1) expect(await driver.reserve(['q'])).toBeDefined();
+        clock.travel({ seconds: 91 });
+        await driver.push('q', 'due', 0, { priority: 3 });
+        const lapsed = (await sql<{ id: number | string }>`select id from jobs where payload like 'lapsed%'`.execute(connections!.get())).rows.map((row) => Number(row.id));
+        const other = databaseConnections(connectionOptions(target as MysqlTarget, 2));
+        try {
+          await other.get<any>().transaction().execute(async (trx: Connection<any>) => {
+            for (const id of lapsed) await sql`select id from jobs where id = ${id} for update`.execute(trx);
+            const job = how === 'reserve' ? await driver.reserve(['q']) : await driver.reserveAny!();
+            expect(job?.payload).toBe('due');
+          });
+        } finally {
+          await other.destroy();
+        }
+      }, { retryAfterSeconds: 90 });
+    });
+  });
+
+  // `head`: the statement walks PRIORITY_HEAD_INDEX; `groupBy`: it lists the queues with a loose index scan.
+  it.each([
+    ['the earliest job of a queue', { head: false, groupBy: false, statement: (_id: number) => queueDueStatement(sql, { queue: 'a' }) }],
+    ['the lowest priority of a queue', { head: true, groupBy: false, statement: (_id: number) => nextPriorityStatement(sql, { queue: 'a' }) }],
+    ['the next priority of a queue', { head: true, groupBy: false, statement: (_id: number) => nextPriorityStatement(sql, { queue: 'a', after: -1 }) }],
+    ['the first job of a priority', { head: true, groupBy: false, statement: (_id: number) => laneHeadStatement(sql, { queue: 'a', priority: 2 }) }],
+    ['the first job of a priority, without the jobs a claim excluded', { head: true, groupBy: false, statement: (_id: number) => laneHeadStatement(sql, { queue: 'a', priority: 2, excluded: [1, 2] }) }],
+    ['the first job of the lane of NULL', { head: true, groupBy: false, statement: (_id: number) => laneHeadStatement(sql, { queue: 'a', priority: null }) }],
+    ['the expired claim of a queue', { head: true, groupBy: false, statement: (_id: number) => expiredCandidateStatement(sql, { queue: 'a', expired: EXPIRED }) }],
+    ['the expired claim of a queue, without the jobs a claim excluded', { head: true, groupBy: false, statement: (_id: number) => expiredCandidateStatement(sql, { queue: 'a', expired: EXPIRED, excluded: [1, 2] }) }],
+    ['the expired claim of reserveAny', { head: false, groupBy: false, statement: (_id: number) => expiredAnyStatement(sql, { expired: EXPIRED, except: ['z'], excluded: [1] }) }],
+    ['the heads of every queue with a due job', { head: true, groupBy: true, statement: (_id: number) => queueHeadsStatement(sql, { now: NOW, except: [] }) }],
+    ['the heads of every queue with a due job, but some, without the jobs a claim excluded', { head: true, groupBy: true, statement: (_id: number) => queueHeadsStatement(sql, { now: NOW, except: ['z'], excluded: [1, 2] }) }],
+    ['the next priority of queues that are still open', { head: true, groupBy: false, statement: (_id: number) => queueLevelStatement(sql, { open: [{ queue: 'a', after: -3 }, { queue: 'b', after: 0 }] }) }],
+    ['the next priority of queues that are still open, without the jobs a claim excluded', { head: true, groupBy: false, statement: (_id: number) => queueLevelStatement(sql, { open: [{ queue: 'a', after: -3 }], excluded: [1, 2] }) }],
+    ['the due head of queues beyond the bound', { head: true, groupBy: false, statement: (_id: number) => beyondHeadsStatement(sql, { queues: ['a', 'b'], now: NOW }) }],
+    ['the due head of queues beyond the bound, without the jobs a claim excluded', { head: true, groupBy: false, statement: (_id: number) => beyondHeadsStatement(sql, { queues: ['a'], now: NOW, excluded: [1, 2] }) }],
+    ['the lock of a picked job', { head: false, groupBy: false, statement: (id: number) => lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED }) }],
+    ['the lock of a picked job of a queue', { head: false, groupBy: false, statement: (id: number) => lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED, queue: 'a' }) }],
+  ])('reads %s through an index of jobs, in order and without a sort (EXPLAIN)', async (_name, { head, groupBy, statement }) => {
+    await withColumn('mysql', async ({ driver, connections }) => {
+      // Rows to plan for, and statistics that know them: on an empty table the optimizer reads nothing and may name no index.
+      await driver.pushMany!(Array.from({ length: 600 }, (_, n) => ({ queue: n % 2 === 0 ? 'a' : 'b', payload: `job ${n}`, delaySeconds: n % 3 === 0 ? 3600 : 0, priority: (n % 7) - 3 })));
+      // A nullable column, as an app's own table has it, so that the lane of NULL is planned as well.
+      await sql`alter table jobs modify priority int null`.execute(connections!.get());
+      await sql`update jobs set priority = null where id % 5 = 0`.execute(connections!.get());
+      await sql`analyze table jobs`.execute(connections!.get());
+      const id = Number((await sql<{ id: number | string }>`select min(id) as id from jobs where id % 5 <> 0`.execute(connections!.get())).rows[0]!.id);
+      const { tables, sorts, groupBy: grouped } = accesses(await explain(connections!, statement(id)));
+      const jobs = tables.filter(({ table }) => table === 'jobs');
+      const plan = JSON.stringify(tables);
+      expect(jobs.length, `reads jobs: ${plan}`).toBeGreaterThan(0);
+      expect(sorts, `no sort: ${plan}`).toBe(false);
+      // `ALL` is no access of jobs but the one MySQL names for "a range, checked again for each row": no statement here is one.
+      for (const { access, key } of jobs) {
+        expect(['ref', 'range', 'const', 'eq_ref'], `an index access, not a scan: ${plan}`).toContain(access);
+        expect(key, `an index: ${plan}`).toBeDefined();
+      }
+      if (head) expect(jobs.some(({ key }) => key === PRIORITY_HEAD_INDEX), `walks ${PRIORITY_HEAD_INDEX}: ${plan}`).toBe(true);
+      expect(grouped, `the queues by a loose index scan: ${plan}`).toBe(groupBy);
+    });
   });
 });

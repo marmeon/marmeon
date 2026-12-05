@@ -187,4 +187,28 @@ withMysql('requireMysqlTables, for a table with a generated id and a later migra
     const message = (await judged([BASE, 'alter table things add index things_functional ((length(name)))']))!;
     expect(message).toContain('has an index, things_functional, on <expression>, that the migration does not create');
   });
+
+  it('holds an index that the shape names to that name, and leaves an index the shape does not name to its columns', async () => {
+    const named: MysqlTableShape = { ...SHAPE, indexes: [{ columns: ['name'], name: 'things_by_name' }] };
+    const message = (await judged([BASE], named))!;
+    expect(message).toContain('has the index name on `name`, which the migration names things_by_name');
+    await sql.raw(/To make it so, run (.+)\.$/.exec(message)![1]!).execute(db);
+    expect(await requireMysqlTables(db, [named], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    await sql.raw('alter table things drop index things_by_name').execute(db);
+    const missing = (await requireMysqlTables(db, [named], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message))!;
+    expect(missing).toContain('run alter table things add index `things_by_name` (`name`)');
+  });
+
+  it('refuses an invisible index that the shape names, with the statement that makes it visible, and an invisible one it does not name passes', async () => {
+    const named: MysqlTableShape = { ...SHAPE, indexes: [{ columns: ['name'], name: 'things_by_name' }] };
+    const message = (await judged([BASE, 'alter table things rename index name to things_by_name', 'alter table things alter index things_by_name invisible'], named))!;
+    expect(message).toContain('has the index things_by_name, which is invisible');
+    const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+    expect(statement).toBe('alter table things alter index `things_by_name` visible');
+    await sql.raw(statement).execute(db);
+    expect(await requireMysqlTables(db, [named], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    await sql.raw('alter table things alter index things_by_name invisible').execute(db);
+    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message), 'a shape that names no index').toBeUndefined();
+  });
 });
