@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { Logger } from '@marmeon/core';
-import { Connections, sql, type ConnectionOptions, type Migration } from '@marmeon/database';
+import { Connections, Migrator, sql, type ConnectionOptions, type Migration } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { LIVE_HINTS_MIGRATION } from '../commands/make-live-table.ts';
 import { DatabaseLiveBackend, type DatabaseLiveOptions } from '../database.ts';
@@ -8,6 +8,8 @@ import { Redactor } from '@marmeon/core';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`). */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
+/** MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test — the suites with MySQL cases name the variable themselves. */
+export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
 
 export const silent: Logger = { debug() {}, info() {}, warn() {}, error: (message, context) => console.error(message, context), child: () => silent };
 
@@ -24,10 +26,11 @@ export async function migrate(connections: Connections, name = 'default'): Promi
 }
 
 /** Where the table lives: a SQLite file in `directory`, or a database of its own on the Postgres server. */
-export type LiveTarget = { driver: 'sqlite'; file: string } | { driver: 'pgsql'; url: string };
+export type LiveTarget = { driver: 'sqlite'; file: string } | { driver: 'pgsql'; url: string } | { driver: 'mysql'; url: string };
 
 export function connectionsAt(target: LiveTarget): Connections {
-  return databaseConnections(target.driver === 'sqlite' ? { driver: 'sqlite', database: target.file } : { driver: 'pgsql', url: target.url, poolMax: 2 });
+  if (target.driver === 'sqlite') return databaseConnections({ driver: 'sqlite', database: target.file });
+  return databaseConnections({ driver: target.driver, url: target.url, poolMax: 4 });
 }
 
 export function sqliteTarget(directory: string): LiveTarget {
@@ -54,9 +57,77 @@ export async function freshPostgres(): Promise<{ target: LiveTarget; drop: () =>
   };
 }
 
+/**
+ * A fresh MySQL database whose `live_hints` table the stub migration creates, run through the `Migrator` like an app does (MySQL commits at a schema change,
+ * so `runMigration`'s transaction cannot hold it); `drop` removes it. The migrator's own tables go unless `record` is set: the backend opens the database unmanaged.
+ */
+export async function freshMysql({ record = false }: { record?: boolean } = {}): Promise<{ target: LiveTarget; drop: () => Promise<void> }> {
+  // `marmeon_test_<tag>_`: the prefix the test run's cleanup drops after an interrupted run.
+  const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_live_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const admin = databaseConnections({ driver: 'mysql', url: MYSQL_URL!, poolMax: 1 });
+  try {
+    await sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin.get());
+  } catch (error) {
+    await admin.destroy();
+    throw error;
+  }
+  const drop = async () => {
+    await sql`drop database ${sql.id(name)}`.execute(admin.get());
+    await admin.destroy();
+  };
+  const url = new URL(MYSQL_URL!);
+  url.pathname = `/${name}`;
+  const target: LiveTarget = { driver: 'mysql', url: url.href };
+  try {
+    await stubTables(url.href, 'migrate', record);
+  } catch (error) {
+    await drop();
+    throw error;
+  }
+  return { target, drop };
+}
+
+/** Makes the stub tables on the database at `url` through the `Migrator` (`fresh` is `migrate:fresh`: every table dropped, the migrations run again). */
+export async function stubTables(url: string, action: 'migrate' | 'fresh', record = false): Promise<void> {
+  const connections = managedMysql(url);
+  try {
+    const migrations = await migrator(connections);
+    await (action === 'fresh' ? migrations.fresh() : migrations.migrate());
+    if (!record) {
+      for (const { table_name } of (await sql<{ table_name: string }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name <> 'live_hints'`.execute(connections.get<any>())).rows) {
+        await sql`drop table ${sql.id(table_name)}`.execute(connections.get<any>());
+      }
+    }
+  } finally {
+    await connections.destroy();
+  }
+}
+
+/** A managed MySQL connection (it keeps the record of migrations the `Migrator` needs). */
+export function managedMysql(url: string): Connections {
+  return new Connections({ connections: { default: { driver: 'mysql', url, poolMax: 2 } }, root: '/', logger: silent });
+}
+
+/** The `Migrator` of an app whose only module is this package's stub migrations. */
+export async function migrator(connections: Connections): Promise<Migrator> {
+  // Imported here: the temp-dir helper needs Vitest.
+  const { workspaceTempDir } = await import('../../../../scripts/test/temp-dir.js');
+  const app = {
+    modules: [{ name: 'stubs', migrations: new URL('../../stubs/migrations/', import.meta.url) }],
+    root: workspaceTempDir('marmeon-live-mysql-app-'),
+    container: { has: () => false, make: () => ({ driver: 'database', connection: 'default' }) },
+  };
+  return new Migrator(app as never, connections);
+}
+
 /** A backend on the infrastructure connection of `connections`, like the provider builds it. */
-export function openBackend(connections: Connections, driver: 'sqlite' | 'pgsql', options: Partial<DatabaseLiveOptions> = {}): DatabaseLiveBackend {
+export function openBackend(connections: Connections, driver: 'sqlite' | 'pgsql' | 'mysql', options: Partial<DatabaseLiveOptions> = {}): DatabaseLiveBackend {
   return new DatabaseLiveBackend(async () => ({ db: connections.infrastructure('default'), driver }), { pollMs: 500, logger: silent, redactor: new Redactor(), ...options });
+}
+
+/** Inserts rows in one statement, with the ids the table gives. */
+export async function insertRows(connections: Connections, hints: { channel: string | null; message: string; createdAt: number }[]): Promise<void> {
+  await sql`insert into live_hints (channel, message, created_at) values ${sql.join(hints.map((hint) => sql`(${hint.channel}, ${hint.message}, ${hint.createdAt})`))}`.execute(connections.get());
 }
 
 /** Every row of the table, oldest first. */

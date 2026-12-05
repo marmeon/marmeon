@@ -5,8 +5,8 @@ import { Redactor, type Clock } from '@marmeon/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { parseMessage, type LiveMessage } from './backend.ts';
-import { DatabaseLiveBackend, LIVE_HINTS_COLUMNS, LIVE_HINTS_TABLE } from './database.ts';
-import { connectionsAt, freshPostgres, migrate, openBackend, PGSQL_URL, recorder, rows, sqliteTarget, type LiveTarget } from './__fixtures__/database.ts';
+import { DatabaseLiveBackend, LIVE_HINTS_COLUMNS, LIVE_HINTS_TABLE, LIVE_TABLE_SHAPES } from './database.ts';
+import { connectionsAt, freshMysql, silent, freshPostgres, managedMysql, migrate, migrator, insertRows, openBackend, PGSQL_URL, recorder, rows, sqliteTarget, stubTables, type LiveTarget } from './__fixtures__/database.ts';
 
 const targets: readonly { name: string; run: boolean; fresh: () => Promise<{ target: LiveTarget; drop: () => Promise<void> }> }[] = [
   {
@@ -22,6 +22,7 @@ const targets: readonly { name: string; run: boolean; fresh: () => Promise<{ tar
     },
   },
   { name: 'Postgres', run: PGSQL_URL !== undefined, fresh: freshPostgres },
+  { name: 'MySQL', run: process.env.MARMEON_TEST_MYSQL_URL !== undefined, fresh: freshMysql },
 ];
 
 for (const { name, run, fresh } of targets) {
@@ -153,12 +154,31 @@ for (const { name, run, fresh } of targets) {
 
       it('removes a bounded batch per rule and run', async () => {
         const { clock, connections, backend } = await pruner();
-        await sql`with recursive n(i) as (select 1 union all select i + 1 from n where i < 2500)
-          insert into live_hints (channel, message, created_at) select null, '{"v":1,"kind":"end","scope":"x"}', ${clock.time} from n`.execute(connections.get());
+        await insertRows(connections, Array.from({ length: 2500 }, () => ({ channel: null, message: '{"v":1,"kind":"end","scope":"x"}', createdAt: clock.time })));
         clock.time += 6 * MINUTE;
         expect(await backend.prune()).toBe(1000);
         expect(await backend.prune()).toBe(1000);
         expect(await backend.prune()).toBe(500);
+        expect(await count(connections)).toBe(0);
+      });
+
+      it('removes at most a batch of superseded refresh rows per run, and the newest of the channel stays', async () => {
+        const { clock, connections, backend } = await pruner();
+        await insertRows(connections, Array.from({ length: 1101 }, () => ({ channel: 'orders.1', message: '{"v":1,"kind":"refresh","channel":"orders.1","only":null}', createdAt: clock.time })));
+        clock.time += 6 * MINUTE;
+        expect(await backend.prune()).toBe(1000);
+        expect(await backend.prune()).toBe(100);
+        expect(await backend.prune()).toBe(0);
+        expect((await rows(connections)).map((row) => row.channel)).toEqual(['orders.1']);
+      });
+
+      it('removes at most a batch of rows older than a day per run, whatever they are', async () => {
+        const { clock, connections, backend } = await pruner();
+        await insertRows(connections, Array.from({ length: 1100 }, (_, i) => ({ channel: `orders.${i}`, message: `{"v":1,"kind":"refresh","channel":"orders.${i}","only":null}`, createdAt: clock.time })));
+        clock.time += 25 * HOUR;
+        expect(await backend.prune()).toBe(1000);
+        expect(await backend.prune()).toBe(100);
+        expect(await backend.prune()).toBe(0);
         expect(await count(connections)).toBe(0);
       });
 
@@ -184,8 +204,8 @@ for (const { name, run, fresh } of targets) {
         const deletes: (string | undefined)[] = [];
         const stop = connections.onQuery((query) => void (query.sql.startsWith('delete') && deletes.push(store.getStore())));
         await store.run('request', () => backend.listen(() => {}));
-        // The three deletes of one run (the last rule runs after the table is already empty).
-        await vi.waitFor(() => expect(deletes).toHaveLength(3));
+        // The deletes of one run (the last rule runs after the table is already empty; on MySQL a rule that finds no id sends no delete, so only the first does).
+        await vi.waitFor(() => expect(deletes).toHaveLength(target.driver === 'mysql' ? 1 : 3));
         expect(await count(connections)).toBe(0);
         expect(deletes).toEqual(deletes.map(() => undefined));
         // Another old row: not before a minute (at most 72 s with the jitter) has passed.
@@ -240,10 +260,15 @@ for (const { name, run, fresh } of targets) {
         const heard: LiveMessage[] = [];
         await backendA.listen((message) => heard.push(message));
         const recreate = async () => {
+          if (target.driver === 'mysql') {
+            // `migrate:fresh`: MySQL commits at every schema change, so the Migrator runs it, not a transaction.
+            await stubTables(target.url, 'fresh');
+            return;
+          }
           await sql`drop table live_hints`.execute(connectionsB.get());
           await migrate(connectionsB);
         };
-        return { backendA, backendB, connectionsB, heard, logs: a.logs, recreate };
+        return { backendA, backendB, connectionsB, heard, logs: a.logs, recreate, target };
       }
       const restarted = (logs: { level: string; message: string }[]) => logs.filter((log) => log.message.includes('started again')).length;
 
@@ -261,16 +286,68 @@ for (const { name, run, fresh } of targets) {
         expect(restarted(logs)).toBe(1);
       });
 
-      it('notices a table that started again once its first row exists, and hears that row', async () => {
-        const { backendB, heard, logs, recreate } = await recreating();
+      it('hears the first row of a table that started again, and says once that it started again', async () => {
+        const { backendB, heard, logs, recreate, target } = await recreating();
         await recreate();
         await new Promise((resolve) => setTimeout(resolve, 150));
         expect(heard).toEqual([]);
-        expect(restarted(logs)).toBe(0);
+        // MySQL's counter of a table made anew reads 0 at once, below the cursor; the others have no counter to read before the first row.
+        expect(restarted(logs)).toBe(target.driver === 'mysql' ? 1 : 0);
         expect(logs.some((log) => log.message.includes('cannot be read'))).toBe(false);
         const first = await backendB.refresh('orders.1', null, undefined);
         await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: first }]));
         expect(restarted(logs)).toBe(1);
+      });
+
+      describe.runIf(name === 'MySQL')('when the id counter cannot be read on MySQL', () => {
+        // The counter is read with one statement on a pinned connection; here that read fails, finds no row or finds none that is a number.
+        // `answer` is what the select of the counter returns: the real callback of the backend runs on a connection that says so.
+        const asked = (answer: { next: number | string | null }[]) => (real: any) =>
+          new Proxy(real, {
+            get: (kysely, key) => {
+              if (key !== 'getExecutor') return typeof kysely[key] === 'function' ? kysely[key].bind(kysely) : kysely[key];
+              const executor = kysely.getExecutor();
+              return () =>
+                new Proxy(executor, {
+                  get: (target, member) =>
+                    member === 'executeQuery'
+                      ? (query: { sql: string }, ...rest: unknown[]) => (query.sql.includes('information_schema.tables') ? Promise.resolve({ rows: answer }) : target.executeQuery(query, ...rest))
+                      : typeof target[member] === 'function' ? target[member].bind(target) : target[member],
+                }) as never;
+            },
+          });
+        it.each([
+          ['fails', undefined],
+          ['finds no row', asked([])],
+          ['reads null', asked([{ next: null }])],
+        ] as const)('does not take the table for a new one when the read %s: nothing is delivered twice while it idles', async (_, intercept) => {
+          const { target, drop } = await fresh();
+          const producerConnections = connectionsAt(target);
+          const readerConnections = connectionsAt(target);
+          const logs = recorder();
+          const db = readerConnections.infrastructure('default');
+          const blind = new Proxy(db, { get: (kysely, key) => (key === 'connection' ? () => (intercept ? { execute: (callback: (connection: unknown) => Promise<unknown>) => (kysely as any).connection().execute((real: unknown) => callback(intercept(real))) } : { execute: () => { throw new Error('no counter for you'); } }) : typeof (kysely as any)[key] === 'function' ? (kysely as any)[key].bind(kysely) : (kysely as any)[key]) });
+          const producer = openBackend(producerConnections, 'mysql');
+          const backend = new DatabaseLiveBackend(async () => ({ db: blind, driver: 'mysql' }), { pollMs: 20, logger: logs.logger, redactor: new Redactor() });
+          try {
+            for (let index = 0; index < 3; index++) await producer.refresh('orders.1', null, undefined);
+            const heard: LiveMessage[] = [];
+            await backend.listen((message) => heard.push(message));
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(heard).toEqual([]);
+            expect(logs.logs.filter((log) => log.message.includes('started again'))).toEqual([]);
+            expect(logs.logs.filter((log) => log.message.includes('cannot be read'))).toHaveLength(1);
+            expect(logs.logs.filter((log) => log.level === 'error')).toEqual([]);
+            const id = await producer.refresh('orders.1', null, undefined);
+            await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: id }]));
+          } finally {
+            await backend.close();
+            await producer.close();
+            await readerConnections.destroy();
+            await producerConnections.destroy();
+            await drop();
+          }
+        });
       });
 
       it('prunes an old end row that is the newest row without taking the table for a new one', async () => {
@@ -394,6 +471,8 @@ for (const { name, run, fresh } of targets) {
           return { db: connections.infrastructure('default'), driver: target.driver };
         }, { pollMs: 5, logger, redactor: new Redactor(), clock: { now: () => time } });
         cleanups.push(drop, () => connections.destroy(), () => backend.close());
+        // This is about the log of polls; a prune that fails with the database logs on its own budget.
+        vi.spyOn(backend, 'prune').mockResolvedValue(0);
         await backend.listen(() => {});
         const polls = async (count: number) => {
           const until = calls + count;
@@ -428,6 +507,17 @@ for (const { name, run, fresh } of targets) {
         await new Promise((resolve) => setTimeout(resolve, 150));
         expect(logsA.map((log) => log.level)).toEqual(['error']);
         expect(logsA[0]!.message).toContain('Pruning');
+      });
+
+      it('a failed prune does not use the log budget of a failed poll', async () => {
+        const { backendA, backendB, connectionsB, logsA, listenA } = await two({ pollMs: 10 });
+        const prune = vi.spyOn(backendA, 'prune').mockRejectedValue(new Error('cannot delete'));
+        await listenA();
+        await vi.waitFor(() => expect(logsA.some((log) => log.message.includes('Pruning'))).toBe(true));
+        expect(prune).toHaveBeenCalledTimes(1);
+        await backendB.refresh('orders.7', null, undefined);
+        await sql`drop table live_hints`.execute(connectionsB.get());
+        await vi.waitFor(() => expect(logsA.filter((log) => log.level === 'error').map((log) => log.message.split(' ')[0])).toEqual(['Pruning', 'Polling']), { timeout: 10_000 });
       });
 
       describe('after polls failed, or ids went unseen', () => {
@@ -480,9 +570,10 @@ for (const { name, run, fresh } of targets) {
         it('keeps telling every prop to reload while the backlog of the stall comes in batches', async () => {
           const { clock, connectionsB, heard, fail } = await stalled();
           await fail(true);
-          await sql`with recursive n(i) as (select 1 union all select i + 1 from n where i < 1500)
-            insert into live_hints (channel, message, created_at)
-            select 'orders.' || i, '{"v":1,"kind":"refresh","channel":"orders.' || i || '","only":["status"]}', ${clock.time} from n`.execute(connectionsB.get());
+          await insertRows(
+            connectionsB,
+            Array.from({ length: 1500 }, (_, i) => ({ channel: `orders.${i + 1}`, message: `{"v":1,"kind":"refresh","channel":"orders.${i + 1}","only":["status"]}`, createdAt: clock.time })),
+          );
           clock.time += 6 * MINUTE;
           await fail(false);
           await vi.waitFor(() => expect(heard).toHaveLength(1500), { timeout: 10_000 });
@@ -555,16 +646,18 @@ for (const { name, run, fresh } of targets) {
         expect(logsA.filter((log) => log.level === 'error')).toHaveLength(1);
         const recreated = connectionsAt(target);
         try {
-          await migrate(recreated);
+          // MySQL commits at a schema change: the Migrator makes the table there, not a transaction.
+          await (target.driver === 'mysql' ? stubTables(target.url, 'migrate') : migrate(recreated));
         } finally {
           await recreated.destroy();
         }
-        await vi.waitFor(() => expect(logsA.filter((log) => log.level === 'info')).toHaveLength(1), { timeout: 10_000 });
+        // MySQL's counter of the table made anew is read at once, so it also says that the table started again.
+        await vi.waitFor(() => expect(logsA.filter((log) => log.level === 'info')).toHaveLength(target.driver === 'mysql' ? 2 : 1), { timeout: 10_000 });
         const id = await backendB.refresh('orders.7', null, undefined);
         await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.7', only: null, seq: id }]), { timeout: 10_000 });
       }, 30_000);
 
-      it('announces the recovery of a poll failure that came right behind a logged prune failure', async () => {
+      it('logs a poll failure that came right behind a logged prune failure, and announces its recovery', async () => {
         const { target, drop } = await fresh();
         const connections = connectionsAt(target);
         const { logger, logs } = recorder();
@@ -582,13 +675,14 @@ for (const { name, run, fresh } of targets) {
           throw new Error('cannot delete');
         });
         await backend.listen(() => {});
-        await vi.waitFor(() => expect(logs.map((log) => log.level)).toEqual(['error']), { timeout: 10_000 });
+        // The failed poll has a log budget of its own: the prune failure does not hide it.
+        await vi.waitFor(() => expect(logs.map((log) => log.level)).toEqual(['error', 'error']), { timeout: 10_000 });
         expect(logs[0]!.message).toContain('Pruning');
-        // The poll fails within the minute of that line, so it is not logged itself; its recovery still follows the logged error.
+        expect(logs[1]!.message).toContain('Polling');
         const until = calls + 3;
         await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(until), { timeout: 10_000 });
         failing = false;
-        await vi.waitFor(() => expect(logs.map((log) => log.level)).toEqual(['error', 'info']), { timeout: 10_000 });
+        await vi.waitFor(() => expect(logs.map((log) => log.level)).toEqual(['error', 'error', 'info']), { timeout: 10_000 });
       }, 30_000);
 
       it('runs its queries outside the context of the request that started it', async () => {
@@ -659,17 +753,27 @@ describe('the database backend never joins the app’s transaction', () => {
   });
 });
 
-describe.runIf(PGSQL_URL !== undefined)('the database backend on Postgres: ids that commit late', () => {
-  it('asks again for an id that became visible after a newer one', async () => {
-    const { target, drop } = await freshPostgres();
+describe.each([
+  { name: 'Postgres', run: PGSQL_URL !== undefined, fresh: freshPostgres },
+  // InnoDB hands out an id when the insert runs, not when it commits (innodb_autoinc_lock_mode=2), so a lower id can become visible after a higher one.
+  { name: 'MySQL', run: process.env.MARMEON_TEST_MYSQL_URL !== undefined, fresh: freshMysql },
+])('the database backend on $name: ids that commit late', ({ run, fresh }) => {
+  it.runIf(run)('asks again for an id that became visible after a newer one', async () => {
+    const { target, drop } = await fresh();
     const slow = connectionsAt(target);
     const other = connectionsAt(target);
     const reader = connectionsAt(target);
     const heard: LiveMessage[] = [];
-    const a = openBackend(reader, 'pgsql', { pollMs: 50 });
-    const b = openBackend(other, 'pgsql');
+    const a = openBackend(reader, target.driver, { pollMs: 50 });
+    const b = openBackend(other, target.driver);
+    const prune = a.prune.bind(a);
+    let pruned!: () => void;
+    const firstPrune = new Promise<void>((resolve) => (pruned = resolve));
+    vi.spyOn(a, 'prune').mockImplementationOnce(() => prune().finally(pruned));
     try {
       await a.listen((message) => heard.push(message));
+      // The first prune of the reader runs right after listen: it must be over before the slow insert holds a row, or it would wait for it.
+      await firstPrune;
       let commit!: () => void;
       const held = new Promise<void>((resolve) => (commit = resolve));
       let inserted!: () => void;
@@ -767,6 +871,180 @@ describe('the database backend on a SQLite table without AUTOINCREMENT', () => {
       await backend.close();
       await connections.destroy();
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the live_hints stub migration on MySQL', () => {
+  it('runs up and down through the Migrator, and creates exactly the shape the backend asks for', async () => {
+    const { target, drop } = await freshMysql({ record: true });
+    const connections = managedMysql((target as { url: string }).url);
+    try {
+      const tables = async () =>
+        (await sql<{ name: string }>`select table_name as name from information_schema.tables where table_schema = database() and table_name = 'live_hints'`.execute(connections.get<any>())).rows.map((row) => row.name);
+      expect(await tables()).toEqual(['live_hints']);
+      const { requireMysqlTables } = await import('@marmeon/database/internal');
+      // The golden shape equals what the migration made: any difference is refused.
+      await requireMysqlTables(connections.get<any>(), LIVE_TABLE_SHAPES, { what: 'LIVE_DRIVER=database', command: 'marmeon make:live-table' });
+      const migrations = await migrator(connections);
+      await migrations.rollback();
+      expect(await tables()).toEqual([]);
+      await migrations.migrate();
+      expect(await tables()).toEqual(['live_hints']);
+    } finally {
+      await connections.destroy();
+      await drop();
+    }
+  }, 60_000);
+
+  const withoutAutoIncrement = 'create table live_hints (id bigint not null primary key, channel varchar(200) collate utf8mb4_0900_bin null, message longtext not null, created_at bigint not null)';
+
+  it('refuses a table whose id counts without AUTO_INCREMENT at every entry point, writes and reads nothing, and works once the table is made right', async () => {
+    const { target, drop } = await freshMysql();
+    const connections = connectionsAt(target);
+    const backend = openBackend(connections, 'mysql');
+    try {
+      await sql`drop table live_hints`.execute(connections.get());
+      await sql.raw(withoutAutoIncrement).execute(connections.get());
+      await sql`insert into live_hints (id, channel, message, created_at) values (1, 'orders.1', '{}', 0)`.execute(connections.get());
+      const d6 = /^\[marmeon:D6\] .*AUTO_INCREMENT/;
+      await expect(backend.refresh('orders.1', null, undefined)).rejects.toThrow(d6);
+      await expect(backend.end('scope')).rejects.toThrow(d6);
+      await expect(backend.prune()).rejects.toThrow(d6);
+      await expect(backend.seqs(['orders.1'])).rejects.toThrow(d6);
+      await expect(backend.listen(() => {})).rejects.toThrow(d6);
+      expect((await rows(connections)).map((row) => row.id)).toEqual([1]);
+      // The check is made again after a failure.
+      await stubTables((target as { url: string }).url, 'fresh');
+      expect(await backend.refresh('orders.1', null, undefined)).toBeGreaterThan(0);
+    } finally {
+      await backend.close();
+      await connections.destroy();
+      await drop();
+    }
+  });
+
+  it('checks the shape once, not before every statement', async () => {
+    const { target, drop } = await freshMysql();
+    const connections = connectionsAt(target);
+    const backend = openBackend(connections, 'mysql');
+    const checks: string[] = [];
+    connections.onQuery((query) => void (query.sql.includes('information_schema.tables') && checks.push(query.sql)));
+    try {
+      await backend.refresh('orders.1', null, undefined);
+      await backend.refresh('orders.1', null, undefined);
+      await backend.seqs(['orders.1']);
+      expect(checks).toHaveLength(1);
+    } finally {
+      await backend.close();
+      await connections.destroy();
+      await drop();
+    }
+  });
+
+  it('prunes in two processes at once without a lost row or a failure: the newest row of every channel stays', async () => {
+    const { target, drop } = await freshMysql();
+    const clock = { time: 1_700_000_000_000, now() { return this.time; } };
+    const [a, b] = [connectionsAt(target), connectionsAt(target)];
+    const [first, second] = [openBackend(a, 'mysql', { clock }), openBackend(b, 'mysql', { clock })];
+    try {
+      const refresh = (channel: string) => `{"v":1,"kind":"refresh","channel":"${channel}","only":null}`;
+      // Older than a day, then superseded rows of 40 channels and end rows, all a few minutes old at the time of the prune.
+      await insertRows(a, Array.from({ length: 1200 }, (_, i) => ({ channel: `old.${i}`, message: refresh(`old.${i}`), createdAt: clock.time })));
+      clock.time += 2 * 86_400_000;
+      await insertRows(a, Array.from({ length: 1000 }, (_, i) => ({ channel: `orders.${i % 40}`, message: refresh(`orders.${i % 40}`), createdAt: clock.time })));
+      await insertRows(a, Array.from({ length: 300 }, () => ({ channel: null, message: '{"v":1,"kind":"end","scope":"x"}', createdAt: clock.time })));
+      clock.time += 6 * 60_000;
+      for (let round = 0; round < 20; round++) {
+        const removed = await Promise.all([first.prune(), second.prune()]);
+        if (removed.every((count) => count === 0)) break;
+      }
+      const left = await rows(a);
+      expect(left.map((row) => row.channel).sort()).toEqual(Array.from({ length: 40 }, (_, i) => `orders.${i}`).sort());
+      // The newest row of each of the 40 channels: ids 961 to 1000 of the second batch.
+      expect(left.every((row) => row.id > 1200 + 960)).toBe(true);
+    } finally {
+      await first.close();
+      await second.close();
+      await a.destroy();
+      await b.destroy();
+      await drop();
+    }
+  }, 60_000);
+
+  it('locks about the rows it deletes, not the backlog behind them: other processes can still insert', async () => {
+    const { target, drop } = await freshMysql();
+    const clock = { time: 1_700_000_000_000, now() { return this.time; } };
+    const connections = connectionsAt(target);
+    try {
+      // 20 000 hints and 10 000 end rows, all older than a day (and than five minutes): far more than the 1000 each rule deletes.
+      const hint = (i: number) => ({ channel: `orders.${i}`, message: `{"v":1,"kind":"refresh","channel":"orders.${i}","only":null}`, createdAt: clock.time });
+      const end = () => ({ channel: null, message: '{"v":1,"kind":"end","scope":"x"}', createdAt: clock.time });
+      for (let chunk = 0; chunk < 6; chunk++) {
+        await insertRows(connections, Array.from({ length: 5000 }, (_, i) => (chunk < 4 ? hint(chunk * 5000 + i) : end())));
+      }
+      clock.time += 2 * 86_400_000;
+      const locked = await connections.get<any>().connection().execute(async (pinned) => {
+        // Every statement of the prune runs inside one REPEATABLE READ transaction of this connection, so that the locks it takes are still there to count.
+        await sql`start transaction`.execute(pinned);
+        const backend = new DatabaseLiveBackend(async () => ({ db: pinned, driver: 'mysql' }), { pollMs: 1000, logger: silent, redactor: new Redactor(), clock });
+        const removed = await backend.prune();
+        const { rows } = await sql<{ n: number | string }>`select count(*) as n from performance_schema.data_locks where object_name = 'live_hints' and lock_type = 'RECORD'`.execute(pinned);
+        await sql`rollback`.execute(pinned);
+        return { removed, locks: Number(rows[0]!.n) };
+      });
+      expect(locked.removed).toBe(2000);
+      // About one record lock per deleted row (its secondary index entries carry implicit locks), and no more: a scan of the backlog would lock 30 000 rows.
+      expect(locked.locks).toBeLessThan(locked.removed * 4);
+    } finally {
+      await connections.destroy();
+      await drop();
+    }
+  }, 60_000);
+
+  it.each([
+    ['end rows', () => Array.from({ length: 3 }, () => ({ channel: null, message: '{"v":1,"kind":"end","scope":"x"}' }))],
+    ['superseded refresh rows', () => Array.from({ length: 3 }, () => ({ channel: 'orders.1', message: '{"v":1,"kind":"refresh","channel":"orders.1","only":null}' }))],
+    ['rows older than a day', () => Array.from({ length: 3 }, (_, i) => ({ channel: `orders.${i}`, message: `{"v":1,"kind":"refresh","channel":"orders.${i}","only":null}` }))],
+  ])('keeps a row that is fresh again when the delete of the prune comes: %s', async (_, hints) => {
+    const { target, drop } = await freshMysql();
+    const clock = { time: 1_700_000_000_000, now() { return this.time; } };
+    const reader = connectionsAt(target);
+    const writer = connectionsAt(target);
+    try {
+      await insertRows(writer, hints().map((hint) => ({ ...hint, createdAt: clock.time })));
+      clock.time += 2 * 86_400_000;
+      const db = reader.infrastructure('default');
+      let moved = false;
+      // After the select of the first rule that finds ids, and before its delete, another process makes every row young: the delete must leave them.
+      const racing = new Proxy(db, {
+        get: (kysely, key) => {
+          if (key !== 'getExecutor') return typeof (kysely as any)[key] === 'function' ? (kysely as any)[key].bind(kysely) : (kysely as any)[key];
+          const executor = (kysely as any).getExecutor();
+          return () =>
+            new Proxy(executor, {
+              get: (target, member) =>
+                member === 'executeQuery'
+                  ? async (query: { sql: string }, ...rest: unknown[]) => {
+                      const result = await target.executeQuery(query, ...rest);
+                      if (!moved && query.sql.startsWith('select') && !query.sql.includes('information_schema') && result.rows.length > 0) {
+                        moved = true;
+                        await sql`update live_hints set created_at = ${clock.time}`.execute(writer.get());
+                      }
+                      return result;
+                    }
+                  : typeof target[member] === 'function' ? target[member].bind(target) : target[member],
+            }) as never;
+        },
+      });
+      const backend = new DatabaseLiveBackend(async () => ({ db: racing, driver: 'mysql' }), { pollMs: 1000, logger: silent, redactor: new Redactor(), clock });
+      expect(await backend.prune()).toBe(0);
+      expect(moved).toBe(true);
+      expect(await rows(writer)).toHaveLength(3);
+    } finally {
+      await reader.destroy();
+      await writer.destroy();
+      await drop();
     }
   });
 });

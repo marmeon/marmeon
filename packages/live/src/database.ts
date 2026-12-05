@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SystemClock, type Clock, type Logger, type Redactor } from '@marmeon/core';
 import type { Connection } from '@marmeon/database';
+import type { MysqlTableShape } from '@marmeon/database/internal';
 import { messageText, parseMessage, type LiveBackend, type LiveMessage } from './backend.ts';
 
 /** The table `marmeon make:live-table` creates (the app owns the migration; the backend types it itself). */
@@ -9,7 +10,7 @@ export const LIVE_HINTS_TABLE = 'live_hints';
 export const LIVE_HINTS_COLUMNS = ['id', 'channel', 'message', 'created_at'];
 
 /** The database drivers the backend's SQL is written for: every caller that hands it a connection checks against this list. */
-export const DATABASE_LIVE_DRIVERS = ['sqlite', 'pgsql'] as const;
+export const DATABASE_LIVE_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
 
 /** What `LIVE_DRIVER=database` says of a connection on a driver the backend has no SQL for. */
 export const LIVE_DATABASE_DRIVER = { what: 'LIVE_DRIVER=database', instead: 'use LIVE_DRIVER=redis or memory' };
@@ -60,6 +61,40 @@ interface Row {
 
 type Sql = (typeof import('@marmeon/database'))['sql'];
 
+/** How many times in all a delete that InnoDB picked as a deadlock victim runs before the error is thrown. */
+const DEADLOCK_ATTEMPTS = 3;
+
+/** @internal Runs a single statement again when InnoDB rolled it back as a deadlock victim (errno 1213, SQLSTATE 40001): nothing of it applied. Any other error is thrown at once. */
+export async function untilNoDeadlock<R>(run: () => Promise<R>): Promise<R> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      const { errno, sqlState } = (typeof error === 'object' && error !== null ? error : {}) as { errno?: unknown; sqlState?: unknown };
+      if (attempt >= DEADLOCK_ATTEMPTS || errno !== 1213 || sqlState !== '40001') throw error;
+    }
+  }
+}
+
+/**
+ * The table as the migration of `marmeon make:live-table` creates it on MySQL. The backend refuses a table that differs, on first use (D6): its
+ * statements rest on the exact shape — `channel` compares byte by byte, and `id` is the AUTO_INCREMENT counter the insert id and the restart check read.
+ * The test of the stub migration on MySQL compares this with the database.
+ */
+export const LIVE_TABLE_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: LIVE_HINTS_TABLE,
+    columns: [
+      { name: 'id', type: 'bigint', nullable: false, text: false, autoIncrement: true },
+      { name: 'channel', type: 'varchar(200)', nullable: true, text: true },
+      { name: 'message', type: 'longtext', nullable: false, text: true },
+      { name: 'created_at', type: 'bigint', nullable: false, text: false },
+    ],
+    unique: ['id'],
+    indexes: [['channel', 'id'], ['created_at']],
+  },
+];
+
 /**
  * Hints in the app's database (`LIVE_DRIVER=database`): a row per hint, or per session that ended, in `live_hints`. A row
  * never carries data — the channel, the names of the props to reload, the scope of a session that ended. The `id` is the one
@@ -76,6 +111,8 @@ export class DatabaseLiveBackend implements LiveBackend {
   readonly #clock: Clock;
   readonly #listeners = new Set<(message: LiveMessage) => void>();
   #sql: Promise<Sql> | undefined;
+  /** The check of the table's shape on MySQL: made once, and again after a failure. */
+  #shapeChecked: Promise<void> | undefined;
   /** The highest id delivered (or skipped); undefined while the loop does not run. */
   #cursor: number | undefined;
   #start: Promise<void> | undefined;
@@ -101,7 +138,8 @@ export class DatabaseLiveBackend implements LiveBackend {
   #blindLogged = false;
   /** The next refreshes tell every prop to reload: rows may have gone unseen whose `only` they would have added to. */
   #widen = false;
-  #lastFailureLog = Number.NEGATIVE_INFINITY;
+  /** When a failure of each kind was last logged: a failed prune does not use the budget of a failed poll. */
+  readonly #lastFailureLog = { poll: Number.NEGATIVE_INFINITY, prune: Number.NEGATIVE_INFINITY };
   #lastInvalidLog = Number.NEGATIVE_INFINITY;
 
   /** `connection`: resolved on first use — the backend is built before the database package's provider boots. */
@@ -168,15 +206,43 @@ export class DatabaseLiveBackend implements LiveBackend {
    * reused, so a poller never takes a new row for one it has read. Every polling process runs it about once a minute.
    */
   async prune(): Promise<number> {
-    const { db, sql } = await this.#use();
+    const { db, sql, driver } = await this.#use();
     const now = this.#clock.now();
     const affected = async (statement: { execute: (db: Connection<any>) => Promise<{ numAffectedRows?: bigint | undefined }> }) => Number((await statement.execute(db)).numAffectedRows ?? 0n);
     const recent = now - SUPERSEDED_MS;
-    let removed = await affected(sql`delete from live_hints where id in (select id from live_hints where channel is null and created_at < ${recent} limit ${PRUNE_BATCH})`);
-    removed += await affected(sql`delete from live_hints where id in (select h.id from live_hints h where h.channel is not null and h.created_at < ${recent}
-      and exists (select 1 from live_hints n where n.channel = h.channel and n.id > h.id) limit ${PRUNE_BATCH})`);
-    removed += await affected(sql`delete from live_hints where id in (select id from live_hints where created_at < ${now - KEEP_MS} limit ${PRUNE_BATCH})`);
-    return removed;
+    switch (driver) {
+      case 'sqlite':
+      case 'pgsql': {
+        let removed = await affected(sql`delete from live_hints where id in (select id from live_hints where channel is null and created_at < ${recent} limit ${PRUNE_BATCH})`);
+        removed += await affected(sql`delete from live_hints where id in (select h.id from live_hints h where h.channel is not null and h.created_at < ${recent}
+          and exists (select 1 from live_hints n where n.channel = h.channel and n.id > h.id) limit ${PRUNE_BATCH})`);
+        removed += await affected(sql`delete from live_hints where id in (select id from live_hints where created_at < ${now - KEEP_MS} limit ${PRUNE_BATCH})`);
+        return removed;
+      }
+      case 'mysql': {
+        // A delete cannot read its own table (1093) nor take `limit` in a subquery (1235), and one that joins a derived table of the same table deadlocks between processes.
+        // A delete with `where … order by id limit` locks every row its scan meets (and the gaps), the whole backlog, which blocks the inserts of other processes. So every rule
+        // reads its ids with a plain select (a consistent read, no locks) and deletes them by id, which on a large table locks only those rows (a small one may be scanned whole, for a statement of under a millisecond). The same bound repeats in the delete: a row
+        // that changed meanwhile stays, and superseded stays superseded.
+        const byId = async (ids: { id: number | string }[], bound: ReturnType<Sql>) =>
+          ids.length === 0 ? 0 : untilNoDeadlock(() => affected(sql`delete from live_hints where id in (${sql.join(ids.map((row) => row.id))}) and ${bound}`));
+        let gone = await byId(
+          (await sql<{ id: number | string }>`select id from live_hints where channel is null and created_at < ${recent} order by id limit ${PRUNE_BATCH}`.execute(db)).rows,
+          sql`channel is null and created_at < ${recent}`,
+        );
+        gone += await byId(
+          (
+            await sql<{ id: number | string }>`select h2.id as id from live_hints h2 where h2.channel is not null and h2.created_at < ${recent}
+              and exists (select 1 from live_hints n where n.channel = h2.channel and n.id > h2.id) order by h2.id limit ${PRUNE_BATCH}`.execute(db)
+          ).rows,
+          sql`created_at < ${recent}`,
+        );
+        gone += await byId((await sql<{ id: number | string }>`select id from live_hints where created_at < ${now - KEEP_MS} order by id limit ${PRUNE_BATCH}`.execute(db)).rows, sql`created_at < ${now - KEEP_MS}`);
+        return gone;
+      }
+      default:
+        throw new Error(`The hints table has no prune on ${String(driver satisfies never)}.`);
+    }
   }
 
   #forgetDelivered(): void {
@@ -211,24 +277,24 @@ export class DatabaseLiveBackend implements LiveBackend {
       this.#failingSince = undefined;
     } catch (error) {
       this.#failingSince ??= this.#clock.now();
-      this.#failed(error, 'Polling the live_hints table failed; hints of other processes wait until it works again');
+      this.#failed('poll', error, 'Polling the live_hints table failed; hints of other processes wait until it works again');
     }
     if (!this.#stopped && this.#clock.now() >= this.#nextPrune) {
       this.#nextPrune = this.#clock.now() + PRUNE_EVERY_MS * (0.8 + Math.random() * 0.4);
       try {
         await this.prune();
       } catch (error) {
-        this.#failed(error, 'Pruning the live_hints table failed');
+        this.#failed('prune', error, 'Pruning the live_hints table failed');
       }
     }
     this.#schedule(full ? 0 : this.#options.pollMs);
   }
 
-  /** Logs a failure of the loop — at most once a minute, whatever the streak. Returns whether it logged. */
-  #failed(error: unknown, message: string): boolean {
+  /** Logs a failure of the loop — at most once a minute per kind, whatever the streak. Returns whether it logged. */
+  #failed(kind: 'poll' | 'prune', error: unknown, message: string): boolean {
     const now = this.#clock.now();
-    if (now - this.#lastFailureLog < LOG_EVERY_MS) return false;
-    this.#lastFailureLog = now;
+    if (now - this.#lastFailureLog[kind] < LOG_EVERY_MS) return false;
+    this.#lastFailureLog[kind] = now;
     this.#streakLogged = true;
     this.#options.logger.error(message, { exception: this.#options.redactor.text(String(error)) });
     return true;
@@ -255,6 +321,9 @@ export class DatabaseLiveBackend implements LiveBackend {
             from (select pg_get_serial_sequence('live_hints', 'id')::regclass as s) as counter`.execute(db)
         ).rows;
         break;
+      case 'mysql':
+        rows = await this.#mysqlCounter(db, sql);
+        break;
       default:
         throw new Error(`The hints table has no counter on ${String(driver satisfies never)}.`);
     }
@@ -271,6 +340,24 @@ export class DatabaseLiveBackend implements LiveBackend {
       return false;
     }
     return Number(last) < this.#cursor!;
+  }
+
+  /**
+   * The newest id the table has handed out on MySQL: its AUTO_INCREMENT counter is the next id, so one less. MySQL caches `information_schema` statistics
+   * (a day by default), so the read turns the cache off for its session — on one connection, since a session setting belongs to a connection, not to the pool.
+   * A value that cannot be read (no privilege, no row, an error) is none.
+   */
+  async #mysqlCounter(db: Connection<any>, sql: Sql): Promise<{ seq: number | string | null }[]> {
+    try {
+      return await db.connection().execute(async (connection) => {
+        await sql`set session information_schema_stats_expiry = 0`.execute(connection);
+        const { rows } = await sql<{ next: number | string | null }>`select auto_increment as next from information_schema.tables where table_schema = database() and table_name = 'live_hints'`.execute(connection);
+        const next = rows[0]?.next;
+        return [{ seq: next === null || next === undefined ? null : Number(next) - 1 }];
+      });
+    } catch {
+      return [];
+    }
   }
 
   /** One round: what is new, and the ids that were skipped over earlier. Returns whether the batch was full. */
@@ -370,15 +457,40 @@ export class DatabaseLiveBackend implements LiveBackend {
   }
 
   async #insert(channel: string | null, message: string): Promise<number> {
-    const { db, sql } = await this.#use();
-    const { rows } = await sql<{ id: number | string }>`insert into live_hints (channel, message, created_at) values (${channel}, ${message}, ${this.#clock.now()}) returning id`.execute(db);
-    return Number(rows[0]!.id);
+    const { db, sql, driver } = await this.#use();
+    switch (driver) {
+      case 'sqlite':
+      case 'pgsql': {
+        const { rows } = await sql<{ id: number | string }>`insert into live_hints (channel, message, created_at) values (${channel}, ${message}, ${this.#clock.now()}) returning id`.execute(db);
+        return Number(rows[0]!.id);
+      }
+      case 'mysql': {
+        const { insertId } = await sql`insert into live_hints (channel, message, created_at) values (${channel}, ${message}, ${this.#clock.now()})`.execute(db);
+        if (insertId === undefined) throw new Error('MySQL did not report the id of the hint it inserted.');
+        return Number(insertId);
+      }
+      default:
+        throw new Error(`The hints table has no insert on ${String(driver satisfies never)}.`);
+    }
   }
 
   async #use(): Promise<DatabaseLiveConnection & { sql: Sql }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of live.
     this.#sql ??= import('@marmeon/database').then((module) => module.sql);
     const [connection, sql] = await Promise.all([this.#connection(), this.#sql]);
+    // Before any statement: on MySQL its SQL rests on the exact table the migration creates (`AUTO_INCREMENT` id, byte-exact `channel`).
+    if (connection.driver === 'mysql') await this.#requireShape(connection.db);
     return { ...connection, sql };
+  }
+
+  /** A failed check is made again on the next call; calls that arrive while one runs share it. */
+  #requireShape(db: Connection<any>): Promise<void> {
+    this.#shapeChecked ??= import('@marmeon/database/internal')
+      .then(({ requireMysqlTables }) => requireMysqlTables(db, LIVE_TABLE_SHAPES, { what: 'LIVE_DRIVER=database', command: 'marmeon make:live-table' }))
+      .catch((error: unknown) => {
+        this.#shapeChecked = undefined;
+        throw error;
+      });
+    return this.#shapeChecked;
   }
 }
