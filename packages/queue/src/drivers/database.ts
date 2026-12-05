@@ -194,7 +194,7 @@ function joinsTransaction(connection: DatabaseQueueConnection): boolean {
  * REPEATABLE READ, the scan of an index range sets gap locks that block every push into the range for as long as the claim is open), and
  * a read sees the latest committed data. A deadlock victim lost the whole transaction: it runs again (see {@link retryDeadlock}).
  * Inside a transaction of the app (or `using(trx)`) no transaction is opened — the level is the app's to choose, and a retry would run
- * on a transaction that is gone — and `work` runs on it with locking reads only, which read the latest data at any level.
+ * on a transaction that is gone — and its locking reads see the latest data at any level. The picks of a claim with the column `priority` are plain reads of the snapshot of that transaction, so a pick that finds nothing is followed by the locking reads ({@link claimByPriority}).
  */
 function ownTransaction<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
   if (joinsTransaction(connection)) return work(connection.db);
@@ -246,13 +246,6 @@ function indexHint(sql: Sql, driver: QueueSqlDriver, index: string) {
   return driver === 'mysql' ? sql`force index (${sql.id(index)})` : sql``;
 }
 
-/**
- * MySQL: the optimizer hint that lifts the limit of recursive statements (`cte_max_recursion_depth`, 1000 by default) for the statement it starts: the walk over a queue's priorities has
- * one level for each priority up to the first that has a due job, and a statement that hits the limit throws (errno 3636) on every claim. Nothing on the other databases.
- */
-function unlimitedRecursion(sql: Sql, driver: QueueSqlDriver) {
-  return driver === 'mysql' ? sql`/*+ SET_VAR(cte_max_recursion_depth = 4294967295) */` : sql``;
-}
 
 /** `for update skip locked` where the database has it: one entry per driver the queue runs on. */
 function skipLocked(sql: Sql, driver: QueueSqlDriver) {
@@ -289,88 +282,68 @@ type Claimed = { id: number | string; queue: string; payload: string; attempts: 
 /**
  * The queues' heads for a table with the column `priority`, as common table expressions over a CTE `queues(name)` the caller defines.
  * Each queue that has a due job (its earliest unreserved job, a seek on the index of the first migration, is due) lists its priorities in order, from the lowest,
- * up to the first one that has a due job (`lanes`: one `priority > last … order by reserved_at, priority limit 1` seek each; on Postgres and SQLite never a scan of the queue's rows, on MySQL it reads the earlier rows of the queue, so the claim walks only a bounded number of priorities with seeks and uses this beyond), and last a lane for
+ * up to the first one that has a due job (`lanes`: one `priority > last … order by reserved_at, priority limit 1` seek each, never a scan of the queue's rows), and last a lane for
  * jobs whose priority is NULL (a column of the app's own may be nullable: they come after every number); the due job of that
  * lane with the lowest `(available_at, id)` is the queue's head (`heads`, `due`). The work is the queues times the distinct priorities
- * they hold up to the first due one, one seek each, whatever the number of jobs that are not due (on Postgres and SQLite; see above for MySQL): {@link PRIORITY_HEAD_INDEX} serves every
- * seek. `excluded` are jobs a claim (on Postgres or MySQL) found taken or locked.
+ * they hold up to the first due one, one seek each, whatever the number of jobs that are not due: {@link PRIORITY_HEAD_INDEX} serves every
+ * seek. `excluded` are jobs a Postgres claim found taken or locked.
  */
-function headsOf(sql: Sql, driver: QueueSqlDriver, { now, excluded, skipped }: { now: number; excluded: readonly number[]; skipped: ReturnType<Sql> }) {
+function headsOf(sql: Sql, driver: PortedDriver, { now, excluded, skipped }: { now: number; excluded: readonly number[]; skipped: ReturnType<Sql> }) {
   // Postgres takes the index only when the order is the index's whole order (it does not see `reserved_at is null` as an equality); SQLite does so only without the equality column.
   // Postgres reads `priority = x` as a constant and would drop it from the order; as a range the priority stays part of the order, which only this index gives.
   const same = driver === 'pgsql' ? sql`priority >= lanes.priority and priority <= lanes.priority` : sql`priority = lanes.priority`;
-  // MySQL orders by the index only when the order starts with the column an outer value fixes (`queue`, and `priority` of a lane): without it every seek reads all the unreserved jobs of the queue
-  // and sorts them. It leaves out `reserved_at`, which `is null` fixes to one value (as in `claimSelectStatements`).
-  const order = driver === 'pgsql' ? sql`order by reserved_at, priority, available_at, id` : driver === 'mysql' ? sql`order by queue, priority, available_at, id` : sql`order by reserved_at, available_at, id`;
-  const orderNull = driver === 'mysql' ? sql`order by queue, available_at, id` : order;
-  const byDue = driver === 'mysql' ? sql`order by queue, available_at` : sql`order by reserved_at, available_at`;
-  const byPriority = driver === 'mysql' ? sql`order by queue, priority` : sql`order by reserved_at, priority`;
+  const order = driver === 'pgsql' ? sql`order by reserved_at, priority, available_at, id` : sql`order by reserved_at, available_at, id`;
   const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
-  // MySQL: no `materialized` hint, and every derived table has a name.
-  const materialized = driver === 'mysql' ? sql`` : sql`materialized`;
-  const named = (name: string) => (driver === 'mysql' ? sql.raw(`as ${name}`) : sql``);
-  const dueAt = asBigint(sql, driver, now);
-  // MySQL takes another index for these seeks (the one of the first migration by the due time, or the fair claim's with a scan) and sorts, unless it is told which to walk.
-  const hint = (index: string) => indexHint(sql, driver, index);
-  const head = hint(PRIORITY_HEAD_INDEX);
-  const queueDue = hint(QUEUE_DUE_INDEX);
   // The seeks below name no due time: the first job of a priority by due time is read, and it is due or no job of that priority is. Without
   // a bound on the due time no older index can answer a seek for one priority in order, so the planner has only this index to walk.
   return sql`lanes(name, nul, priority) as (
         select name, case when lowest is null then 1 else 0 end, lowest from (
-          select name, (select priority from jobs ${head} where queue = queues.name and reserved_at is null and priority is not null ${byPriority} limit 1) as lowest
+          select name, (select priority from jobs where queue = queues.name and reserved_at is null and priority is not null order by reserved_at, priority limit 1) as lowest
             from queues
             where name is not null ${skipped}
-              and (select available_at from jobs ${queueDue} where queue = queues.name and reserved_at is null ${out} ${byDue} limit 1) <= ${dueAt}
-        ) ${named('q')}
+              and (select available_at from jobs where queue = queues.name and reserved_at is null ${out} order by reserved_at, available_at limit 1) <= cast(${now} as bigint)
+        )
         union all
         select name,
-            case when (select priority from jobs ${head} where queue = lanes.name and reserved_at is null and priority > lanes.priority ${byPriority} limit 1) is null then 1 else 0 end,
-            (select priority from jobs ${head} where queue = lanes.name and reserved_at is null and priority > lanes.priority ${byPriority} limit 1)
+            case when (select priority from jobs where queue = lanes.name and reserved_at is null and priority > lanes.priority order by reserved_at, priority limit 1) is null then 1 else 0 end,
+            (select priority from jobs where queue = lanes.name and reserved_at is null and priority > lanes.priority order by reserved_at, priority limit 1)
           from lanes
           where nul = 0
-            and not coalesce((select available_at from jobs ${head} where queue = lanes.name and reserved_at is null and ${same} ${out} ${order} limit 1) <= ${dueAt}, false)
+            and not coalesce((select available_at from jobs where queue = lanes.name and reserved_at is null and ${same} ${out} ${order} limit 1) <= cast(${now} as bigint), false)
       ),
-      heads(name, nul, priority, id) as ${materialized} (
-        select name, 0, priority, (select id from jobs ${head}
+      heads(name, nul, priority, id) as materialized (
+        select name, 0, priority, (select id from jobs
             where queue = lanes.name and reserved_at is null and ${same} ${out}
             ${order} limit 1)
           from lanes where nul = 0
         union all
-        select name, 1, null, (select id from jobs ${head}
+        select name, 1, null, (select id from jobs
             where queue = lanes.name and reserved_at is null and priority is null ${out}
-            ${orderNull} limit 1)
+            ${order} limit 1)
           from lanes where nul = 1
       ),
-      due(name, nul, priority, id, available_at) as ${materialized} (
+      due(name, nul, priority, id, available_at) as materialized (
         select name, nul, priority, id, available_at from (
           select name, nul, priority, id, (select available_at from jobs where jobs.id = heads.id) as available_at from heads where id is not null
-        ) ${named('d')} where available_at <= ${dueAt}
+        ) where available_at <= cast(${now} as bigint)
       )`;
 }
 
 /**
  * The id `reserveAny` picks from a table with the column `priority`, as a scalar: an expired claim first (the oldest claim, then the job
  * that became due first), else the head of every queue (but `except`) that became due first, by `(available_at, id)` — two aggregates, not a sort.
- * `only` limits the queues to those named (MySQL: the queues that are still open at the bound of {@link PickBounds}); `except` still leaves queues out. On Postgres and SQLite no step reads the jobs that are not due. On MySQL this statement runs only beyond the bound of {@link PickBounds} and reads the not-due jobs of the priorities it passes; below it {@link pickBySeeks} picks without it. See {@link headsOf}. `excluded` leaves out jobs a claim found taken or locked.
+ * No step reads the jobs that are not due; see {@link headsOf}. `excluded` leaves out jobs a claim found taken or locked.
  */
-function pickAny(sql: Sql, driver: QueueSqlDriver, { now, expired, except, excluded, only }: { now: number; expired: number; except: readonly string[]; excluded: readonly number[]; only?: readonly string[] }) {
+function pickAny(sql: Sql, driver: PortedDriver, { now, expired, except, excluded }: { now: number; expired: number; except: readonly string[]; excluded: readonly number[] }) {
   const others = except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`;
-  const notExcept = except.length === 0 ? sql`` : sql`and name not in (${sql.join(except)})`;
-  const skipped = only === undefined ? notExcept : sql`${notExcept} and name in (${sql.join(only)})`;
+  const skipped = except.length === 0 ? sql`` : sql`and name not in (${sql.join(except)})`;
   const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
-  // The queues, each once: the walk that seeks the next queue after each name, or on MySQL a loose index scan of QUEUE_DUE_INDEX — there the seek of "the next queue" in a correlated subquery
-  // reads every row after the name (a range checked again for each name), where the loose index scan visits one entry per queue.
-  const queueNames =
-    driver === 'mysql'
-      ? queueNamesQuery(sql)
-      : sql`select min(queue) from jobs
-            union all
-            select (select min(queue) from jobs where queue > queues.name) from queues where name is not null`;
   return sql`coalesce(
-        (select id from jobs where reserved_at <= ${asBigint(sql, driver, expired)} ${others} ${out} order by reserved_at, available_at, id limit 1),
+        (select id from jobs where reserved_at <= cast(${expired} as bigint) ${others} ${out} order by reserved_at, available_at, id limit 1),
         (with recursive queues(name) as (
-            ${queueNames}
+            select min(queue) from jobs
+            union all
+            select (select min(queue) from jobs where queue > queues.name) from queues where name is not null
           ),
           ${headsOf(sql, driver, { now, excluded, skipped })}
           select min(id) from due where available_at = (select min(available_at) from due))
@@ -383,10 +356,10 @@ function pickAny(sql: Sql, driver: QueueSqlDriver, { now, expired, except, exclu
  * candidate is the head of {@link headsOf}; the expired one comes from aggregates over the queue's expired claims (a range of
  * {@link PRIORITY_HEAD_INDEX}, no sort: the work follows the number of claims that ran out); the lower of the two wins.
  */
-function pickQueue(sql: Sql, driver: QueueSqlDriver, { queue, now, expired, excluded }: { queue: string; now: number; expired: number; excluded: readonly number[] }) {
+function pickQueue(sql: Sql, driver: PortedDriver, { queue, now, expired, excluded }: { queue: string; now: number; expired: number; excluded: readonly number[] }) {
   const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
-  const ran = sql`queue = ${queue} and reserved_at <= ${asBigint(sql, driver, expired)} ${out}`;
-  return sql`(with recursive queues(name) as (select ${driver === 'mysql' ? sql`cast(${queue} as char)` : sql`cast(${queue} as text)`}),
+  const ran = sql`queue = ${queue} and reserved_at <= cast(${expired} as bigint) ${out}`;
+  return sql`(with recursive queues(name) as (select cast(${queue} as text)),
         ${headsOf(sql, driver, { now, excluded, skipped: sql`` })},
         ep(priority) as (select min(priority) from jobs where ${ran}),
         ea(nul, priority, available_at) as (
@@ -413,14 +386,14 @@ function pickQueue(sql: Sql, driver: QueueSqlDriver, { queue, now, expired, excl
           from (select 1 as one) o left join ex e on true left join due d on true)`;
 }
 
-/** What `reserveAny` picks on a table with the column `priority`: the id, or null; `only` limits it to the queues named, `except` leaves queues out. Exported for the EXPLAIN test. */
-export function pickAnyStatement(sql: Sql, driver: QueueSqlDriver, args: { now: number; expired: number; except: readonly string[]; excluded?: readonly number[]; only?: readonly string[] }) {
-  return sql<{ id: number | string | null }>`select ${unlimitedRecursion(sql, driver)} ${pickAny(sql, driver, { excluded: [], ...args })} as id`;
+/** What `reserveAny` picks on a table with the column `priority`: the id, or null. Exported for the EXPLAIN test. */
+export function pickAnyStatement(sql: Sql, driver: PortedDriver, args: { now: number; expired: number; except: readonly string[]; excluded?: readonly number[] }) {
+  return sql<{ id: number | string | null }>`select ${pickAny(sql, driver, { excluded: [], ...args })} as id`;
 }
 
 /** What `reserve` picks from one queue on a table with the column `priority`: the id, or null. Exported for the EXPLAIN test. */
-export function pickQueueStatement(sql: Sql, driver: QueueSqlDriver, args: { queue: string; now: number; expired: number; excluded?: readonly number[] }) {
-  return sql<{ id: number | string | null }>`select ${unlimitedRecursion(sql, driver)} ${pickQueue(sql, driver, { excluded: [], ...args })} as id`;
+export function pickQueueStatement(sql: Sql, driver: PortedDriver, args: { queue: string; now: number; expired: number; excluded?: readonly number[] }) {
+  return sql<{ id: number | string | null }>`select ${pickQueue(sql, driver, { excluded: [], ...args })} as id`;
 }
 
 /**
@@ -540,9 +513,9 @@ export function lockPickedStatement(sql: Sql, { id, now, expired, queue, except 
 }
 
 /**
- * The bound of the pick by seeks on MySQL ({@link pickBySeeks}): `priorities`, how many priorities of one queue are walked without finding a due job. Beyond it the not-due jobs of the priorities passed are read:
- * `reserve` picks that queue with {@link pickQueueStatement}; `reserveAny` picks the queues that are open at the bound together with {@link pickAnyStatement} restricted to them (`only`). The driver's `pickBounds`
- * option lowers it for the tests; there is no setting for an app.
+ * The bound of the pick by seeks on MySQL ({@link pickBySeeks}): `priorities`, how many priorities of one queue are walked without finding a due job. Beyond it the due head of the queue is one ordered
+ * range read of {@link PRIORITY_HEAD_INDEX} ({@link beyondHeadsStatement}), which reads the not-due jobs of the better priorities once; `reserveAny` reads the queues that are open at the bound together, in chunks. The driver's
+ * `pickBounds` option lowers it for the tests; there is no setting for an app.
  */
 export interface PickBounds {
   readonly priorities: number;
@@ -594,15 +567,6 @@ export function expiredAnyStatement(sql: Sql, { expired, except, excluded = [] }
   return sql<{ id: number | string }>`select id from jobs where reserved_at <= ${asBigint(sql, 'mysql', expired)} ${others} ${out} order by reserved_at, available_at, id limit 1`;
 }
 
-/** The queues that have jobs, each once, by a loose index scan of {@link QUEUE_DUE_INDEX}: the list of queues of {@link pickAnyStatement} on MySQL (which runs for the queues that went beyond the bound of {@link PickBounds}). */
-function queueNamesQuery(sql: Sql) {
-  return sql`select queue from jobs ${indexHint(sql, 'mysql', QUEUE_DUE_INDEX)} group by queue`;
-}
-
-/** {@link queueNamesQuery} as a statement. Exported for the EXPLAIN test. */
-export function queueNamesStatement(sql: Sql) {
-  return sql<{ queue: string }>`${queueNamesQuery(sql)}`;
-}
 
 /** Whether `a` comes before `b`: a number before NULL, then the lower priority, the job that became due first, the lower id. */
 function comesBefore(a: Head, b: Head): boolean {
@@ -679,21 +643,45 @@ async function dueHeadBySeeks(sql: Sql, db: Connection<any>, { queue, now, exclu
   }
 }
 
-/** The job `id` as a head: its priority and when it became due. */
-async function headOf(sql: Sql, db: Connection<any>, id: number | string): Promise<Head | undefined> {
-  return (await sql<Head>`select id, priority, available_at from jobs where jobs.id = ${asBigint(sql, 'mysql', Number(id))}`.execute(db)).rows[0];
+/**
+ * The due head of each of `queues` beyond the bound of priorities, by one ordered range read for each (two branches, the numbers and then the lane of NULL, which MySQL would sort first): the first
+ * due job of the queue in the order of {@link PRIORITY_HEAD_INDEX}, `(priority, available_at, id)`. The read walks the index from the best priority and stops at the first due job, so it reads the not-due jobs
+ * of the better priorities once, not once for each priority it passes. All queues go into one statement of `union all` branches. Exported for the EXPLAIN test.
+ */
+export function beyondHeadsStatement(sql: Sql, { queues, now, excluded = [] }: { queues: readonly string[]; now: number; excluded?: readonly number[] }) {
+  const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
+  const head = indexHint(sql, 'mysql', PRIORITY_HEAD_INDEX);
+  const at = asBigint(sql, 'mysql', now);
+  const branches = queues.flatMap((queue) => [
+    sql`(select ${queue} as queue, 0 as nul, id, priority, available_at from jobs ${head} where queue = ${queue} and reserved_at is null and priority is not null and available_at <= ${at} ${out} order by priority, available_at, id limit 1)`,
+    sql`(select ${queue} as queue, 1 as nul, id, priority, available_at from jobs ${head} where queue = ${queue} and reserved_at is null and priority is null and available_at <= ${at} ${out} order by available_at, id limit 1)`,
+  ]);
+  return sql<{ queue: string; nul: number | string; id: number | string; priority: number | null; available_at: number | string }>`${sql.join(branches, sql` union all `)}`;
+}
+
+/** The due head of each queue of `queues` that has one, by {@link beyondHeadsStatement} in chunks of the size of a level statement. */
+async function beyondHeads(sql: Sql, db: Connection<any>, queues: readonly string[], { now, excluded, size }: { now: number; excluded: readonly number[]; size: number }): Promise<Head[]> {
+  const heads = new Map<string, { nul: number; head: Head }>();
+  for (let at = 0; at < queues.length; at += size) {
+    for (const row of (await beyondHeadsStatement(sql, { queues: queues.slice(at, at + size), now, excluded }).execute(db)).rows) {
+      const found = heads.get(row.queue);
+      // A number comes before the lane of NULL.
+      if (found === undefined || Number(row.nul) < found.nul) heads.set(row.queue, { nul: Number(row.nul), head: { id: row.id, priority: row.priority, available_at: row.available_at } });
+    }
+  }
+  return [...heads.values()].map(({ head }) => head);
 }
 
 /**
  * The id a claim on MySQL with the column `priority` picks, without a lock, by the rule of Postgres. `reserve` (a queue): the due head ({@link dueHeadBySeeks}) and the expired claim of the queue compete,
- * the lower `(priority, available_at, id)` wins; beyond the bound of priorities the due head is {@link pickQueueStatement}'s. `reserveAny`: the oldest expired claim, else the due head of each queue
+ * the lower `(priority, available_at, id)` wins; beyond the bound of priorities the due head is {@link beyondHeadsStatement}'s. `reserveAny`: the oldest expired claim, else the due head of each queue
  * (but `except`) that became due first. The queues are walked one priority at a time, all of them together: {@link queueHeadsStatement} answers for the lowest priority of every queue with a due job, then
- * {@link queueLevelStatement} for the next priority of the queues that are still open (one statement for each {@link LEVEL_QUEUES} of them, at each priority up to the bound). The queues still open at the bound are picked together by one {@link pickAnyStatement} restricted to them, which reads only their own not-due jobs, so they do not make the others read their backlog.
+ * {@link queueLevelStatement} for the next priority of the queues that are still open (one statement for each {@link LEVEL_QUEUES} of them, at each priority up to the bound). The queues still open at the bound get their due head from {@link beyondHeadsStatement}, which reads only their own not-due jobs, once.
  */
 async function pickBySeeks(sql: Sql, db: Connection<any>, { now, expired, queue, except = [], excluded, bounds = PICK_BOUNDS }: MysqlClaim & { excluded: readonly number[] }): Promise<number | string | null> {
   if (queue !== undefined) {
-    const due = await dueHeadBySeeks(sql, db, { queue, now, excluded, bounds });
-    if (due === 'beyond') return (await pickQueueStatement(sql, 'mysql', { queue, now, expired, excluded }).execute(db)).rows[0]?.id ?? null;
+    const walked = await dueHeadBySeeks(sql, db, { queue, now, excluded, bounds });
+    const due = walked === 'beyond' ? (await beyondHeads(sql, db, [queue], { now, excluded, size: 1 }))[0] : walked;
     const ran = (await expiredCandidateStatement(sql, { queue, expired, excluded }).execute(db)).rows[0];
     const best = due !== undefined && ran !== undefined ? (comesBefore(ran, due) ? ran : due) : (due ?? ran);
     return best?.id ?? null;
@@ -721,12 +709,8 @@ async function pickBySeeks(sql: Sql, db: Connection<any>, { now, expired, queue,
     for (let at = 0; at < open.length; at += size) settle((await queueLevelStatement(sql, { open: open.slice(at, at + size), excluded }).execute(db)).rows, next);
     open = next;
   }
-  // The queues still open went past the bound of priorities without a due job: one statement picks among them, and reads only their own backlog.
-  if (open.length > 0) {
-    const id = (await pickAnyStatement(sql, 'mysql', { now, expired, except, only: open.map(({ queue: name }) => name), excluded }).execute(db)).rows[0]?.id;
-    const head = id === null || id === undefined ? undefined : await headOf(sql, db, id);
-    if (head !== undefined && Number(head.available_at) <= now) take(head);
-  }
+  // The queues still open went past the bound of priorities without a due job: one ordered read of the index each, which reads only their own backlog.
+  for (const head of await beyondHeads(sql, db, open.map(({ queue: name }) => name), { now, excluded, size: bounds.levelQueues ?? LEVEL_QUEUES })) take(head);
   return winner.head?.id ?? null;
 }
 
@@ -735,13 +719,14 @@ async function pickBySeeks(sql: Sql, db: Connection<any>, { now, expired, queue,
  * ({@link writeClaim}); a pick another worker holds or took is left out of the next one, at most {@link PICK_ATTEMPTS} times. Then {@link claimWithoutPriority} takes what it can lock,
  * whatever its priority, also when the picks found only jobs this claim left out, so that a claim finds nothing only when no claimable job is free.
  */
-async function claimByPriority(sql: Sql, db: Connection<any>, args: MysqlClaim): Promise<Claimed | undefined> {
+async function claimByPriority(sql: Sql, db: Connection<any>, args: MysqlClaim & { joined: boolean }): Promise<Claimed | undefined> {
   const excluded: number[] = [];
   const { now, expired, queue } = args;
   for (let attempt = 0; attempt < PICK_ATTEMPTS; attempt += 1) {
     const id = await pickBySeeks(sql, db, { ...args, excluded });
     if (id === null) {
-      if (excluded.length === 0) return undefined;
+      // Inside a transaction of the app the picks are plain reads of its snapshot (REPEATABLE READ): a job committed since is not in it, so a pick that found nothing asks the locking reads, which see the latest data.
+      if (excluded.length === 0 && !args.joined) return undefined;
       break;
     }
     const picked = (await lockPickedStatement(sql, { id, now, expired, ...(queue === undefined ? { except: args.except ?? [] } : { queue }) }).execute(db)).rows[0];
@@ -782,7 +767,7 @@ async function claimOnMysql(connection: Used, args: MysqlClaim & { priority: boo
   const { sql } = connection;
   return ownTransaction(connection, async (db) => {
     if (!args.priority) return claimWithoutPriority(sql, db, args);
-    return claimByPriority(sql, db, args);
+    return claimByPriority(sql, db, { ...args, joined: joinsTransaction(connection) });
   });
 }
 

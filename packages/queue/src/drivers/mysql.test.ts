@@ -737,6 +737,8 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
       ['the due index under another name', [`alter table jobs rename index ${DUE} to jobs_due`], `rename index \`jobs_due\` to \`${DUE}\``],
       ['a missing priority index', [`drop index ${HEAD} on jobs`], `add index \`${HEAD}\` (\`queue\`, \`reserved_at\`, \`priority\`, \`available_at\`, \`id\`)`],
       ['a missing due index', [`drop index ${DUE} on jobs`], `add index \`${DUE}\` (\`queue\`, \`reserved_at\`, \`available_at\`)`],
+      ['an invisible due index', [`alter table jobs alter index ${DUE} invisible`], `alter index \`${DUE}\` visible`],
+      ['an invisible priority index', [`alter table jobs alter index ${HEAD} invisible`], `alter index \`${HEAD}\` visible`],
     ];
     for (const [label, statements, message] of indexes) {
       it(`refuses jobs with ${label}, and the statement it prints makes every claim work`, async () => {

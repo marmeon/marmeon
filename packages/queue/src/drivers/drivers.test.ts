@@ -5,7 +5,7 @@ import { connectionOptions, databaseConnections, databaseKindsAndMysql, openDriv
 import type { FailedJob, FailedJobStore, ReservedJob } from '../driver.ts';
 import { MAX_DELAY_SECONDS, QueueError } from '../registry.ts';
 import { MemoryQueueDriver } from './memory.ts';
-import { claimAnyStatement, claimByIdStatement, claimSelectStatements, claimFallbackStatement, DatabaseQueueDriver, expiredAnyStatement, expiredCandidateStatement, FAIR_CLAIM_INDEX, laneHeadStatement, lockPickedStatement, nextPriorityStatement, PICK_ATTEMPTS, type PickBounds, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX, queueDueStatement, queueHeadsStatement, queueLevelStatement, queueNamesStatement } from './database.ts';
+import { beyondHeadsStatement, claimAnyStatement, claimByIdStatement, claimSelectStatements, claimFallbackStatement, DatabaseQueueDriver, expiredAnyStatement, expiredCandidateStatement, FAIR_CLAIM_INDEX, laneHeadStatement, lockPickedStatement, nextPriorityStatement, PICK_ATTEMPTS, type PickBounds, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX, queueDueStatement, queueHeadsStatement, queueLevelStatement } from './database.ts';
 
 // Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the contract suite, the settling and failed jobs of a `jobs` table (without the priority column unless a suite asks for it).
 async function withQueue(kind: (typeof queueKindsAndMysql)[number], test: (queue: QueueUnderTest<QueueTarget | MysqlTarget>) => Promise<void>, options: { retryAfterSeconds?: number; priorities?: boolean } = {}): Promise<void> {
@@ -1275,9 +1275,9 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a pr
 
   // Postgres and SQLite plans; the MySQL plans are checked in the describe of the statements of the priority column.
   (kind === 'mysql' ? it.skip : it).each([
-    ['reserve', (now: number, expired: number) => pickQueueStatement(sql, kind, { queue: 'a', now, expired }), RESERVE],
-    ['reserveAny', (now: number, expired: number) => pickAnyStatement(sql, kind, { now, expired, except: [] }), ANY],
-    ['reserveAny with except', (now: number, expired: number) => pickAnyStatement(sql, kind, { now, expired, except: ['z'] }), ANY],
+    ['reserve', (now: number, expired: number) => pickQueueStatement(sql, kind as 'pgsql' | 'sqlite', { queue: 'a', now, expired }), RESERVE],
+    ['reserveAny', (now: number, expired: number) => pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired, except: [] }), ANY],
+    ['reserveAny with except', (now: number, expired: number) => pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired, except: ['z'] }), ANY],
   ])('picks for %s through seeks — no sort, no scan, and none of the delayed jobs read, however many there are (EXPLAIN)', async (_name, statement, expected) => {
     await withColumn(kind, async ({ driver, connections }) => {
       await withBacklog(driver, connections!);
@@ -1389,7 +1389,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a pr
         .get()
         .transaction()
         .execute(async (trx) => {
-          const picked = (await pickAnyStatement(sql, kind, { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
+          const picked = (await pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
           expect((await claimByIdStatement(sql, { id: picked, now, expired: now - 90_000 }).execute(trx)).rows).toHaveLength(1);
           await during();
         });
@@ -1459,7 +1459,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, with a pr
             .transaction()
             .execute(async (trx) => {
               for (let held = 0; held < PICK_ATTEMPTS; held += 1) {
-                const id = (await pickAnyStatement(sql, kind, { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
+                const id = (await pickAnyStatement(sql, kind as 'pgsql' | 'sqlite', { now, expired: now - 90_000, except: [] }).execute(trx)).rows[0]!.id!;
                 expect((await claimByIdStatement(sql, { id, now, expired: now - 90_000 }).execute(trx)).rows).toHaveLength(1);
               }
               const taken = [(await second.reserveAny())?.payload, (await second.reserve(['a']))?.payload];
@@ -2003,7 +2003,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
     expect(Math.abs(large - small), `rows read for 3 queues of 1000 jobs: ${small}, of 4000: ${large}`).toBeLessThan(READS);
   }, 120_000);
 
-  it('sends only the queue that goes beyond the bound to the single statement: a flooded queue does not make reserveAny read the backlog of another', async () => {
+  it('reads only the queue that goes beyond the bound by its ordered range read: a flooded queue does not make reserveAny read the backlog of another', async () => {
     await withColumn('mysql', async ({ driver, connections, clock }) => {
       await driver.pushMany!(Array.from({ length: 100_000 }, () => ({ queue: 'bulk', payload: 'later', delaySeconds: 3600, priority: -5 })));
       await driver.push('bulk', 'bulk due', 0, { priority: 0 });
@@ -2023,7 +2023,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
   }, 120_000);
 
   /** The statements one `reserveAny` sends and the rows it reads, on the jobs `fill` pushes. */
-  const pollWith = async (fill: (driver: QueueUnderTest['driver'], clock: QueueUnderTest['clock']) => Promise<void>, pickBounds?: PickBounds, except: readonly string[] = []) => {
+  const pollWith = async (fill: (driver: QueueUnderTest['driver'], clock: QueueUnderTest['clock']) => Promise<void>, pickBounds?: PickBounds, except: readonly string[] = [], only?: string) => {
     let result = { statements: 0, read: 0, claimed: undefined as string | undefined, single: false };
     await withColumn('mysql', async ({ driver, connections, clock }) => {
       await fill(driver, clock);
@@ -2032,14 +2032,14 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
       let single = false;
       let claimed: string | undefined;
       const read = await reads(connections!, async (db) => {
-        // The statement that carries the hint that lifts the limit of recursion is the single one, which reads the not-due jobs.
-        const counted = db.withPlugin({ transformQuery: ({ node }) => (statements++, (single ||= JSON.stringify(node).includes('cte_max_recursion_depth')), node), transformResult: async ({ result }) => result });
+        // The beyond-bound statement is the one that names the lane of NULL as `nul`.
+        const counted = db.withPlugin({ transformQuery: ({ node }) => (statements++, (single ||= JSON.stringify(node).includes(' as nul')), node), transformResult: async ({ result }) => result });
         const queue = new DatabaseQueueDriver({ db: counted as Connection<any>, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock, ...(pickBounds === undefined ? {} : { pickBounds }) });
         await queue.size('queue 000');
         return async () => {
           statements = 0;
           single = false;
-          claimed = (await queue.reserveAny(except))?.payload;
+          claimed = (only === undefined ? await queue.reserveAny(except) : await queue.reserve([only]))?.payload;
         };
       });
       result = { statements, read, claimed, single };
@@ -2055,7 +2055,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
   const behind = (queues: number, later = 1) => (driver: QueueUnderTest['driver']) =>
     driver.pushMany!(Array.from({ length: queues }, (_, n) => `queue ${String(n).padStart(3, '0')}`).flatMap((queue) => [...Array.from({ length: later }, () => ({ queue, payload: `${queue} later`, delaySeconds: 3600, priority: -1 })), { queue, payload: `${queue} due`, delaySeconds: 0, priority: 0 }]));
 
-  it('does not send queues to the single statement because other queues have better priorities with nothing due', async () => {
+  it('does not send queues to the beyond-bound read because other queues have better priorities with nothing due', async () => {
     const mixed = await pollWith(async (driver) => {
       await driver.pushMany!(Array.from({ length: 100_000 }, () => ({ queue: 'bulk', payload: 'later', delaySeconds: 3600, priority: -5 })));
       await driver.push('bulk', 'bulk due', 0, { priority: 0 });
@@ -2077,7 +2077,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
     expect(many.claimed).toBe('queue 000 due');
     // The expired claim, the heads, 15 levels of 3 statements each (300 queues at 100 a statement), the one statement for all of them, the head, the lock and the write.
     expect(many.statements, 'statements for 300 queues beyond the bound').toBeLessThanOrEqual(60);
-    expect(many.single, 'the single statement runs above the bound').toBe(true);
+    expect(many.single, 'the beyond-bound statement runs above the bound').toBe(true);
   }, 180_000);
 
   it('crosses the size of a level statement: more queues than it answers for take more statements, and the same job', async () => {
@@ -2100,7 +2100,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
       undefined,
       ['mail'],
     );
-    expect(result.single, 'the queue beyond the bound was picked by the single statement').toBe(true);
+    expect(result.single, 'the queue beyond the bound was picked by the beyond-bound statement').toBe(true);
     expect(result.claimed).toBe('queue 000 due');
   }, 120_000);
 
@@ -2115,13 +2115,46 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
     });
   });
 
-  it('walks at most 15 levels of a queue with 40 priorities that are not due, and takes the single statement only above the bound', async () => {
+  /** `bulk` has `priorities` priorities of `each` delayed jobs ahead of one due job; `mail` has one due job, pushed first. */
+  const backlog = (priorities: number, each: number) => async (driver: QueueUnderTest['driver']) => {
+    await driver.push('mail', 'mail due', 0, { priority: 0 });
+    for (let p = 0; p < priorities; p += 1) await driver.pushMany!(Array.from({ length: each }, () => ({ queue: 'bulk', payload: 'later', delaySeconds: 3600, priority: p - priorities - 10 })));
+    await driver.push('bulk', 'bulk due', 0, { priority: 5 });
+  };
+
+  it('reads the not-due jobs of the better priorities of a queue beyond the bound once, not once for each priority it passes', async () => {
+    const jobs = 30 * 1_000;
+    const own = await pollWith(backlog(30, 1_000), undefined, [], 'bulk');
+    expect(own.claimed).toBe('bulk due');
+    expect(own.read, `rows read by reserve of a queue with ${jobs} delayed jobs on 30 priorities ahead of the due one`).toBeLessThan(jobs * 2);
+    const any = await pollWith(backlog(30, 1_000));
+    expect(any.claimed, 'the due job pushed first goes first').toBe('mail due');
+    expect(any.read, 'rows read by reserveAny while another queue has that backlog').toBeLessThan(jobs * 2);
+    expect(any.statements, 'statements of reserveAny').toBeLessThanOrEqual(20);
+  }, 180_000);
+
+  it.each(['reserve', 'reserveAny'] as const)('claims in a transaction of the app, with %s, a job that was committed after its first read, when the pick finds nothing', async (how) => {
+    await withColumn('mysql', async ({ connections, clock, driver }) => {
+      const db = connections!.get<any>();
+      const database = new DatabaseQueueDriver({ db, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock });
+      const claimed = await db.transaction().execute(async (trx: Connection<any>) => {
+        // The snapshot of this transaction (REPEATABLE READ) is taken at its first read.
+        await sql`select count(*) as n from jobs`.execute(trx);
+        await driver.push('mail', 'committed since', 0, { priority: 1 });
+        const through = database.using(trx);
+        return (how === 'reserve' ? await through.reserve(['mail']) : await through.reserveAny())?.payload;
+      });
+      expect(claimed, 'a claimable job was committed since: the claim takes it').toBe('committed since');
+    });
+  });
+
+  it('walks at most 15 levels of a queue with 40 priorities that are not due, and reads a head by the beyond-bound statement only above the bound', async () => {
     const above = await pollWith(deep(2, 40));
     expect(above.claimed).toBe('queue 000 due');
     expect(above.single, 'above the bound').toBe(true);
-    expect(above.statements, 'statements: 2 + 15 levels + the single statement, its head, the lock and the write').toBeLessThanOrEqual(25);
+    expect(above.statements, 'statements: 2 + 15 levels + the beyond-bound read, the lock and the write').toBeLessThanOrEqual(25);
     const below = await pollWith(deep(2, 5));
-    expect(below.single, 'below the bound the single statement never runs').toBe(false);
+    expect(below.single, 'below the bound the beyond-bound statement never runs').toBe(false);
   }, 120_000);
 
   it('reads for reserveAny do not grow with the jobs that are not due: 200 queues with 20 of them each read what 200 queues with one read', async () => {
@@ -2162,7 +2195,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
     });
   });
 
-  it('takes the single statement above the bound of priorities without a due job, and the seeks below it', async () => {
+  it('reads the due head of a queue by its ordered range read above the bound of priorities without a due job, and by seeks below it', async () => {
     const claimWith = async (pickBounds: PickBounds | undefined) => {
       let read = 0;
       let claimed: string | undefined;
@@ -2173,8 +2206,8 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
         await driver.push('a', 'due', 0, { priority: 5 });
         await sql`analyze table jobs`.execute(connections!.get());
         read = await reads(connections!, async (db) => {
-          // The recursive statement is the one that carries the hint that lifts the limit of recursion.
-          const traced = db.withPlugin({ transformQuery: ({ node }) => (recursive.push(JSON.stringify(node).includes('cte_max_recursion_depth')), node), transformResult: async ({ result }) => result });
+          // The beyond-bound statement is the one that names the lane of NULL as `nul`.
+          const traced = db.withPlugin({ transformQuery: ({ node }) => (recursive.push(JSON.stringify(node).includes(' as nul')), node), transformResult: async ({ result }) => result });
           const queue = new DatabaseQueueDriver({ db: traced as Connection<any>, driver: 'mysql', hasPriority: async () => true }, { retryAfterSeconds: 90, clock, ...(pickBounds === undefined ? {} : { pickBounds }) });
           await queue.size('a');
           recursive.length = 0;
@@ -2185,14 +2218,14 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
       return { read, single: recursive.some(Boolean) };
     };
     const above = await claimWith(undefined);
-    expect(above.single, 'above the bound the recursive statement runs').toBe(true);
-    expect(above.read, 'rows read above the bound: the single statement reads the not-due jobs of the better priorities').toBeGreaterThan(1_000);
+    expect(above.single, 'above the bound the statement of the ordered range read runs').toBe(true);
+    expect(above.read, 'rows read above the bound: the ordered read reads the not-due jobs of the better priorities').toBeGreaterThan(1_000);
     const below = await claimWith({ priorities: 25 });
     expect(below.single, 'below the bound it never runs').toBe(false);
     expect(below.read, 'rows read below the bound: seeks only').toBeLessThan(READS * 4);
   }, 120_000);
 
-  it('picks the same job on the seeks and on the single statement, in the order of Postgres: NULL last, expired claims at their own priority, delays', async () => {
+  it('picks the same job on the seeks and on the beyond-bound read, in the order of Postgres: NULL last, expired claims at their own priority, delays', async () => {
     const drain = async (pickBounds: PickBounds, how: 'reserve' | 'reserveAny') => {
       const order: string[] = [];
       await withColumn('mysql', async ({ connections, clock }) => {
@@ -2247,7 +2280,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
     }
   }, 180_000);
 
-  it('claims past more than a thousand priorities that are not due (a recursive statement is not cut at 1000 levels)', async () => {
+  it('claims past more than a thousand priorities that are not due, by the beyond-bound read, whatever the number of them', async () => {
     await withColumn('mysql', async ({ driver }) => {
       await driver.pushMany!(Array.from({ length: 1001 }, (_, n) => ({ queue: 'a', payload: `later ${n}`, delaySeconds: 3600, priority: n - 1000 })));
       await driver.push('a', 'due a', 0, { priority: 1 });
@@ -2297,15 +2330,10 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
     ['the heads of every queue with a due job, but some, without the jobs a claim excluded', { head: true, groupBy: true, statement: (_id: number) => queueHeadsStatement(sql, { now: NOW, except: ['z'], excluded: [1, 2] }) }],
     ['the next priority of queues that are still open', { head: true, groupBy: false, statement: (_id: number) => queueLevelStatement(sql, { open: [{ queue: 'a', after: -3 }, { queue: 'b', after: 0 }] }) }],
     ['the next priority of queues that are still open, without the jobs a claim excluded', { head: true, groupBy: false, statement: (_id: number) => queueLevelStatement(sql, { open: [{ queue: 'a', after: -3 }], excluded: [1, 2] }) }],
-    ['the list of the queues', { head: false, groupBy: true, statement: (_id: number) => queueNamesStatement(sql) }],
-    ['the pick of reserve', { head: true, groupBy: false, statement: (_id: number) => pickQueueStatement(sql, 'mysql', { queue: 'a', now: NOW, expired: EXPIRED }) }],
-    ['the pick of reserve without the jobs a claim excluded', { head: true, groupBy: false, statement: (_id: number) => pickQueueStatement(sql, 'mysql', { queue: 'a', now: NOW, expired: EXPIRED, excluded: [1, 2] }) }],
+    ['the due head of queues beyond the bound', { head: true, groupBy: false, statement: (_id: number) => beyondHeadsStatement(sql, { queues: ['a', 'b'], now: NOW }) }],
+    ['the due head of queues beyond the bound, without the jobs a claim excluded', { head: true, groupBy: false, statement: (_id: number) => beyondHeadsStatement(sql, { queues: ['a'], now: NOW, excluded: [1, 2] }) }],
     ['the lock of a picked job', { head: false, groupBy: false, statement: (id: number) => lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED }) }],
     ['the lock of a picked job of a queue', { head: false, groupBy: false, statement: (id: number) => lockPickedStatement(sql, { id, now: LATER, expired: EXPIRED, queue: 'a' }) }],
-    ['the pick of reserveAny', { head: true, groupBy: true, statement: (_id: number) => pickAnyStatement(sql, 'mysql', { now: NOW, expired: EXPIRED, except: [] }) }],
-    ['the pick of reserveAny restricted to some queues', { head: true, groupBy: true, statement: (_id: number) => pickAnyStatement(sql, 'mysql', { now: NOW, expired: EXPIRED, except: [], only: ['a', 'b'] }) }],
-    ['the pick of reserveAny with except', { head: true, groupBy: true, statement: (_id: number) => pickAnyStatement(sql, 'mysql', { now: NOW, expired: EXPIRED, except: ['z'] }) }],
-    ['the pick of reserveAny without the jobs a claim excluded', { head: true, groupBy: true, statement: (_id: number) => pickAnyStatement(sql, 'mysql', { now: NOW, expired: EXPIRED, except: [], excluded: [1, 2] }) }],
   ])('reads %s through an index of jobs, in order and without a sort (EXPLAIN)', async (_name, { head, groupBy, statement }) => {
     await withColumn('mysql', async ({ driver, connections }) => {
       // Rows to plan for, and statistics that know them: on an empty table the optimizer reads nothing and may name no index.

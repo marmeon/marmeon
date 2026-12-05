@@ -17,7 +17,8 @@ export interface MysqlColumnShape {
 
 /**
  * A non-unique index: its columns, or its columns with the exact name the migration gives it. MySQL matches an index by its columns alone; a store whose statements name an index
- * (`force index`) declares the name, and the table is then refused when an index with those columns has another one.
+ * (`force index`) declares the name, and the table is then refused when an index with those columns has another one, or when that index is invisible (an invisible index is left out of every
+ * plan, and a statement that names it fails with errno 1176).
  */
 export type MysqlIndexShape = readonly string[] | { readonly columns: readonly string[]; readonly name: string };
 
@@ -82,6 +83,7 @@ interface IndexRow {
   /** `null` for a part of a functional index, which has no column. */
   column_name: string | null;
   sub_part: number | string | null;
+  is_visible: string;
 }
 
 interface ForeignKeyRow {
@@ -116,7 +118,7 @@ export async function requireMysqlTables(db: Kysely<any>, shapes: readonly Mysql
     sql<TableRow>`select table_name as table_name, engine as engine from information_schema.tables where table_schema = database() and table_name in (${names})`.execute(db),
     sql<ColumnRow>`select table_name as table_name, column_name as column_name, column_type as column_type, character_set_name as character_set_name, collation_name as collation_name,
       is_nullable as is_nullable, extra as extra, column_default as column_default from information_schema.columns where table_schema = database() and table_name in (${names})`.execute(db),
-    sql<IndexRow>`select table_name as table_name, index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part
+    sql<IndexRow>`select table_name as table_name, index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part, is_visible as is_visible
       from information_schema.statistics where table_schema = database() and table_name in (${names})`.execute(db),
     // MySQL shows a trigger only to a role with the TRIGGER privilege on the table. The check does not ask for that privilege (the role
     // could then create triggers): for a role without it this query finds none.
@@ -283,6 +285,8 @@ class Difference {
     for (const index of [...rest]) {
       const at = wanted.findIndex((entry) => whole(index.parts, entry.columns) && (entry.name === undefined || entry.name === index.name));
       if (at >= 0) {
+        // An invisible index is left out of every plan, and a statement that names it fails (errno 1176): the shape names the indexes statements use, and those must be visible.
+        if (wanted[at]!.name !== undefined && index.parts[0]!.is_visible === 'NO') this.#refuse(`has the index ${index.name}, which is invisible, and the statements of the store name it`, `alter table ${table} alter index ${quote(index.name)} visible`);
         wanted.splice(at, 1);
         rest.splice(rest.indexOf(index), 1);
       }
