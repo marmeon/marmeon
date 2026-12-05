@@ -246,11 +246,21 @@ describe.each(driversWithMysql)('relations on %s', (driver) => {
       expect(await titles((q) => q.select(['articles.title']).orderBy('articles.title', 'desc'), true)).toEqual({ title: 'delta' });
     });
 
-    it.runIf(driver === 'mysql')('refuses an ordered relation made of a union with D29, before the statement is sent', async () => {
+    it('refuses a union in an ordered relation on every driver, before the statement is sent', async () => {
       queries.length = 0;
       await expect(
         titles((q) => q.select(['articles.title']).union((eb: any) => eb.selectFrom('articles').select(['articles.title'])).orderBy('title')),
-      ).rejects.toThrow(/^\[marmeon:D29\] An ordered relation that loads a list and is made of a union does not run on MySQL/);
+      ).rejects.toThrow(/in the callback would add rows of other owners/);
+      expect(queries).toHaveLength(0);
+    });
+
+    it.runIf(driver === 'mysql')('refuses an ordered relation made of an intersect or an except with D29, before the statement is sent', async () => {
+      queries.length = 0;
+      for (const operator of ['intersect', 'except'] as const) {
+        await expect(
+          titles((q: any) => q.select(['articles.title'])[operator]((eb: any) => eb.selectFrom('articles').select(['articles.title'])).orderBy('title')),
+        ).rejects.toThrow(/^\[marmeon:D29\] An ordered relation that loads a list and is made of an intersect or an except does not run on MySQL/);
+      }
       expect(queries).toHaveLength(0);
     });
 

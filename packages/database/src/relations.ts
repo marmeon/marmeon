@@ -933,7 +933,7 @@ function positioned(query: OperationNode, list: boolean, shaped: boolean): Opera
     throw new UnsupportedDriverError(withCode('D29', POSITION_UNSELECTED));
   }
   if (query.setOperations?.length) {
-    throw new UnsupportedDriverError(withCode('D29', 'An ordered relation that loads a list and is made of a union does not run on MySQL: order the rows of each select, or leave the union out.'));
+    throw new UnsupportedDriverError(withCode('D29', 'An ordered relation that loads a list and is made of an intersect or an except does not run on MySQL: leave the order out, or the set operation.'));
   }
   // A window's order sees no alias of the select, the select's own order does: an item naming one is spelled with what it stands for.
   const aliased = new Map<string, OperationNode>();
