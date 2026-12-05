@@ -190,6 +190,20 @@ withMysql('keys and timestamps on MySQL', () => {
     expect(connections.metadata().kinds.get('tags')?.get('slug')).toBe('other');
   });
 
+  it('refuses a relation from a uuid() column to a string column with D29, and loads one between two uuid() columns', async () => {
+    const owner = await teams.insert({ name: 'Core' });
+    await db().insertInto('members').values({ team_id: owner.id, name: 'Ada' }).execute();
+    await expect(
+      db().selectFrom('teams').select('teams.name').withRelation('members', { table: 'members', foreignKey: 'name', localKey: 'id' }, (q: any) => q.select(['members.name'])).execute(),
+    ).rejects.toThrow(/^\[marmeon:D29\] withRelation\('members'\) joins members.name to teams.id on MySQL, and Marmeon cannot tell that they hold the same kind of key \(text and uuid\)/);
+    const rows = await db()
+      .selectFrom('teams')
+      .select('teams.name')
+      .withRelation('members', { table: 'members', foreignKey: 'team_id', localKey: 'id' }, (q: any) => q.select(['members.name']))
+      .execute();
+    expect(rows).toEqual([{ name: 'Core', members: [{ name: 'Ada' }] }]);
+  });
+
   describe('an integer key', () => {
     it('finds no row for a value that is no whole number, and sends nothing', async () => {
       const row = await ledger.insert({ body: 'five' });
