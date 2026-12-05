@@ -4,7 +4,7 @@ import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts'
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, paginate, type Connections, type Json, type QueryEvent } from './index.ts';
 import { joinKeys, relationCondition, relationSelection, RelationsPlugin } from './relations.ts';
-import { AggregateFunctionNode, AliasNode, IdentifierNode, OverNode, QueryNode, SelectionNode, SelectQueryNode, TableNode, sql, type Kysely, type QueryId } from 'kysely';
+import { CamelCasePlugin, AggregateFunctionNode, AliasNode, IdentifierNode, OverNode, QueryNode, SelectionNode, SelectQueryNode, TableNode, sql, type Kysely, type QueryId } from 'kysely';
 import { SchemaMetadata } from './metadata.ts';
 
 const modules: ModuleDefinition[] = [
@@ -313,6 +313,18 @@ describe.each(driversWithMysql)('relations on %s', (driver) => {
       const member = (target: any) => target.selectFrom('users').select('users.id').withRelation('mine', { table: 'articles', foreignKey: 'user_id', localKey: 'id' }, ordered);
       await expect(member(db).union(member(db)).execute()).rejects.toThrow(/^\[marmeon:D29\]/);
       expect(queries).toHaveLength(0);
+    });
+
+    it.runIf(driver === 'mysql')('knows the reserved name in capitals, as MySQL compares aliases without case', async () => {
+      const shouting = (db as Kysely<any>).withPlugin(new CamelCasePlugin({ upperCase: true }));
+      queries.length = 0;
+      // A builder of the shouting connection is transformed already, its position written in capitals: as a derived table it is refused.
+      await expect(
+        (db as Kysely<any>).selectFrom(relationOf(shouting, ordered).as('u')).selectAll().execute(),
+      ).rejects.toThrow(/^\[marmeon:D29\]/);
+      expect(queries).toHaveLength(0);
+      await expect(titles((q) => q.select(['articles.title as __MARMEON_POSITION']))).rejects.toThrow(TypeError);
+      await expect(titles((q) => q.select(['articles.title as __MARMEON_POSITION']).orderBy('articles.id'))).rejects.toThrow(TypeError);
     });
 
     it.runIf(driver === 'mysql')('says the name is reserved for a selection outside a relation', async () => {
