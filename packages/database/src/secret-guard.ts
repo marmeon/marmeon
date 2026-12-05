@@ -333,14 +333,23 @@ function askedOf(node: OperationNode): OperationNode | undefined {
  * a whole row of a source that carries one, a secret column in a relation, or a source it cannot check.
  */
 export function guardSecrets(root: RootOperationNode, metadata: SchemaMetadata): Spelled {
+  return checkSecrets(root, metadata).spelled;
+}
+
+/**
+ * {@link guardSecrets}, and the names under which the statement's rows carry a value read with `secret()`: its own selections or
+ * `returning`, and in a set operation the first select's name of each column that any operand reads with `secret()` — lined up by the
+ * columns the operands output, a `selectAll()` spelled out. An `explain` has none: its rows are a plan.
+ */
+export function checkSecrets(root: RootOperationNode, metadata: SchemaMetadata): { readonly spelled: Spelled; readonly hidden: readonly string[] } {
   const guard = new Guard(metadata);
   guard.root(root);
   // SQLite flattens derived tables and common table expressions, and moves a condition into a table function wherever it stands: when a
   // table the migrations do not list occurs at any depth of the statement, the statement is checked again with every condition read.
-  if (guard.unlisted === undefined) return guard.spelled;
+  if (guard.unlisted === undefined) return { spelled: guard.spelled, hidden: guard.hidden };
   const strict = new Guard(metadata, guard.unlisted);
   strict.root(root);
-  return strict.spelled;
+  return { spelled: strict.spelled, hidden: strict.hidden };
 }
 
 class Guard {
@@ -373,6 +382,8 @@ class Guard {
   readonly #fedBy: string | undefined;
   /** Above zero while the conditions of a statement are read: a comparison of a column with a bound value hands nothing out. */
   #conditions = 0;
+  /** The names under which the statement's own rows carry a value read with `secret()` ({@link checkSecrets}). */
+  hidden: readonly string[] = [];
 
   constructor(metadata: SchemaMetadata, fedBy?: string) {
     this.#metadata = metadata;
@@ -387,9 +398,15 @@ class Guard {
     if (format !== undefined && (typeof format !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(format))) {
       throw new Error(withCode('D10', `The explain format ${JSON.stringify(format)} is no plain identifier, and the compiler writes it into the statement as it is — the query was not sent.`));
     }
-    if (kind === 'reads') this.#select(node as SelectQueryNode);
-    else if (kind === 'writes') this.#write(node as InsertQueryNode);
+    let output: Output | undefined;
+    if (kind === 'reads') output = this.#select(node as SelectQueryNode);
+    else if (kind === 'writes') output = this.#write(node as InsertQueryNode);
     else this.#scan(node);
+    if (output === undefined || format !== undefined || (node as { explain?: unknown }).explain !== undefined) {
+      this.hidden = [];
+      return;
+    }
+    this.hidden = [...new Set(output.names.filter((name): name is string => name !== undefined && output.secret.has(fold(name))))];
   }
 
   /**
@@ -897,9 +914,16 @@ class Guard {
       if (column) {
         // Asked for: it leaves this select as a secret column — and a relation's JSON never holds one.
         if (this.#relation !== undefined) this.#read(column);
-        // An alias that is no plain name is text of the select list: what it holds is read here as well.
+        // An alias that is no plain name is text of the select list: what it holds is read first (a secret column in it is D9).
         if (AliasNode.is(selection) && aliasOf(selection.alias) === undefined) this.#read(selection.alias);
-        if (name !== undefined) output.secret.add(fold(name));
+        // SECURITY: a value without a plain name cannot be hidden from its row, nor lined up in a set operation: refused, at any depth.
+        if (name === undefined) {
+          throw new Error(
+            withCode('D10', `${this.#relation ?? 'This query'} reads a value with secret() under an alias that is not a plain name, so the value could not be hidden ` +
+              'from its rows — the query was not sent. Keep the name secret() gives it. See docs/migrations.md#secret-columns.'),
+          );
+        }
+        output.secret.add(fold(name));
       } else {
         this.#read(selection);
       }

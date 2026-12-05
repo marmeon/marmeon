@@ -1276,15 +1276,20 @@ const row = await this.query().where('email', '=', email).selectAll().select((eb
 
 A value you read with `secret()` at the top level of a select, or in the `returning` of a write, is a hidden property of its row.
 `JSON.stringify`, a spread, `Object.assign`, `structuredClone`, `Object.keys` and `console.log` leave it out. So it does not reach a
-page's props, a JSON response, the session, a queue payload or a log by accident.
+page's props, a JSON response, the session, a queue payload or a log by accident. The rows of a raw statement are plain rows, even
+when a builder query that reads with `secret()` sits inside it, as in `` sql`select * from (${query}) as t` ``. As with all raw SQL,
+keeping such a value out of what you send is your responsibility.
 
 You still read it by name (`row.password`), by destructuring, and with `Object.getOwnPropertyNames`. A copy of the row does not carry
-it, and `set(row)` or `values(row)` does not write it back: name the field. In a test, use `toMatchObject` or read the field by name,
+it, so code that reads the value off a copy reads `undefined`: a check such as whether a second factor is set up reads the original
+row. `set(row)` or `values(row)` does not write it back: name the field. In a test, use `toMatchObject` or read the field by name,
 since `toEqual` does not see it.
 
 A `union`, `intersect` or `except` takes its column names from the first select. A `secret()` in a later operand hides the first
-select's column of that position. Name that column in the first select: a set operation whose first select gives it no name is refused
-(D9; D10 when the first select's columns are not known, such as `selectAll()` of a table no migration created, or a wildcard before that column).
+select's column it lines up with, where a `selectAll()` counts every column it outputs. Name that column in the first select: a set
+operation whose first select gives it no name is refused (D9), and so is one whose columns are not known, such as a `selectAll()` of a
+table no migration created (D10). A value read with `secret()` under an alias that is not a plain name is refused too (D10): keep the
+name `secret()` gives it.
 
 A result plugin that rebuilds the rows, such as `CamelCasePlugin` or `ParseJSONResultsPlugin` with `objectStrategy: 'create'`, cannot be
 combined with `secret()`: it would return the value enumerable or under another name. The connection refuses a query that reads with

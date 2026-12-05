@@ -1632,7 +1632,58 @@ describe.each(driversWithMysql)('a value read with secret() is hidden on %s', (d
       }
     });
 
-    it('is refused by the guard, before hiddenAliases() sees it, when a wildcard comes before the column that a later operand reads with secret()', async () => {
+    /** Three named columns; the third (`z`) is the one a later operand's secret() lines up with behind a two-column selectAll(). */
+    const three = () => db.selectFrom('accounts').select(['accounts.id as x', 'accounts.email as token', 'accounts.email as z']).where('accounts.id', '=', -1);
+    type Rows = { execute(): Promise<Record<string, unknown>[]> };
+    const expectZHidden = (rows: Record<string, unknown>[]) => {
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.z).toBe(HASH);
+      expect(JSON.stringify(rows)).not.toContain(HASH);
+      expect(JSON.parse(JSON.stringify(rows))).toEqual([{ x: id, token: rows[0]!.token }]);
+      expect(rows[0]!.token).toBe('ada@example.com');
+    };
+    const fromCte = () =>
+      db
+        .with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']))
+        .selectFrom('accounts')
+        .select(['accounts.id as x', 'accounts.email as token', 'accounts.email as z'])
+        .where('accounts.id', '=', -1)
+        .union((eb) => eb.selectFrom('a').innerJoin('accounts', 'accounts.email', 'a.email').selectAll('a').select((e) => secret(e, 'accounts.password')) as never) as never as Rows;
+
+    it('hides the column a later operand reads with secret() behind a selectAll() of a common table expression, counting every column of it', async () => {
+      expectZHidden(await fromCte().execute());
+    });
+
+    it('hides it behind a selectAll() of a common table expression on a connection whose schema is not loaded yet', async () => {
+      const restore = unfresh(connections);
+      try {
+        expectZHidden(await fromCte().execute());
+      } finally {
+        restore();
+      }
+    });
+
+    it('hides the column a later operand reads with secret() behind a selectAll() of a derived table', async () => {
+      const derived = db.selectFrom(db.selectFrom('accounts').select(['accounts.id', 'accounts.email']).as('d')).innerJoin('accounts', 'accounts.id', 'd.id').selectAll('d').select((e) => secret(e, 'accounts.password'));
+      expectZHidden(await (three().union(derived as never) as never as Rows).execute());
+    });
+
+    it('hides a secret() of the first select under its own name behind a selectAll() of a common table expression, and does not refuse it', async () => {
+      const query = db
+        .with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']))
+        .selectFrom('a')
+        .innerJoin('accounts', 'accounts.email', 'a.email')
+        .selectAll('a')
+        .select((e) => secret(e, 'accounts.password'))
+        .union(db.selectFrom('accounts').select(['accounts.id', 'accounts.email', 'accounts.email as other']).where('accounts.id', '=', -1) as never) as never as Rows;
+      const rows = await query.execute();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.password).toBe(HASH);
+      expect(JSON.stringify(rows)).not.toContain(HASH);
+      expect(JSON.parse(JSON.stringify(rows))).toEqual([{ id, email: 'ada@example.com' }]);
+    });
+
+    it('is refused by the guard when the first select is a selectAll() of a common table expression whose columns are not known', async () => {
       const wild = db.with('a', (q) => q.selectFrom('users').selectAll()).selectFrom('a').selectAll().where('id', '=', -1);
       const outcome = await (wild.union(later() as never) as never as { execute(): Promise<unknown> }).execute().then(
         (rows) => JSON.stringify(rows),

@@ -1,7 +1,9 @@
-import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, sql } from 'kysely';
+import { AliasNode, DummyDriver, ExplainNode, Kysely, RawNode, ReturningNode, type RootOperationNode, SelectionNode, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
-import { hiddenAliases, leaveOutSelections, readsSecret, selectionsOf } from './selections.ts';
+import { SchemaMetadata } from './metadata.ts';
+import { checkSecrets, isSecretSelection } from './secret-guard.ts';
+import { leaveOutSelections, readsSecret, selectionsOf } from './selections.ts';
 
 interface Tables {
   accounts: { id: number; email: string; password: Secret<string> };
@@ -57,29 +59,61 @@ describe('leaveOutSelections', () => {
   });
 });
 
-describe('hiddenAliases()', () => {
+describe('the names checkSecrets() hides', () => {
+  const column = (name: string, secret: boolean) => ({ name, type: { sqlite: 'text', pgsql: 'text', mysql: 'text' }, nullable: true, primary: false, identity: false, default: null, secret });
+  const metadata = new SchemaMetadata('sqlite');
+  metadata.publish({
+    migrations: [],
+    tables: new Map([['accounts', { name: 'accounts', module: 'accounts', columns: [column('id', false), column('email', false), column('password', true)], uniques: [], indexes: [], foreignKeys: [], markers: [] }]]),
+  } as never);
+  const hidden = (query: { toOperationNode(): unknown }) => checkSecrets(query.toOperationNode() as RootOperationNode, metadata).hidden;
   const later = () => db.selectFrom('accounts').select((eb) => ['id', secret(eb, 'password')]);
-  const union = (first: { union(other: never): { toOperationNode(): never } }) => first.union(later() as never).toOperationNode();
-  const node = (query: { toOperationNode(): unknown }) => query.toOperationNode() as never;
+  /** A select of three named columns, none of them secret. */
+  const three = () => db.selectFrom('accounts').select(['accounts.id as x', 'accounts.email as token', 'accounts.id as z']).where('accounts.id', '=', -1);
 
   it('is the alias of a value a select reads with secret(), and of the first select for one in a later operand', () => {
-    expect(hiddenAliases(node(later()))).toEqual(['password']);
-    expect(hiddenAliases(union(db.selectFrom('accounts').select(['id', 'email as token']) as never))).toEqual(['token']);
-    expect(hiddenAliases(union(db.selectFrom('accounts').select(['id', sql<string>`email`.as(sql.id('token') as never)]) as never))).toEqual(['token']);
-    expect(hiddenAliases(node(db.selectFrom('accounts').select(['id', 'email'])))).toEqual([]);
+    expect(hidden(later())).toEqual(['password']);
+    expect(hidden(db.selectFrom('accounts').select(['id', 'email as token']).union(later() as never))).toEqual(['token']);
+    expect(hidden(db.selectFrom('accounts').select(['id', sql<string>`email`.as(sql.id('token') as never)]).union(later() as never))).toEqual(['token']);
+    expect(hidden(db.selectFrom('accounts').select(['id', 'email']))).toEqual([]);
+  });
+
+  it('lines a later operand up by the columns it outputs: a selectAll() of a common table expression or a derived table counts every column', () => {
+    const cte = db.with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']));
+    const fromCte = cte
+      .selectFrom('accounts')
+      .select(['accounts.id as x', 'accounts.email as token', 'accounts.id as z'])
+      .where('accounts.id', '=', -1)
+      .union((eb) => eb.selectFrom('a').innerJoin('accounts', 'accounts.email', 'a.email').selectAll('a').select((e) => secret(e, 'accounts.password')) as never);
+    expect(hidden(fromCte)).toEqual(['z']);
+    const derived = db.selectFrom(db.selectFrom('accounts').select(['accounts.id', 'accounts.email']).as('d')).innerJoin('accounts', 'accounts.id', 'd.id').selectAll('d').select((e) => secret(e, 'accounts.password'));
+    expect(hidden(three().union(derived as never))).toEqual(['z']);
+  });
+
+  it('is the own name of a secret() in the first select, behind a selectAll() of a common table expression', () => {
+    const query = db
+      .with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']))
+      .selectFrom('a')
+      .innerJoin('accounts', 'accounts.email', 'a.email')
+      .selectAll('a')
+      .select((e) => secret(e, 'accounts.password'))
+      .union(three() as never);
+    expect(hidden(query)).toEqual(['password']);
   });
 
   it('is empty for an explain, whose rows are a plan', () => {
-    const explained = { ...(node(later()) as object), explain: {} } as never;
-    expect(hiddenAliases(explained)).toEqual([]);
+    const explained = { ...later().toOperationNode(), explain: ExplainNode.create() } as never;
+    expect(checkSecrets(explained, metadata).hidden).toEqual([]);
     expect(readsSecret(explained)).toBe(false);
   });
 
-  it('throws D10 when the first select of a set operation has no name for the column a later operand reads', () => {
-    const message = /^\[marmeon:D10\] A set operation \(union, intersect, except\) reads a value with secret\(\) in column 2, but the first select has no name for that column/;
-    expect(() => hiddenAliases(union(db.selectFrom('accounts').select(['id', sql<string>`'x'` as never]) as never))).toThrow(message);
-    // A named column behind a wildcard: the column the later operand lines up with is not known.
-    expect(() => hiddenAliases(union(db.selectFrom('accounts').selectAll().select('email as token') as never))).toThrow(message);
-    expect(() => hiddenAliases(union(db.selectFrom('accounts').select(['id']) as never))).toThrow(message); // a position past the end
+  it('refuses a value read with secret() under an alias that is no plain name, in a select and in a returning, before it is sent', () => {
+    const rawAlias = (selections: readonly SelectionNode[]) =>
+      selections.map((node) => (AliasNode.is(node.selection) && isSecretSelection(node.selection) ? SelectionNode.create(AliasNode.create(node.selection.node, RawNode.createWithSql('pw'))) : node));
+    const message = /^\[marmeon:D10\] This query reads a value with secret\(\) under an alias that is not a plain name, so the value could not be hidden from its rows — the query was not sent\./;
+    const select = later().toOperationNode();
+    expect(() => checkSecrets({ ...select, selections: rawAlias(select.selections!) } as never, metadata)).toThrow(message);
+    const update = db.updateTable('accounts').set({ email: 'x' }).returning((eb) => ['id', secret(eb, 'password')]).toOperationNode();
+    expect(() => checkSecrets({ ...update, returning: ReturningNode.create(rawAlias(update.returning!.selections)) } as never, metadata)).toThrow(message);
   });
 });
