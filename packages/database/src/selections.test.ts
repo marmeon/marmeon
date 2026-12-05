@@ -1,7 +1,7 @@
-import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler } from 'kysely';
+import { DummyDriver, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
-import { leaveOutSelections, selectionsOf } from './selections.ts';
+import { hiddenAliases, leaveOutSelections, readsSecret, selectionsOf } from './selections.ts';
 
 interface Tables {
   accounts: { id: number; email: string; password: Secret<string> };
@@ -54,5 +54,32 @@ describe('leaveOutSelections', () => {
   it('gives the same query back for an empty set', () => {
     const query = base();
     expect(leaveOutSelections(query, new Set())).toBe(query);
+  });
+});
+
+describe('hiddenAliases()', () => {
+  const later = () => db.selectFrom('accounts').select((eb) => ['id', secret(eb, 'password')]);
+  const union = (first: { union(other: never): { toOperationNode(): never } }) => first.union(later() as never).toOperationNode();
+  const node = (query: { toOperationNode(): unknown }) => query.toOperationNode() as never;
+
+  it('is the alias of a value a select reads with secret(), and of the first select for one in a later operand', () => {
+    expect(hiddenAliases(node(later()))).toEqual(['password']);
+    expect(hiddenAliases(union(db.selectFrom('accounts').select(['id', 'email as token']) as never))).toEqual(['token']);
+    expect(hiddenAliases(union(db.selectFrom('accounts').select(['id', sql<string>`email`.as(sql.id('token') as never)]) as never))).toEqual(['token']);
+    expect(hiddenAliases(node(db.selectFrom('accounts').select(['id', 'email'])))).toEqual([]);
+  });
+
+  it('is empty for an explain, whose rows are a plan', () => {
+    const explained = { ...(node(later()) as object), explain: {} } as never;
+    expect(hiddenAliases(explained)).toEqual([]);
+    expect(readsSecret(explained)).toBe(false);
+  });
+
+  it('throws D10 when the first select of a set operation has no name for the column a later operand reads', () => {
+    const message = /^\[marmeon:D10\] A set operation \(union, intersect, except\) reads a value with secret\(\) in column 2, but the first select has no name for that column/;
+    expect(() => hiddenAliases(union(db.selectFrom('accounts').select(['id', sql<string>`'x'` as never]) as never))).toThrow(message);
+    // A named column behind a wildcard: the column the later operand lines up with is not known.
+    expect(() => hiddenAliases(union(db.selectFrom('accounts').selectAll().select('email as token') as never))).toThrow(message);
+    expect(() => hiddenAliases(union(db.selectFrom('accounts').select(['id']) as never))).toThrow(message); // a position past the end
   });
 });

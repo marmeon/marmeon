@@ -70,7 +70,7 @@ describe('a link that is used once', () => {
   it('keeps no token in the table — only the hash, which is no token', async () => {
     const token = (await create()).split('/').pop()!;
     const rows = await app.make(Database).selectFrom('lab_one_time_links').select([(eb) => secret(eb, 'token_hash')]).execute();
-    expect(rows).toEqual([{ token_hash: hashLinkToken(token) }]);
+    expect(rows).toMatchObject([{ token_hash: hashLinkToken(token) }]);
     expect(rows[0]!.token_hash).not.toContain(token);
   });
 

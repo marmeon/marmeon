@@ -570,7 +570,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
         db.insertInto('api_keys').values({ user_id: ids.alan, name: 'x', token: 'y' }).returning((eb) => eb.fn('to_jsonb', [eb.table('api_keys')]).as('row')).execute(),
       ).rejects.toThrow(row('This query'));
       const [key] = await db.selectFrom('api_keys').select((eb) => ['name', secret(eb, 'token')]).execute();
-      expect(key).toEqual({ name: 'cli', token: 'the-secret-token' });
+      expect(key).toMatchObject({ name: 'cli', token: 'the-secret-token' });
     });
 
     const unasked = (what: string) =>
@@ -586,7 +586,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       await expect(derived().select(['k.name', 'k.token']).execute()).rejects.toThrow(unasked('k.token'));
       await expect(derived().select((eb) => eb.fn('to_jsonb', [eb.table('k')]).as('row')).execute()).rejects.toThrow(row('This query', 'k'));
       expect(queries).toEqual([]);
-      expect(await derived().select((eb) => ['k.name', secret(eb as never, 'k.token' as never)]).execute()).toEqual([{ name: 'cli', token: 'the-secret-token' }]);
+      expect(await derived().select((eb) => ['k.name', secret(eb as never, 'k.token' as never)]).execute()).toMatchObject([{ name: 'cli', token: 'the-secret-token' }]);
       // A common table expression the same way.
       const cte = () => db.with('k', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e, 'token')]));
       await expect(cte().selectFrom('k').select((eb) => eb.fn('to_jsonb', [eb.table('k')]).as('row')).execute()).rejects.toThrow(row('This query', 'k'));
@@ -770,9 +770,9 @@ describe.each(drivers)('loading relations on %s', (driver) => {
         const union = () => own.selectFrom('api_keys').select((e) => ['user_id', secret(e, 'token')]).union(inner());
         const expected = [{ user_id: ids.ada, token: 'the-secret-token' }];
         for (const round of ['cold', 'warm']) {
-          expect(await derived().execute(), round).toEqual(expected);
-          expect(await cte().execute(), round).toEqual(expected);
-          expect(await union().execute(), round).toEqual(expected);
+          expect(await derived().execute(), round).toMatchObject(expected);
+          expect(await cte().execute(), round).toMatchObject(expected);
+          expect(await union().execute(), round).toMatchObject(expected);
         }
         await expect(own.selectFrom(inner().as('k')).select(['k.user_id', 'k.token']).execute()).rejects.toThrow(unasked('k.token'));
       } finally {
@@ -797,7 +797,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
           .with('comments', (c: any) => c.innerJoin('a', 'a.user_id', 'comments.user_id').select(['body', 'a.name']))
           .execute(),
       ).rejects.toThrow(refused(`with('comments')`, 'a.name'));
-      expect(await forward(db).selectFrom('a').select((e) => [secret(e, 'a.name' as never)]).execute()).toEqual([{ name: 'the-secret-token' }]);
+      expect(await forward(db).selectFrom('a').select((e) => [secret(e, 'a.name' as never)]).execute()).toMatchObject([{ name: 'the-secret-token' }]);
       // Read in `a` without asking: refused where it happens.
       const plain = (db as unknown as Kysely<any>)
         .withRecursive('a(user_id, name)', ((q: Kysely<any>) => q.selectFrom('b').select(['b.user_id', 'b.token'])) as never)

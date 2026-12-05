@@ -1272,7 +1272,28 @@ inside it:
 const row = await this.query().where('email', '=', email).selectAll().select((eb) => secret(eb, 'password')).executeTakeFirst();
 ```
 
-`secret` comes from `@marmeon/database`. Raw SQL is not checked, so `` sql`select * from users` `` returns the hash, and so does a
+`secret` comes from `@marmeon/database`.
+
+A value you read with `secret()` at the top level of a select, or in the `returning` of a write, is a hidden property of its row.
+`JSON.stringify`, a spread, `Object.assign`, `structuredClone`, `Object.keys` and `console.log` leave it out. So it does not reach a
+page's props, a JSON response, the session, a queue payload or a log by accident.
+
+You still read it by name (`row.password`), by destructuring, and with `Object.getOwnPropertyNames`. A copy of the row does not carry
+it, and `set(row)` or `values(row)` does not write it back: name the field. In a test, use `toMatchObject` or read the field by name,
+since `toEqual` does not see it.
+
+A `union`, `intersect` or `except` takes its column names from the first select. A `secret()` in a later operand hides the first
+select's column of that position. Name that column in the first select: a set operation whose first select gives it no name is refused
+(D9; D10 when the first select's columns are not known, such as `selectAll()` of a table no migration created, or a wildcard before that column).
+
+A result plugin that rebuilds the rows, such as `CamelCasePlugin` or `ParseJSONResultsPlugin` with `objectStrategy: 'create'`, cannot be
+combined with `secret()`: it would return the value enumerable or under another name. The connection refuses a query that reads with
+`secret()` before it sends it when Kysely's `CamelCasePlugin` is among its plugins, and refuses the rows of any other plugin that rebuilt
+them (D10). A subclass of `CamelCasePlugin` counts as another plugin, because it may keep the rows, so its rows are refused after the
+statement ran. When a write with `returning` has its rows refused, the write has run. `connections.transaction()` rolls it back when the
+error leaves the callback. Run the query without that plugin.
+
+Raw SQL is not checked, so `` sql`select * from users` `` returns the hash, and so does a
 view over the table, which is raw SQL of a migration. Statements on
 a table with secret columns are marked as such for whatever records queries, which then leaves their parameters out. The
 [observability](observability.md#queries-and-secret-columns) page explains it.

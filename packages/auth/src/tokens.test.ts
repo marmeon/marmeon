@@ -52,7 +52,7 @@ describe.each(drivers)('API tokens on %s', (driver) => {
     expect(plainText).not.toContain('|');
     expect(token).toMatchObject({ userId: 1, name: 'CLI', abilities: ['users:read'], lastUsedAt: null, expiresAt: null });
     const secret = plainText.slice('marmeon_'.length, -8);
-    const stored = JSON.stringify(await connections.get<{ [ACCESS_TOKEN_TABLE]: AccessTokenTable }>().selectFrom(ACCESS_TOKEN_TABLE).selectAll().select((eb) => secretColumn(eb, 'token_hash')).execute());
+    const stored = JSON.stringify((await connections.get<{ [ACCESS_TOKEN_TABLE]: AccessTokenTable }>().selectFrom(ACCESS_TOKEN_TABLE).selectAll().select((eb) => secretColumn(eb, 'token_hash')).execute()).map((row) => ({ ...row, token_hash: row.token_hash })));
     expect(stored).not.toContain(secret);
     expect(stored).toContain(hashToken(secret));
     expect(hashToken(secret)).not.toBe(createHash('sha256').update(secret).digest('base64url'));

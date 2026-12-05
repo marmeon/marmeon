@@ -28,6 +28,8 @@ type SecretValue<DB, TB extends keyof DB, R extends string> = R extends `${infer
  * ```ts
  * this.query().select((eb) => ['id', secret(eb, 'password')]).where('email', '=', email)
  * ```
+ *
+ * The value is a hidden property of its row: readable by name, left out of JSON, a spread and `Object.keys`. See `docs/migrations.md#secret-columns`.
  */
 export function secret<DB, TB extends keyof DB, R extends SecretReference<DB, TB>>(
   eb: ExpressionBuilder<DB, TB>,

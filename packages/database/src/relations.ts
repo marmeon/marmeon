@@ -48,6 +48,7 @@ import { asked, guardSecrets, isLateral, outputName, type Spelled } from './secr
 import type { Driver } from './schema/blueprint.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
+import { hiddenAliases, hiddenOf } from './selections.ts';
 import { unknownDriver } from './supported-driver.ts';
 
 /**
@@ -574,8 +575,18 @@ export class RelationsPlugin implements KyselyPlugin {
     return result;
   }
 
-  /** @internal — converts the nested values of `result`, the rows of `query` as it ran (called by the connection). */
+  /** @internal — converts the nested values of `result`, the rows of `query` as it ran, and hides the values read with `secret()` (called by the connection). */
   convert(query: CompiledQuery, result: QueryResult<unknown>): void {
+    // A value read with `secret()` stays readable by name and leaves JSON, spread, `Object.keys` and the like.
+    const hidden = hiddenAliases(query.query);
+    hiddenOf.set(query, hidden);
+    if (hidden.length > 0) {
+      for (const row of result.rows as Record<string, unknown>[]) {
+        for (const alias of hidden) {
+          if (Object.hasOwn(row, alias)) Object.defineProperty(row, alias, { value: row[alias], enumerable: false, writable: true, configurable: true });
+        }
+      }
+    }
     const shapes = this.#shapes.get(query.query) ?? this.#lastShapes.get(query.queryId);
     if (!shapes?.size || result.rows.length === 0) return;
     // Loaded by the driver on the connection this query ran on (a lookup here could deadlock inside a transaction).

@@ -801,7 +801,9 @@ fragments inside a builder (`modifyEnd`, for one), and a query built with the bu
 deliberate escape hatches. A plugin added to a single query with `.withPlugin()` (or to the connection) runs after the connection's
 own plugins, so the connection checks what it returns again before sending it — for secret columns like any query — and refuses
 one that changes which tables the statement writes (its own and those of any statement inside it, such as a common table
-expression), schema included. A query without such a plugin pays a lookup; one with a plugin is compiled a second time.
+expression), schema included. It also refuses a query that reads with `secret()` before sending it when Kysely's `CamelCasePlugin` would
+rebuild its rows, and refuses the rows another plugin rebuilt (see [secret columns](migrations.md#secret-columns)). A query without such
+a plugin pays a lookup; one with a plugin is compiled a second time.
 `Database<'notes'>` offers only the builder's reading methods (`selectFrom`, `selectNoFrom`, `fn`,
 `case`, `dynamic`, `isTransaction`) and `insertInto`, `updateTable`, `deleteFrom` and `transaction()` for the module's own tables: no
 `schema`, `introspection` or `with()`, and no `sql` template executed against it (``sql`…`.execute(db)``) — use `Database` where a
