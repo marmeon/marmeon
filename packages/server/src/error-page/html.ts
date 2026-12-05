@@ -92,7 +92,7 @@ ${
             (query) =>
               `<li><pre><code>${escape(query.sql)}</code></pre><p class="meta">${round(query.durationMs)} ms${query.connection === 'default' ? '' : ` · ${escape(query.connection)}`}${
                 query.parameters.length > 0 ? ` · <code>${escape(JSON.stringify(query.parameters))}</code>` : ''
-              }${query.secret ? ' · <span class="badge">secret columns: parameters hidden</span>' : ''}</p></li>`,
+              }${query.secret ? ' · <span class="badge" title="A table with secret columns, or the schema was not loaded yet">parameters hidden</span>' : ''}</p></li>`,
           )
           .join('')}</ol>${report.droppedQueries > 0 ? `<p class="muted">… and ${report.droppedQueries} more (the first 100 are shown).</p>` : ''}`
   }

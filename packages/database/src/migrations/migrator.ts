@@ -952,8 +952,13 @@ export class Migrator {
           }
         }
       : undefined;
-    await executePlan(trx, this.#driver(connection), plan, aroundData, listFrom && listCheckOf(listFrom, plan, file), listFrom && tablesAtOf(listFrom, plan, file), beforeFirst);
-    await this.#verify(trx, connection, file, after);
+    metadata.migrationStarted();
+    try {
+      await executePlan(trx, this.#driver(connection), plan, aroundData, listFrom && listCheckOf(listFrom, plan, file), listFrom && tablesAtOf(listFrom, plan, file), beforeFirst);
+      await this.#verify(trx, connection, file, after);
+    } finally {
+      metadata.migrationEnded();
+    }
   }
 
   /**

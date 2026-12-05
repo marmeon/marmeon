@@ -235,7 +235,8 @@ request bodies, queries, payloads of jobs. They pass the same `Redactor` as the 
 
 - **By key**, at any depth, with the same list and the names packages add, such as the name of the session cookie.
 - **In every string**, as `redactText()` does, with the added names' values too.
-- **Queries** on a table with secret columns show none of their parameters.
+- **Queries** on a table with secret columns, and queries that ran before the connection knew which tables have them, show none of
+  their parameters.
 - **Encrypted payloads**, such as a job marked as encrypted, show as `[encrypted]`.
 - **Paths and URLs** by their route: the values of sensitive route parameters are replaced.
 - **Files and bytes** only by their size. Every string is cut at 64 KB, and so is a recorded entry as a whole.

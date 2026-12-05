@@ -217,7 +217,7 @@ export const MAX_ENTRY_BYTES = 64 * 1024;
 export interface RedactableQuery {
   readonly sql: string;
   readonly parameters: readonly unknown[];
-  /** The statement touches a table with secret columns: none of its parameters is shown. */
+  /** The statement touches a table with secret columns, or ran before the connection knew them all: none of its parameters is shown. */
   readonly secret: boolean;
 }
 

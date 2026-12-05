@@ -110,7 +110,10 @@ export interface DbQueryMessage extends MessageBase, Ended {
   readonly sql: string;
   /** As bound — raw. Redact before recording or showing; with `secret`, all of them. */
   readonly parameters: readonly unknown[];
-  /** The statement touches a table with secret columns (`.secret()` in its migration) — its parameters may hold secrets. */
+  /**
+   * The statement touches a table with secret columns (`.secret()` in its migration), or ran while the connection did not know all of
+   * them (before its schema was loaded, or during a migration) — its parameters may hold secrets.
+   */
   readonly secret: boolean;
   durationMs: number;
 }

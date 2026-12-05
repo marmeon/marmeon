@@ -90,7 +90,10 @@ that throws is reported as a process warning, and the operation goes on. A subsc
 ### Queries and secret columns
 
 `secret` is `true` when a statement touches a table with [secret columns](migrations.md#secret-columns). Its parameters may hold a
-password hash or a token, so whatever records queries shows none of them. The devtools record such a statement without parameters,
+password hash or a token, so whatever records queries shows none of them. A statement that runs while the connection does not know all
+its tables with secret columns is marked as well: one before the connection's first query of the app or its readiness check has loaded them, such as a session
+written on the [infrastructure connection](database.md#infrastructure-connections) in a process's first request, and one while a
+migration runs on the connection. The devtools record such a statement without parameters,
 and OpenTelemetry never records parameters at all.
 
 `Connections` of `@marmeon/database` has a plain listener for code that counts queries itself, such as a test:

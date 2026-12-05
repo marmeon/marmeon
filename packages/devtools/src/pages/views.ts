@@ -367,7 +367,7 @@ ${section('Input', c.input === undefined ? html`<p class="empty">The app read no
     case 'query':
       return section(
         'Statement',
-        html`<pre class="block">${entry.content.sql}</pre><h3>Parameters</h3>${entry.content.sensitive ? html`<p>${badge('secret columns', 'info')} The statement touches a table with secret columns — no parameter is kept.</p>` : json(entry.content.parameters)}${keyValues([
+        html`<pre class="block">${entry.content.sql}</pre><h3>Parameters</h3>${entry.content.sensitive ? html`<p>${badge('secret columns', 'info')} The statement touches a table with secret columns, or ran before the connection knew which tables have them — no parameter is kept.</p>` : json(entry.content.parameters)}${keyValues([
           ['Duration', duration(entry.content.durationMs)],
           ['Connection', `${entry.content.connection} (${entry.content.driver})`],
           ['Error', entry.content.error ? `${entry.content.error.class}: ${entry.content.error.message}` : undefined],

@@ -50,7 +50,7 @@ function cells(entry: AnyEntry, link: string): Html {
     }
     case 'query': {
       const c = entry.content;
-      return html`<td><a class="row sql" href="${link}">${c.sql}</a></td><td class="num">${duration(c.durationMs)}</td><td>${c.slow ? badge('slow', 'warn') : ''}${c.sensitive ? badge('secret columns', 'info', 'Parameters hidden') : ''}${c.error ? badge('failed', 'bad') : ''}</td><td>${origin(entry)}</td>`;
+      return html`<td><a class="row sql" href="${link}">${c.sql}</a></td><td class="num">${duration(c.durationMs)}</td><td>${c.slow ? badge('slow', 'warn') : ''}${c.sensitive ? badge('secret columns', 'info', 'Parameters hidden: a table with secret columns, or the schema was not loaded yet') : ''}${c.error ? badge('failed', 'bad') : ''}</td><td>${origin(entry)}</td>`;
     }
     case 'job': {
       const c = entry.content;

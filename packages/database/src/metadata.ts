@@ -106,6 +106,8 @@ export class SchemaMetadata {
   #loading: Promise<void> | undefined;
   /** Connections whose open transaction changed the schema: what was loaded may be their own, uncommitted view. */
   readonly #changing = new Set<object>();
+  /** Migrations whose plan runs on this connection now: see {@link migrating}. */
+  #migrating = 0;
   /** The connection the loaded metadata was read on — its view, while it holds a schema change. */
   #loadedOn: object | undefined;
   /** Resolved once no connection holds a schema change. */
@@ -206,6 +208,23 @@ export class SchemaMetadata {
     this.#published = this.#current = factsOfProjection(projection, this.#driver);
     this.#loaded = true;
     this.#stale = false;
+  }
+
+  /**
+   * Whether a migration's plan runs on this connection, in either direction. Its raw and data steps can write a secret column of a
+   * table the schema here does not know yet, so every statement of the connection is marked secret meanwhile.
+   */
+  get migrating(): boolean {
+    return this.#migrating > 0;
+  }
+
+  /** A migration's plan starts on this connection; {@link migrationEnded} once it has run, whatever its outcome. */
+  migrationStarted(): void {
+    this.#migrating++;
+  }
+
+  migrationEnded(): void {
+    this.#migrating = Math.max(0, this.#migrating - 1);
   }
 
   /**

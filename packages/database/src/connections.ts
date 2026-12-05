@@ -435,7 +435,7 @@ export class Connections {
         driver: this.#options.get(connection)?.driver ?? 'unknown',
         sql: query.sql,
         parameters: query.parameters,
-        secret: touchesSecrets(event.query, this.#instances.get(connection)?.metadata.secrets),
+        secret: marksSecret(event.query, this.#instances.get(connection)?.metadata),
         durationMs: query.durationMs,
         ...(query.error === undefined ? {} : { error: query.error }),
       };
@@ -451,6 +451,17 @@ interface Instance {
   driver: MarmeonDriver;
   metadata: SchemaMetadata;
   file?: string;
+}
+
+/**
+ * The `secret` mark of a statement. A managed connection marks every statement while what it knows of its secret tables may be
+ * incomplete: before its schema is loaded (a statement on the infrastructure pool can run before any query of the app has loaded
+ * it), while it reloads, and while a migration's plan runs on it (a raw or data step can write a secret column of a table the same
+ * migration creates, in `up()` and in `down()`).
+ */
+function marksSecret(query: CompiledQuery, metadata: SchemaMetadata | undefined): boolean {
+  if (!metadata || metadata.migrating || (metadata.managed && !metadata.fresh)) return true;
+  return touchesSecrets(query, metadata.secrets);
 }
 
 /**
