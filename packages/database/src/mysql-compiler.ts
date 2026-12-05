@@ -1,5 +1,5 @@
 import { withCode } from '@marmeon/core/internal';
-import { MysqlQueryCompiler, type AliasNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode } from 'kysely';
+import { MysqlQueryCompiler, type AliasNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode, type FunctionNode, type RawNode, type ValuesNode } from 'kysely';
 import { hasExecutableComment, mysqlCode } from './schema/mysql-words.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
 
@@ -53,6 +53,8 @@ export class MarmeonMysqlCompiler extends MysqlQueryCompiler {
   protected override visitSelectQuery(node: SelectQueryNode): void {
     this.#refuseLockedSetOperation(node);
     const clauses = lockClauses(node, (raw) => this.#sentText(raw));
+    // A raw part after `from` that may end in a lock (`limit(sql`1 for update`)`) is read as the raw end modifier is: fail closed.
+    if (rawParts(node).some((raw) => rawMayLock(this.#sentText(raw)))) clauses.push({ mode: 'exclusive', of: undefined });
     if (clauses.length > 0) {
       for (const item of sourcesOf(node)) {
         const name = sourceName(item);
@@ -77,8 +79,11 @@ export class MarmeonMysqlCompiler extends MysqlQueryCompiler {
     if (operations.length === 0) return;
     // Read as the outer statement's raw text is: Postgres refuses any lock here, so a text that may be one is refused too.
     const locked = (query: OperationNode): boolean => {
-      if (query.kind === 'SelectQueryNode') return lockClauses(query as SelectQueryNode, (raw) => this.#sentText(raw)).length > 0;
-      return RAW_MAYBE.test(this.#sentText(query));
+      if (query.kind === 'SelectQueryNode') {
+        const select = query as SelectQueryNode;
+        return lockClauses(select, (raw) => this.#sentText(raw)).length > 0 || rawParts(select).some((raw) => rawMayLock(this.#sentText(raw)));
+      }
+      return rawMayLock(this.#sentText(query));
     };
     if (locked(node) || operations.some((operation) => locked(unwrapParens(operation.expression)))) {
       throw new UnsupportedDriverError(
@@ -211,8 +216,15 @@ const EXCLUSIVE = new Set(['ForUpdate', 'ForNoKeyUpdate']);
 const LOCKS = new Set(['ForUpdate', 'ForNoKeyUpdate', 'ForShare', 'ForKeyShare']);
 const RAW_EXCLUSIVE = /^\s*for\s+update(?:\s+nowait|\s+skip\s+locked)?\s*$/i;
 const RAW_SHARED = /^\s*(?:for\s+share|lock\s+in\s+share\s+mode)(?:\s+nowait|\s+skip\s+locked)?\s*$/i;
-/** A raw modifier that is no exact lock but may be one: a `for` or `lock` word, or a `/*!` or `/*+` text anywhere in it, strings included. */
-const RAW_MAYBE = /\b(?:for|lock)\b|\/\*[!+]/i;
+const LOCK_PHRASE = /\b(?:for\s+update|for\s+share|lock\s+in\s+share\s+mode)\b/i;
+
+/**
+ * Whether raw SQL may hold a locking clause: one of the lock phrases outside its strings, comments and quoted names (a comment between
+ * the words is a space, so `for/**\/update` counts), or a `/*!` or `/*+` text anywhere in it, strings included.
+ */
+function rawMayLock(text: string): boolean {
+  return hasExecutableComment(text) || LOCK_PHRASE.test(mysqlCode(text, 'masked'));
+}
 
 interface LockClause {
   readonly mode: 'exclusive' | 'shared';
@@ -231,7 +243,7 @@ function lockClauses(node: SelectQueryNode, textOf: (raw: OperationNode) => stri
       const text = textOf(modifier.rawModifier);
       if (RAW_EXCLUSIVE.test(text)) clauses.push({ mode: 'exclusive', of: undefined });
       else if (RAW_SHARED.test(text)) clauses.push({ mode: 'shared', of: undefined });
-      else if (side === 'outer' && RAW_MAYBE.test(text)) clauses.push({ mode: 'exclusive', of: undefined });
+      else if (side === 'outer' && rawMayLock(text)) clauses.push({ mode: 'exclusive', of: undefined });
       continue;
     }
     if (modifier.modifier === undefined || !LOCKS.has(modifier.modifier)) continue;
@@ -244,7 +256,8 @@ function lockClauses(node: SelectQueryNode, textOf: (raw: OperationNode) => stri
 
 /** The name as MySQL compares it, and wider: without case and accents (a wider fold only refuses more). */
 function fold(name: string): string {
-  return name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  // MySQL strips leading white space of an alias, and takes 0x09-0x0D for white space; `trim()` is wider (both ends, every white space), which only refuses more.
+  return name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 }
 
 /** The items a select reads from or joins. */
@@ -259,10 +272,55 @@ function sourceName(item: OperationNode): string | undefined {
   return undefined;
 }
 
-/** What a source reads: the table, or the subquery under its alias and any parentheses; `undefined` for anything else. */
+/**
+ * What a source reads: the table, or the subquery under its alias and any parentheses; `undefined` for anything else. `values(...)` and a
+ * function call count only when nothing in them can read a table: a named function over plain arguments (`eb.fn('', [subquery])` is a
+ * derived table in disguise).
+ */
 function sourceBody(item: OperationNode): OperationNode | undefined {
   const body = item.kind === 'AliasNode' ? unwrapParens((item as AliasNode).node) : item;
-  return ['TableNode', 'SelectQueryNode', 'ValuesNode', 'FunctionNode'].includes(body.kind) ? body : undefined;
+  if (body.kind === 'TableNode' || body.kind === 'SelectQueryNode') return body;
+  return (body.kind === 'ValuesNode' || body.kind === 'FunctionNode') && plainExpression(body) ? body : undefined;
+}
+
+const FUNCTION_NAME = /^[A-Za-z_][\w$]*$/;
+
+/** Whether an expression is built from values, columns and named functions of those only, so it reads no table (an allow-list). */
+function plainExpression(node: OperationNode): boolean {
+  switch (node.kind) {
+    case 'ValueNode':
+    case 'ColumnNode':
+    case 'ReferenceNode':
+    case 'IdentifierNode':
+    case 'PrimitiveValueListNode':
+      return true;
+    case 'ParensNode':
+      return plainExpression((node as ParensNode).node);
+    case 'AliasNode':
+      return plainExpression((node as AliasNode).node);
+    case 'FunctionNode':
+      return FUNCTION_NAME.test((node as FunctionNode).func) && (node as FunctionNode).arguments.every(plainExpression);
+    case 'ValuesNode':
+    case 'ValueListNode':
+      return (node as ValuesNode).values.every(plainExpression);
+    default:
+      return false;
+  }
+}
+
+/** The raw SQL of the parts of a select after `from`, where a locking clause could hide; a subquery is a statement of its own. */
+function rawParts(node: SelectQueryNode): RawNode[] {
+  const found: RawNode[] = [];
+  const walk = (value: unknown): void => {
+    if (typeof value !== 'object' || value === null) return;
+    if (Array.isArray(value)) return void value.forEach(walk);
+    const { kind } = value as { kind?: string };
+    if (kind === 'SelectQueryNode') return;
+    if (kind === 'RawNode') found.push(value as RawNode);
+    for (const child of Object.values(value)) walk(child);
+  };
+  for (const part of [node.from, node.joins, node.where, node.groupBy, node.having, node.orderBy, node.limit, node.offset]) walk(part);
+  return found;
 }
 
 /** Whether a clause covers the source of this name. */
@@ -282,8 +340,8 @@ function unwrapParens(node: OperationNode): OperationNode {
 
 /** The one unqualified name a lexed term consists of (bare, backticked or double-quoted, in parentheses or not), or undefined. */
 function bareName(code: string): string | undefined {
-  // Only ASCII spaces separate: the other white space is a name character to MySQL. MySQL's unquoted identifier: digits, ASCII letters, `$`, `_` and every character from U+0080 on; all digits is a number.
-  const match = /^[ \t\r\n(]*(?:`((?:[^`]|``)+)`|"((?:[^"]|"")+)"|([0-9A-Za-z$_\u{80}-\u{10FFFF}]+))[ \t\r\n)]*$/u.exec(code);
+  // Only the ASCII white space 0x09-0x0D and the space separate: the other white space is a name character to MySQL. MySQL's unquoted identifier: digits, ASCII letters, `$`, `_` and every character from U+0080 on; all digits is a number.
+  const match = /^[ \t\n\v\f\r(]*(?:`((?:[^`]|``)+)`|"((?:[^"]|"")+)"|([0-9A-Za-z$_\u{80}-\u{10FFFF}]+))[ \t\n\v\f\r)]*$/u.exec(code);
   if (match === null) return undefined;
   if (match[3] !== undefined) return /^\d+$/.test(match[3]) ? undefined : match[3];
   return match[1]?.replaceAll('``', '`') ?? match[2]?.replaceAll('""', '"');

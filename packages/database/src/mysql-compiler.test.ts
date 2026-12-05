@@ -149,6 +149,15 @@ describe('the MySQL compiler: the NULL position of an order', () => {
     expect((refusal(() => numbered.orderBy(sql`2`, (o) => o.asc().nullsLast()).compile()) as Error).message).toMatch(/position of a column/);
   });
 
+  it('reads leading white space of an alias and of a raw order term as MySQL does', () => {
+    for (const [alias, term] of [[' label', sql`label`], ['\tlabel', sql.ref('label')], ['\u000blabel', sql`label`], ['label', sql`label\f`], ['label', sql`\u000b(label\u000c)`], ['label ', sql`label`]] as const) {
+      const named = db.selectFrom('items').select(['id', sql<string>`coalesce(label, '')`.as(alias)]);
+      const error = refusal(() => named.orderBy(term as never, (o) => o.asc().nullsLast()).compile());
+      expect(error, JSON.stringify([alias, term])).toBeInstanceOf(UnsupportedDriverError);
+      expect((error as Error).message).toMatch(/names an expression/);
+    }
+  });
+
   it('refuses a NULL position it does not know', () => {
     const node = base().orderBy('label', (o) => o.asc().nullsLast()).toOperationNode();
     const item = node.orderBy!.items[0]!;
@@ -292,9 +301,101 @@ describe('the MySQL compiler: row locks', () => {
         expect(compiled(one().union(sql`select id from t2` as never))).toBe('select `id` from `items` union select id from t2');
       });
 
+      it('counts a select whose raw parts hold a lock, the union\'s own or a branch\'s', () => {
+        refusedSet(one().union(one()).limit(sql`1 for update` as never));
+        refusedSet(one().union(one().limit(sql`1 for update` as never)));
+        refusedSet(one().union(one()).orderBy(sql`1 for update`));
+        refusedSet(one().union(one()).limit(sql`1 for/**/update` as never));
+        expect(compiled(one().union(one()).limit(sql`1` as never))).toContain('union');
+      });
+
+      it('reads a raw branch by the lock phrases, not by a word', () => {
+        refusedSet(one().union(sql`select id from t2 for/**/update` as never));
+        expect(compiled(one().union(sql`select lock from t2 where note = 'for sale'` as never))).toContain('union select lock');
+        expect(compiled(one().union(sql`select substring(a from 1 for 2) from t2` as never))).toContain('union select substring');
+      });
+
       it('refuses a locked statement over a derived table that has set operations', () => {
         refusedSet((db.selectFrom(one().union(one()).as('d') as never) as any).select('d.id').forUpdate());
         expect(compiled((db.selectFrom(one().union(one()).as('d') as never) as any).select('d.id'))).toContain('union');
+      });
+    });
+
+    describe('a function source is no proof of a table', () => {
+      const viaFunction = (name: string, args: (eb: any) => unknown[]) => (eb: any) => eb.fn(name, args(eb)).as('d');
+      const sub = (eb: any) => eb.selectFrom('items').select('id');
+      const refusedSource = (query: any) => {
+        const error = refusal(() => query.compile());
+        expect(error).toBeInstanceOf(UnsupportedDriverError);
+        expect((error as Error).message).toMatch(/^\[marmeon:D29\] /);
+      };
+
+      it('refuses a function with no name, or a subquery in an argument, however it is wrapped, as the outer source', () => {
+        refusedSource((db.selectFrom(viaFunction('', (eb) => [sub(eb)]) as never) as any).select('d.id').forUpdate());
+        refusedSource((db.selectFrom(viaFunction('f', (eb) => [sub(eb)]) as never) as any).select('d.id').forUpdate());
+        refusedSource((db.selectFrom(viaFunction('f', (eb) => [eb.parens(sub(eb))]) as never) as any).select('d.id').forUpdate());
+        refusedSource((db.selectFrom(viaFunction('f', (eb) => [eb.fn('g', [sub(eb).as('x')])]) as never) as any).select('d.id').forUpdate());
+        refusedSource((db.selectFrom(viaFunction('f', () => [sql`(select 1)`]) as never) as any).select('d.id').forUpdate());
+        refusedSource((db.selectFrom(viaFunction('f', (eb) => [sub(eb).as('x')]) as never) as any).select('d.id').forShare());
+      });
+
+      it('refuses a function name that is no plain name, with plain arguments', () => {
+        refusedSource((db.selectFrom(viaFunction('(select id from items) || f', (eb) => [eb.val(1)]) as never) as any).select('d.id').forUpdate());
+        refusedSource((db.selectFrom(viaFunction('', (eb) => [eb.val(1)]) as never) as any).select('d.id').forUpdate());
+        refusedSource((db.selectFrom(viaFunction('a b', (eb) => [eb.val(1)]) as never) as any).select('d.id').forShare());
+      });
+
+      it('refuses the same inside a subquery that is read under the lock', () => {
+        const wrapped = (make: (eb: any) => unknown) => (db.selectFrom(((eb: any) => (db as any).selectFrom(make(eb) as never).select('d.id').forUpdate().as('w')) as never) as any).select('w.id').forUpdate();
+        refusedSource(wrapped(viaFunction('', (eb) => [sub(eb)])));
+        refusedSource(wrapped(viaFunction('f', (eb) => [eb.parens(sub(eb))])));
+        expect(compiled(wrapped(viaFunction('generate_series', (eb) => [eb.val(1), eb.val(3)])))).toContain('for update');
+      });
+
+      it('leaves a function of plain arguments alone, and refuses values that hold a subquery', () => {
+        expect(compiled((db.selectFrom(viaFunction('generate_series', (eb) => [eb.val(1), eb.ref('items.id'), eb.fn('abs', [eb.val(2)])]) as never) as any).select('d.id').forUpdate())).toContain('for update');
+        const node = (db.selectFrom(viaFunction('f', () => []) as never) as any).select('d.id').forUpdate().toOperationNode();
+        const alias = node.from.froms[0];
+        const values = { kind: 'ValuesNode', values: [{ kind: 'ValueListNode', values: [sub(db).toOperationNode()] }] };
+        refusedSource({ compile: () => compileNode({ ...node, from: { ...node.from, froms: [{ ...alias, node: values }] } }) });
+        expect(compileNode({ ...node, from: { ...node.from, froms: [{ ...alias, node: { kind: 'ValuesNode', values: [{ kind: 'ValueListNode', values: [{ kind: 'ValueNode', value: 1 }] }] } }] } })).toContain('for update');
+      });
+    });
+
+    describe('a lock hidden in a raw part after from', () => {
+      const unlocked = () => (db.selectFrom(((eb: any) => eb.selectFrom('items').select('id').as('d')) as never) as any).select('d.id');
+      it('counts as an exclusive lock, so the derived table is checked', () => {
+        for (const [name, query] of [
+          ['limit', unlocked().limit(sql`1 for update` as never)],
+          ['offset', unlocked().limit(1).offset(sql`0 lock in share mode` as never)],
+          ['order by', unlocked().orderBy(sql`d.id for update`)],
+          ['group by', unlocked().groupBy(sql`d.id for update`)],
+          ['having', unlocked().having(sql`1 for update` as never)],
+          ['where', unlocked().where(sql`1 = 1 for update` as never)],
+          ['join on', unlocked().innerJoin('items as i', (join: any) => join.on(sql`i.id = d.id for update`))],
+          ['block comment', unlocked().limit(sql`1 /*!50000 for update */` as never)],
+          ['comment between the words', unlocked().limit(sql`1 for/**/update` as never)],
+          ['comment instead of the space', unlocked().limit(sql`1 lock/**/in/**/share/**/mode` as never)],
+          ['line break', unlocked().limit(sql`1 for
+            share` as never)],
+        ] as const) {
+          const error = refusal(() => query.compile());
+          expect(error, name).toBeInstanceOf(UnsupportedDriverError);
+          expect((error as Error).message, name).toMatch(/source "d"/);
+        }
+        expect(compiled(unlocked().limit(sql`1` as never))).toContain('limit 1');
+        expect(compiled(unlocked().orderBy(sql`d.id`))).toContain('order by d.id');
+      });
+
+      it('is not read from a word alone: a `for` inside substring(), a string, a column named lock', () => {
+        for (const [name, query] of [
+          ['substring', unlocked().where(sql`substring(d.code from 1 for 3) = ${'abc'}` as never)],
+          ['string', unlocked().where(sql`d.note = 'for sale'` as never)],
+          ['string with the phrase', unlocked().where(sql`d.note = 'for update'` as never)],
+          ['comment with the phrase', unlocked().where(sql`d.id = 1 /* for update */` as never)],
+          ['column named lock', unlocked().where(sql.ref('d.lock') as never, '=', 0)],
+          ['quoted name', unlocked().where(sql`\`for update\` = 1` as never)],
+        ] as const) expect(compiled(query), name).not.toMatch(/for update\)? as|for update$/);
       });
     });
 
