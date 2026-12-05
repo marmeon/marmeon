@@ -22,6 +22,7 @@ import {
   type OrderByNode,
   OperatorNode,
   QueryNode,
+  RawNode,
   ReferenceNode,
   SelectionNode,
   SelectQueryNode,
@@ -44,7 +45,7 @@ import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'ky
 import type { Relation } from './introspection.ts';
 import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
-import { asked, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
+import { asked, fold, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
@@ -116,12 +117,13 @@ export function relationQuery(
     throw new Error(`${label} counts the rows of a list — ${spec.name} is a ${relation.kind} of ${outer.table}, one row or none: ask whereHas('${spec.name}') instead.`);
   }
   const target = relation.table;
-  // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table.
-  const ref = target === outer.ref ? alias(target) : target;
+  // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table. Names that differ only by case are one name on SQLite and MySQL, and the secret-column check refuses such a pair on every driver.
+  const ref = target.toLowerCase() === outer.ref.toLowerCase() ? alias(target) : target;
   let query = marker.arguments[1] as SelectQueryNode;
   if (use !== undefined) refuseShaping(query, use, label);
   query = { ...query, from: { ...query.from!, froms: query.from!.froms.map((from) => (isTarget(from) ? (ref === target ? TableNode.create(target) : AliasNode.create(TableNode.create(target), IdentifierNode.create(ref))) : from)) } };
   if (ref !== target) query = new Rename(target, ref).transformNode(query) as SelectQueryNode;
+  refuseShadowing(query, outer, relation, label, metadata.driver);
   refuseOuterColumns(query, label, metadata, use === undefined);
 
   if (use === undefined) query = { ...query, selections: selectionsOf(query, target, ref, metadata, label) };
@@ -155,6 +157,86 @@ export function relationQuery(
   // One row: the first the callback's order gives (Postgres' JSON object refuses a subquery of several rows).
   if (one && !query.limit) query = SelectQueryNode.cloneWithLimit(query, LimitNode.create(ValueNode.createImmediate(1)));
   return { query, wrap: (loaded) => FunctionNode.create(one ? ONE : MANY, [loaded, ValueNode.createImmediate(label)]) };
+}
+
+/**
+ * The correlation names the outer source (`users.id`), and SQL resolves a name in the innermost scope that has it: a FROM item or join
+ * of the relation's own select with the outer source's name would take the correlation over. Sources deeper down (a derived table's
+ * own tables, a subquery) are other scopes and do not.
+ *
+ * A name Kysely can read (a table, or an alias that is an identifier) is compared the way the database does: exactly on Postgres, which
+ * quotes it, and without regard to case on SQLite and MySQL (where `lower_case_table_names` decides; a server that tells case apart is
+ * refused more than it needs). A name that is raw SQL is not parsed. The text of a raw table or derived table is read, the body of a builder's subquery is not: whole
+ * words of the raw text, folded, are compared with the outer name, and the escaped identifiers Postgres knows (`U&"…"`) are refused
+ * outright, since the name they spell cannot be told from the text.
+ */
+function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relation, label: string, driver: Driver): void {
+  const same = (name: string) => sameName(name, outer.ref, driver);
+  if (relation.pivot && same(relation.pivot)) {
+    throw new TypeError(`${label} joins its pivot table "${relation.pivot}" to the table it is loaded for (${outer.ref}) — the correlation would bind to the pivot. Load it from a table that is not its own pivot.`);
+  }
+  const folded = outer.ref.toLowerCase();
+  const plain = !/[^\p{L}\p{N}_$]/u.test(folded);
+  for (const item of [...(query.from?.froms ?? []), ...(query.joins ?? []).map((join) => join.table)]) {
+    const source = sourceOf(item);
+    if (source && same(source.ref)) {
+      throw new TypeError(
+        `${label} joins "${source.ref}", the name of the table it is loaded for (${outer.ref}) — its correlation would bind to the join, not to the outer row. Give the joined source another alias.`,
+      );
+    }
+    // What is raw SQL: the alias when it is not an identifier, and the aliased text unless it is a table or a builder's subquery (raw
+    // SQL may bring a table of its own into this FROM, `users cross join …`). An unaliased subquery has no name outside of itself.
+    const aliased = AliasNode.is(item);
+    const body = aliased ? item.node : item;
+    // An aliased function (`json_each(…) as t`) has a name of its own to the database: only raw SQL in its arguments can say more.
+    const raw = [
+      ...(aliased && !source ? [textOf(item.alias)] : []),
+      ...(TableNode.is(body) || SelectQueryNode.is(body) ? [] : aliased && !RawNode.is(body) ? rawIn(body) : [textOf(body)]),
+    ];
+    const text = raw.join(' ').toLowerCase();
+    if (raw.length > 0 && (text.includes('u&"') || (plain ? text.split(/[^\p{L}\p{N}_$]+/u).includes(folded) : text.includes(folded)))) {
+      throw new TypeError(
+        `${label} joins raw SQL that may name the table it is loaded for (${outer.ref}) — its correlation could bind to the join, not to the outer row. Give the joined source another alias, and use a query builder subquery instead of raw SQL for a derived table.`,
+      );
+    }
+  }
+}
+
+/** Whether two table names are one name for the driver: Postgres compares the quoted names as they are, SQLite folds ASCII letters only, MySQL may fold every letter. */
+function sameName(a: string, b: string, driver: Driver): boolean {
+  if (driver === 'pgsql') return a === b;
+  return driver === 'sqlite' ? fold(a) === fold(b) : a.toLowerCase() === b.toLowerCase();
+}
+
+/** The text of each raw SQL node inside a node (not of its other parts), for {@link refuseShadowing}. */
+function rawIn(node: unknown): string[] {
+  if (node === null || typeof node !== 'object') return [];
+  if (Array.isArray(node)) return node.flatMap(rawIn);
+  if ((node as { kind?: string }).kind === 'RawNode') return [textOf(node)];
+  return Object.values(node).flatMap(rawIn);
+}
+
+/** The names a raw node says, joined: its SQL, its identifiers, the values written into the SQL, function names. Bound parameters are data and cannot be names. */
+function textOf(node: unknown): string {
+  if (typeof node === 'string') return node;
+  if (node === null || typeof node !== 'object') return '';
+  if (Array.isArray(node)) return node.map(textOf).join(' ');
+  const { kind } = node as { kind?: string };
+  if (kind === 'PrimitiveValueListNode') return '';
+  if (kind === 'ValueNode') return (node as { immediate?: boolean }).immediate ? String((node as { value: unknown }).value) : '';
+  if (kind === 'IdentifierNode') return String((node as { name: unknown }).name);
+  // Raw SQL as the compiler writes it: the fragments and the parameters in turn, nothing between them (`u${raw('ser')}s` is `users`).
+  if (kind === 'RawNode') {
+    const { sqlFragments, parameters } = node as { sqlFragments: readonly string[]; parameters: readonly unknown[] };
+    return sqlFragments.map((fragment, index) => fragment + (index < parameters.length ? textOf(parameters[index]) : '')).join('');
+  }
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'kind') continue;
+    if (typeof value === 'string') parts.push(value);
+    else if (value !== null && typeof value === 'object') parts.push(textOf(value));
+  }
+  return parts.join(' ');
 }
 
 /**
