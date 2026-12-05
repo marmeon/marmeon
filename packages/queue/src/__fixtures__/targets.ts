@@ -38,14 +38,14 @@ export type QueueTarget = { kind: 'memory' } | { kind: 'sqlite'; file: string } 
 export type QueueKind = QueueTarget['kind'];
 /** A target worker processes can share. */
 export type SharedTarget = Exclude<QueueTarget, { kind: 'memory' }>;
-/** MySQL, which only the suites that name it run on (the database queue runs there without priorities and batches), and no worker process: an app cannot select it yet. */
+/** MySQL, which only the suites that name it run on (the database queue runs there without batches, and with the priority column when the suite asks for it), and no worker process: an app cannot select it yet. */
 export type MysqlTarget = { kind: 'mysql'; url: string };
 /** A target of a database several connections can share, MySQL included. */
 export type DatabaseTarget = Exclude<SharedTarget, { kind: 'redis' }> | MysqlTarget;
 
-/** Every driver the suite runs against: memory and SQLite always, Postgres and Redis with their URLs. MySQL runs without priorities and batches: only the suites that name it use {@link queueKindsAndMysql}. */
+/** Every driver the suite runs against: memory and SQLite always, Postgres and Redis with their URLs. MySQL runs without batches (and without the priority column unless the suite asks for it): only the suites that name it use {@link queueKindsAndMysql}. */
 export const queueKinds: readonly QueueKind[] = ['memory', 'sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(REDIS_URL ? (['redis'] as const) : [])];
-/** {@link queueKinds} and MySQL (with its URL), for the suites of what the database queue does on MySQL: claims, pushes, settling and failed jobs of a `jobs` table without priority. */
+/** {@link queueKinds} and MySQL (with its URL), for the suites of what the database queue does on MySQL: claims, pushes, settling and failed jobs of a `jobs` table, without the priority column unless the suite asks for it. */
 export const queueKindsAndMysql: readonly (QueueKind | 'mysql')[] = [...queueKinds, ...(MYSQL_URL ? (['mysql'] as const) : [])];
 /** The database drivers (what the transactions of the database queue need). */
 export const databaseKinds: readonly Exclude<QueueKind, 'memory' | 'redis'>[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : [])];
@@ -91,7 +91,7 @@ export async function migrate(connections: Connections, { priorities = true, bat
 /**
  * The stub migrations as an app runs them on MySQL: through the `Migrator` (MySQL commits at a schema change, so they cannot run inside the transaction
  * `runMigration` opens). `files` are the migrations of the queue and the cache that run, linked into a directory of their own: `jobs` and `failed_jobs` without
- * the priority and the tables of batches are what the database queue runs on MySQL.
+ * the tables of batches (and the priority column, unless a suite asks for it) are what the database queue runs on MySQL.
  */
 export function mysqlMigrator(connections: Connections, files: readonly URL[]): Migrator {
   const directory = workspaceTempDir('marmeon-queue-mysql-migrations-');
@@ -170,7 +170,7 @@ export async function freshTarget(kind: QueueKind | 'mysql', options: { prioriti
       };
     }
     case 'mysql': {
-      // The database queue runs on MySQL without priorities and batches: `priorities` and `batches` default to `false` here.
+      // The database queue runs on MySQL without batches: `priorities` and `batches` default to `false` here, and a suite that tests priorities asks for them.
       const files = [QUEUE_MIGRATION, ...(options.priorities === true ? [QUEUE_PRIORITY_MIGRATION] : []), ...(options.batches === true ? [QUEUE_BATCHES_MIGRATION] : []), CACHE_MIGRATION];
       const { url, close } = await freshMysql(files);
       return { target: { kind, url }, drop: close };

@@ -15,20 +15,26 @@ export interface MysqlColumnShape {
   readonly autoIncrement?: boolean;
 }
 
+/**
+ * A non-unique index: its columns, or its columns with the exact name the migration gives it. MySQL matches an index by its columns alone; a store whose statements name an index
+ * (`force index`) declares the name, and the table is then refused when an index with those columns has another one.
+ */
+export type MysqlIndexShape = readonly string[] | { readonly columns: readonly string[]; readonly name: string };
+
 /** A table as the migration of a package creates it on MySQL: the columns, one unique index and the non-unique ones. Foreign keys and triggers are never part of a shape. */
 export interface MysqlTableShape {
   readonly table: string;
   readonly columns: readonly MysqlColumnShape[];
   /** The columns of the one unique index (the primary key). */
   readonly unique: readonly string[];
-  /** The columns of each non-unique index. */
-  readonly indexes: readonly (readonly string[])[];
+  /** Each non-unique index. */
+  readonly indexes: readonly MysqlIndexShape[];
   /**
    * What a later migration adds to the table, columns and indexes together. The table is judged against the shape with them when it has one of those columns or an
    * index on one, and against the shape without them otherwise: each passes as a whole, and a table with part of it (the column without its index) is refused
    * for the index it lacks.
    */
-  readonly added?: { readonly columns: readonly [MysqlColumnShape, ...MysqlColumnShape[]]; readonly indexes: readonly (readonly string[])[] };
+  readonly added?: { readonly columns: readonly [MysqlColumnShape, ...MysqlColumnShape[]]; readonly indexes: readonly MysqlIndexShape[] };
 }
 
 /** What the store needs its tables to be named in a message. */
@@ -270,13 +276,24 @@ class Difference {
     }
     if (further[0]) this.#refuse(`has a further unique index, ${further[0].name}, besides ${first!.name}`, `alter table ${table} drop index ${quote(further[0].name)}`);
 
-    const wanted = [...indexes];
-    for (const index of all.filter((candidate) => !candidate.unique)) {
-      const at = wanted.findIndex((columns) => whole(index.parts, columns));
-      if (at < 0) this.#refuse(`has an index, ${index.name}, on ${on(index.parts)}${index.parts.some((part) => part.sub_part !== null) ? ' (a prefix)' : ''}, that the migration does not create`, `alter table ${table} drop index ${quote(index.name)}`);
-      else wanted.splice(at, 1);
+    const wanted = indexes.map((index) => (Array.isArray(index) ? { columns: index as readonly string[] } : (index as { columns: readonly string[]; name?: string })));
+    const spelled = (columns: readonly string[]) => columns.map(quote).join(', ');
+    const rest = all.filter((candidate) => !candidate.unique);
+    // An index of the right columns and the right name (or one the shape names no name for) is matched first, so that another with the same columns is not taken for it.
+    for (const index of [...rest]) {
+      const at = wanted.findIndex((entry) => whole(index.parts, entry.columns) && (entry.name === undefined || entry.name === index.name));
+      if (at >= 0) {
+        wanted.splice(at, 1);
+        rest.splice(rest.indexOf(index), 1);
+      }
     }
-    if (wanted[0]) this.#refuse(`has no index on ${wanted[0].join(', ')}, which the migration creates`, `alter table ${table} add index (${wanted[0].map(quote).join(', ')})`);
+    for (const index of rest) {
+      const at = wanted.findIndex((entry) => whole(index.parts, entry.columns));
+      if (at < 0) this.#refuse(`has an index, ${index.name}, on ${on(index.parts)}${index.parts.some((part) => part.sub_part !== null) ? ' (a prefix)' : ''}, that the migration does not create`, `alter table ${table} drop index ${quote(index.name)}`);
+      const { name } = wanted[at]!;
+      this.#refuse(`has the index ${index.name} on ${on(index.parts)}, which the migration names ${name}, and the statements of the store use that name`, `alter table ${table} rename index ${quote(index.name)} to ${quote(name!)}`);
+    }
+    if (wanted[0]) this.#refuse(`has no index on ${wanted[0].columns.join(', ')}, which the migration creates`, `alter table ${table} add index ${wanted[0].name === undefined ? '' : `${quote(wanted[0].name)} `}(${spelled(wanted[0].columns)})`);
   }
 
   #refuse(problem: string, statement: string): never {
