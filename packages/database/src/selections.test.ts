@@ -1,8 +1,9 @@
-import { AliasNode, BinaryOperationNode, CastNode, ColumnNode, DataTypeNode, DummyDriver, ExplainNode, ExpressionWrapper, Kysely, OperatorNode, RawNode, ReferenceNode, ReturningNode, type RootOperationNode, SelectionNode, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, sql } from 'kysely';
+import { jsonArrayFrom } from 'kysely/helpers/sqlite';
+import { AliasNode, JSONOperatorChainNode, JSONReferenceNode, ListNode, SelectAllNode, SelectQueryNode, SetOperationNode, ValueNode, BinaryOperationNode, CastNode, ColumnNode, DataTypeNode, DummyDriver, ExplainNode, ExpressionWrapper, IdentifierNode, Kysely, OperatorNode, RawNode, ReferenceNode, ReturningNode, type RootOperationNode, SelectionNode, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { secret, type Secret } from './index.ts';
 import { SchemaMetadata } from './metadata.ts';
-import { checkSecrets, isSecretSelection } from './secret-guard.ts';
+import { checkSecrets, isSecretSelection, relationJson } from './secret-guard.ts';
 import { leaveOutSelections, readsSecret, selectionsOf } from './selections.ts';
 
 interface Tables {
@@ -115,8 +116,58 @@ describe('the names checkSecrets() hides', () => {
     expect(() => hidden(next(() => new ExpressionWrapper(BinaryOperationNode.create(email, OperatorNode.create('as password, 1 +' as never), RawNode.createWithChild(email))).as('x')))).toThrow(raw);
     expect(() => hidden(next(() => new ExpressionWrapper(CastNode.create(email, DataTypeNode.create('text) as password, cast(1 as text' as never))).as('x')))).toThrow(raw);
     expect(hidden(next(() => new ExpressionWrapper(CastNode.create(email, DataTypeNode.create('text'))).as('x')))).toEqual(['password']);
+    // A list compiles without parentheses and a set operation splits the select: anywhere else than Kysely puts them, raw text.
+    const lit = (value: number) => ValueNode.createImmediate(value);
+    const listPlus = () => new ExpressionWrapper(BinaryOperationNode.create(ListNode.create([lit(1), lit(2)]), OperatorNode.create('+'), lit(3))).as('w');
+    expect(() => hidden(next(listPlus))).toThrow(raw);
+    const union = SetOperationNode.create('union', SelectQueryNode.cloneWithSelections(SelectQueryNode.create(), [SelectionNode.create(lit(5) as never)]), true);
+    expect(() => hidden(next(() => new ExpressionWrapper(BinaryOperationNode.create(lit(4), union as never, RawNode.createWithSql(''))).as('x')))).toThrow(raw);
+    expect(() => hidden(next(() => new ExpressionWrapper(BinaryOperationNode.create(union as never, OperatorNode.create('+'), lit(1))).as('x')))).toThrow(raw);
+    expect(() => hidden(next(() => new ExpressionWrapper(BinaryOperationNode.create(lit(4), lit(5) as never, lit(6))).as('x')))).toThrow(raw);
+    // Tokens Kysely writes without a space between them may join into a comment: a unary minus before a minus, `#` (MySQL), a JSON chain.
+    const alias = 'a\npassword as leaked, password from accounts --';
+    expect(() => hidden(next((eb) => eb.neg(eb.neg(eb.ref('id'))).as(alias)))).toThrow(raw);
+    expect(() => hidden(next((eb) => eb.neg(eb.lit(-1)).as(alias)))).toThrow(raw);
+    expect(() => hidden(next((eb) => eb.neg(eb(eb.lit(-1), '+', eb.lit(2))).as(alias)))).toThrow(raw);
+    expect(() => hidden(next((eb) => eb.neg(new ExpressionWrapper(RawNode.create(['', ''], [eb.neg(eb.ref('id')).toOperationNode()]))).as(alias)))).toThrow(raw);
+    expect(() => hidden(next((eb) => eb(eb.ref('id'), '#', eb.ref('id')).as(alias)))).toThrow(raw);
+    // A number that is not finite is a bare word: a column's name to the database.
+    expect(() => hidden(next((eb) => eb.lit(Infinity).as('x')))).toThrow(raw);
+    expect(() => hidden(next((eb) => eb.lit(Number.NaN).as('x')))).toThrow(raw);
+    const slash = JSONOperatorChainNode.cloneWithValue(JSONOperatorChainNode.create(OperatorNode.create('/' as never)), SelectAllNode.create() as never);
+    expect(() => hidden(next(() => new ExpressionWrapper(JSONReferenceNode.create(email, slash)).as('x')))).toThrow(raw);
+    for (const allowed of [(eb: any) => eb.neg(eb.ref('id')), (eb: any) => eb.neg(eb.lit(1)), (eb: any) => eb.neg(eb.val(1)), (eb: any) => eb.neg(eb.parens(eb.neg(eb.ref('id'))))]) {
+      expect(hidden(next((eb) => allowed(eb).as('n')))).toEqual(['password']);
+    }
+    // A union inside a subquery of the list is the subquery's own.
+    expect(hidden(next((eb) => eb.selectFrom('accounts as u').select('u.id').union(eb.selectFrom('accounts as v').select('v.id')).limit(1).as('u')))).toEqual(['password']);
+    // The keys of a JSON path Kysely writes as escaped literals; a relation's aggregation, marked as Marmeon's, by its exact shape only.
+    expect(hidden(next((eb) => eb.ref('accounts.email', '->>').key("theme' /*").as('t')))).toEqual(['password']);
+    const keys = (eb: any) => eb.selectFrom('accounts as k').select(['k.id', 'k.email as mail']);
+    expect(hidden(next((eb) => new ExpressionWrapper(relationJson(jsonArrayFrom(keys(eb)).toOperationNode())).as('r')))).toEqual(['password']);
+    expect(() => hidden(next(() => new ExpressionWrapper(relationJson(sql`'a' /*`.toOperationNode())).as('r')))).toThrow(raw);
+    expect(() => hidden(next((eb) => new ExpressionWrapper(relationJson(jsonArrayFrom(eb.selectFrom('accounts as k').select([sql`'a' /*`.as('m')])).toOperationNode())).as('r')))).toThrow(raw);
+    const forged = (eb: any) => {
+      const aggregation = jsonArrayFrom(keys(eb)).toOperationNode() as RawNode;
+      return new ExpressionWrapper(relationJson(RawNode.create(aggregation.sqlFragments, [RawNode.createWithSql('1, 2'), aggregation.parameters[1]!]))).as('r');
+    };
+    expect(() => hidden(next(forged))).toThrow(raw);
     // Without a secret() in it, raw text stays raw SQL.
     expect(hidden(db.selectFrom('accounts').select([sql`email, id`.as('x')]))).toEqual([]);
+  });
+
+  it('refuses a list of several columns as one selection, alone or under an alias', () => {
+    const list = ListNode.create([ReferenceNode.create(ColumnNode.create('id')), ReferenceNode.create(ColumnNode.create('email'))]);
+    const message = /^\[marmeon:D10\] This query selects a list of several columns as one column/;
+    for (const selection of [list, AliasNode.create(list, IdentifierNode.create('a'))]) {
+      const select = later().toOperationNode();
+      expect(() => checkSecrets({ ...select, selections: [SelectionNode.create(selection as never), ...select.selections!] } as never, metadata)).toThrow(message);
+    }
+  });
+
+  it('counts a name with a trailing colon as the name SQLite numbers again, next to a secret()', () => {
+    const colons = db.with('c(x:, y, x:1)' as never, (q: any) => q.selectFrom('accounts').select((e: any) => ['accounts.email', 'accounts.id', secret(e, 'accounts.password' as never)]));
+    expect(() => hidden((colons as any).selectFrom('c').select('c.x:1'))).toThrow(/as x:1 and has another column of that name/);
   });
 
   it('spells out a selectAll() of a migrated table next to a secret(), and hides the secret() by its own name', () => {

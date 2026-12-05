@@ -32,7 +32,9 @@ import {
   type SetOperationNode,
   type UpdateQueryNode,
 } from 'kysely';
-import { isColumnDataType, isOperator } from 'kysely';
+import { isColumnDataType, isJSONOperator, isOperator, OperatorNode } from 'kysely';
+import { jsonArrayFrom as pgArray, jsonObjectFrom as pgObject } from 'kysely/helpers/postgres';
+import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'kysely/helpers/sqlite';
 import type { SchemaMetadata } from './metadata.ts';
 import { childrenOf, EXPECTED_KINDS, STATEMENT_SHAPES, type Mode } from './secret-guard-nodes.ts';
 import { MANY, ONE, RELATION, SECRET } from './placeholders.ts';
@@ -319,6 +321,25 @@ const ASKED = '/* secret() */ ';
 export function asked(reference: OperationNode): RawNode {
   return RawNode.create([ASKED, ''], [reference]);
 }
+
+/**
+ * A relation as the connection compiles it: Kysely's JSON aggregation of its query, with a comment in front that marks it as
+ * Marmeon's. Like {@link ASKED}, the mark survives a transformer; the guard then checks the aggregation's shape, not its text.
+ */
+const RELATION_JSON = '/* relation */ ';
+
+/** @internal — a relation's JSON aggregation (`jsonArrayFrom()` or `jsonObjectFrom()` of Kysely's helpers), marked as Marmeon's. */
+export function relationJson(aggregation: OperationNode): RawNode {
+  return RawNode.create([RELATION_JSON, ''], [aggregation]);
+}
+
+/** The text of Kysely's JSON aggregations around their parameters, one entry per helper — the only text a marked relation holds. */
+const AGGREGATIONS: readonly (readonly string[])[] = [pgArray, pgObject, sqliteArray, sqliteObject].map(
+  (helper) => (helper({ toOperationNode: () => ({ kind: 'SelectQueryNode' }) } as never).toOperationNode() as RawNode).sqlFragments,
+);
+
+/** The `1 = 1` the schema resolver leaves where a placeholder condition stood (`withTrashed()`). @internal */
+export const NOTHING_SQL = '1 = 1';
 
 /**
  * Whether a selection reads a column with `secret()` — as written, or as the connection compiled it. For code that builds on a
@@ -935,6 +956,13 @@ class Guard {
         }
         continue;
       }
+      // SECURITY: a list compiles to several columns under one selection (a node built by hand): nothing after it lines up.
+      if (ListNode.is(AliasNode.is(selection) ? selection.node : selection)) {
+        throw new Error(
+          withCode('D10', `${this.#relation ?? 'This query'} selects a list of several columns as one column (a ListNode built by hand), whose columns the ` +
+            'check for secret columns cannot name — the query was not sent. Select each column on its own. See docs/migrations.md#secret-columns.'),
+        );
+      }
       const name = outputName(selection);
       if (name !== undefined) this.#length(name);
       const column = AliasNode.is(selection) ? askedOf(selection) : undefined;
@@ -1235,6 +1263,7 @@ class Guard {
     this.#length(qualifier);
     this.#length(column);
     if (source.secret.has(fold(column))) this.#refuse(`${source.table ?? source.ref}.${column}`);
+    if (unnamedOf(source, column)) this.#notNamed(`${qualifier}.${column}`, source);
     // A qualifier that names nothing here may be a row Postgres 18 adds (`old`, `new`) or an alias the text of a template defines: a column
     // that is secret in any source in scope is not read through it.
     if (source.unplaced) {
@@ -1246,6 +1275,12 @@ class Guard {
   /** A name without a table: any source in scope may have it as a column (over-strict on purpose) — or be it, as a whole row. */
   #name(name: string): void {
     this.#length(name);
+    // A name like one SQLite gives a repeated column (`x:2`) that no source lists, next to one that carries a secret under such a name.
+    const sources = this.#scopes.flat();
+    if (!sources.some((source) => source.names?.some((column) => column !== undefined && fold(column) === fold(name)))) {
+      const relabelled = sources.find((source) => unnamedOf(source, name) && source.names!.some((column) => column !== undefined && baseName(column) === baseName(name)));
+      if (relabelled) this.#notNamed(name, relabelled);
+    }
     for (const sources of this.#scopes.toReversed()) {
       for (const source of sources) {
         if (source.untyped) this.#unreadable(source);
@@ -1254,6 +1289,19 @@ class Guard {
         if (fold(source.ref) === fold(name) && !source.names?.some((column) => column !== undefined && fold(column) === fold(name))) this.#row(name);
       }
     }
+  }
+
+  /**
+   * SECURITY: a derived table or common table expression that carries a value read with `secret()` is read by the names the guard
+   * knows for its columns. Another name may be one the database gave a column itself (SQLite's `x:2` for a third `x`), which the guard
+   * hides nothing under.
+   */
+  #notNamed(reference: string, source: Source): never {
+    throw new Error(
+      withCode('D10', `${this.#relation ?? 'This query'} reads ${reference}, a name the derived table or common table expression ${source.ref} does not give ` +
+        'any of its columns while it carries a value read with secret(), so the database may have labelled a column under it — the query was not sent. ' +
+        'Read its columns by the names it gives them. See docs/migrations.md#secret-columns.'),
+    );
   }
 
   #row(name: string): void {
@@ -1391,27 +1439,88 @@ function holdsRawText(node: unknown): boolean {
   if (RawNode.is(operation)) {
     const column = askedOf(operation);
     if (column !== undefined) return holdsRawText(column);
-    if (operation.parameters.length === 0 && operation.sqlFragments.length === 1 && KYSELY_KEYWORDS.has(operation.sqlFragments[0]!)) return false;
+    if (operation.sqlFragments.length === 2 && operation.sqlFragments[0] === RELATION_JSON && operation.sqlFragments[1] === '') return aggregationHoldsRawText(operation.parameters[0]);
+    if (operation.parameters.length === 0 && operation.sqlFragments.length === 1 && FIXED_TEXTS.has(operation.sqlFragments[0]!)) return false;
     return operation.sqlFragments.some((fragment) => fragment !== '') || operation.parameters.some(holdsRawText);
   }
-  if (ValueNode.is(operation) && operation.immediate === true) return typeof operation.value === 'string' || operation.value instanceof Date;
+  // A number that is not finite is written as a bare word (`Infinity`, `NaN`), which the database reads as a column's name.
+  if (ValueNode.is(operation) && operation.immediate === true) {
+    return typeof operation.value === 'string' || operation.value instanceof Date || (typeof operation.value === 'number' && !Number.isFinite(operation.value));
+  }
   // A relation's placeholder carries its spec (RELATION's first argument) or label (MANY's, ONE's second) as an immediate value Marmeon
   // never compiles into the statement: only its query is the app's.
   if (FunctionNode.is(operation) && operation.func === RELATION) return operation.arguments.slice(1).some(holdsRawText);
   if (FunctionNode.is(operation) && (operation.func === MANY || operation.func === ONE)) return operation.arguments.some((argument, at) => at !== 1 && holdsRawText(argument));
   if (verbatimText(operation)) return true;
+  // SECURITY: a list compiles as `a, b` without parentheses (Kysely's builders put one only in an update's tables), and a set operation
+  // splits the select it stands in: anywhere but in a select's own set operations, each is text that shifts the columns after it.
+  if (ListNode.is(operation) || operation.kind === 'SetOperationNode') return true;
+  if (SelectQueryNode.is(operation)) {
+    return Object.entries(operation).some(([field, value]) =>
+      field === 'setOperations' && Array.isArray(value)
+        ? value.some((entry: OperationNode) => entry.kind !== 'SetOperationNode' || verbatimText(entry) || holdsRawText((entry as SetOperationNode).expression))
+        : holdsRawText(value),
+    );
+  }
+  // An operator slot holds an operator (or the raw text of one, counted as such): any other node there is written in its place.
+  if (operation.kind === 'BinaryOperationNode' || operation.kind === 'UnaryOperationNode') {
+    const { operator } = operation as unknown as { operator: OperationNode };
+    if (operator.kind !== 'OperatorNode' && !RawNode.is(operator)) return true;
+    // SECURITY: Kysely writes a unary minus right before its operand: one that starts with `-` makes `--`, a comment to the end of the
+    // line, which a line break in a later alias or key ends. Only an operand that cannot start with `-` may follow it.
+    if (operation.kind === 'UnaryOperationNode' && OperatorNode.is(operator) && operator.operator === '-' && !startsWithoutMinus((operation as unknown as { operand: OperationNode }).operand)) return true;
+  }
+  // The keys of a JSON path Kysely builds (`.key('theme')`, `.at(0)`) are immediate values, written as an escaped string literal each.
+  if (operation.kind === 'JSONOperatorChainNode') {
+    const { operator, values } = operation as unknown as { operator: OperationNode; values: readonly unknown[] };
+    // Kysely writes the operator right before the value: only a JSON operator (`->`, `->>`) may stand there.
+    return !OperatorNode.is(operator) || !isJSONOperator(operator.operator) || values.some((value) => !(ValueNode.is(value as OperationNode) && (value as ValueNode).immediate === true && ['string', 'number'].includes(typeof (value as ValueNode).value)) && holdsRawText(value));
+  }
   return Object.values(operation).some(holdsRawText);
 }
 
-/** The keywords Kysely's builders write as a raw node of their own: an order's direction, and the condition of `onTrue()`. */
-const KYSELY_KEYWORDS: ReadonlySet<string> = new Set(['asc', 'desc', 'true']);
+/**
+ * Whether a marked relation's aggregation is anything but one of Kysely's JSON helpers around the relation's query: its text must be
+ * exactly a helper's, and its parameters the query (checked like any subquery) and, on SQLite, the list of keys and columns of
+ * `json_object()` — an escaped key and a reference of the aggregate each, joined by `, `. A mark around anything else is raw text.
+ */
+function aggregationHoldsRawText(node: OperationNode | undefined): boolean {
+  if (node === undefined || !RawNode.is(node)) return true;
+  const fragments = node.sqlFragments;
+  if (!AGGREGATIONS.some((template) => template.length === fragments.length && template.every((text, at) => text === fragments[at]))) return true;
+  return node.parameters.some((parameter) => {
+    if (SelectQueryNode.is(parameter)) return holdsRawText(parameter);
+    if (!RawNode.is(parameter) || parameter.sqlFragments.some((fragment) => fragment !== '')) return true;
+    return parameter.parameters.some((item, at) => {
+      if (at % 2 === 1) return !(RawNode.is(item) && item.parameters.length === 0 && item.sqlFragments.length === 1 && item.sqlFragments[0] === ', ');
+      if (ValueNode.is(item)) return !(item.immediate === true && typeof item.value === 'string');
+      return !(ReferenceNode.is(item) && ColumnNode.is(item.column) && item.table !== undefined && TableNode.is(item.table));
+    });
+  });
+}
+
+/**
+ * Whether a node's SQL cannot start with `-`: a name, a bound value, a number not below zero, or a node that opens with a keyword or a
+ * parenthesis of its own. A unary or binary operation, a raw node and anything else may.
+ */
+function startsWithoutMinus(node: OperationNode): boolean {
+  if (ValueNode.is(node)) return node.immediate !== true || ((typeof node.value === 'number' && Number.isFinite(node.value) && node.value >= 0) || (typeof node.value === 'bigint' && node.value >= 0n));
+  return ['ReferenceNode', 'ColumnNode', 'ParensNode', 'FunctionNode', 'AggregateFunctionNode', 'SelectQueryNode', 'CastNode', 'CaseNode'].includes(node.kind);
+}
+
+/**
+ * The text Kysely's builders write as a raw node of their own (an order's direction, the condition of `onTrue()`), and the
+ * {@link NOTHING_SQL} the schema resolver leaves for a placeholder condition.
+ */
+const FIXED_TEXTS: ReadonlySet<string> = new Set(['asc', 'desc', 'true', NOTHING_SQL]);
 
 /** Whether a node carries text the compiler appends as written that is none of the forms Kysely's builders allow. */
 function verbatimText(node: OperationNode): boolean {
   const fields = node as unknown as Record<string, unknown>;
   switch (node.kind) {
     case 'OperatorNode':
-      return !isOperator(fields.operator);
+      // `#` (XOR on Postgres) starts a comment to the end of the line on MySQL.
+      return !isOperator(fields.operator) || fields.operator === '#';
     case 'DataTypeNode':
       return typeof fields.dataType !== 'string' || !isColumnDataType(fields.dataType);
     case 'OrderByItemNode':
@@ -1428,9 +1537,17 @@ function verbatimText(node: OperationNode): boolean {
   }
 }
 
-/** A name folded, without the `:N` SQLite adds to a repeated name in a derived table: `x`, `x:1` and `X:2` are one name to it. */
+/**
+ * A name folded, without the `:N` SQLite adds to a repeated name in a derived table: `x`, `x:1` and `X:2` are one name to it. SQLite
+ * cuts a trailing `:` with any digits after it before it numbers a name again, so `x:` is that name too.
+ */
 function baseName(name: string): string {
-  return fold(name).replace(/:\d+$/, '');
+  return fold(name).replace(/:\d*$/, '');
+}
+
+/** Whether `column` is no name of `source`, a derived table or common table expression of known columns that carries a secret. */
+function unnamedOf(source: Source, column: string): boolean {
+  return source.table === undefined && source.secret.size > 0 && source.names !== undefined && !source.names.some((name) => name !== undefined && fold(name) === fold(column));
 }
 
 /** A source whose `*` the database names by the catalog columns the metadata lists for it: a table, not a derived one or a view. */

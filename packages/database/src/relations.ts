@@ -44,7 +44,7 @@ import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'ky
 import type { Relation } from './introspection.ts';
 import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
-import { asked, checkSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
+import { asked, checkSecrets, isLateral, outputName, relationJson, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
@@ -646,7 +646,8 @@ class RelationTransformer extends OperationNodeTransformer {
       default:
         return unknownDriver(this.#driver);
     }
-    return json.toOperationNode() as unknown as FunctionNode;
+    // Marked as Marmeon's: a later recheck (a plugin added after this one) tells the aggregation from the app's raw text.
+    return relationJson(json.toOperationNode() as OperationNode) as unknown as FunctionNode;
   }
 }
 

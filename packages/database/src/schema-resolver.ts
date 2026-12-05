@@ -40,7 +40,7 @@ import { withCode } from '@marmeon/core/internal';
 import type { SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, RELATION, SOFT_DELETE, SOFT_DELETE_FILTER, sourcesOf, TOUCH_COLUMN, WITH_TRASHED, type Source } from './placeholders.ts';
 import { labelOf, relationQuery, type RelationSpec, type RelationsPlugin } from './relations.ts';
-import { fold, outputName, rootKind } from './secret-guard.ts';
+import { fold, NOTHING_SQL, outputName, rootKind } from './secret-guard.ts';
 
 // Placeholders for what only the schema metadata knows — whether a table has soft deletes or timestamps, which relations its
 // foreign keys describe and which columns they may load. A query is built synchronously, often before anything was loaded (the
@@ -49,7 +49,7 @@ import { fold, outputName, rootKind } from './secret-guard.ts';
 // refused there (`serialQueries`), and fails at the database if it gets that far, instead of reading wrong rows.
 
 /** Where a placeholder stood and now nothing does: dropped from its AND chain, `1 = 1` anywhere else. */
-const NOTHING = RawNode.createWithSql('1 = 1');
+const NOTHING = RawNode.createWithSql(NOTHING_SQL);
 
 class Placeholder implements Expression<SqlBool> {
   readonly #node: FunctionNode;

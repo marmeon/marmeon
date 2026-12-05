@@ -7,10 +7,11 @@ import { guardSecrets } from './secret-guard.ts';
 import { afterAll, afterEach, beforeAll, beforeEach, vi, describe, expect, expectTypeOf, it } from 'vitest';
 import { drivers, driversWithMysql, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
-import { Migrator, paginate, Repository, secret, secretEquals, sql, type Connections, type Generated, type Secret, type RowOf, type Timestamp } from './index.ts';
+import { cursorPaginate, Migrator, paginate, Repository, secret, secretEquals, sql, type Connections, type Generated, type Secret, type RowOf, type Timestamp } from './index.ts';
 import { projectMigrations } from './schema/projection.ts';
 import { renderTypes } from './types-gen/render.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
+import { testEncrypter } from './__fixtures__/encrypter.ts';
 
 /** What `db:types` generates for the accounts fixture (checked below), next to the other fixture tables. */
 interface AccountTables extends FixtureTables {
@@ -1573,6 +1574,43 @@ describe.each(driversWithMysql)('a value read with secret() is hidden on %s', (d
     expect(JSON.stringify(page)).toContain('ada@example.com');
   });
 
+  it('leaves cursorPaginate() data readable by name and out of its JSON, on every page', async () => {
+    await db.insertInto('accounts').values({ email: 'grace@example.com', password: HASH }).execute();
+    const encrypter = testEncrypter();
+    const query = () => db.selectFrom('accounts').select((eb) => ['id', 'email', secret(eb, 'password')]);
+    const first = await cursorPaginate(query(), { column: 'id', perPage: 1, encrypter });
+    const second = await cursorPaginate(query(), { column: 'id', perPage: 1, cursor: first.meta.nextCursor!, encrypter });
+    for (const page of [first, second]) {
+      expect(page.data).toHaveLength(1);
+      expect(page.data[0]!.password).toBe(HASH);
+      expect(JSON.stringify(page)).not.toContain(HASH);
+    }
+    expect([first.data[0]!.email, second.data[0]!.email]).toEqual(['ada@example.com', 'grace@example.com']);
+  });
+
+  it('runs a select-list subquery whose only condition is withTrashed() next to a secret(), and keeps the value hidden', async () => {
+    const rows = await db
+      .selectFrom('accounts')
+      .select((e) => [(e.selectFrom('users').select('users.id') as any).withTrashed().limit(1).as('n'), secret(e, 'password')])
+      .where('id', '=', id)
+      .execute();
+    expect(rows[0]!.password).toBe(HASH);
+    expect(JSON.stringify(rows)).not.toContain(HASH);
+  });
+
+  it('refuses a name a derived table or common table expression that carries a secret() does not give a column, before it is sent', async () => {
+    const notNamed = /^\[marmeon:D10\] This query reads (d\.)?x:1, a name the derived table or common table expression d does not give any of its columns/;
+    const derived = () => db.selectFrom('accounts').select((e) => ['accounts.email as x', secret(e, 'accounts.password')]);
+    await expect((db.selectFrom(derived().as('d')).select('d.x:1' as never) as any).execute()).rejects.toThrow(notNamed);
+    await expect((db.selectFrom(derived().as('d')).select('x:1' as never) as any).execute()).rejects.toThrow(notNamed);
+    // SQLite cuts a trailing colon before it numbers a repeated name: x:, x: and x:1 are three x to it, labelled x:, x:1 and x:2.
+    const colons = (db as any).with('d(x:, y, x:1)', (q: any) => q.selectFrom('accounts').select((e: any) => ['accounts.email', 'accounts.id', secret(e, 'accounts.password' as never)]));
+    await expect(colons.selectFrom('d').select('d.x:1').execute()).rejects.toThrow(/^\[marmeon:D10\] The common table expression d of this query reads a value with secret\(\) as x:1 and has another column of that name/);
+    // A name the source gives stays readable.
+    const rows = await db.selectFrom(derived().as('d')).select(((e: any) => ['d.x', secret(e, 'd.password' as never)]) as never).execute();
+    expect(rows).toHaveLength(1);
+  });
+
   it('does not write the hash back when a row that was read is passed to set()', async () => {
     const row = await read();
     await db.updateTable('accounts').set({ password: `${HASH}-new` }).where('id', '=', id).execute();
@@ -1915,6 +1953,27 @@ describe.each(drivers)('a value read with secret() next to a relation on %s', (d
     expect(row.token).toBe('the-secret-token');
     expect(JSON.parse(JSON.stringify(row))).toEqual({ name: 'cli', user: { name: 'Ada' } });
     expect(Object.keys(row).sort()).toEqual(['name', 'user']);
+  });
+
+  it('keeps a relation next to a secret() through a plugin added later, on warm metadata — as a derived table and in a transaction too', async () => {
+    const noop: KyselyPlugin = { transformQuery: ({ node }) => node, transformResult: async ({ result }) => result };
+    const { id } = await db.insertInto('users').values({ name: 'Bea', email: 'bea@example.com' }).returning('id').executeTakeFirstOrThrow();
+    await db.insertInto('api_keys').values({ user_id: id, name: 'ci', token: 'bea-token' }).execute();
+    const query = (on: Kysely<FixtureTables>) =>
+      on.selectFrom('api_keys').select((e) => ['api_keys.id', secret(e, 'api_keys.token')]).where('api_keys.user_id', '=', id).with('user', (q) => q.select('name'));
+    await query(db).execute();
+    for (const rows of [
+      await query(db).withPlugin(noop).execute(),
+      await query(db.withPlugin(noop)).execute(),
+      await db.transaction().execute((trx) => query(trx).withPlugin(noop).execute()),
+    ]) {
+      expect(rows[0]!.token).toBe('bea-token');
+      expect(JSON.parse(JSON.stringify(rows[0]))).toMatchObject({ user: { name: 'Bea' } });
+      expect(JSON.stringify(rows)).not.toContain('bea-token');
+    }
+    const derived = await (db.selectFrom(query(db).as('d')).select(((e: any) => ['d.id', secret(e, 'd.token' as never), 'd.user']) as never).withPlugin(noop) as any).execute();
+    expect(derived[0].token).toBe('bea-token');
+    expect(JSON.stringify(derived)).not.toContain('bea-token');
   });
 
   it('refuses raw SQL text in the select of a relation next to a secret(), before it is sent', () => {

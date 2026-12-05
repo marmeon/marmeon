@@ -1295,10 +1295,16 @@ migrations created is spelled out to its columns and is fine next to `secret()`.
   `sql.raw()`, `sql.join()` or a string in `sql.lit()`. Such text may hold a comma, or open a comment or a string that a later column
   closes, and so shift the columns after it. Build those columns with the expression builder: `eb.lit()` for a number, boolean or
   null, `eb.val()` for a string, `eb(a, '+', b)`, `eb.fn()` or `eb.case()` for an expression, `sql.ref()` for a column. `sql.val()`
-  and `sql.id()` of one name are fine too;
+  and `sql.id()` of one name are fine too, and so are the keys of a JSON path (`eb.ref('settings', '->>').key('theme')`). Two
+  builder forms count as such text too, because Kysely writes them without a space and they may join into a comment: `eb.neg()` of
+  something that may start with `-` (wrap it in `eb.parens()`), and the `#` operator, a comment on MySQL;
 - a column without a name the check knows, such as a raw alias or an expression without `.as()`;
-- another column under the name the value is read as, also in a common table expression's column list;
+- another column under the name the value is read as, also in a common table expression's column list. SQLite numbers a repeated
+  name (`x`, `x:1`, `x:2`) after it cuts a trailing `:` with any digits, so `x:` and `x:1` count as `x` too;
 - an alias of the `secret()` that is not a plain name.
+
+A query that reads a derived table or a common table expression carrying a value read with `secret()` names its columns by the names
+it gives them: a name it does not give any column, such as `d.x:1`, may be one the database labelled itself, and is refused (D10).
 
 A `union`, `intersect` or `except` takes its column names from the first select. A `secret()` in a later part hides the first select's
 column it lines up with. Name that column in the first select: a set operation whose first select gives it no name is refused (D9). A
