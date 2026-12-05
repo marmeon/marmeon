@@ -1,5 +1,5 @@
 import { withCode } from '@marmeon/core/internal';
-import { MysqlQueryCompiler, type AliasNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode, type FunctionNode, type RawNode, type ValuesNode } from 'kysely';
+import { MysqlQueryCompiler, type AliasNode, type SetOperationNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode, type FunctionNode, type RawNode, type ValuesNode } from 'kysely';
 import { hasExecutableComment, mysqlCode } from './schema/mysql-words.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
 
@@ -85,7 +85,9 @@ export class MarmeonMysqlCompiler extends MysqlQueryCompiler {
       }
       return rawMayLock(this.#sentText(query));
     };
-    if (locked(node) || operations.some((operation) => locked(unwrapParens(operation.expression)))) {
+    // An entry that is no set operation is read as its text; its shape is the secret guard's to refuse (D10), after this compile.
+    const branch = (operation: OperationNode) => (operation.kind === 'SetOperationNode' ? unwrapParens((operation as SetOperationNode).expression) : operation);
+    if (locked(node) || operations.some((operation) => locked(branch(operation)))) {
       throw new UnsupportedDriverError(
         withCode('D29', 'A lock cannot be combined with union, intersect or except, on any of their selects (Postgres refuses it too), so this statement was not sent: lock the rows in a separate query. See docs/queries.md#pages-and-row-locks-on-mysql.'),
       );
