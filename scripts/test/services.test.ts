@@ -217,8 +217,14 @@ describe('this repository', () => {
   });
   const selection = serviceFiles(repo, candidates);
 
-  it('runs the session store contract on Postgres and Redis', () => {
-    expect([...selection.get('packages/session/src/stores/stores.test.ts')!].sort()).toEqual(['pgsql', 'redis']);
+  it('runs the session store contract on Postgres, Redis and MySQL', () => {
+    expect([...selection.get('packages/session/src/stores/stores.test.ts')!].sort()).toEqual(['mysql', 'pgsql', 'redis']);
+  });
+
+  it('runs the cache store contract and the files that open its stores on MySQL', () => {
+    for (const file of ['packages/cache/src/stores/stores.test.ts', 'packages/cache/src/stores/atomic.test.ts', 'packages/session/src/guests.test.ts', 'packages/session/src/stores/processes.test.ts']) {
+      expect(selection.get(file)!.has('mysql'), file).toBe(true);
+    }
   });
 
   it('runs every test file that uses the MySQL helpers on MySQL: such a file names the variable itself, since the helper spells it in pieces', () => {

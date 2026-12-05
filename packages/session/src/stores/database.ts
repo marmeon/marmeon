@@ -1,4 +1,5 @@
 import { SystemClock, type Clock } from '@marmeon/core';
+import type { MysqlTableShape } from '@marmeon/database/internal';
 import type { Connection } from '@marmeon/database';
 import { SessionStore, type SessionWrite, type SessionWriteResult, type StoredSession } from '../store.ts';
 
@@ -10,12 +11,15 @@ export const SESSIONS_COLUMNS = ['id', 'user_id', 'payload', 'last_activity', 'v
 /** A connection of @marmeon/database. */
 export interface DatabaseSessionConnection {
   readonly db: Connection<any>;
+  /** Which SQL the connection speaks. */
+  readonly driver: (typeof DATABASE_SESSION_DRIVERS)[number];
 }
 
-type Sql = (typeof import('@marmeon/database'))['sql'];
+type Database = typeof import('@marmeon/database');
+type Sql = Database['sql'];
 
 /** The database drivers the store's SQL is written for: the provider checks the connection against this list before it opens it. */
-export const DATABASE_SESSION_DRIVERS = ['sqlite', 'pgsql'] as const;
+export const DATABASE_SESSION_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
 
 /**
  * Sessions in the app's database (`SESSION_DRIVER=database`): a row per session in `sessions` — keyed by the SHA-256 of the
@@ -26,12 +30,17 @@ export const DATABASE_SESSION_DRIVERS = ['sqlite', 'pgsql'] as const;
  * Writing back is ONE statement, `UPDATE … WHERE id = ? AND version = ? AND last_activity > ?` (compare-and-set): a row a
  * sign-out deleted meanwhile — or another request wrote meanwhile — matches nothing, on Postgres and SQLite alike, across any
  * number of processes. A new session is `INSERT … ON CONFLICT DO NOTHING`: it never replaces a row.
+ *
+ * On MySQL a new session is a plain `INSERT` whose duplicate-key error says 'conflict': `ON DUPLICATE KEY UPDATE` would report
+ * a no-op as a write. See `docs/session.md#the-database-driver`.
  */
 export class DatabaseSessionStore extends SessionStore {
   readonly #connection: () => Promise<DatabaseSessionConnection>;
   readonly #lifetime: number;
   readonly #clock: Clock;
-  #sql: Promise<Sql> | undefined;
+  #database: Promise<Database> | undefined;
+  /** MySQL: the check of the table's shape, kept once it passed. */
+  #shapeChecked: Promise<void> | undefined;
 
   /**
    * `connection`: resolved on first use — the store is built before the database package's provider boots.
@@ -55,8 +64,17 @@ export class DatabaseSessionStore extends SessionStore {
   }
 
   async write(key: string, data: string, { expectedVersion, userId = null }: SessionWrite): Promise<SessionWriteResult> {
-    const { db, sql } = await this.#use();
+    const { db, sql, driver, isUniqueViolation } = await this.#use();
     const now = this.#clock.now();
+    if (expectedVersion === undefined && driver === 'mysql') {
+      try {
+        await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)`.execute(db);
+        return 'written';
+      } catch (error) {
+        if (isUniqueViolation(error)) return 'conflict';
+        throw error;
+      }
+    }
     if (expectedVersion === undefined) {
       const inserted = await sql`insert into sessions (id, user_id, payload, last_activity, version) values (${key}, ${userId}, ${data}, ${now}, 1)
         on conflict (id) do nothing`.execute(db);
@@ -93,10 +111,43 @@ export class DatabaseSessionStore extends SessionStore {
     return this.#clock.now() - this.#lifetime * 1000;
   }
 
-  async #use(): Promise<DatabaseSessionConnection & { sql: Sql }> {
+  async #use(): Promise<{ db: Connection<any>; driver: (typeof DATABASE_SESSION_DRIVERS)[number]; sql: Sql; isUniqueViolation: Database['isUniqueViolation'] }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of the session.
-    this.#sql ??= import('@marmeon/database').then((module) => module.sql);
-    const [connection, sql] = await Promise.all([this.#connection(), this.#sql]);
-    return { ...connection, sql };
+    this.#database ??= import('@marmeon/database');
+    const [connection, database] = await Promise.all([this.#connection(), this.#database]);
+    // Before any statement: on MySQL an id or a user id is the same one only in a table of exactly the shape the migration creates.
+    if (connection.driver === 'mysql') await this.#requireShape(connection.db);
+    return { db: connection.db, driver: connection.driver, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
+  }
+
+  /** A failed check is made again on the next call; calls that arrive while one runs share it. */
+  #requireShape(db: Connection<any>): Promise<void> {
+    this.#shapeChecked ??= import('@marmeon/database/internal')
+      .then(({ requireMysqlTables }) => requireMysqlTables(db, SESSION_TABLE_SHAPES, { what: 'SESSION_DRIVER=database', command: 'marmeon make:session-table' }))
+      .catch((error: unknown) => {
+        this.#shapeChecked = undefined;
+        throw error;
+      });
+    return this.#shapeChecked;
   }
 }
+
+
+/**
+ * The table as the migration of `marmeon make:session-table` creates it on MySQL. The store refuses a table that differs, on first use
+ * (D6): its statements rest on the exact shape. The test of the stub migration on MySQL compares this with the database.
+ */
+export const SESSION_TABLE_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: SESSIONS_TABLE,
+    columns: [
+      { name: 'id', type: 'varchar(64)', nullable: false, text: true },
+      { name: 'user_id', type: 'varchar(255)', nullable: true, text: true },
+      { name: 'payload', type: 'longtext', nullable: false, text: true },
+      { name: 'last_activity', type: 'bigint', nullable: false, text: false },
+      { name: 'version', type: 'int', nullable: false, text: false, default: '1' },
+    ],
+    unique: ['id'],
+    indexes: [['user_id'], ['last_activity']],
+  },
+];

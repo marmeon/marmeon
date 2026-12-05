@@ -95,6 +95,24 @@ transaction waits for the cache. So on SQLite give the cache its own file: a sec
 `system` for `storage/system.sqlite`, and `CACHE_CONNECTION=system`. Outside a transaction, the normal case, the app's own file
 works too. The [database](database.md#more-connections) page shows how to define a connection.
 
+### MySQL
+
+MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` driver works once it can. The cache has no
+transactions on its own connection, and MySQL reports an upsert that changed nothing as a write. So the cache never decides on
+the affected rows of an upsert. An `add` and a lock delete the expired row, then insert. A duplicate key on `add` means the key
+is taken. On a lock it means the lock is held: its owner extends it and gets `true`, anyone else gets `false`. When InnoDB picks one
+of several racing callers as a deadlock victim, the cache looks for a live row and tries again a few times before it throws.
+`unlock` and `forceUnlock` run a deadlocked delete again the same way, and throw only if every attempt deadlocks. A counter is one statement, and the count comes back with the statement's own result.
+
+The tables must be exactly what the migration of `marmeon make:cache-table` creates: the same columns and types, text columns that compare
+byte by byte (`profile:aB3` and `profile:Ab3` stay two keys), one unique index on `key`, the same other indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table), and the InnoDB engine. On
+first use the cache compares them and refuses a table that differs, before it writes anything, with error [D6](errors.md#server-error-codes)
+that names the first difference and the statement that fixes it.
+
+The key column is `varchar(768)`. A key of up to 767 code points is stored as it is (an emoji counts as one code point). A key of
+768 or more is stored as its first 703 code points, a `#` and the 64 hex digits of its SHA-256, so two long keys that begin alike
+never share a value, a count or a lock.
+
 ## Using the cache
 
 | Method | What it does |

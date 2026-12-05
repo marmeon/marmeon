@@ -58,9 +58,10 @@ function signOutDuringSave(store: SessionStore, key: string, signOut: () => Prom
 }
 
 // ONE suite for every session store: memory, file, database on SQLite — and on Postgres (`pnpm test:pgsql`) and Redis
-// (`pnpm test:redis`). Above all: a write compares the version in one atomic step and never brings back a session a
+// (`pnpm test:redis`), MySQL (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`). Above all: a write compares the version in one atomic step and never brings back a session a
 // sign-out destroyed; keys are the ids' hashes.
 describe.each(storeKinds)('the %s session store', (kind) => {
+  const isDatabase = kind === 'sqlite' || kind === 'pgsql' || kind === 'mysql';
   let current: StoreUnderTest | undefined;
   afterEach(async () => {
     await current?.close();
@@ -68,7 +69,7 @@ describe.each(storeKinds)('the %s session store', (kind) => {
   });
   const open = async () => (current = await storeUnderTest(kind));
   /** Long enough for a session written with a lifetime of 1 s to expire — the database store's lifetime is its own. */
-  const expiry = kind === 'sqlite' || kind === 'pgsql' ? (LIFETIME + 1) * 1000 : 1_100;
+  const expiry = isDatabase ? (LIFETIME + 1) * 1000 : 1_100;
   const key = () => sessionKey(createSessionId());
 
   it('writes, reads, writes back over the version it read, and destroys sessions', async () => {
@@ -94,8 +95,8 @@ describe.each(storeKinds)('the %s session store', (kind) => {
     const alan = await request(store, undefined, (session) => session.put(SESSION_USER_KEY, 8));
     const guest = await request(store, undefined, (session) => session.put('visits' as never, 1 as never));
     const sessions = new UserSessions(() => store);
-    expect(sessions.canEnd()).toBe(kind === 'sqlite' || kind === 'pgsql');
-    if (kind === 'sqlite' || kind === 'pgsql') {
+    expect(sessions.canEnd()).toBe(isDatabase);
+    if (isDatabase) {
       expect(await sessions.end(7)).toBe(2);
       expect(await payload(store, ada.id)).toBeUndefined();
       expect(await payload(store, adaPhone.id)).toBeUndefined();

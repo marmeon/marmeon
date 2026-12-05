@@ -54,7 +54,7 @@ The default connection reads these variables, checked when the app starts like a
 | `DB_INFRA_POOL_MAX` | `4` | Postgres: the most connections of the small pool the cache, the sessions and uploads use. See [infrastructure connections](#infrastructure-connections). |
 | `DB_MANAGED` | `true` | `false` when another tool manages the database's tables. See [a database another tool manages](#a-database-another-tool-manages). |
 
-The database stores of the framework's packages (the cache, sessions, queue, live updates, authentication, notifications, uploads and search) run on these two drivers only. A connection of another driver is refused with `D29`, before the first statement; the `database` driver of search stops the start with [Q9](errors.md#server-error-codes) instead.
+The database stores of the framework's packages (the cache, sessions, queue, live updates, authentication, notifications, uploads and search) run on these two drivers only, except the cache and the sessions, which also carry their SQL for MySQL ([the cache](cache.md#mysql), [the sessions](session.md#the-database-driver)); MySQL cannot be selected yet. A connection of another driver is refused with `D29`, before the first statement; the `database` driver of search stops the start with [Q9](errors.md#server-error-codes) instead.
 
 Opening a Postgres connection fails after ten seconds, instead of waiting for a host that does not answer; this holds for the app's pools and for the connection `marmeon migrate` takes its lock on. Set `?connect_timeout=<seconds>` in `DB_URL` for a server that needs longer: whole seconds from 0 to 2147483, anything else fails the start naming `DB_URL`; `0` waits without a limit, as before. The error is `D11` with the connection named. The same limit applies to the wait for a free connection of a full pool: that failure says that no connection was free within the timeout, and the cure is a larger `DB_POOL_MAX` or shorter transactions, not the network. A connection always runs in UTC: options in the URL (`?options=-c%20search_path%3Dapp`) are kept, and a `TimeZone` among them is replaced by UTC.
 
@@ -339,6 +339,7 @@ transaction:
 | Their connection | What they get | Inside an open transaction of the app |
 | --- | --- | --- |
 | Postgres | A small pool of its own to the same database, opened on first use: `DB_INFRA_POOL_MAX` connections, or `infrastructurePoolMax` of a `defineConnection()`. | Works. Their writes are committed at once and survive a rollback. |
+| MySQL (cannot be selected yet) | A pool of its own to the same database, as on Postgres. | Works for the cache and the sessions, the stores that carry MySQL SQL. Their writes survive a rollback. |
 | SQLite, a file of its own | That file. | Works. |
 | SQLite, the app's own file | The file's one connection, shared. | Every statement throws an `InfrastructureTransactionError`, which says what to do. |
 
@@ -549,6 +550,8 @@ as far as Marmeon can tell. That has five consequences:
 - A role that sees `migrations` and not `migration_interruption` cannot say whether a migration has not finished, so every query of a
   managed connection fails with error D32. Grant it `select` on both ([a migration that stopped halfway](migrations.md#a-migration-that-stopped-halfway)).
 - When an earlier migration's table is the one the role does not see, `migrate` stops before it runs anything, with error D3.
+
+The check of the cache and session tables ([the cache](cache.md#mysql)) refuses a trigger on them, but MySQL shows a trigger only to a role with the `TRIGGER` privilege on the table. Marmeon does not ask for that privilege, since it would let the app create triggers, so for a role without it the check finds none.
 
 `migrate:fresh` drops all tables with one `drop table`, with the foreign key checks on, and the views after them: the keys between the
 tables are no obstacle. A key from a table of another database is an obstacle: the server refuses (error 3730) and, on InnoDB, drops none

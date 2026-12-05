@@ -28,6 +28,7 @@ async function stored(current: StoreUnderTest, writes: number): Promise<number> 
       return readdirSync(target.directory).length;
     case 'sqlite':
     case 'pgsql':
+    case 'mysql':
       return current.rows();
     case 'redis': {
       const redis = redisConnections(target.url, target.prefix);
@@ -40,7 +41,7 @@ async function stored(current: StoreUnderTest, writes: number): Promise<number> 
   }
 }
 
-// A guest's page keeps no session — on every store. A failed form is the first write.
+// A guest's page keeps no session — on every store (MySQL runs with MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`). A failed form is the first write.
 describe.each(storeKinds)('guests and the %s session store', (kind) => {
   let current: StoreUnderTest | undefined;
   afterEach(async () => {

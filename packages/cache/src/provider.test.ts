@@ -14,6 +14,7 @@ import { CacheConfig, cacheTablesConnection, CacheServiceProvider } from './inde
 import { Limit, RateLimiter, throttle } from './rate-limiter.ts';
 import { DatabaseStore } from './stores/database.ts';
 import { RedisStore } from './stores/redis.ts';
+import { withBinaryKeys } from './__fixtures__/mysql-on-sqlite.ts';
 import { freshTarget, migrate, PGSQL_URL, REDIS_URL } from './__fixtures__/stores.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { openRoutes } from './test-helpers/open-routes.ts';
@@ -39,12 +40,12 @@ function boot(env: Record<string, string>, providers: ServiceProviderClass[], co
 }
 
 /** Makes the named connection answer with a driver the packages have no SQL for, and records every connection taken from it. */
-function onMysql(connection: string): { taken: string[]; restore: () => void } {
+function onUnknownDriver(connection: string): { taken: string[]; restore: () => void } {
   const taken: string[] = [];
   const options = Connections.prototype.options;
   const spies = [
     vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === connection ? ({ driver: 'mysql', url: 'mysql://x@127.0.0.1/db' } as never) : options.call(this, name);
+      return (name ?? 'default') === connection ? ({ driver: 'oracle', url: 'oracle://x@127.0.0.1/db' } as never) : options.call(this, name);
     }),
     vi.spyOn(Connections.prototype, 'get').mockImplementation((name?: string) => {
       taken.push(`get ${name ?? ''}`);
@@ -56,6 +57,18 @@ function onMysql(connection: string): { taken: string[]; restore: () => void } {
     }),
   ];
   return { taken, restore: () => spies.forEach((spy) => spy.mockRestore()) };
+}
+
+/** Makes the `default` connection answer as MySQL (its options only), and hands the store the app's SQLite connection `db` in place of an infrastructure connection. */
+function asMysql(db: unknown): { restore: () => void } {
+  const options = Connections.prototype.options;
+  const spies = [
+    vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
+      return (name ?? 'default') === 'default' ? ({ driver: 'mysql', url: 'mysql://x@127.0.0.1/db' } as never) : options.call(this, name);
+    }),
+    vi.spyOn(Connections.prototype, 'infrastructure').mockImplementation(() => db as never),
+  ];
+  return { restore: () => spies.forEach((spy) => spy.mockRestore()) };
 }
 
 async function statuses(app: Awaited<ReturnType<typeof boot>>, count: number): Promise<number[]> {
@@ -85,39 +98,63 @@ describe('CACHE_DRIVER', () => {
   });
 
   it('database: refuses a connection on a driver the store has no SQL for (D29) before a connection is taken', async () => {
-    const mysql = onMysql('reporting');
+    const unknown = onUnknownDriver('reporting');
     try {
       await expect(boot({ CACHE_DRIVER: 'database', CACHE_CONNECTION: 'reporting', DB_MANAGED: 'false', DB_DATABASE: ':memory:' }, [DatabaseServiceProvider])).rejects.toThrow(
-        /\[marmeon:D29\] CACHE_DRIVER=database needs a sqlite or pgsql connection, not "mysql"; use CACHE_DRIVER=redis, file or memory\./,
+        /\[marmeon:D29\] CACHE_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"; use CACHE_DRIVER=redis, file or memory\./,
       );
-      expect(mysql.taken).toEqual([]);
+      expect(unknown.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      unknown.restore();
     }
   });
 
   it('database: refuses on first use when the connection changed driver after the start — before a connection is taken', async () => {
     const app = await boot({ CACHE_DRIVER: 'database', DB_MANAGED: 'false', DB_DATABASE: ':memory:' }, [DatabaseServiceProvider]);
-    const mysql = onMysql('default');
+    const unknown = onUnknownDriver('default');
     try {
-      await expect(app.container.make(Cache).get('k')).rejects.toThrow(/\[marmeon:D29\] CACHE_DRIVER=database needs a sqlite or pgsql connection, not "mysql"/);
-      expect(mysql.taken).toEqual([]);
+      await expect(app.container.make(Cache).get('k')).rejects.toThrow(/\[marmeon:D29\] CACHE_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"/);
+      expect(unknown.taken).toEqual([]);
+    } finally {
+      unknown.restore();
+      await app.shutdown();
+    }
+  });
+
+  it('database: a mysql connection passes the start check, and the store speaks the SQL of MySQL', async () => {
+    const mysql = asMysql(undefined);
+    try {
+      const app = await boot({ CACHE_DRIVER: 'database', DB_MANAGED: 'false', DB_DATABASE: ':memory:' }, [DatabaseServiceProvider]);
+      await app.shutdown();
     } finally {
       mysql.restore();
+    }
+    const app = await boot({ CACHE_DRIVER: 'database', DB_MANAGED: 'false', DB_DATABASE: ':memory:' }, [DatabaseServiceProvider]);
+    const connections = app.container.make(Connections);
+    await migrate(connections);
+    const queries: string[] = [];
+    connections.onQuery((query) => queries.push(query.sql));
+    const again = asMysql(withBinaryKeys(connections.get()));
+    try {
+      expect(await app.container.make(Cache).add('k', 'v', 60)).toBe(true);
+      expect(queries.some((query) => query.startsWith('insert into cache ("key"'))).toBe(true);
+      expect(queries.filter((query) => /on conflict/i.test(query))).toEqual([]);
+    } finally {
+      again.restore();
       await app.shutdown();
     }
   });
 
   it('memory: starts and works on a connection of a driver the database store has no SQL for', async () => {
-    const mysql = onMysql('default');
+    const unknown = onUnknownDriver('default');
     try {
       const app = await boot({ CACHE_DRIVER: 'memory', DB_MANAGED: 'false', DB_DATABASE: ':memory:' }, [DatabaseServiceProvider]);
       await app.container.make(Cache).put('k', 'v', 60);
       expect(await app.container.make(Cache).get('k')).toBe('v');
-      expect(mysql.taken).toEqual([]);
+      expect(unknown.taken).toEqual([]);
       await app.shutdown();
     } finally {
-      mysql.restore();
+      unknown.restore();
     }
   });
 

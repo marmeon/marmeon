@@ -1,0 +1,79 @@
+import { TestClock } from '@marmeon/core/testing';
+import { sql, type Connections } from '@marmeon/database';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
+import { databaseConnections, freshMysql, LIFETIME, migrator, mysqlConnections } from '../__fixtures__/stores.ts';
+import { DatabaseSessionStore } from './database.ts';
+
+// The cases that need a MySQL server: they run when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`). The contract every store
+// shares is in stores.test.ts.
+describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database session store on MySQL', () => {
+  let root: string;
+  let connections: Connections;
+  let dropDatabase: () => Promise<void>;
+  let store: DatabaseSessionStore;
+
+  beforeAll(async () => {
+    // Made here, not when the suite is collected: a run without MySQL skips the suite and must leave nothing behind.
+    root = workspaceTempDir('marmeon-sessions-mysql-app-');
+    const fresh = await freshMysql({ root });
+    dropDatabase = fresh.close;
+    connections = databaseConnections({ driver: 'mysql', url: fresh.url, poolMax: 5 });
+    store = new DatabaseSessionStore({ db: connections.get<any>(), driver: 'mysql' }, LIFETIME, new TestClock());
+  }, 60_000);
+  afterAll(async () => {
+    await connections.destroy();
+    await dropDatabase();
+  });
+
+  const row = async (id: string) => (await sql<{ payload: string; version: number | string }>`select payload, version from sessions where id = ${id}`.execute(connections.get<any>())).rows[0];
+
+  it('answers a new session under an id that exists with a conflict, and leaves the row as it is', async () => {
+    const options = { expectedVersion: undefined, lifetimeSeconds: LIFETIME };
+    expect(await store.write('existing', 'first', options)).toBe('written');
+    expect(await store.write('existing', 'second', options)).toBe('conflict');
+    expect(await store.write('existing', 'first', options)).toBe('conflict');
+    expect({ ...(await row('existing')) }).toEqual({ payload: 'first', version: 1 });
+  });
+
+  it('does not write over a row with a version it has not read', async () => {
+    await store.write('versioned', 'v1', { expectedVersion: undefined, lifetimeSeconds: LIFETIME });
+    expect(await store.write('versioned', 'v2', { expectedVersion: 1, lifetimeSeconds: LIFETIME })).toBe('written');
+    expect(await store.write('versioned', 'stale', { expectedVersion: 1, lifetimeSeconds: LIFETIME })).toBe('conflict');
+    expect(await store.write('versioned', 'same', { expectedVersion: 2, lifetimeSeconds: LIFETIME })).toBe('written');
+    expect({ ...(await row('versioned')) }).toEqual({ payload: 'same', version: 3 });
+  });
+
+  it('keeps a session written inside a transaction that rolls back, on the infrastructure connection', async () => {
+    const infrastructure = new DatabaseSessionStore(
+      { db: connections.infrastructure('default', { system: 'The sessions test', remedy: 'Use a pool of its own.' }), driver: 'mysql' },
+      LIFETIME,
+      new TestClock(),
+    );
+    await expect(
+      connections.transaction(async () => {
+        expect(await infrastructure.write('survivor', 'data', { expectedVersion: undefined, lifetimeSeconds: LIFETIME })).toBe('written');
+        throw new Error('roll back');
+      }),
+    ).rejects.toThrow('roll back');
+    expect(await infrastructure.read('survivor')).toEqual({ data: 'data', version: 1 });
+  });
+
+  it('runs the stub migration up and down through the Migrator', async () => {
+    const { url, close } = await freshMysql({ root, record: true });
+    const own = mysqlConnections(url);
+    try {
+      const exists = async () =>
+        (await sql<{ name: string }>`select table_name as name from information_schema.tables where table_schema = database() and table_name = 'sessions'`.execute(own.get<any>())).rows.length === 1;
+      expect(await exists()).toBe(true);
+      const migrations = await migrator(own, root);
+      await migrations.rollback();
+      expect(await exists()).toBe(false);
+      await migrations.migrate();
+      expect(await exists()).toBe(true);
+    } finally {
+      await own.destroy();
+      await close();
+    }
+  }, 60_000);
+});
