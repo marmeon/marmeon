@@ -1,5 +1,6 @@
 import {
   AggregateFunctionNode,
+  AndNode,
   AliasNode,
   CastNode,
   DataTypeNode,
@@ -21,6 +22,7 @@ import {
   type FromNode,
   type OrderByNode,
   OperatorNode,
+  OverNode,
   QueryNode,
   RawNode,
   ReferenceNode,
@@ -41,6 +43,7 @@ import {
   type SetOperationNode,
   type UnknownRow,
 } from 'kysely';
+import { jsonArrayFrom as mysqlArray, jsonObjectFrom as mysqlObject } from 'kysely/helpers/mysql';
 import { jsonArrayFrom as pgArray, jsonObjectFrom as pgObject } from 'kysely/helpers/postgres';
 import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'kysely/helpers/sqlite';
 import type { Relation } from './introspection.ts';
@@ -50,8 +53,9 @@ import { asked, fold, guardSecrets, outputName, type Spelled } from './secret-gu
 import type { Driver } from './schema/blueprint.ts';
 import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
-import { mysqlPending } from './mysql-pending.ts';
-import { unknownDriver } from './supported-driver.ts';
+import { withCode } from '@marmeon/core/internal';
+import { keyClassOf } from './mysql-key-class.ts';
+import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
 
 /**
  * Whether each join type lets its table refer to the tables before it. `satisfies` makes a join type Kysely adds a compile error
@@ -143,6 +147,8 @@ export function relationQuery(
   if (use === 'count' && one) {
     throw new Error(`${label} counts the rows of a list — ${spec.name} is a ${relation.kind} of ${outer.table}, one row or none: ask whereHas('${spec.name}') instead.`);
   }
+  // MySQL only: whether each pair of key columns (the pivot's, then the related table's) is text and has to match code point for code point.
+  const exact = metadata.driver === 'mysql' ? joinKeys(relation, outer, metadata, label) : [];
   const target = relation.table;
   // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table. Names that differ only by case are one name on SQLite and MySQL.
   const ref = target.toLowerCase() === outer.ref.toLowerCase() || sameName(target, outer.ref, metadata.driver, metadata.serverEncoding) ? alias(target) : target;
@@ -162,7 +168,7 @@ export function relationQuery(
     // What is counted or asked for is rows, not columns: the callback's selections and order (Postgres refuses an order next to count) go.
     const { orderBy: _, ...rest } = query;
     // Kysely's types want an alias on an expression; SQL does not.
-    query = { ...rest, selections: [SelectionNode.create((use === 'count' ? COUNT : ONE_VALUE) as never)] };
+    query = { ...rest, selections: [SelectionNode.create((use === 'count' ? (metadata.driver === 'mysql' ? MYSQL_COUNT : COUNT) : ONE_VALUE) as never)] };
   }
   // The callback's own conditions in parentheses: an `or` in raw SQL must not swallow the correlation or the soft-delete filter.
   if (query.where) query = { ...query, where: WhereNode.create(ParensNode.create(query.where.where)) };
@@ -171,11 +177,11 @@ export function relationQuery(
     const pivot = relation.pivot!;
     // The pivot is joined here, not by the callback: a column the callback names without its table is the related table's.
     query = new Qualify(ref, new Set(metadata.kinds.get(target)?.keys())).transformNode(query) as SelectQueryNode;
-    const join = JoinNode.createWithOn('InnerJoin', TableNode.create(pivot), BinaryOperationNode.create(at(pivot, relation.relatedKey!), OperatorNode.create('='), at(ref, relation.targetKey)));
+    const join = JoinNode.createWithOn('InnerJoin', TableNode.create(pivot), equal(at(pivot, relation.relatedKey!), at(ref, relation.targetKey), exact[1] === true));
     query = { ...query, joins: [join, ...(query.joins ?? [])] };
-    query = QueryNode.cloneWithWhere(query, BinaryOperationNode.create(at(pivot, relation.foreignKey), OperatorNode.create('='), at(outer.ref, relation.localKey)));
+    query = QueryNode.cloneWithWhere(query, equal(at(pivot, relation.foreignKey), at(outer.ref, relation.localKey), exact[0] === true));
   } else {
-    query = QueryNode.cloneWithWhere(query, BinaryOperationNode.create(at(ref, relation.targetKey), OperatorNode.create('='), at(outer.ref, relation.localKey)));
+    query = QueryNode.cloneWithWhere(query, equal(at(ref, relation.targetKey), at(outer.ref, relation.localKey), exact[0] === true));
   }
   // Soft-deleted rows never come through a relation — unless its callback asked for them.
   if (!hasPlaceholder(query.where, WITH_TRASHED, true)) {
@@ -280,6 +286,52 @@ function textOf(node: unknown): string {
     else if (value !== null && typeof value === 'object') parts.push(textOf(value));
   }
   return parts.join(' ');
+}
+
+/**
+ * `left = right`; on MySQL, for text keys, also the same compared as `utf8mb4` in the binary collation without PAD: the plain `=` stays for the index,
+ * and the second says the code points are the same, which a case-insensitive or PAD SPACE collation (`'Ada' = 'ada'`, `'a' = 'a '`) does not,
+ * whatever character set either column has.
+ */
+function equal(left: ReferenceNode, right: ReferenceNode, exact: boolean): OperationNode {
+  const same = BinaryOperationNode.create(left, OperatorNode.create('='), right);
+  if (!exact) return same;
+  const exactly = (column: ReferenceNode) => RawNode.create(['convert(', ' using utf8mb4) collate utf8mb4_0900_bin'], [column]);
+  return ParensNode.create(AndNode.create(same, BinaryOperationNode.create(exactly(left), OperatorNode.create('='), exactly(right))));
+}
+
+/**
+ * MySQL compares a number with text as numbers (`'5abc' = 5`), so a relation whose two key columns are of different classes would attach
+ * rows of another owner. Both columns must have a known class and the same one (a boolean is a `tinyint`, so it joins an integer); what
+ * Marmeon cannot classify is refused, not guessed. Returns, for each pair of columns, whether they are text (a collation compares them
+ * loosely) and so have to be compared code point for code point too.
+ * @internal
+ */
+export function joinKeys(relation: Relation, outer: Source, metadata: SchemaMetadata, label: string): boolean[] {
+  const classOf = (table: string, column: string) => {
+    const found = keyClassOf(metadata.kinds.get(table)?.get(column), metadata.types.get(table)?.get(column) ?? '');
+    return found === 'unknown' ? undefined : found === 'boolean' ? 'integer' : found;
+  };
+  const pairs: [[string, string], [string, string]][] =
+    relation.kind === 'belongsToMany'
+      ? [
+          [[relation.pivot!, relation.foreignKey], [outer.table!, relation.localKey]],
+          [[relation.pivot!, relation.relatedKey!], [relation.table, relation.targetKey]],
+        ]
+      : [[[relation.table, relation.targetKey], [outer.table!, relation.localKey]]];
+  return pairs.map(([left, right]) => {
+    const [a, b] = [classOf(...left), classOf(...right)];
+    if (a === undefined || a !== b) {
+      throw new UnsupportedDriverError(
+        withCode(
+          'D29',
+          `${label} joins ${left.join('.')} to ${right.join('.')} on MySQL, and Marmeon cannot tell that they hold the same kind of key (${a ?? 'unknown'} and ${b ?? 'unknown'}): ` +
+            'MySQL compares a number with text as numbers, so the join could attach the rows of another owner. Give both columns the same type.',
+        ),
+      );
+    }
+    return a === 'text' || a === 'uuid';
+  });
 }
 
 /**
@@ -502,6 +554,8 @@ function refuseShaping(query: SelectQueryNode, use: 'count' | 'exists' | 'missin
  * (exact, and throwing past 2^53); SQLite counts in 64 bits anyway.
  */
 const COUNT = CastNode.create(AggregateFunctionNode.create('count', [SelectAllNode.create()]), DataTypeNode.create('bigint'));
+/** MySQL's `count(*)` is a `bigint` already, and its `cast` has no such type. */
+const MYSQL_COUNT = AggregateFunctionNode.create('count', [SelectAllNode.create()]);
 const ONE_VALUE = ValueNode.createImmediate(1);
 
 function lookUp(name: string, sources: readonly Source[], metadata: SchemaMetadata, label: string): { outer: Source; relation: Relation } {
@@ -651,6 +705,8 @@ export class RelationsPlugin implements KyselyPlugin {
   readonly #done = new WeakSet<RootOperationNode>();
   /** By query id, the node this plugin handed on while compiling, checked or not (the metadata was not fresh): the last Marmeon's own plugins produced. */
   readonly #passed = new WeakMap<QueryId, RootOperationNode>();
+  /** MySQL: how many ordered relations (positions) a node this plugin produced holds. */
+  readonly #positions = new WeakMap<RootOperationNode, number>();
 
   constructor(driver: Driver, metadata: SchemaMetadata) {
     this.#driver = driver;
@@ -659,6 +715,9 @@ export class RelationsPlugin implements KyselyPlugin {
 
   transformQuery({ node, queryId }: PluginTransformQueryArgs): RootOperationNode {
     // Not fresh: the schema resolver left the query for the connection, which transforms it after loading ({@link transform}).
+    // The node of a builder never carries a position of this plugin's making, so a hit here is an ordered relation that was turned into JSON already
+    // (a derived table, a common table expression): refused now, since the recheck on the connection trusts the positions this plugin made for the query.
+    if (this.#driver === 'mysql' && !this.#metadata.fresh) this.#refusePositions(node, queryId, false);
     const result = this.#metadata.fresh ? this.transform(node, queryId) : node;
     // Frozen all the way down: Kysely leaves some arrays open, and a plugin changing the node in place would keep its identity.
     freezeDeep(result);
@@ -676,17 +735,34 @@ export class RelationsPlugin implements KyselyPlugin {
     return this.#passed.get(queryId) === node;
   }
 
+  /**
+   * SECURITY: fail closed. A selection named {@link POSITION} that this compile did not make is refused, wherever it is: a subquery of this one was
+   * a root of its own for this plugin (a derived table, a common table expression, a join or subquery in a relation's callback), and its ordered relations carry the
+   * position MySQL's rows are sorted by — only the rows of a recorded shape are sorted, so these would reach the app unsorted, with the key in them.
+   * A node a plugin added after this one handed on is exempt only while it holds no more positions than this plugin's own last result for the
+   * query: its ordered relations are the ones the shape of that result converts, and a plugin cannot add a selection of that name.
+   */
+  #refusePositions(node: RootOperationNode, queryId: QueryId, rechecking: boolean): void {
+    const found = scanPositions(node);
+    if (found.relations + found.names === 0) return;
+    const passed = this.#passed.get(queryId);
+    const own = rechecking && found.names === 0 && passed !== undefined && this.#done.has(passed) && found.relations <= (this.#positions.get(passed) ?? 0);
+    if (!own) throw new UnsupportedDriverError(withCode('D29', found.names > 0 && found.relations === 0 ? POSITION_RESERVED : POSITION_UNSELECTED));
+  }
+
   /** The query checked for secret columns, with its relations as JSON — while compiling, or on the connection after loading. */
-  transform(node: RootOperationNode, queryId: QueryId): RootOperationNode {
+  transform(node: RootOperationNode, queryId: QueryId, rechecking = false): RootOperationNode {
     if (this.#done.has(node)) {
       // Run again (the same builder, after a sibling of its query id): the last compile of the id is this one's, not the sibling's.
       this.#lastShapes.set(queryId, this.#shapes.get(node) ?? new Map());
       return node;
     }
+    if (this.#driver === 'mysql') this.#refusePositions(node, queryId, rechecking);
     const spelled = guardSecrets(node, this.#metadata);
     const relations = hasPlaceholder(node, RELATIONS);
-    const transformed = relations || spelled.size > 0 || hasPlaceholder(node, SECRET) ? new RelationTransformer(this.#driver, spelled).transformNode(node, queryId) : node;
+    const transformed = relations || spelled.size > 0 || hasPlaceholder(node, SECRET) ? new RelationTransformer(this.#driver, spelled, relations && SelectQueryNode.is(node) ? shapedRelations(node) : new Set()).transformNode(node, queryId) : node;
     this.#done.add(transformed);
+    if (this.#driver === 'mysql') this.#positions.set(transformed, scanPositions(transformed).relations);
     // Only the keys of the query's own rows (a nested relation's shape is reached through its parent's) — for every compile, an
     // empty map included: a builder derived from the same one shares the query id, never what this compile loads.
     const shapes = new Map<string, Shape>();
@@ -708,7 +784,7 @@ export class RelationsPlugin implements KyselyPlugin {
    */
   recheck(node: RootOperationNode, queryId: QueryId): RootOperationNode {
     const shapes = this.#lastShapes.get(queryId);
-    const transformed = this.transform(node, queryId);
+    const transformed = this.transform(node, queryId, true);
     if (shapes?.size && !this.#shapes.get(transformed)?.size) {
       this.#shapes.set(transformed, shapes);
       this.#lastShapes.set(queryId, shapes);
@@ -725,19 +801,22 @@ export class RelationsPlugin implements KyselyPlugin {
     const shapes = this.#shapes.get(query.query) ?? this.#lastShapes.get(query.queryId);
     if (!shapes?.size || result.rows.length === 0) return;
     // Loaded by the driver on the connection this query ran on (a lookup here could deadlock inside a transaction).
-    const kinds = this.#metadata.kinds;
-    for (const row of result.rows) convertRow(row as Record<string, unknown>, shapes, kinds, this.#driver);
+    const metadata = { kinds: this.#metadata.kinds, types: this.#metadata.types };
+    for (const row of result.rows) convertRow(row as Record<string, unknown>, shapes, metadata, this.#driver);
   }
 }
 
 class RelationTransformer extends OperationNodeTransformer {
   readonly #driver: Driver;
   readonly #spelled: Spelled;
+  /** The relations the plugin records a shape for: the only ones whose rows the connection converts, and so sorts. */
+  readonly #shaped: ReadonlySet<OperationNode>;
 
-  constructor(driver: Driver, spelled: Spelled) {
+  constructor(driver: Driver, spelled: Spelled, shaped: ReadonlySet<OperationNode>) {
     super();
     this.#driver = driver;
     this.#spelled = spelled;
+    this.#shaped = shaped;
   }
 
   protected override transformSelectQuery(node: SelectQueryNode, queryId?: QueryId): SelectQueryNode {
@@ -765,13 +844,99 @@ class RelationTransformer extends OperationNodeTransformer {
       case 'pgsql':
         json = many ? pgArray(expression) : pgObject(expression);
         break;
-      case 'mysql':
-        return mysqlPending('A relation inside a query (with())');
+      case 'mysql': {
+        // The JSON aggregate of MySQL knows no order: the rows get their place in the order as a column, and the connection sorts by it.
+        const rows = positioned(subquery, many, this.#shaped.has(node));
+        const mysqlExpression = { toOperationNode: () => rows } as never;
+        json = many ? mysqlArray(mysqlExpression) : mysqlObject(mysqlExpression);
+        break;
+      }
       default:
         return unknownDriver(this.#driver);
     }
     return json.toOperationNode() as unknown as FunctionNode;
   }
+}
+
+/** The key MySQL's rows of an ordered relation carry their place in the order under, until the connection has sorted by it and removed it. */
+const POSITION = '__marmeon_position';
+
+const POSITION_UNSELECTED =
+  'An ordered relation that loads a list does not run on MySQL inside a derived table, a common table expression, a subquery, a join, or a later select of a union: select it with with() or withRelation() in the query itself or in the callback of a relation.';
+const POSITION_RESERVED = `The name "${POSITION}" is reserved on MySQL: no selection outside a relation may carry it.`;
+
+const isPositionAlias = (node: unknown): node is AliasNode => AliasNode.is(node as OperationNode) && IdentifierNode.is((node as AliasNode).alias) && ((node as AliasNode).alias as IdentifierNode).name === POSITION;
+
+/**
+ * The selections named {@link POSITION} in `node`: `relations` are the ones {@link positioned} makes (a window function), `names` any other. In a
+ * relation still to be turned into JSON (its placeholder too, the verdict is the same cold and warm), its own selections of that name are left out — they are refused, with their own message, where it is turned —
+ * but everything else inside it (joins, FROM, WHERE, WITH, the other selections) is read.
+ */
+function scanPositions(node: unknown, found = { relations: 0, names: 0 }): { relations: number; names: number } {
+  if (node === null || typeof node !== 'object') return found;
+  const kind = (node as { kind?: unknown }).kind;
+  // A value is the app's own object, not a part of the statement.
+  if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return found;
+  if (kind === 'FunctionNode' && (RELATIONS.includes((node as FunctionNode).func) || (node as FunctionNode).func === RELATION)) {
+    for (const argument of (node as FunctionNode).arguments) {
+      if (!SelectQueryNode.is(argument)) {
+        scanPositions(argument, found);
+        continue;
+      }
+      for (const { selection } of argument.selections ?? []) scanPositions(isPositionAlias(selection) ? selection.node : selection, found);
+      for (const [key, value] of Object.entries(argument)) if (key !== 'selections') scanPositions(value, found);
+    }
+    return found;
+  }
+  if (isPositionAlias(node)) {
+    const made = AggregateFunctionNode.is(node.node) && (node.node.func === 'row_number' || node.node.func === 'dense_rank');
+    if (made) found.relations++;
+    else found.names++;
+  }
+  for (const value of Object.values(node)) scanPositions(value, found);
+  return found;
+}
+
+/** The relations of a select that {@link shapeOf} records, nested ones included: its own selections named by an alias, and theirs. */
+function shapedRelations(query: SelectQueryNode, found = new Set<OperationNode>()): Set<OperationNode> {
+  for (const { selection } of query.selections ?? []) {
+    if (AliasNode.is(selection) && IdentifierNode.is(selection.alias) && FunctionNode.is(selection.node) && RELATIONS.includes(selection.node.func)) {
+      found.add(selection.node);
+      shapedRelations(selection.node.arguments[0] as SelectQueryNode, found);
+    }
+  }
+  return found;
+}
+
+/**
+ * The relation's select for MySQL. A list with an order gets `row_number() over (order by …) as "__marmeon_position"` (`dense_rank()` under
+ * `distinct`, where equal rows must tie and collapse): MySQL's `json_arrayagg` keeps no order, so the connection sorts by it. Only a relation
+ * the plugin records a shape for is converted, so an ordered one anywhere else is refused: it would come back unsorted, with the position in it.
+ */
+function positioned(query: OperationNode, list: boolean, shaped: boolean): OperationNode {
+  if (!SelectQueryNode.is(query)) return query;
+  if (query.selections?.some(({ selection }) => outputName(selection) === POSITION)) {
+    throw new TypeError(`A relation cannot select a column named "${POSITION}" on MySQL: Marmeon uses the name to keep the order of the related rows.`);
+  }
+  if (!list || !query.orderBy) return query;
+  if (!shaped) {
+    throw new UnsupportedDriverError(withCode('D29', POSITION_UNSELECTED));
+  }
+  if (query.setOperations?.length) {
+    throw new UnsupportedDriverError(withCode('D29', 'An ordered relation that loads a list and is made of a union does not run on MySQL: order the rows of each select, or leave the union out.'));
+  }
+  // A window's order sees no alias of the select, the select's own order does: an item naming one is spelled with what it stands for.
+  const aliased = new Map<string, OperationNode>();
+  for (const { selection } of query.selections ?? []) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) aliased.set(selection.alias.name, selection.node);
+  const items = query.orderBy.items.map((item) => {
+    const by = item.orderBy;
+    const name = ReferenceNode.is(by) && !by.table && ColumnNode.is(by.column) ? by.column.column.name : ColumnNode.is(by) ? by.column.name : undefined;
+    const stands = name === undefined ? undefined : aliased.get(name);
+    return stands ? { ...item, orderBy: stands } : item;
+  });
+  const distinct = query.frontModifiers?.some((modifier) => modifier.modifier === 'Distinct') === true;
+  const number = AggregateFunctionNode.cloneWithOver(AggregateFunctionNode.create(distinct ? 'dense_rank' : 'row_number'), OverNode.cloneWithOrderByItems(OverNode.create(), items));
+  return SelectQueryNode.cloneWithSelections(query, [SelectionNode.create(AliasNode.create(number, IdentifierNode.create(POSITION)))]);
 }
 
 function shapeOf(query: SelectQueryNode): Shape {
@@ -798,31 +963,57 @@ function shapeOf(query: SelectQueryNode): Shape {
   return shape;
 }
 
-function convertRow(row: Record<string, unknown>, shapes: Map<string, Shape>, kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>, driver: Driver): void {
+function convertRow(row: Record<string, unknown>, shapes: Map<string, Shape>, metadata: Conversion, driver: Driver): void {
   for (const [key, shape] of shapes) {
     let value = row[key];
     // SQLite loses the JSON subtype at a subquery boundary: a relation inside a relation arrives as JSON text. On Postgres it never does.
     if (driver === 'sqlite' && typeof value === 'string') row[key] = value = JSON.parse(value);
-    if (Array.isArray(value)) for (const item of value) convertNested(item, shape, kinds, driver);
-    else if (value && typeof value === 'object') convertNested(value as Record<string, unknown>, shape, kinds, driver);
+    if (Array.isArray(value)) {
+      if (driver === 'mysql') sortByPosition(value);
+      for (const item of value) convertNested(item, shape, metadata, driver);
+    } else if (value && typeof value === 'object') convertNested(value as Record<string, unknown>, shape, metadata, driver);
   }
 }
 
-function convertNested(object: Record<string, unknown>, shape: Shape, kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>, driver: Driver): void {
+/** What the nested values are converted by: the kind of each column, and the type the database reports for it. */
+interface Conversion {
+  readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
+  readonly types: ReadonlyMap<string, ReadonlyMap<string, string>>;
+}
+
+/** Puts the rows of an ordered relation on MySQL in the order of their `__marmeon_position` and removes it; a list without one (unordered) stays as it came. */
+function sortByPosition(rows: unknown[]): void {
+  const place = (row: unknown) => (row !== null && typeof row === 'object' ? (row as Record<string, unknown>)[POSITION] : undefined);
+  if (!rows.every((row) => typeof place(row) === 'number')) return;
+  rows.sort((a, b) => (place(a) as number) - (place(b) as number));
+  for (const row of rows) delete (row as Record<string, unknown>)[POSITION];
+}
+
+function convertNested(object: Record<string, unknown>, shape: Shape, metadata: Conversion, driver: Driver): void {
   for (const [key, { table, column }] of shape.columns) {
-    const kind = kinds.get(table)?.get(column);
-    if (kind && key in object) object[key] = convert(object[key], kind, driver);
+    const kind = metadata.kinds.get(table)?.get(column);
+    if (kind && key in object) object[key] = convert(object[key], kind, driver, metadata.types.get(table)?.get(column));
   }
-  convertRow(object, shape.relations, kinds, driver);
+  convertRow(object, shape.relations, metadata, driver);
 }
 
-function convert(value: unknown, kind: Kind, driver: Driver): unknown {
+/** MySQL's binary types as the catalog reports them (`longblob`, `varbinary(16)`), and the one a projected column has (`bytea`). */
+const BINARY = /^(?:(?:tiny|medium|long)?blob|(?:var)?binary(?:\(\d+\))?|bytea)$/;
+/** How `json_object` writes a binary column: the base64 of its bytes behind the type's number. */
+const BASE64 = /^base64:type\d+:([A-Za-z0-9+/]*={0,2})$/;
+
+function convert(value: unknown, kind: Kind, driver: Driver, type?: string): unknown {
   if (value === null || value === undefined) return value;
   if (kind === 'boolean') return typeof value === 'number' ? value !== 0 : value;
   // On Postgres json_agg/to_json embed the value as JSON and `pg` parses it: a string here is a JSON string scalar, not text to parse again.
   if (kind === 'json') return driver === 'sqlite' && typeof value === 'string' ? JSON.parse(value) : value;
   if (kind === 'timestamp') return typeof value === 'string' ? isoTimestamp(value) : value;
   if (typeof kind === 'object') return typeof value === 'number' ? value.toFixed(kind.decimal) : value;
+  // Postgres writes bytes into JSON as `\x…` text; MySQL's form is turned into that one, by the column's type: a text column may hold any string.
+  if (driver === 'mysql' && type !== undefined && BINARY.test(type) && typeof value === 'string') {
+    const encoded = BASE64.exec(value)?.[1];
+    if (encoded !== undefined) return `\\x${Buffer.from(encoded, 'base64').toString('hex')}`;
+  }
   return value;
 }
 

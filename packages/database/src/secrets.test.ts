@@ -778,6 +778,45 @@ describe('the check for secret columns, on a node built by hand', () => {
   });
 });
 
+// The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('secret columns in a relation on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<AccountTables>;
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await migrator(connections).migrate();
+    db = connections.get<AccountTables>();
+    await db.insertInto('users').values({ name: 'Ada', email: 'ada@example.com' }).execute();
+    await db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH, totp_secret: 'JBSWY3DP', recovery_code: 'recover-me' }).execute();
+  });
+  afterAll(() => close());
+
+  const users = () => db.selectFrom('users').select('users.name');
+  const relation = (callback: (q: any) => any) => users().withRelation('accounts', { table: 'accounts', foreignKey: 'email', localKey: 'email' }, callback);
+
+  it.each([
+    ['selectAll()', (q: any) => q.selectAll()],
+    ['selectAll() of the table', (q: any) => q.selectAll('accounts')],
+    ['selectAll() next to a column', (q: any) => q.selectAll().select('accounts.id as number')],
+    ['the columns it names', (q: any) => q.select(['accounts.id', 'accounts.email'])],
+  ])('leaves the secret columns out of the JSON of a relation that selects %s', async (_label, callback) => {
+    const [ada] = await relation(callback).execute();
+    expect(ada!.accounts).toHaveLength(1);
+    const text = JSON.stringify(ada);
+    for (const leaked of [HASH, 'JBSWY3DP', 'recover-me', 'password', 'totp_secret', 'recovery_code']) expect(text).not.toContain(leaked);
+    expect(ada!.accounts[0]).toMatchObject({ email: 'ada@example.com' });
+  });
+
+  it('refuses a secret column that a relation names, by its own name, through an alias or with secret()', async () => {
+    await expect(relation((q) => q.select(['accounts.password'])).execute()).rejects.toThrow(/password/);
+    await expect(relation((q) => q.select(['accounts.password as pw'])).execute()).rejects.toThrow(/password/);
+    await expect(relation((q) => q.select((eb: any) => [secret(eb as never, 'accounts.password' as never)])).execute()).rejects.toThrow(/password/);
+    await expect(relation((q) => q.select(['accounts.id']).orderBy('accounts.id').select((eb: any) => eb.ref('accounts.totp_secret').as('t'))).execute()).rejects.toThrow(/totp_secret/);
+  });
+});
+
 // --- Type guarantees (never called: `declare const` values are undefined at runtime) ---------
 
 declare const accountsDb: Kysely<AccountTables>;

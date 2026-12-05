@@ -1,9 +1,11 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { drivers, freshConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
-import { Migrator, type Connections, type Json, type QueryEvent } from './index.ts';
-import { sql, type Kysely } from 'kysely';
+import { Migrator, paginate, type Connections, type Json, type QueryEvent } from './index.ts';
+import { joinKeys, relationCondition, relationSelection, RelationsPlugin } from './relations.ts';
+import { AggregateFunctionNode, AliasNode, IdentifierNode, OverNode, QueryNode, SelectionNode, SelectQueryNode, TableNode, sql, type Kysely, type QueryId } from 'kysely';
+import { SchemaMetadata } from './metadata.ts';
 
 const modules: ModuleDefinition[] = [
   { name: 'auth', migrations: new URL('./__fixtures__/migrations/auth/', import.meta.url) },
@@ -11,21 +13,24 @@ const modules: ModuleDefinition[] = [
 ];
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
-describe.each(drivers)('relations on %s', (driver) => {
+// The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('relations on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Kysely<FixtureTables>;
   const queries: QueryEvent[] = [];
 
+  // MySQL has no RETURNING: the id of the row it inserted comes with the result.
+  const insert = async (table: string, values: Record<string, unknown>): Promise<number> => {
+    const into = (db as Kysely<any>).insertInto(table).values(values);
+    return driver === 'mysql' ? Number((await into.executeTakeFirstOrThrow()).insertId) : (await into.returning('id').executeTakeFirstOrThrow()).id;
+  };
+
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
     await new Migrator({ modules, root: '/' } as unknown as Application, connections).migrate();
     db = connections.get<FixtureTables>();
-    const ada = await db
-      .insertInto('users')
-      .values({ name: 'Ada', email: 'ada@example.com', is_admin: true, settings: JSON.stringify({ theme: 'dark' }), balance: '12.50' })
-      .returning('id')
-      .executeTakeFirstOrThrow();
+    const ada = { id: await insert('users', { name: 'Ada', email: 'ada@example.com', is_admin: true, settings: JSON.stringify({ theme: 'dark' }), balance: '12.50' }) };
     await db.insertInto('users').values({ name: 'Alan', email: 'alan@example.com' }).execute();
     await db
       .insertInto('articles')
@@ -87,8 +92,8 @@ describe.each(drivers)('relations on %s', (driver) => {
   // Each case adds its own user and article and removes them, so the other tests see the fixture as seeded.
   async function withScratchArticle(values: { settings?: string; published_at?: string }, check: (article: { id: number; user_id: number }) => Promise<void>): Promise<void> {
     const email = `scratch-${crypto.randomUUID()}@example.com`;
-    const user = await db.insertInto('users').values({ name: 'Scratch', email, ...(values.settings === undefined ? {} : { settings: values.settings }) }).returning('id').executeTakeFirstOrThrow();
-    const article = await db.insertInto('articles').values({ user_id: user.id, title: email }).returning(['id', 'user_id']).executeTakeFirstOrThrow();
+    const user = { id: await insert('users', { name: 'Scratch', email, ...(values.settings === undefined ? {} : { settings: values.settings }) }) };
+    const article = { id: await insert('articles', { user_id: user.id, title: email }), user_id: user.id };
     try {
       if (values.published_at !== undefined) await sql`update articles set published_at = ${values.published_at}::timestamptz where id = ${article.id}`.execute(db);
       await check(article);
@@ -179,6 +184,372 @@ describe.each(drivers)('relations on %s', (driver) => {
       .where('users.name', '=', 'Ada')
       .execute();
     expect(Object.keys(user!.articles[0]!).sort()).toEqual(['content', 'id', 'published_at', 'slug', 'title', 'user_id']);
+  });
+
+  describe('ordered', () => {
+    // Four articles whose order by title is not the order they were written in.
+    let grace: number;
+    beforeAll(async () => {
+      grace = await insert('users', { name: 'Grace', email: 'grace@example.com' });
+      for (const title of ['delta', 'alpha', 'charlie', 'bravo']) await insert('articles', { user_id: grace, title });
+    });
+    afterAll(async () => {
+      await db.deleteFrom('articles').where('user_id', '=', grace).execute();
+      await db.deleteFrom('users').where('id', '=', grace).execute();
+    });
+
+    const titles = async (callback: (q: any) => any, one = false): Promise<unknown> => {
+      const [user] = await db
+        .selectFrom('users')
+        .select('users.name')
+        .withRelation('articles', { table: 'articles', foreignKey: 'user_id', one }, callback)
+        .where('users.id', '=', grace)
+        .execute();
+      return user!.articles;
+    };
+    const pick = (rows: unknown) => (rows as { title: string }[]).map((row) => row.title);
+
+    it.each([
+      ['ascending', (q: any) => q.select(['articles.title']).orderBy('articles.title'), ['alpha', 'bravo', 'charlie', 'delta']],
+      ['descending', (q: any) => q.select(['articles.title']).orderBy('articles.title', 'desc'), ['delta', 'charlie', 'bravo', 'alpha']],
+      ['ascending with a limit', (q: any) => q.select(['articles.title']).orderBy('articles.title').limit(2), ['alpha', 'bravo']],
+      ['descending with a limit', (q: any) => q.select(['articles.title']).orderBy('articles.title', 'desc').limit(3), ['delta', 'charlie', 'bravo']],
+      ['by an order that is not selected', (q: any) => q.select(['articles.title']).orderBy('articles.id', 'desc'), ['bravo', 'charlie', 'alpha', 'delta']],
+      ['by the alias of a selection', (q: any) => q.select(['articles.title as headline']).orderBy('headline', 'desc').limit(2), ['delta', 'charlie']],
+    ])('keeps the order of the rows of a relation %s', async (_label, callback, expected) => {
+      queries.length = 0;
+      const rows = (await titles(callback)) as Record<string, string>[];
+      expect(rows.map((row) => row.title ?? row.headline)).toEqual(expected);
+      expect(queries).toHaveLength(1); // sorted by the connection, not by more statements
+      expect(rows.every((row) => !JSON.stringify(row).includes('__marmeon'))).toBe(true);
+    });
+
+    it('keeps the order of a relation inside an ordered relation, and of the rows of a list that is not ordered at all', async () => {
+      const [user] = await db
+        .selectFrom('users')
+        .select('users.name')
+        .withRelation('articles', { table: 'articles', foreignKey: 'user_id' }, (q) =>
+          q
+            .select(['articles.title'])
+            .withRelation('same', { table: 'articles', foreignKey: 'user_id', localKey: 'user_id' }, (sibling) => sibling.select(['articles.title']).orderBy('articles.title', 'desc').limit(2))
+            .orderBy('articles.title'),
+        )
+        .where('users.id', '=', grace)
+        .execute();
+      expect(user!.articles.map((article) => article.title)).toEqual(['alpha', 'bravo', 'charlie', 'delta']);
+      expect(user!.articles.map((article) => article.same.map((sibling) => sibling.title))).toEqual(Array(4).fill(['delta', 'charlie']));
+      const unordered = await titles((q) => q.select(['articles.title']));
+      expect(pick(unordered).sort()).toEqual(['alpha', 'bravo', 'charlie', 'delta']);
+    });
+
+    it('picks the first row of the order for a single row', async () => {
+      expect(await titles((q) => q.select(['articles.title']).orderBy('articles.title', 'desc'), true)).toEqual({ title: 'delta' });
+    });
+
+    it.runIf(driver === 'mysql')('refuses an ordered relation made of a union with D29, before the statement is sent', async () => {
+      queries.length = 0;
+      await expect(
+        titles((q) => q.select(['articles.title']).union((eb: any) => eb.selectFrom('articles').select(['articles.title'])).orderBy('title')),
+      ).rejects.toThrow(/^\[marmeon:D29\] An ordered relation that loads a list and is made of a union does not run on MySQL/);
+      expect(queries).toHaveLength(0);
+    });
+
+    it.each([
+      ['ascending', (q: any) => q.select(['articles.title']).distinct().orderBy('articles.title'), ['a', 'b', 'c']],
+      ['descending', (q: any) => q.select(['articles.title']).distinct().orderBy('articles.title', 'desc'), ['c', 'b', 'a']],
+      ['with a limit', (q: any) => q.select(['articles.title']).distinct().orderBy('articles.title').limit(2), ['a', 'b']],
+    ])('lists each value of a distinct, ordered relation once, %s', async (_label, callback, expected) => {
+      const email = `distinct-${crypto.randomUUID()}@example.com`;
+      const user = await insert('users', { name: 'Dupe', email });
+      try {
+        for (const title of ['b', 'a', 'b', 'c', 'a']) await insert('articles', { user_id: user, title });
+        const [row] = await db.selectFrom('users').select('users.name').withRelation('articles', { table: 'articles', foreignKey: 'user_id' }, callback).where('users.id', '=', user).execute();
+        expect(row!.articles.map((article) => article.title)).toEqual(expected);
+      } finally {
+        await db.deleteFrom('articles').where('user_id', '=', user).execute();
+        await db.deleteFrom('users').where('id', '=', user).execute();
+      }
+    });
+
+    // Only a relation the root select names is sorted by the connection; an ordered one anywhere else would come back unsorted.
+    const ordered = (q: any) => q.select(['articles.title']).orderBy('articles.title');
+    const relationOf = (q: any, callback: (q: any) => any) => q.selectFrom('users').select('users.id').withRelation('articles', { table: 'articles', foreignKey: 'user_id' }, callback);
+    const inDerivedTable = (callback: (q: any) => any) => (db as Kysely<any>).selectFrom(relationOf(db, callback).as('u')).selectAll();
+    const inCte = (callback: (q: any) => any) => (db as Kysely<any>).with('u', () => relationOf(db, callback)).selectFrom('u').selectAll();
+    const inScalar = (callback: (q: any) => any) => (db as Kysely<any>).selectFrom('users').select((eb: any) => relationOf(eb, callback).limit(1).as('one'));
+
+    it.runIf(driver === 'mysql')('refuses an ordered relation inside a derived table, a common table expression or a subquery with D29, before the statement is sent', async () => {
+      for (const where of [inDerivedTable, inCte]) {
+        queries.length = 0;
+        await expect(where(ordered).execute()).rejects.toThrow(/^\[marmeon:D29\] An ordered relation that loads a list does not run on MySQL inside a derived table/);
+        expect(queries).toHaveLength(0);
+      }
+      await expect(inScalar(ordered).execute()).rejects.toThrow(/^\[marmeon:D29\]/);
+    });
+
+    it.runIf(driver === 'mysql')('refuses an ordered relation in a derived table next to a relation of the query itself, also through a plugin added to the connection', async () => {
+      const added = (db as Kysely<any>).withPlugin({ transformQuery: ({ node }) => node, transformResult: async ({ result }) => result });
+      const mixed = (target: Kysely<any>) =>
+        target
+          .selectFrom('users')
+          .innerJoin(relationOf(db, ordered).as('u'), 'u.id', 'users.id')
+          .select('users.id')
+          .withRelation('mine', { table: 'articles', foreignKey: 'user_id', localKey: 'id' }, (q: any) => q.select(['articles.title']).orderBy('articles.title'));
+      queries.length = 0;
+      for (const target of [db as Kysely<any>, added]) await expect(mixed(target).execute()).rejects.toThrow(/^\[marmeon:D29\]/);
+      expect(queries).toHaveLength(0);
+    });
+
+    it.runIf(driver === 'mysql')('refuses an ordered relation inside the callback of another relation, and one in a later select of a union, with D29', async () => {
+      const sub = relationOf(db, ordered);
+      queries.length = 0;
+      await expect(
+        db
+          .selectFrom('users')
+          .select('users.id')
+          .withRelation('mine', { table: 'articles', foreignKey: 'user_id', localKey: 'id' }, (q: any) => q.innerJoin(sub.as('s'), 's.id', 'articles.user_id').select(['articles.title', 's.articles']))
+          .execute(),
+      ).rejects.toThrow(/^\[marmeon:D29\] An ordered relation that loads a list does not run on MySQL inside a derived table/);
+      const member = (target: any) => target.selectFrom('users').select('users.id').withRelation('mine', { table: 'articles', foreignKey: 'user_id', localKey: 'id' }, ordered);
+      await expect(member(db).union(member(db)).execute()).rejects.toThrow(/^\[marmeon:D29\]/);
+      expect(queries).toHaveLength(0);
+    });
+
+    it.runIf(driver === 'mysql')('says the name is reserved for a selection outside a relation', async () => {
+      await expect((db as Kysely<any>).selectFrom('users').select('users.name as __marmeon_position').execute()).rejects.toThrow(/^\[marmeon:D29\] The name "__marmeon_position" is reserved on MySQL/);
+    });
+
+    // A plugin added to the connection that hands on a copy of the node: the rows are still sorted by the shape of this plugin's own result.
+    it('sorts an ordered relation through a plugin that replaces the node, and leaves no key in it', async () => {
+      const copying = (db as Kysely<any>).withPlugin({ transformQuery: ({ node }) => ({ ...node }), transformResult: async ({ result }) => result });
+      const [user] = await copying
+        .selectFrom('users')
+        .select('users.name')
+        .withRelation('articles', { table: 'articles', foreignKey: 'user_id' }, (q: any) => q.select(['articles.title']).orderBy('articles.title', 'desc').limit(3))
+        .where('users.id', '=', grace)
+        .execute();
+      expect(user!.articles).toEqual([{ title: 'delta' }, { title: 'charlie' }, { title: 'bravo' }]);
+    });
+
+    it.runIf(driver === 'mysql')('refuses a node a plugin handed on with the relation selected twice, and sends nothing', async () => {
+      const duplicating = (db as Kysely<any>).withPlugin({
+        transformQuery: ({ node }) => {
+          const select = node as SelectQueryNode;
+          const relation = select.selections!.find(({ selection }) => AliasNode.is(selection) && (selection.alias as IdentifierNode).name === 'articles')!;
+          const again = SelectionNode.create(AliasNode.create((relation.selection as AliasNode).node, IdentifierNode.create('dup')));
+          return { ...select, selections: [...select.selections!, again] };
+        },
+        transformResult: async ({ result }) => result,
+      });
+      queries.length = 0;
+      await expect(
+        duplicating.selectFrom('users').select('users.name').withRelation('articles', { table: 'articles', foreignKey: 'user_id' }, ordered).where('users.id', '=', grace).execute(),
+      ).rejects.toThrow(/^\[marmeon:D29\]/);
+      expect(queries).toHaveLength(0);
+    });
+
+    // Postgres cannot compare JSON, so it cannot make a query with a relation distinct at all.
+    it.runIf(driver !== 'pgsql')('pages a distinct query with a relation: an ordered list relation is refused on MySQL, an unordered one is not', async () => {
+      const page = (callback: (q: any) => any) =>
+        paginate(db, (db as Kysely<any>).selectFrom('users').select('users.id').distinct().withRelation('articles', { table: 'articles', foreignKey: 'user_id' }, callback).orderBy('users.id'), { page: 1, perPage: 2 });
+      expect((await page((q) => q.select(['articles.title']))).data.length).toBeGreaterThan(0);
+      if (driver === 'mysql') await expect(page(ordered)).rejects.toThrow(/^\[marmeon:D29\]/);
+      else expect((await page(ordered)).data.length).toBeGreaterThan(0); // SQLite
+    });
+
+    it.runIf(driver === 'mysql')('lets a relation without an order stay where the root select does not name it', async () => {
+      const rows = (await inDerivedTable((q) => q.select(['articles.title'])).execute()) as { id: number }[];
+      expect(rows.length).toBeGreaterThan(0);
+      expect((await inCte((q) => q.select(['articles.title'])).execute()).length).toBeGreaterThan(0);
+    });
+
+    it.runIf(driver === 'mysql')('refuses a column named __marmeon_position in a relation that loads one row, too', async () => {
+      await expect(titles((q) => q.select(['articles.title as __marmeon_position']), true)).rejects.toThrow(TypeError);
+    });
+
+    it.runIf(driver === 'mysql')('refuses a relation whose keys are an integer and a text column, and takes two of the same class', async () => {
+      const sameKind = await db.selectFrom('users').select('users.name').withRelation('articles', { table: 'articles', foreignKey: 'user_id', localKey: 'id' }, (q) => q.select(['articles.title'])).where('users.id', '=', grace).execute();
+      expect(sameKind[0]!.articles).toHaveLength(4);
+      queries.length = 0;
+      await expect(
+        db.selectFrom('users').select('users.name').withRelation('articles', { table: 'articles', foreignKey: 'user_id', localKey: 'email' }, (q) => q.select(['articles.title'])).execute(),
+      ).rejects.toThrow(/^\[marmeon:D29\] withRelation\('articles'\) joins articles.user_id to users.email on MySQL/);
+      expect(queries).toHaveLength(0);
+    });
+
+    it.runIf(driver === 'mysql')('refuses a column named __marmeon_position in a relation on MySQL, ordered or not', async () => {
+      await expect(titles((q) => q.select(['articles.title as __marmeon_position']).orderBy('articles.id'))).rejects.toThrow(TypeError);
+      await expect(titles((q) => q.select(['articles.title as __marmeon_position']))).rejects.toThrow(/__marmeon_position/);
+    });
+  });
+});
+
+// SQLite stores bytes as a blob and has no JSON form of them; the two servers write them into JSON, each in its own way.
+describe.each(driversWithMysql.filter((driver) => driver !== 'sqlite'))('bytes in a relation on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    const keys = [{ name: 'keys', migrations: new URL('./__fixtures__/migrations/mysql-keys/', import.meta.url) }];
+    await new Migrator({ modules: keys, root: '/' } as unknown as Application, connections).migrate();
+    db = connections.get<any>();
+    await db.insertInto('ledger').values({ body: 'base64:type15:AQL/', payload: new Uint8Array([1, 2, 255]) }).execute();
+  });
+  afterAll(() => close());
+
+  const viaRelation = async (...columns: string[]) => {
+    const [row] = await db
+      .selectFrom('ledger')
+      .select('ledger.id')
+      .withRelation('same', { table: 'ledger', foreignKey: 'id' }, (q: any) => q.select(columns))
+      .execute();
+    return row!.same as Record<string, unknown>[];
+  };
+
+  it('arrive as Postgres writes them into JSON, `\\x` and hex — a relation hands out text, not bytes', async () => {
+    const [direct] = await db.selectFrom('ledger').select('payload').execute();
+    expect(new Uint8Array(direct!.payload)).toEqual(new Uint8Array([1, 2, 255]));
+    expect(await viaRelation('ledger.payload')).toEqual([{ payload: '\\x0102ff' }]);
+  });
+
+  it('are told from text by the type of the column: a text column that holds the form of bytes keeps it', async () => {
+    expect(await viaRelation('ledger.body')).toEqual([{ body: 'base64:type15:AQL/' }]);
+  });
+});
+
+describe.runIf(driversWithMysql.includes('mysql' as never))('the keys a relation joins on MySQL', () => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+  const queries: QueryEvent[] = [];
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections('mysql', { managed: false }));
+    db = connections.get<any>();
+    // Tables no migration made (the connection is not managed: its schema is read from the server), with collations that compare loosely: case-insensitive, and PAD SPACE.
+    const loosely = sql`default character set utf8mb4 collate utf8mb4_general_ci`;
+    await db.schema.createTable('ci_owners').addColumn('name', 'varchar(40)', (c) => c.primaryKey()).modifyEnd(loosely).execute();
+    await db.schema
+      .createTable('ci_items')
+      .addColumn('id', 'bigint', (c) => c.primaryKey().autoIncrement())
+      .addColumn('owner_name', 'varchar(40)')
+      .addColumn('label', 'varchar(20)')
+      .modifyEnd(loosely)
+      .execute();
+    await db.insertInto('ci_owners').values([{ name: 'Ada' }, { name: 'a' }]).execute();
+    await db
+      .insertInto('ci_items')
+      .values([
+        { owner_name: 'ada', label: 'lower' },
+        { owner_name: 'Ada', label: 'exact' },
+        { owner_name: 'a ', label: 'padded' },
+        { owner_name: 'a', label: 'plain' },
+      ])
+      .execute();
+    connections.onQuery((query) => queries.push(query));
+  });
+  afterAll(() => close());
+
+  it('compares text code point for code point: another owner’s rows are not attached by a collation that ignores case or trailing spaces', async () => {
+    // The danger is real: the plain join pairs 'Ada' with 'ada' and 'a' with 'a ', four pairs where two are the same text.
+    const loose = await sql<{ n: number }>`select count(*) as n from ci_owners o join ci_items i on i.owner_name = o.name`.execute(db);
+    expect(Number(loose.rows[0]!.n)).toBe(4);
+    const owners = await db
+      .selectFrom('ci_owners')
+      .select('ci_owners.name')
+      .withRelation('items', { table: 'ci_items', foreignKey: 'owner_name', localKey: 'name' }, (q: any) => q.select(['ci_items.label']).orderBy('ci_items.label'))
+      .orderBy('ci_owners.name')
+      .execute();
+    expect(owners).toEqual([
+      { name: 'a', items: [{ label: 'plain' }] },
+      { name: 'Ada', items: [{ label: 'exact' }] },
+    ]);
+  });
+
+  it('compares text of another character set by what it says: latin1 and utf8mb4 columns with the same word match', async () => {
+    await db.schema.createTable('utf_owners').addColumn('word', 'varchar(40)', (c) => c.primaryKey()).execute();
+    await db.schema.createTable('latin_items').addColumn('id', 'bigint', (c) => c.primaryKey().autoIncrement()).addColumn('word', 'varchar(40)').modifyEnd(sql`default character set latin1 collate latin1_bin`).execute();
+    await db.insertInto('utf_owners').values({ word: 'caf\u00e9' }).execute();
+    await db.insertInto('latin_items').values({ word: 'caf\u00e9' }).execute();
+    const [owner] = await db
+      .selectFrom('utf_owners')
+      .select('utf_owners.word')
+      .withRelation('items', { table: 'latin_items', foreignKey: 'word', localKey: 'word' }, (q: any) => q.select(['latin_items.id']))
+      .execute();
+    expect(owner!.items).toHaveLength(1);
+  });
+
+  it('refuses a key that is a JSON column, whose class Marmeon cannot tell', async () => {
+    queries.length = 0;
+    await expect(
+      db.selectFrom('ci_owners').select('ci_owners.name').withRelation('items', { table: 'ci_items', foreignKey: 'id', localKey: 'name' }, (q: any) => q.select(['ci_items.label'])).execute(),
+    ).rejects.toThrow(/^\[marmeon:D29\] withRelation\('items'\) joins ci_items.id to ci_owners.name on MySQL/);
+    expect(queries).toHaveLength(0);
+  });
+});
+
+describe('the positions of ordered relations on MySQL, at the plugin', () => {
+  const position = () =>
+    SelectionNode.create(AliasNode.create(AggregateFunctionNode.cloneWithOver(AggregateFunctionNode.create('row_number'), OverNode.create()), IdentifierNode.create('__marmeon_position')));
+  const select = (selections: SelectionNode[]) => SelectQueryNode.cloneWithSelections(SelectQueryNode.createFrom([TableNode.create('t')]), selections);
+
+  it('refuses a node that carries one while the schema is not loaded, so no position reaches the connection that this plugin did not make for the query', () => {
+    const plugin = new RelationsPlugin('mysql', new SchemaMetadata('mysql'));
+    const queryId = { queryId: 'q' } as QueryId;
+    // The sequence the race needs: a cold compile of the outer query, a sibling's compile on the same id, the recheck of the outer node.
+    const outer = select([position()]);
+    expect(() => plugin.transformQuery({ node: outer, queryId })).toThrow(/^\[marmeon:D29\]/);
+    expect(() => plugin.recheck(outer, queryId)).toThrow(/^\[marmeon:D29\]/);
+    expect(plugin.transformQuery({ node: select([]), queryId })).toBeDefined();
+  });
+});
+
+describe('a relation callback that names the reserved column, before the schema is loaded', () => {
+  const callback = (q: any) => q.select('articles.title as __marmeon_position');
+  const plugin = () => new RelationsPlugin('mysql', new SchemaMetadata('mysql'));
+  const queryId = { queryId: 'cold' } as QueryId;
+  const root = (selections: unknown[], where?: unknown) => {
+    const select = SelectQueryNode.cloneWithSelections(SelectQueryNode.createFrom([TableNode.create('users')]), selections.map((selection) => SelectionNode.create(selection as never)));
+    return where ? QueryNode.cloneWithWhere(select, where as never) : select;
+  };
+
+  // The verdict of a relation's own selection of that name comes where the relation is resolved (warm): a TypeError for with(), and none for a count or a
+  // condition, whose selections are replaced. The scan before the schema is loaded must not refuse earlier, or cold and warm would differ.
+  it.each([
+    ['with()', () => root([relationSelection({ kind: 'with', name: 'articles' }, 'articles', callback).toOperationNode()])],
+    ['withCount()', () => root([relationSelection({ kind: 'with', name: 'articles', use: 'count' }, 'n', callback).toOperationNode()])],
+    ['whereHas()', () => root([], relationCondition({ kind: 'with', name: 'articles', use: 'exists' }, callback).toOperationNode())],
+  ])('does not refuse %s on its own', (_label, node) => {
+    expect(() => plugin().transformQuery({ node: node() as never, queryId })).not.toThrow();
+  });
+});
+
+describe('the key columns of a relation on MySQL', () => {
+  const kinds = (entries: Record<string, Record<string, string>>) => new Map(Object.entries(entries).map(([table, columns]) => [table, new Map(Object.entries(columns))]));
+  const pivot = { kind: 'belongsToMany', table: 'tags', pivot: 'owner_tag', foreignKey: 'owner_id', relatedKey: 'tag_id', localKey: 'id', targetKey: 'id' } as never;
+  const outer = { table: 'owners', ref: 'owners' } as never;
+  const metadata = (owner_id: string, ownerIdType: string, extra: Record<string, Record<string, string>> = {}) =>
+    ({
+      kinds: kinds({ owners: { id: 'integer' }, tags: { id: 'integer' }, owner_tag: { owner_id, tag_id: 'integer' }, ...extra }),
+      types: kinds({ owner_tag: { owner_id: ownerIdType } }),
+    }) as never;
+
+  it('refuses a belongsToMany whose pivot key is text against an integer key of the owner', () => {
+    expect(() => joinKeys(pivot, outer, metadata('other', 'varchar(20)'), "with('tags')")).toThrow(/^\[marmeon:D29\] with\('tags'\) joins owner_tag.owner_id to owners.id on MySQL/);
+  });
+
+  it('refuses a key whose kind is not known, or has no class (json)', () => {
+    expect(() => joinKeys(pivot, outer, { kinds: kinds({ owners: { id: 'integer' }, tags: { id: 'integer' }, owner_tag: { tag_id: 'integer' } }), types: kinds({}) } as never, "with('tags')")).toThrow(/D29/);
+    expect(() => joinKeys(pivot, outer, metadata('json', 'json'), "with('tags')")).toThrow(/D29/);
+    expect(() => joinKeys(pivot, outer, metadata('other', 'time'), "with('tags')")).toThrow(/D29/);
+  });
+
+  it('takes an integer for a boolean (a tinyint), two texts as text to compare exactly, and tells for each pair', () => {
+    expect(joinKeys(pivot, outer, metadata('boolean', 'tinyint(1)'), "with('tags')")).toEqual([false, false]);
+    const texts = { kinds: kinds({ owners: { id: 'other' }, tags: { id: 'other' }, owner_tag: { owner_id: 'other', tag_id: 'other' } }), types: kinds({ owners: { id: 'varchar(9)' }, tags: { id: 'char(36)' }, owner_tag: { owner_id: 'varchar(9)', tag_id: 'char(36)' } }) } as never;
+    expect(joinKeys(pivot, outer, texts, "with('tags')")).toEqual([true, true]);
   });
 });
 

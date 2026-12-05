@@ -16,12 +16,10 @@ import { executePlan, planOf } from './schema/plan.ts';
 import { Schema } from './schema/schema.ts';
 import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
 
-// What has no MySQL form yet says so with D29 and names what it was asked for, for the `mysql` driver; the places that run on MySQL are below.
 // A driver the types do not name (a JavaScript caller, a cast) is refused the same way, as one Marmeon does not know.
 
 const mysql = 'mysql' as Driver;
 const unknown = 'oracle' as Driver;
-const pending = (feature: string) => `[marmeon:D29] ${feature} does not run on MySQL yet.`;
 const notKnown = '[marmeon:D29] The database driver "oracle" is not one Marmeon knows; use sqlite or pgsql.';
 
 /** A Kysely that compiles for MySQL and runs nothing. */
@@ -50,11 +48,9 @@ const relation = (driver: Driver) => {
   return () => new RelationsPlugin(driver, new SchemaMetadata(driver)).transform(node, {} as never);
 };
 
-describe.each([
-  ['mysql', mysql, (feature: string) => pending(feature)],
-  ['a driver the types do not name', unknown, () => notKnown],
-] as const)('the branches of %s', (_, driver, message) => {
-  const refuses = async (call: () => unknown, feature: string) => {
+describe('the branches of a driver the types do not name', () => {
+  const driver = unknown;
+  const refuses = async (call: () => unknown) => {
     const error = await Promise.resolve()
       .then(call)
       .then(
@@ -62,31 +58,29 @@ describe.each([
         (caught: unknown) => caught,
       );
     expect(error).toBeInstanceOf(UnsupportedDriverError);
-    expect((error as Error).message).toBe(message(feature));
+    expect((error as Error).message).toBe(notKnown);
   };
 
   it.each([
-    ['a relation inside a query', 'A relation inside a query (with())', relation(driver)],
-  ])('refuses %s', async (_name, feature, call) => {
-    await refuses(call, feature);
+    ['a relation inside a query', relation(driver)],
+  ])('refuses %s', async (_name, call) => {
+    await refuses(call);
   });
 
-  // The record of migrations, the columns, the defaults, the lock, the catalog, emptying the database and renaming a table with its indexes run on MySQL (below, and in mysql-catalog.test.ts); a driver nobody knows still has no form of them.
-  if (driver !== mysql) {
-    it.each([
-      ['renaming a table with its indexes', 'Renaming a table with its indexes', () => executePlan(dummy, driver, [{ kind: 'rename', from: 'a', to: 'b', indexes: true }])],
-      ['a uuidv7 default', 'A uuidv7 default', () => ddl((t) => void t.uuid('c').useUuidv7(), driver)()],
-      ['a current-time default', 'A current-time default', () => ddl((t) => void t.timestamp('c').useCurrent(), driver)()],
-      ['the migration lock', 'The migration lock', () => MigrationLock.acquire(dummy, { driver })],
-      ['emptying the database', 'Emptying the database', () => dropAllTables(noTables, driver)],
-      ['reading the tables for the migrator', 'Reading the tables of the database', () => migrator(driver).undescribedColumns('default', [])],
-      ['the record of migrations', 'The record of migrations', () => createMigrationsTable(dummy, driver)],
-      ['reading the columns of the database', 'Reading the columns of the database', () => tableColumns(catalog, driver)],
-      ['reading the columns, as introspect starts', 'Reading the columns of the database', () => introspect(catalog, driver)],
-    ])('refuses %s', async (_name, feature, call) => {
-      await refuses(call, feature);
-    });
-  }
+  // The record of migrations, the columns, the defaults, the lock, the catalog, emptying the database and renaming a table with its indexes run on MySQL (below, and in mysql-catalog.test.ts); a driver nobody knows has no form of them.
+  it.each([
+    ['renaming a table with its indexes', () => executePlan(dummy, driver, [{ kind: 'rename', from: 'a', to: 'b', indexes: true }])],
+    ['a uuidv7 default', () => ddl((t) => void t.uuid('c').useUuidv7(), driver)()],
+    ['a current-time default', () => ddl((t) => void t.timestamp('c').useCurrent(), driver)()],
+    ['the migration lock', () => MigrationLock.acquire(dummy, { driver })],
+    ['emptying the database', () => dropAllTables(noTables, driver)],
+    ['reading the tables for the migrator', () => migrator(driver).undescribedColumns('default', [])],
+    ['the record of migrations', () => createMigrationsTable(dummy, driver)],
+    ['reading the columns of the database', () => tableColumns(catalog, driver)],
+    ['reading the columns, as introspect starts', () => introspect(catalog, driver)],
+  ])('refuses %s', async (_name, call) => {
+    await refuses(call);
+  });
 });
 
 describe('what runs on MySQL', () => {
