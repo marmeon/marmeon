@@ -1,4 +1,4 @@
-import { DummyDriver, FunctionNode, Kysely, MysqlAdapter, MysqlIntrospector, sql, ValuesNode } from 'kysely';
+import { DummyDriver, FunctionNode, Kysely, MysqlAdapter, MysqlIntrospector, RawNode, sql, ValuesNode } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { MarmeonMysqlCompiler } from './mysql-compiler.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
@@ -318,6 +318,13 @@ describe('the MySQL compiler: row locks', () => {
       it('refuses a locked statement over a derived table that has set operations', () => {
         refusedSet((db.selectFrom(one().union(one()).as('d') as never) as any).select('d.id').forUpdate());
         expect(compiled((db.selectFrom(one().union(one()).as('d') as never) as any).select('d.id'))).toContain('union');
+      });
+
+      it('reads an entry of the set operations that is no set operation as its text, and leaves the shape to the secret guard', () => {
+        const withEntry = (query: any, entry: unknown) => ({ ...query.toOperationNode(), setOperations: [entry] });
+        expect(compileNode(withEntry(one(), RawNode.createWithSql('union all select 1')))).toContain('union all select 1');
+        expect(() => compileNode(withEntry(one().forUpdate(), RawNode.createWithSql('union all select 1')))).toThrow(/^\[marmeon:D29\] .*union, intersect or except/);
+        expect(() => compileNode(withEntry(one(), RawNode.createWithSql('union all select 1 for update')))).toThrow(/^\[marmeon:D29\] .*union, intersect or except/);
       });
     });
 
