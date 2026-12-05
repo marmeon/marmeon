@@ -6,7 +6,7 @@
  * imported: `node --watch` never sees it, so regenerating it never restarts a dev server.
  */
 import { withoutCode } from '../error-codes.ts';
-import { entryInside } from './contain.ts';
+import { entryInside, isInside } from './contain.ts';
 import { ConfigError } from '../environment.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from '../paths.ts';
 import { createHash } from 'node:crypto';
@@ -439,7 +439,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
     report(who);
     // Security invariant: a package the app does not list, and a second copy of one it does, is walked for the order only. Its
     // `marmeon` field is never parsed and its providers, pages and texts never register; a module of it is imported only as the
-    // home of a class or token that an injected class of a listed package names (resolveDependency). Keep `listed.has` first.
+    // home of a class or token that an injected class of a listed package names, and only when that owner lists the package in
+    // `dependencies`, `peerDependencies` or `optionalDependencies`, or the package is the owner itself with `exports` (resolveDependency). Keep `listed.has` first.
     if (listed.has(pkg.dir) && marmeonField(pkg)) ordered.push(pkg);
   };
 
@@ -460,6 +461,11 @@ function ownRecord(json: object, key: string): Record<string, unknown> {
   const list = Object.hasOwn(json, key) ? (json as Record<string, unknown>)[key] : undefined;
   // Only an object counts: the keys of a string are one per character, so a 10 MB `dependencies` would take minutes to look up.
   return typeof list === 'object' && list !== null && !Array.isArray(list) ? (list as Record<string, unknown>) : {};
+}
+
+/** Whether `pkg` lists `name` where it is present at run time: `dependencies`, `optionalDependencies` or `peerDependencies`, never dev. */
+function listsAtRunTime(pkg: PackageInfo, name: string): boolean {
+  return ['dependencies', 'optionalDependencies', 'peerDependencies'].some((key) => Object.hasOwn(ownRecord(pkg.json, key), name));
 }
 
 function dependencyNames(json: PackageInfo['json']): string[] {
@@ -518,20 +524,46 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
-      const { found, stoppedAt, above, outside, installedAt } = lookupPackage(packageName, pkg.dir, context.bound); // from the OWNER's directory
-      if (!found) {
-        const why =
-          stoppedAt !== undefined
-            ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stoppedAt)}, which everyone can write to or another user owns`
-            : above && outside
-              ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
-              : above
-                ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
-              : 'is not installed';
-        throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+      // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` field that is not null.
+      const ownName = Object.hasOwn(pkg.json, 'name') && pkg.json.name === packageName;
+      const self = ownName && Object.hasOwn(pkg.json, 'exports') && pkg.json.exports != null;
+      if (ownName && !self) {
+        throw new DiscoveryError(
+          `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" (or it is null), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
+        );
       }
-      context.reached.set(found.dir, found);
-      home = found;
+      // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
+      // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
+      // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
+      // owner's own node_modules also links its dev copy.
+      if (!self && !listsAtRunTime(pkg, packageName)) {
+        throw new DiscoveryError(
+          `Cannot inject ${where}: ${pkg.name} does not list "${printable(packageName)}" in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
+        );
+      }
+      const peerOnly = !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) && !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
+      // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
+      // workspace that lies below a folder named node_modules is not installed.
+      const { limit } = context.bound;
+      const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
+      const installed = owned.split(sep).includes('node_modules');
+      const looked = self ? undefined : lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+      if (looked) {
+        const { found, stoppedAt, above, outside, installedAt } = looked;
+        if (!found) {
+          const why =
+            stoppedAt !== undefined
+              ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stoppedAt)}, which everyone can write to or another user owns`
+              : above && outside
+                ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
+                : above
+                  ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
+                  : 'is not installed';
+          throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+        }
+        context.reached.set(found.dir, found);
+        home = found;
+      }
       const js = jsEntryOf(home, subpath, conditions);
       const types = js && typesEntryOf(home, subpath, js);
       declared = types ? reader.read(types, home).exports.get(name) : undefined;

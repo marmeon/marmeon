@@ -620,7 +620,7 @@ describe('the manifest and the package.json of a package in the workspace', () =
     });
   });
 
-  it('lists a package whose package.json resolution read, though the walk did not reach it', async () => {
+  it('lists the package.json of a package an injection resolves to, and regenerates when it changes', async () => {
     const top = realpathSync(tempDir('marmeon-sources-'));
     const app = join(top, 'app');
     const lay = (dir: string, files: Record<string, string>) => {
@@ -632,7 +632,7 @@ describe('the manifest and the package.json of a package in the workspace', () =
     const entry = (js: string) => JSON.stringify({ name: '@acme/b', type: 'module', exports: { '.': { types: `./dist/${js}.d.ts`, default: `./dist/${js}.js` } } });
     lay(join(app, 'b'), { 'package.json': entry('index'), 'dist/index.js': 'export class Clock {}\n', 'dist/index.d.ts': 'export declare class Clock {}\n', 'dist/other.js': 'export class Clock {}\n', 'dist/other.d.ts': 'export declare class Clock {}\n' });
     lay(join(app, 'a'), {
-      'package.json': JSON.stringify({ name: '@acme/a', type: 'module', exports: { '.': { types: './dist/index.d.ts', default: './dist/index.js' } }, devDependencies: { '@acme/b': '*' }, marmeon: { providers: ['AProvider'] } }),
+      'package.json': JSON.stringify({ name: '@acme/a', type: 'module', exports: { '.': { types: './dist/index.d.ts', default: './dist/index.js' } }, dependencies: { '@acme/b': '*' }, marmeon: { providers: ['AProvider'] } }),
       'dist/index.js': 'export class Mailer { constructor(clock) {} }\nexport class AProvider {}\n',
       'dist/index.d.ts': "import { Clock } from '@acme/b';\nexport declare class Mailer { constructor(clock: Clock); }\nexport declare class AProvider {}\n",
     });
@@ -1026,7 +1026,7 @@ describe('where discovery looks for packages', () => {
 
   /** A package whose class takes a `Dep` of the package `name`: what its constructor needs decides the text discovery writes. */
   function needing(dir: string, name: string) {
-    write(dir, { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: {} }, {
+    write(dir, { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', dependencies: { [name]: '1.0.0' }, marmeon: {} }, {
       'index.js': 'export class Svc {}\n',
       'index.d.ts': `import { Dep } from '${name}';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n`,
     });
@@ -1421,6 +1421,229 @@ describe('the packages an app lists', () => {
   });
 });
 
+describe("what a package's class may inject", () => {
+  const write = (dir: string, json: object, files: Record<string, string> = {}) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(json));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+  };
+
+  /** A package `name` without a "marmeon" field that exports `Dep`; its module writes `marker` when it is imported. */
+  function dependency(dir: string, name: string, marker: string, json: object = {}) {
+    write(dir, { name, version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', ...json }, {
+      'index.js': `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport class Dep {}\n`,
+      'index.d.ts': 'export declare class Dep {}\n',
+    });
+  }
+
+  /** A "marmeon" package `@acme/svc` whose class `Svc` injects the `Dep` of `@acme/dep`, with `json` as its package.json fields. */
+  function svc(dir: string, json: object, from = '@acme/dep') {
+    write(dir, { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: {}, ...json }, {
+      'index.js': 'export class Svc {}\n',
+      'index.d.ts': `import { Dep } from '${from}';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n`,
+    });
+  }
+
+  /** An app that lists `@acme/svc`, with the dependency at `place` (hoisted next to the svc, or in its own tree). */
+  function appWith(json: object, place: 'hoisted' | 'nested' = 'hoisted') {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+    const marker = join(root, 'dep-ran');
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    svc(join(root, 'node_modules/@acme/svc'), json);
+    const dep = place === 'hoisted' ? join(root, 'node_modules/@acme/dep') : join(root, 'node_modules/@acme/svc/node_modules/@acme/dep');
+    dependency(dep, '@acme/dep', marker);
+    return { root, marker };
+  }
+
+  const modules = (root: string) => generateManifest({ root, conditions: PROD }).manifest.modules;
+  const unresolvable = (root: string) =>
+    generateManifest({ root, conditions: PROD }).manifest.injections.map((entry) => ('unresolvable' in entry ? entry.unresolvable : undefined));
+
+  it.each(['dependencies', 'peerDependencies', 'optionalDependencies'] as const)('resolves a class of a package listed in %s', async (key) => {
+    const { root, marker } = appWith({ [key]: { '@acme/dep': '1.0.0' } });
+    expect(unresolvable(root)).toEqual([undefined]);
+    expect(modules(root).some((path) => path.endsWith('/@acme/dep/index.js'))).toBe(true);
+    await loadDiscoveredPackages({ root, conditions: PROD });
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it.each([
+    ['hoisted', 'hoisted', {}],
+    ['in its own node_modules', 'nested', {}],
+    ['listed only in devDependencies', 'hoisted', { devDependencies: { '@acme/dep': '1.0.0' } }],
+    ['listed only in devDependencies, in its own node_modules', 'nested', { devDependencies: { '@acme/dep': '1.0.0' } }],
+  ] as const)('does not resolve, nor import, a package the owner does not list (%s)', async (_label, place, json) => {
+    const { root, marker } = appWith(json, place);
+    expect(unresolvable(root)).toEqual([expect.stringMatching(/does not list "@acme\/dep"/)]);
+    expect(modules(root).some((path) => path.includes('@acme/dep'))).toBe(false);
+    await loadDiscoveredPackages({ root, conditions: PROD });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('resolves an import of the package\'s own name to the package itself, not to a copy below it', async () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+    const marker = join(root, 'nested-ran');
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    const dir = join(root, 'node_modules/@acme/svc');
+    const exports = { '.': { types: './index.d.ts', default: './index.js' }, './dep': { types: './dep.d.ts', default: './dep.js' } };
+    write(dir, { name: '@acme/svc', version: '1.0.0', type: 'module', exports, marmeon: {} }, {
+      'index.js': 'export class Svc {}\n',
+      'index.d.ts': "import { Dep } from '@acme/svc/dep';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+      'dep.js': 'export class Dep {}\n',
+      'dep.d.ts': 'export declare class Dep {}\n',
+    });
+    write(join(dir, 'node_modules/@acme/svc'), { name: '@acme/svc', version: '2.0.0', type: 'module', exports }, {
+      'dep.js': `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport class Dep {}\n`,
+      'dep.d.ts': 'export declare class Dep {}\n',
+    });
+    const { manifest } = generateManifest({ root, conditions: PROD });
+    expect(unresolvable(root)).toEqual([undefined]);
+    expect(manifest.modules).toContain('node_modules/@acme/svc/dep.js');
+    expect(manifest.modules.some((path) => path.includes('svc/node_modules/'))).toBe(false);
+    await loadDiscoveredPackages({ root, conditions: PROD });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('does not take the own name of a package without "exports" for a self reference', () => {
+    const json = {};
+    const root = realpathSync(tempDir('marmeon-inject-'));
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    write(join(root, 'node_modules/@acme/svc'), { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: {}, ...json }, {
+      'index.js': 'export class Svc {}\nexport class Dep {}\n',
+      'index.d.ts': "import { Dep } from '@acme/svc';\nexport { Dep } from './dep.js';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+      'dep.d.ts': 'export declare class Dep {}\n',
+    });
+    expect(unresolvable(root)).toEqual([expect.stringMatching(/@acme\/svc imports its own name "@acme\/svc" but has no "exports" \(or it is null\), so Node does not take it as a self reference/)]);
+  });
+
+  it('reads only own properties of the dependency lists: a polluted Object.prototype lists nothing', async () => {
+    const { root, marker } = appWith({});
+    const prototype = Object.prototype as Record<string, unknown>;
+    prototype['@acme/dep'] = '*';
+    try {
+      expect(unresolvable(root)).toEqual([expect.stringMatching(/does not list "@acme\/dep"/)]);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+    } finally {
+      delete prototype['@acme/dep'];
+    }
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('does not resolve a package named like an Object.prototype property that the owner does not list', async () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+    const marker = join(root, 'dep-ran');
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    svc(join(root, 'node_modules/@acme/svc'), {}, 'constructor');
+    dependency(join(root, 'node_modules/constructor'), 'constructor', marker);
+    expect(unresolvable(root)).toEqual([expect.stringMatching(/does not list "constructor"/)]);
+    expect(modules(root).some((path) => path.includes('/constructor/'))).toBe(false);
+    await loadDiscoveredPackages({ root, conditions: PROD });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  describe('a name the owner lists only as a peer', () => {
+    /** `svc` lives in the workspace (peer of `@acme/dep` plus a dev link to a copy with a marker); the app is `apps/app`. */
+    function workspace(appProvides: boolean, below = '') {
+      const top = join(realpathSync(tempDir('marmeon-inject-')), below);
+      mkdirSync(top, { recursive: true });
+      writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+      const devMarker = join(top, 'dev-ran');
+      const appMarker = join(top, 'app-ran');
+      const root = join(top, 'apps/app');
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      svc(join(top, 'packages/svc'), { peerDependencies: { '@acme/dep': '1.0.0' }, devDependencies: { '@acme/dep': 'workspace:*' } });
+      dependency(join(top, 'packages/svc/node_modules/@acme/dep'), '@acme/dep', devMarker);
+      if (appProvides) dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', appMarker);
+      mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+      symlinkSync(join(top, 'packages/svc'), join(root, 'node_modules/@acme/svc'), 'dir');
+      return { root, devMarker, appMarker };
+    }
+
+    it('is the copy the app provides, never the dev copy linked beside the owner in a workspace', async () => {
+      const { root, devMarker, appMarker } = workspace(true);
+      expect(unresolvable(root)).toEqual([undefined]);
+      expect(modules(root)).toContain('node_modules/@acme/dep/index.js');
+      expect(modules(root).some((path) => path.includes('packages/svc/node_modules'))).toBe(false);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(appMarker)).toBe(true);
+      expect(existsSync(devMarker)).toBe(false);
+    });
+
+    it('is not found, and the dev copy not imported, when the app does not provide it', async () => {
+      const { root, devMarker } = workspace(false);
+      expect(unresolvable(root)).toEqual([expect.stringMatching(/package "@acme\/dep" is not installed/)]);
+      expect(modules(root).some((path) => path.includes('@acme/dep'))).toBe(false);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(devMarker)).toBe(false);
+    });
+
+    it('is not the dev copy when the whole workspace lies below a folder named node_modules', async () => {
+      const { root, devMarker } = workspace(false, 'node_modules/ws');
+      expect(unresolvable(root)).toEqual([expect.stringMatching(/package "@acme\/dep" is not installed/)]);
+      expect(modules(root).some((path) => path.includes('@acme/dep'))).toBe(false);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(devMarker)).toBe(false);
+    });
+
+    it.skipIf(process.platform === 'win32')('is the copy beside an owner in a package manager store, not another one at the workspace root', async () => {
+      const top = realpathSync(tempDir('marmeon-inject-'));
+      writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+      const beside = join(top, 'beside-ran');
+      const rootCopy = join(top, 'root-ran');
+      const store = join(top, 'node_modules/.pnpm/svc@1/node_modules');
+      svc(join(store, '@acme/svc'), { peerDependencies: { '@acme/dep': '1.0.0' } });
+      dependency(join(store, '@acme/dep'), '@acme/dep', beside);
+      dependency(join(top, 'node_modules/@acme/dep'), '@acme/dep', rootCopy, { version: '2.0.0' });
+      const root = join(top, 'apps/app');
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+      symlinkSync(join(store, '@acme/svc'), join(root, 'node_modules/@acme/svc'), 'dir');
+      expect(unresolvable(root)).toEqual([undefined]);
+      expect(modules(root).some((path) => path.includes('.pnpm/svc@1/node_modules/@acme/dep/index.js'))).toBe(true);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(beside)).toBe(true);
+      expect(existsSync(rootCopy)).toBe(false);
+    });
+
+    it.skipIf(process.platform === 'win32')('is found beside an owner in a package manager store when the app does not provide it', async () => {
+      const top = realpathSync(tempDir('marmeon-inject-'));
+      writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
+      const marker = join(top, 'dep-ran');
+      const store = join(top, 'node_modules/.pnpm/svc@1/node_modules');
+      svc(join(store, '@acme/svc'), { peerDependencies: { '@acme/dep': '1.0.0' } });
+      dependency(join(store, '@acme/dep'), '@acme/dep', marker);
+      const root = join(top, 'apps/app');
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+      mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+      symlinkSync(join(store, '@acme/svc'), join(root, 'node_modules/@acme/svc'), 'dir');
+      expect(unresolvable(root)).toEqual([undefined]);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(marker)).toBe(true);
+    });
+  });
+
+  it('registers no provider of a package it resolves a class from, though that package declares one', async () => {
+    const { root } = appWith({ dependencies: { '@acme/dep': '1.0.0' } });
+    dependency(join(root, 'node_modules/@acme/dep'), '@acme/dep', join(root, 'dep-ran'), { marmeon: { providers: ['DepProvider'] } });
+    const { manifest } = generateManifest({ root, conditions: PROD });
+    expect(manifest.modules.some((path) => path.endsWith('/@acme/dep/index.js'))).toBe(true);
+    expect(manifest.providers.map(([, name]) => name)).not.toContain('DepProvider');
+    expect((await loadDiscoveredPackages({ root, conditions: PROD })).providers.map((provider) => provider.name)).not.toContain('DepProvider');
+  });
+
+  it('shows a control character of the specifier escaped', () => {
+    const root = realpathSync(tempDir('marmeon-inject-'));
+    write(root, { name: 'app', type: 'module', dependencies: { '@acme/svc': '1.0.0' } });
+    write(join(root, 'node_modules/@acme/svc'), { name: '@acme/svc', version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: {} }, {
+      'index.js': 'export class Svc {}\n',
+      'index.d.ts': "import { Dep } from '@acme/d\u001bep';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n",
+    });
+    const [message] = unresolvable(root);
+    expect(message).toContain('does not list "@acme/d\\u001bep"');
+    expect(message).not.toContain('\u001b');
+  });
+});
+
 describe('exports resolution', () => {
   const pkg = (exports: unknown): PackageInfo => ({ name: 'x', dir: '/pkg', json: { exports } });
 
@@ -1531,6 +1754,7 @@ describe('the "marmeon" field of a package', () => {
     prototype.browser = 'x';
     prototype.experimental = 42;
     prototype.dependencies = { '@acme/loaded': '*' };
+    prototype['@acme/dep'] = '*';
     try {
       expect(marmeonField(field({}))?.providers).toEqual([]);
       expect(generateManifest({ root, conditions: DEV }).summary.packages).toEqual([]);
@@ -1539,6 +1763,7 @@ describe('the "marmeon" field of a package', () => {
       delete prototype.browser;
       delete prototype.experimental;
       delete prototype.dependencies;
+      delete prototype['@acme/dep'];
     }
   });
 

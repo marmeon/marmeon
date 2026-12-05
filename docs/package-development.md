@@ -229,7 +229,12 @@ from the first of them in the order of `exports`, so list `"."` first when a sub
 An import that the entry or a subpath exports again is followed when it is relative and inside the package. An import from another package, or
 from a file without a declaration file, is not followed, so that class gets no injection list (`K3` when the class is first built). A
 relative import that leads out of the package stops the start with `K7`. Every parameter
-must be a class or a token, as the [service container](container.md#constructor-injection) page explains. A class in a `browser`
+must be a class or a token, as the [service container](container.md#constructor-injection) page explains.
+When the app derives the lists from the `.d.ts` files at start, a class or token from another package resolves only when your package
+lists that package in `dependencies`, `peerDependencies` or `optionalDependencies`; a peer is the copy the app provides when your package is linked from a workspace, and the copy installed beside it otherwise. An import of your
+package's own name, for a package with an `exports` field, resolves to the package itself. From a package your package does not list, the
+class gets no injection list; building it fails with `K3` naming the reason. A list that `marmeon package:build` embeds names the
+module's own imports, which Node resolves like any import. A class in a `browser`
 glob gets no list, so no injection code reaches a client bundle. `marmeon package:build` also marks a controller that answers with an
 [island](deferred-props.md#the-islands-route); a package built before that mark existed answers an island's request with a 404 until
 it is built again, because the app's loader leaves `node_modules` alone.

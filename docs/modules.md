@@ -281,8 +281,8 @@ in the `package.json` of `@marmeon/http`:
 }
 ```
 
-A package that is installed only because another package depends on it registers nothing, and discovery never reads its `"marmeon"` field. Its
-code loads only where a package you list injects one of its classes or tokens. To get its providers, pages and texts, list it in your app, for example with `pnpm marmeon add encryption`. Each listed name means the copy your app
+A package that is installed only because another package depends on it registers nothing, and discovery never reads its `"marmeon"` field. Discovery
+imports its code only where a package you list injects one of its classes or tokens and names that package in `dependencies`, `peerDependencies` or `optionalDependencies`. To get its providers, pages and texts, list it in your app, for example with `pnpm marmeon add encryption`. Each listed name means the copy your app
 resolves; a copy of the package below another package is not added.
 
 `providers` names classes the package's entry exports. They register in the order of the dependencies: a package after the
