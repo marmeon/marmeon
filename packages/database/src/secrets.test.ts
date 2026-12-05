@@ -1501,7 +1501,9 @@ describe.each(driversWithMysql)('secret column names outside ASCII on %s', (driv
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator({ modules: [{ name: 'lockers', migrations: fixtures('secret-names') }], root: '/' } as unknown as Application, connections).migrate();
+    // The app's root is a directory of the workspace, so the boundary the migrations are read in is that, not the filesystem.
+    const root = workspaceTempDir('marmeon-secret-names-');
+    await new Migrator({ modules: [{ name: 'lockers', migrations: fixtures('secret-names') }], root } as unknown as Application, connections).migrate();
     db = connections.get<any>();
     await db.insertInto('lockers').values({ pin: '4711', key: 'k-1', label: 'one', box: 'top', 'gr\u00f6\u00dfe': 'large' }).execute();
     // Raw: the seed does not go through the checks the tests are about.
