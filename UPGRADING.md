@@ -1942,7 +1942,7 @@ There is no way back. See [a tab of another protocol version](docs/navigation.md
 
 Tests that go through `createTestApp()` (`app.mail`, `app.notifications`, `app.queue` …) change nothing. Further:
 
-- `createHttpKernel()` and `TestApp.kernel` offer `fetch`, `request` and `settle` only. A test that faked the peer with Hono's env argument (`{ incoming: { socket: { remoteAddress } } }`) passes `{ remoteAddress }`.
+- `createHttpKernel()` and `TestApp.kernel` offer `fetch`, `request` and `settle` only. A test that faked the peer with the HTTP server's env argument (`{ incoming: { socket: { remoteAddress } } }`) passes `{ remoteAddress }`.
 - `PinoLogger` is not exported: use `createPinoLogger()`.
 - `LocalDisk`, `MemoryDisk` and `S3Disk` are not exported: configure the disk in `defineStorage()`, or implement `Disk` for a driver of your own.
 - `MarmeonEntries` and `MarmeonPluginApi` (`@marmeon/vite`) become `MarmeonOptions['entries']`.

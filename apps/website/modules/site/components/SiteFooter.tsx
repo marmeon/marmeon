@@ -79,6 +79,9 @@ export function SiteFooter({ compact = false }: { compact?: boolean }) {
                   <Link href={PACKAGES_URL}>Packages</Link>
                 </li>
                 <li>
+                  <Link route="site.compare">Compare</Link>
+                </li>
+                <li>
                   <Link href={RELEASE_POLICY_URL}>Releases</Link>
                 </li>
               </ul>

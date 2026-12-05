@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import docs, { type DocsDefinition } from '../../docs.config.ts';
+import { COMPARE_URL } from './links.ts';
 import { buildMenu } from './menu.ts';
 import { PACKAGES } from './packages.ts';
 
@@ -11,7 +12,7 @@ const without = (slug: string): DocsDefinition => ({ sections: docs.sections.map
 describe('the mega menu', () => {
   it('offers Framework, Packages and Resources, each with its columns and their exact items', () => {
     expect(panels().map((panel) => [panel.label, panel.columns.map((column) => [column.title, column.items.map((item) => item.title)])])).toEqual([
-      ['Framework', [['Overview', ['Why Marmeon', 'Your First App', 'Directory Structure', 'Modules & Discovery']], ['Features', ['Security Overview', 'Testing', 'Deferred Props & Islands', 'Devtools', 'Coding Agents']]]],
+      ['Framework', [['Overview', ['Why Marmeon', 'Compare', 'Your First App', 'Directory Structure', 'Modules & Discovery']], ['Features', ['Security Overview', 'Testing', 'Deferred Props & Islands', 'Devtools', 'Coding Agents']]]],
       [
         'Packages',
         [
@@ -35,7 +36,7 @@ describe('the mega menu', () => {
     const targets = [...items().map(({ href, external, title }) => ({ href, external, title })), ...panels().map((panel) => ({ href: panel.feature.link.href, external: undefined, title: panel.feature.title }))];
     for (const { href, external, title } of targets) {
       if (external) expect(new URL(href).origin, title).toBe(`https://${HOSTS[title] ?? 'no-host-listed-for-this-item'}`);
-      else expect(href === '/docs' || slugs.has(href.replace(/^\/docs\//, '')), `${title} → ${href}`).toBe(true);
+      else expect(href === '/docs' || href === COMPARE_URL || slugs.has(href.replace(/^\/docs\//, '')), `${title} → ${href}`).toBe(true);
     }
   });
 
