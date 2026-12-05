@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { parseMessage, type LiveMessage } from './backend.ts';
 import { DatabaseLiveBackend, LIVE_HINTS_COLUMNS, LIVE_HINTS_TABLE, LIVE_TABLE_SHAPES } from './database.ts';
-import { connectionsAt, freshMysql, freshPostgres, managedMysql, migrate, migrator, insertRows, openBackend, PGSQL_URL, recorder, rows, sqliteTarget, stubTables, type LiveTarget } from './__fixtures__/database.ts';
+import { connectionsAt, freshMysql, silent, freshPostgres, managedMysql, migrate, migrator, insertRows, openBackend, PGSQL_URL, recorder, rows, sqliteTarget, stubTables, type LiveTarget } from './__fixtures__/database.ts';
 
 const targets: readonly { name: string; run: boolean; fresh: () => Promise<{ target: LiveTarget; drop: () => Promise<void> }> }[] = [
   {
@@ -204,8 +204,8 @@ for (const { name, run, fresh } of targets) {
         const deletes: (string | undefined)[] = [];
         const stop = connections.onQuery((query) => void (query.sql.startsWith('delete') && deletes.push(store.getStore())));
         await store.run('request', () => backend.listen(() => {}));
-        // The deletes of one run (the last rule runs after the table is already empty; on MySQL the middle rule finds nothing to delete).
-        await vi.waitFor(() => expect(deletes).toHaveLength(target.driver === 'mysql' ? 2 : 3));
+        // The deletes of one run (the last rule runs after the table is already empty; on MySQL a rule that finds no id sends no delete, so only the first does).
+        await vi.waitFor(() => expect(deletes).toHaveLength(target.driver === 'mysql' ? 1 : 3));
         expect(await count(connections)).toBe(0);
         expect(deletes).toEqual(deletes.map(() => undefined));
         // Another old row: not before a minute (at most 72 s with the jitter) has passed.
@@ -971,4 +971,80 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the live_hints
       await drop();
     }
   }, 60_000);
+
+  it('locks about the rows it deletes, not the backlog behind them: other processes can still insert', async () => {
+    const { target, drop } = await freshMysql();
+    const clock = { time: 1_700_000_000_000, now() { return this.time; } };
+    const connections = connectionsAt(target);
+    try {
+      // 20 000 hints and 10 000 end rows, all older than a day (and than five minutes): far more than the 1000 each rule deletes.
+      const hint = (i: number) => ({ channel: `orders.${i}`, message: `{"v":1,"kind":"refresh","channel":"orders.${i}","only":null}`, createdAt: clock.time });
+      const end = () => ({ channel: null, message: '{"v":1,"kind":"end","scope":"x"}', createdAt: clock.time });
+      for (let chunk = 0; chunk < 6; chunk++) {
+        await insertRows(connections, Array.from({ length: 5000 }, (_, i) => (chunk < 4 ? hint(chunk * 5000 + i) : end())));
+      }
+      clock.time += 2 * 86_400_000;
+      const locked = await connections.get<any>().connection().execute(async (pinned) => {
+        // Every statement of the prune runs inside one REPEATABLE READ transaction of this connection, so that the locks it takes are still there to count.
+        await sql`start transaction`.execute(pinned);
+        const backend = new DatabaseLiveBackend(async () => ({ db: pinned, driver: 'mysql' }), { pollMs: 1000, logger: silent, redactor: new Redactor(), clock });
+        const removed = await backend.prune();
+        const { rows } = await sql<{ n: number | string }>`select count(*) as n from performance_schema.data_locks where object_name = 'live_hints' and lock_type = 'RECORD'`.execute(pinned);
+        await sql`rollback`.execute(pinned);
+        return { removed, locks: Number(rows[0]!.n) };
+      });
+      expect(locked.removed).toBe(2000);
+      // About one record lock per deleted row (its secondary index entries carry implicit locks), and no more: a scan of the backlog would lock 30 000 rows.
+      expect(locked.locks).toBeLessThan(locked.removed * 4);
+    } finally {
+      await connections.destroy();
+      await drop();
+    }
+  }, 60_000);
+
+  it.each([
+    ['end rows', () => Array.from({ length: 3 }, () => ({ channel: null, message: '{"v":1,"kind":"end","scope":"x"}' }))],
+    ['superseded refresh rows', () => Array.from({ length: 3 }, () => ({ channel: 'orders.1', message: '{"v":1,"kind":"refresh","channel":"orders.1","only":null}' }))],
+    ['rows older than a day', () => Array.from({ length: 3 }, (_, i) => ({ channel: `orders.${i}`, message: `{"v":1,"kind":"refresh","channel":"orders.${i}","only":null}` }))],
+  ])('keeps a row that is fresh again when the delete of the prune comes: %s', async (_, hints) => {
+    const { target, drop } = await freshMysql();
+    const clock = { time: 1_700_000_000_000, now() { return this.time; } };
+    const reader = connectionsAt(target);
+    const writer = connectionsAt(target);
+    try {
+      await insertRows(writer, hints().map((hint) => ({ ...hint, createdAt: clock.time })));
+      clock.time += 2 * 86_400_000;
+      const db = reader.infrastructure('default');
+      let moved = false;
+      // After the select of the first rule that finds ids, and before its delete, another process makes every row young: the delete must leave them.
+      const racing = new Proxy(db, {
+        get: (kysely, key) => {
+          if (key !== 'getExecutor') return typeof (kysely as any)[key] === 'function' ? (kysely as any)[key].bind(kysely) : (kysely as any)[key];
+          const executor = (kysely as any).getExecutor();
+          return () =>
+            new Proxy(executor, {
+              get: (target, member) =>
+                member === 'executeQuery'
+                  ? async (query: { sql: string }, ...rest: unknown[]) => {
+                      const result = await target.executeQuery(query, ...rest);
+                      if (!moved && query.sql.startsWith('select') && !query.sql.includes('information_schema') && result.rows.length > 0) {
+                        moved = true;
+                        await sql`update live_hints set created_at = ${clock.time}`.execute(writer.get());
+                      }
+                      return result;
+                    }
+                  : typeof target[member] === 'function' ? target[member].bind(target) : target[member],
+            }) as never;
+        },
+      });
+      const backend = new DatabaseLiveBackend(async () => ({ db: racing, driver: 'mysql' }), { pollMs: 1000, logger: silent, redactor: new Redactor(), clock });
+      expect(await backend.prune()).toBe(0);
+      expect(moved).toBe(true);
+      expect(await rows(writer)).toHaveLength(3);
+    } finally {
+      await reader.destroy();
+      await writer.destroy();
+      await drop();
+    }
+  });
 });

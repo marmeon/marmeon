@@ -354,8 +354,7 @@ runs out and its browser is checked again, the same as during a Redis outage.
 MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` driver works once it can. MySQL has no `RETURNING`,
 so a hint's id is the insert id of its statement, and the id column is `AUTO_INCREMENT`. A process finds a table made anew (`migrate:fresh`)
 by reading the table's counter, which is the next id, on one connection that turns off MySQL's cache of table statistics first. A counter it
-cannot read counts as "not made anew". The prune deletes in single-table statements: it reads the ids of the rows a newer hint replaced first,
-then deletes them by id, and it runs a delete again when InnoDB picked it as a deadlock victim (three runs at most). InnoDB can make a lower id visible after a higher one, and the poller asks again for such an id, as it does on Postgres.
+cannot read counts as "not made anew". The prune reads the ids of the rows it removes first (a read that locks nothing), then deletes them by id, and it runs a delete again when InnoDB picked it as a deadlock victim (three runs at most). InnoDB can make a lower id visible after a higher one, and the poller asks again for such an id, as it does on Postgres.
 
 The table must be exactly what the migration of `marmeon make:live-table` creates: the same columns and types, a `channel` that compares
 byte by byte, the same indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table) and the InnoDB engine. On first

@@ -220,14 +220,24 @@ export class DatabaseLiveBackend implements LiveBackend {
         return removed;
       }
       case 'mysql': {
-        // A delete cannot read its own table (1093) nor take `limit` in a subquery (1235), and a delete that joins a derived table of the same table deadlocks between
-        // processes: the first and the last rule are single-table deletes; the middle one reads its ids with a plain select (a consistent read, no locks) and deletes them
-        // by id. Superseded stays superseded, and the same `created_at` bound keeps a row of a table made anew in between.
-        let gone = await untilNoDeadlock(() => affected(sql`delete from live_hints where channel is null and created_at < ${recent} order by id limit ${PRUNE_BATCH}`));
-        const { rows } = await sql<{ id: number | string }>`select h2.id as id from live_hints h2 where h2.channel is not null and h2.created_at < ${recent}
-          and exists (select 1 from live_hints n where n.channel = h2.channel and n.id > h2.id) order by h2.id limit ${PRUNE_BATCH}`.execute(db);
-        if (rows.length > 0) gone += await untilNoDeadlock(() => affected(sql`delete from live_hints where id in (${sql.join(rows.map((row) => row.id))}) and created_at < ${recent}`));
-        gone += await untilNoDeadlock(() => affected(sql`delete from live_hints where created_at < ${now - KEEP_MS} order by id limit ${PRUNE_BATCH}`));
+        // A delete cannot read its own table (1093) nor take `limit` in a subquery (1235), and one that joins a derived table of the same table deadlocks between processes.
+        // A delete with `where … order by id limit` locks every row its scan meets (and the gaps), the whole backlog, which blocks the inserts of other processes. So every rule
+        // reads its ids with a plain select (a consistent read, no locks) and deletes them by id, which on a large table locks only those rows (a small one may be scanned whole, for a statement of under a millisecond). The same bound repeats in the delete: a row
+        // that changed meanwhile stays, and superseded stays superseded.
+        const byId = async (ids: { id: number | string }[], bound: ReturnType<Sql>) =>
+          ids.length === 0 ? 0 : untilNoDeadlock(() => affected(sql`delete from live_hints where id in (${sql.join(ids.map((row) => row.id))}) and ${bound}`));
+        let gone = await byId(
+          (await sql<{ id: number | string }>`select id from live_hints where channel is null and created_at < ${recent} order by id limit ${PRUNE_BATCH}`.execute(db)).rows,
+          sql`channel is null and created_at < ${recent}`,
+        );
+        gone += await byId(
+          (
+            await sql<{ id: number | string }>`select h2.id as id from live_hints h2 where h2.channel is not null and h2.created_at < ${recent}
+              and exists (select 1 from live_hints n where n.channel = h2.channel and n.id > h2.id) order by h2.id limit ${PRUNE_BATCH}`.execute(db)
+          ).rows,
+          sql`created_at < ${recent}`,
+        );
+        gone += await byId((await sql<{ id: number | string }>`select id from live_hints where created_at < ${now - KEEP_MS} order by id limit ${PRUNE_BATCH}`.execute(db)).rows, sql`created_at < ${now - KEEP_MS}`);
         return gone;
       }
       default:
