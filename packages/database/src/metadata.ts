@@ -10,6 +10,7 @@ export type ColumnKind = 'boolean' | 'integer' | 'json' | 'timestamp' | 'uuid' |
 /** What the metadata holds about the schema, as one value: swapped as a whole when it is loaded or published. */
 interface Facts {
   readonly kinds: ReadonlyMap<string, ReadonlyMap<string, ColumnKind>>;
+  readonly types: ReadonlyMap<string, ReadonlyMap<string, string>>;
   readonly secrets: ReadonlyMap<string, ReadonlySet<string>>;
   readonly columns: ReadonlyMap<string, readonly string[]>;
   readonly primaryKeys: ReadonlyMap<string, readonly string[]>;
@@ -19,12 +20,13 @@ interface Facts {
   readonly timestamps: ReadonlySet<string>;
 }
 
-const NO_FACTS: Facts = { kinds: new Map(), secrets: new Map(), columns: new Map(), primaryKeys: new Map(), relations: new Map(), problems: [], softDeletes: new Set(), timestamps: new Set() };
+const NO_FACTS: Facts = { kinds: new Map(), types: new Map(), secrets: new Map(), columns: new Map(), primaryKeys: new Map(), relations: new Map(), problems: [], softDeletes: new Set(), timestamps: new Set() };
 
 /** The facts of a catalog reading or of a projection (in the form of one), derived by the same code. */
-function factsFrom(found: Introspected): Facts {
+function factsFrom(found: Introspected, driver: Driver): Facts {
   const kinds = new Map<string, Map<string, ColumnKind>>();
-  for (const [table, types] of found.types) kinds.set(table, new Map([...types].map(([column, type]) => [column, kindOf(type)])));
+  // A projected column has the kind of its driver-neutral type, whatever the driver: the catalog's word for it is never read.
+  for (const [table, types] of found.neutralTypes ?? found.types) kinds.set(table, new Map([...types].map(([column, type]) => [column, found.neutralTypes ? kindOf(type, 'pgsql') : kindOf(type, driver)])));
   const secrets = new Map<string, Set<string>>();
   for (const { table, column } of found.secretColumns) {
     let columns = secrets.get(table);
@@ -34,6 +36,7 @@ function factsFrom(found: Introspected): Facts {
   const derived = deriveRelations(found);
   return {
     kinds,
+    types: found.neutralTypes ?? found.types,
     secrets,
     columns: new Map([...found.columns].map(([table, columns]) => [table, columns.filter((column) => !secrets.get(table)?.has(column))])),
     primaryKeys: found.primaryKeys,
@@ -51,7 +54,7 @@ function factsOfProjection(projection: SchemaProjection, driver: Driver): Facts 
   let byDriver = projected.get(projection);
   if (!byDriver) projected.set(projection, (byDriver = new Map()));
   let facts = byDriver.get(driver);
-  if (!facts) byDriver.set(driver, (facts = factsFrom(factsOf(projection, driver))));
+  if (!facts) byDriver.set(driver, (facts = factsFrom(factsOf(projection, driver), driver)));
   return facts;
 }
 
@@ -139,6 +142,11 @@ export class SchemaMetadata {
   /** Table → column → kind, as declared (SQLite) or reported (Postgres). */
   get kinds(): ReadonlyMap<string, ReadonlyMap<string, ColumnKind>> {
     return this.#current.kinds;
+  }
+
+  /** Table → column → the type its kind was read from: a projected column's pgsql type, or the catalog's own word for a column. */
+  get types(): ReadonlyMap<string, ReadonlyMap<string, string>> {
+    return this.#current.types;
   }
 
   /** Table → its secret columns. */
@@ -346,7 +354,7 @@ export class SchemaMetadata {
     const found = await introspect(run, this.#driver);
     // Not a database Marmeon migrates: with its record of migrations the catalog alone would hide what the migrations say.
     assertNotMigrated(found.columns, this.#name);
-    this.#published = this.#current = factsFrom(found);
+    this.#published = this.#current = factsFrom(found, this.#driver);
     this.#loadedOn = owner;
     this.#loaded = true;
   }
@@ -385,7 +393,14 @@ export class SchemaMetadata {
 
 const INTEGERS = new Set(['integer', 'int', 'bigint', 'smallint', 'int2', 'int4', 'int8']);
 
-export function kindOf(type: string): ColumnKind {
+const MYSQL_INTEGER = /^(?:tinyint|smallint|mediumint|int|bigint)(?:\(\d+\))?(?: unsigned)?$/;
+
+/**
+ * The kind of a column from its type: what the catalog reports for `driver` (SQLite's declared type, Postgres's type name, MySQL's
+ * `column_type`), or the pgsql type of a projected column, which every driver shares.
+ */
+export function kindOf(type: string, driver: Driver): ColumnKind {
+  if (driver === 'mysql') return mysqlKindOf(type);
   const decimal = /^(?:numeric|decimal)\(\s*\d+\s*,\s*(\d+)\s*\)$/.exec(type);
   if (decimal) return { decimal: Number(decimal[1]) };
   if (type === 'boolean' || type === 'bool') return 'boolean';
@@ -393,6 +408,17 @@ export function kindOf(type: string): ColumnKind {
   if (type === 'datetime' || type.startsWith('timestamp')) return 'timestamp';
   if (type === 'uuid') return 'uuid';
   if (INTEGERS.has(type)) return 'integer';
+  return 'other';
+}
+
+/** MySQL's `column_type`: `tinyint(1)` is the boolean, any other width of an integer is an integer; `char(36)` is text, only a projection says uuid. */
+function mysqlKindOf(type: string): ColumnKind {
+  const decimal = /^decimal\(\s*\d+\s*,\s*(\d+)\s*\)(?: unsigned)?$/.exec(type);
+  if (decimal) return { decimal: Number(decimal[1]) };
+  if (type === 'tinyint(1)') return 'boolean';
+  if (type === 'json') return 'json';
+  if (/^(?:datetime|timestamp)(?:\(\d\))?$/.test(type)) return 'timestamp';
+  if (MYSQL_INTEGER.test(type)) return 'integer';
   return 'other';
 }
 

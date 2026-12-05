@@ -3,6 +3,7 @@ import type { Relation } from './introspection.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { insertAndRead, keyedRow, readBackKey, skipsDuplicate, uniqueIndexNames } from './mysql-returning.ts';
 import type { Exact } from './repository.ts';
+import { canonicalDecimal, decimalBound } from './mysql-decimal.ts';
 import { fold } from './secret-guard.ts';
 import { softDeleteFilter } from './schema-resolver.ts';
 import { stampTimestamps } from './timestamps.ts';
@@ -213,9 +214,19 @@ export function relationWriter(context: WriteContext): LinkWriter<unknown> & { c
       const only = ids === undefined ? undefined : distinct(list(ids));
       return write(
         'detach',
-        async (db, relation, key) => {
+        async (db, relation, key, metadata) => {
           let query = db.deleteFrom(relation.pivot!).where(relation.foreignKey, '=', key);
-          if (only !== undefined) query = query.where(relation.relatedKey!, 'in', only);
+          if (only !== undefined) {
+            // MySQL compares a number with text as numbers (`5` is `'05'` and `'5abc'`): an id unlinks the links whose stored key is
+            // exactly that id, and the links are deleted by the keys they store.
+            const kind = metadata.kinds.get(relation.pivot!)?.get(relation.relatedKey!);
+            const decimal = typeof kind === 'object';
+            const stored = metadata.driver === 'mysql' ? exactly(await linked(db, relation, key), only, decimal) : only;
+            if (stored.length === 0) return 0;
+            // A decimal is bound as one: the cast makes the comparison independent of how the server types a parameter.
+            const bind = metadata.driver === 'mysql' && decimal ? decimalBound(metadata.types.get(relation.pivot!)?.get(relation.relatedKey!) ?? '', `${relation.pivot}.${relation.relatedKey}`) : undefined;
+            query = query.where(relation.relatedKey!, 'in', bind ? stored.map(bind) : stored);
+          }
           return Number((await query.executeTakeFirst()).numDeletedRows);
         },
         only?.length === 0 ? { value: 0 } : undefined,
@@ -245,13 +256,20 @@ function refuseKind(kind: Kind, method: Method, table: string, label: string, na
   if (!links && kind === 'belongsToMany') throw new Error(`${label}.${method}() adds a row to a hasMany or a hasOne — ${name} is a belongsToMany of ${table}: use attach().`);
 }
 
-/** A key as a set compares it: `4` and `'4'` (a form's value) are one key. */
+/** A key as a set compares it: `4` and `'4'` (a form's value) are one key; a `Uint8Array` (or `Buffer`) id compares by its bytes, never as text. */
 function same(value: unknown): string {
-  return String(value);
+  return value instanceof Uint8Array ? `hex:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('hex')}` : String(value);
 }
 
 function list<K>(ids: K | readonly K[]): readonly K[] {
   return Array.isArray(ids) ? (ids as readonly K[]) : [ids as K];
+}
+
+/** The stored keys among `stored` that one of `ids` names exactly — `5` and `'5'` are one key, `'05'`, `' 5'` and `'5.0'` are others. */
+function exactly(stored: readonly unknown[], ids: readonly unknown[], decimal: boolean): unknown[] {
+  const named = (key: unknown) => (decimal ? canonicalDecimal(String(key)) ?? `?${same(key)}` : same(key));
+  const wanted = new Set(ids.map(named));
+  return stored.filter((key) => wanted.has(named(key)));
 }
 
 function distinct<K>(ids: readonly K[]): K[] {

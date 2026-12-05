@@ -9,6 +9,9 @@ import {
   OperationNodeTransformer,
   OperatorNode,
   ParensNode,
+  PrimitiveValueListNode,
+  ValueListNode,
+  ValuesNode,
   RawNode,
   ReferenceNode,
   TableNode,
@@ -120,6 +123,11 @@ export class SchemaResolver implements KyselyPlugin {
     if (!hasPlaceholder(node)) {
       // What it reads is checked against the secret columns (`guardSecrets`) and stripped of them: with the schema it runs against.
       if (!this.#metadata.fresh && readsRows(node)) this.#deferred.add(queryId);
+      // A `…Z` text is rewritten for the column it goes into, which only a loaded schema says.
+      if (this.#metadata.driver === 'mysql' && mentionsZoned(node)) {
+        if (!this.#metadata.fresh) this.#deferred.add(queryId);
+        else return zoned(node, this.#metadata);
+      }
       return node;
     }
     // A soft delete turns the DELETE into an UPDATE, which a plugin may not do (Kysely checks the kind): the connection does it.
@@ -157,7 +165,7 @@ export class SchemaResolver implements KyselyPlugin {
     }
     // A builder deferred once keeps its id: a later compile of it, made while the metadata was fresh, is resolved and checked
     // already (`RelationsPlugin` returns such a node as it is) — only a soft delete is still to be done.
-    const resolved = hasPlaceholder(query.query) ? resolve(query.query, this.#metadata, this.now) : query.query;
+    const resolved = hasPlaceholder(query.query) ? resolve(query.query, this.#metadata, this.now) : this.#metadata.driver === 'mysql' ? zoned(query.query, this.#metadata) : query.query;
     const node = passed ? this.#relations.transform(resolved, query.queryId) : this.#relations.recheck(resolved, query.queryId);
     return node === query.query ? query : this.#compiler.compileQuery(node, query.queryId);
   }
@@ -181,7 +189,151 @@ export function nowOf(db: Pick<Kysely<any>, 'getExecutor'>): number {
 
 function resolve(node: RootOperationNode, metadata: SchemaMetadata, now: () => number): RootOperationNode {
   const root = node.kind === 'DeleteQueryNode' ? softly(node, metadata, now) : node;
-  return new Resolver(metadata).transformNode(root);
+  const resolved = new Resolver(metadata).transformNode(root);
+  return metadata.driver === 'mysql' ? zoned(resolved, metadata) : resolved;
+}
+
+/** An ISO text in UTC as `Date#toISOString()` and `JSON` write it, up to microseconds. */
+const ZONED = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/;
+
+/**
+ * Whether a string of that form is a bound value anywhere in the statement — the cheap look before the schema is asked. It walks nodes
+ * only, never a value's payload (a 16 MB `Uint8Array` is no node): the strings it looks at are `ValueNode.value` and the entries of a
+ * `PrimitiveValueListNode`.
+ */
+function mentionsZoned(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(mentionsZoned);
+  const { kind } = node as { kind?: unknown };
+  if (typeof kind !== 'string') return false;
+  if (kind === 'ValueNode') {
+    const { value } = node as ValueNode;
+    return typeof value === 'string' && ZONED.test(value);
+  }
+  if (kind === 'PrimitiveValueListNode') return (node as PrimitiveValueListNode).values.some((value) => typeof value === 'string' && ZONED.test(value));
+  return Object.values(node).some(mentionsZoned);
+}
+
+/** MySQL takes `2026-10-01 12:00:00.000`, not the `T` and the `Z`. */
+const mysqlTime = (text: string): string => `${text.slice(0, 10)} ${text.slice(11, -1)}`;
+
+const COMPARISONS = new Set(['=', '!=', '<>', '<', '>', '<=', '>=', 'in', 'not in', 'between', 'between symmetric', 'not between', 'not between symmetric']);
+
+/**
+ * MySQL only: a text of the form `2026-10-01T12:00:00.000Z` that goes into a timestamp column of the migrations becomes the form MySQL
+ * takes — as an inserted or updated value, and on the right of a comparison, `in` or `between` with such a column on the left. Any other
+ * text, and any other place, is left as written (MySQL refuses it); see `docs/database.md#mysql`. A statement in which nothing was
+ * rewritten comes back as the very node it was, so what remembers a node (`RelationsPlugin`) still knows it.
+ */
+function zoned(node: RootOperationNode, metadata: SchemaMetadata): RootOperationNode {
+  if (!metadata.managed || !mentionsZoned(node)) return node;
+  const transformer = new ZonedTimestamps(metadata);
+  const transformed = transformer.transformNode(node);
+  return transformer.rewrote ? transformed : node;
+}
+
+class ZonedTimestamps extends OperationNodeTransformer {
+  readonly #metadata: SchemaMetadata;
+  /** The tables the comparison being transformed can refer to — the innermost statement last. */
+  readonly #frames: (readonly Source[])[] = [];
+  /** Whether a text was turned into the form MySQL takes. */
+  rewrote = false;
+
+  constructor(metadata: SchemaMetadata) {
+    super();
+    this.#metadata = metadata;
+  }
+
+  #text(value: unknown): unknown {
+    if (typeof value !== 'string' || !ZONED.test(value)) return value;
+    this.rewrote = true;
+    return mysqlTime(value);
+  }
+
+  #isTimestamp(table: string | undefined, column: string): boolean {
+    return table !== undefined && this.#metadata.kinds.get(table)?.get(column) === 'timestamp';
+  }
+
+  /** Whether the column a comparison's left side names is a timestamp column of every table it may come from. */
+  #leftIsTimestamp(left: OperationNode): boolean {
+    const sources = this.#frames.at(-1) ?? [];
+    let column: string;
+    let ref: string | undefined;
+    if (ColumnNode.is(left)) column = left.column.name;
+    else if (ReferenceNode.is(left) && ColumnNode.is(left.column)) {
+      column = left.column.column.name;
+      ref = left.table?.table.identifier.name;
+    } else return false;
+    const candidates = sources.filter((source) => ref === undefined || source.ref === ref);
+    const holding = candidates.filter((source) => source.table !== undefined && this.#metadata.kinds.get(source.table)?.has(column));
+    return holding.length > 0 && holding.every((source) => this.#isTimestamp(source.table, column));
+  }
+
+  #value(node: OperationNode): OperationNode {
+    if (ValueNode.is(node)) {
+      const value = this.#text(node.value);
+      return value === node.value ? node : node.immediate ? ValueNode.createImmediate(value) : ValueNode.create(value);
+    }
+    if (PrimitiveValueListNode.is(node)) return PrimitiveValueListNode.create(node.values.map((value) => this.#text(value)));
+    if (ValueListNode.is(node)) return ValueListNode.create(node.values.map((value) => this.#value(value)));
+    if (AndNode.is(node)) return AndNode.create(this.#value(node.left), this.#value(node.right));
+    return node;
+  }
+
+  #updates(table: string | undefined, updates: ReadonlyArray<ColumnUpdateNode>): ColumnUpdateNode[] {
+    return updates.map((update) => (ColumnNode.is(update.column) && this.#isTimestamp(table, update.column.column.name) ? ColumnUpdateNode.create(update.column, this.#value(update.value)) : update));
+  }
+
+  protected override transformBinaryOperation(node: BinaryOperationNode, queryId?: QueryId): BinaryOperationNode {
+    const transformed = super.transformBinaryOperation(node, queryId);
+    if (!OperatorNode.is(transformed.operator) || !COMPARISONS.has(transformed.operator.operator) || !this.#leftIsTimestamp(transformed.leftOperand)) return transformed;
+    const right = this.#value(transformed.rightOperand);
+    return right === transformed.rightOperand ? transformed : BinaryOperationNode.create(transformed.leftOperand, transformed.operator, right);
+  }
+
+  protected override transformSelectQuery(node: SelectQueryNode, queryId?: QueryId): SelectQueryNode {
+    this.#frames.push(sourcesOf(node));
+    try {
+      return super.transformSelectQuery(node, queryId);
+    } finally {
+      this.#frames.pop();
+    }
+  }
+
+  protected override transformDeleteQuery(node: DeleteQueryNode, queryId?: QueryId): DeleteQueryNode {
+    this.#frames.push(sourceOf(node.from.froms[0]));
+    try {
+      return super.transformDeleteQuery(node, queryId);
+    } finally {
+      this.#frames.pop();
+    }
+  }
+
+  protected override transformUpdateQuery(node: UpdateQueryNode, queryId?: QueryId): UpdateQueryNode {
+    const table = tableOf(node.table);
+    this.#frames.push(sourceOf(node.table));
+    try {
+      const transformed = super.transformUpdateQuery(node, queryId);
+      return transformed.updates ? { ...transformed, updates: this.#updates(table, transformed.updates) } : transformed;
+    } finally {
+      this.#frames.pop();
+    }
+  }
+
+  protected override transformInsertQuery(node: InsertQueryNode, queryId?: QueryId): InsertQueryNode {
+    const transformed = super.transformInsertQuery(node, queryId);
+    const table = tableOf(transformed.into);
+    let result = transformed;
+    if (transformed.onDuplicateKey) result = { ...result, onDuplicateKey: { ...transformed.onDuplicateKey, updates: this.#updates(table, transformed.onDuplicateKey.updates) } };
+    const columns = transformed.columns?.map((column) => this.#isTimestamp(table, column.column.name));
+    if (!columns?.some(Boolean) || !transformed.values || !ValuesNode.is(transformed.values)) return result;
+    const rows = transformed.values.values.map((row) =>
+      PrimitiveValueListNode.is(row)
+        ? PrimitiveValueListNode.create(row.values.map((value, i) => (columns[i] ? this.#text(value) : value)))
+        : ValueListNode.create(row.values.map((value, i) => (columns[i] ? this.#value(value) : value))),
+    );
+    return { ...result, values: ValuesNode.create(rows) };
+  }
 }
 
 /**
@@ -390,6 +542,13 @@ function writtenBy(root: RootOperationNode): string {
   };
   walk(root);
   return [...tables].sort().join(', ');
+}
+
+/** The table of an update or delete as a comparison in it names it: by its alias when it has one. */
+function sourceOf(node: OperationNode | undefined): Source[] {
+  const table = tableOf(node);
+  if (table === undefined) return [];
+  return [{ table, ref: node && AliasNode.is(node) && IdentifierNode.is(node.alias) ? node.alias.name : table }];
 }
 
 function tableOf(node: OperationNode | undefined): string | undefined {

@@ -247,6 +247,7 @@ export function factsOf(projection: SchemaProjection, driver: Driver): Introspec
   const uniques = new Map<string, string[][]>();
   const columns = new Map<string, string[]>();
   const types = new Map<string, Map<string, string>>();
+  const neutralTypes = new Map<string, Map<string, string>>();
   const markers: SchemaMarker[] = [];
   const secretColumns: { table: string; column: string }[] = [];
   const primaryKeys = new Map<string, string[]>();
@@ -254,6 +255,7 @@ export function factsOf(projection: SchemaProjection, driver: Driver): Introspec
     const known = knownColumns(table);
     columns.set(table.name, known.map((column) => column.name));
     types.set(table.name, new Map(known.map((column) => [column.name, column.type[driver]])));
+    neutralTypes.set(table.name, new Map(known.map((column) => [column.name, column.type.pgsql])));
     // A retired column stays secret until it is dropped: reading it explicitly is still refused.
     for (const column of table.columns) if (column.secret) secretColumns.push({ table: table.name, column: column.name });
     for (const marker of table.markers) markers.push({ table: table.name, column: '', marker, value: null });
@@ -273,6 +275,7 @@ export function factsOf(projection: SchemaProjection, driver: Driver): Introspec
     columns,
     markers: markers.sort((a, b) => byCodePoint(a.table, b.table) || byCodePoint(a.column, b.column) || byCodePoint(a.marker, b.marker)),
     types,
+    neutralTypes,
     secretColumns,
     primaryKeys: new Map([...primaryKeys].sort(([a], [b]) => byCodePoint(a, b))),
   };

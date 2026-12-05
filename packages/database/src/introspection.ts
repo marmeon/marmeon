@@ -72,6 +72,8 @@ export interface Introspected extends SchemaFacts {
   readonly primaryKeys: ReadonlyMap<string, readonly string[]>;
   /** Table → column → type: SQLite's declared type, Postgres's reported one, MySQL's `column_type` (`varchar(255)`), lower-cased. */
   readonly types: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** A projection only: the pgsql type of each column, the one every driver's kind is read from. A catalog reading has none. */
+  readonly neutralTypes?: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** The columns the migrations marked `.secret()`: the projection knows them, a catalog does not. */
   readonly secretColumns: readonly { readonly table: string; readonly column: string }[];
 }

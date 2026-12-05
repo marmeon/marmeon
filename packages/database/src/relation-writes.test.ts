@@ -177,7 +177,7 @@ describe.each(driversWithMysql)('writing through relations on %s', (driver) => {
     const both = await Promise.all([posts.relation(ids.first, 'tags').attach([ids.kysely]), posts.relation(ids.first, 'tags').attach([ids.kysely])]);
     expect(both.map((attached) => attached.length).sort()).toEqual([0, 1]);
     expect(await tagsOf(ids.first)).toEqual([ids.kysely]);
-    const parentReads = queries.filter((query) => /^select [`"]id[`"] from [`"]posts[`"]/.test(query.sql));
+    const parentReads = queries.filter((query) => /^select [`"]id[`"](?:, .+ as [`"]__marmeon_key[`"])? from [`"]posts[`"]/.test(query.sql));
     expect(parentReads).toHaveLength(2);
     expect(parentReads.every((query) => query.sql.endsWith(' for update') === (driver !== 'sqlite'))).toBe(true);
     // MySQL has no ON CONFLICT: a link is inserted alone, and only the pivot's own duplicate is skipped.

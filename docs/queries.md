@@ -239,7 +239,7 @@ text as it is, store UUIDs in lower case (an import of upper-case ones would not
 same holds for a `routeKey` that names a `uuid` column, `static routeKey = 'public_id'`.
 
 `findBy()` and `firstWhere()` do not check the format: on a `uuid` column they throw on Postgres (`22P02`) when given a value that is
-no UUID. For input that was not checked, a request's parameter say, use `findByRouteKey()`.
+no UUID. On MySQL they turn each value into the form of its column and compare the row they get, see [Reading on MySQL](#reading-on-mysql). For input that was not checked, a request's parameter say, use `findByRouteKey()`.
 
 `findOrFail(id, { with: ['author', 'tags'] })` loads the [relations](#relations) into the same query, as `with()` does, and the
 row's type has them: `RowWith<'notes', 'author' | 'tags'>` names it, for example as the prop type of a page. `chunk()` reads the rows by their primary key, each batch after the last one it read, one query per batch. Rows removed
@@ -260,6 +260,36 @@ batches go by `id`.
 
 `this.query()` and `this.db` are there for your own methods. `this.db` is the whole connection, for statements on another table or
 an `insertInto(…).onConflict(…)`.
+
+#### Reading on MySQL
+
+MySQL compares a number with text as numbers (`'05' = 5`, `'5abc' = 5`), and text with a decimal or a float as floats, so a loose key would find or change
+another row. Marmeon turns the key into the form its column holds before it asks, and compares the key of the row it gets with the one you passed, in
+JavaScript, before it returns, updates or deletes that row. A value that cannot be a key of the column finds no row, and no query is sent.
+
+| Column | A key is |
+| --- | --- |
+| integer | A whole number up to 9007199254740991, or its digits as text (`5`, `'5'`); text with a sign, a leading zero, a space or a fraction (`'05'`, `'5abc'`, `' 5'`) finds no row; a negative number is accepted. |
+| text (`varchar`, `char`, `text`, `enum`) | A string; a whole number counts as its digits (`5` is `'5'`, never `'05'` or `' 5'`). |
+| `uuid()` | A UUID, in either case; it is compared in lower case, as on the other drivers. |
+| `binary`, `varbinary`, `blob` | A `Uint8Array` or `Buffer` with exactly the stored bytes. |
+| `decimal` | A plain decimal literal (`'12.5'`, `12.5`), whatever the scale: `'12.5'` finds `12.50`. Not `'1e1'` or a number written with an exponent. It is compared as a decimal of the column's own precision and scale, so keys that differ past the digits of a float stay apart; a value with more digits than the column holds finds no row. |
+| `date` | Text in the form `2026-10-01`. |
+| `double`, `float`, `year` | A finite number, or plain decimal text. |
+| timestamp | A `Date`, or text in the form `2026-10-01T12:00:00.000Z`, to the millisecond (digits beyond it must be zero, or the text finds no row); the instant must be the stored one. |
+| boolean | `true` or `false`. |
+
+A key of any other type (`time`, `json`, `bit`, a `zerofill` number) is refused with a `TypeError` that names the column: read such a row with `query()`. A route binding takes the pattern of its column, which for an integer key is digits (`'05'` binds row 5, the same row on every driver). A column of a
+table the migrations did not create (`managed: false`) is read from the catalog, so a `char(36)` there is text, not a `uuid`.
+
+`find()`, `findOrFail()` and `exists()` read at most two rows. Two rows for one key throw a `TypeError` (the table has no unique key, or the server matched the key
+loosely); a row whose stored key is not the one you passed, such as `café` for `'cafe'` under a collation that ignores accents, is not returned. `update()`, `delete()`,
+`forceDelete()` and `restore()` do the same in their transaction and change the row by the key they read. `findByRouteKey()`, a route binding and `relation()` check the key of the row
+too. A row whose primary key is a secret column is found the same way and comes back without it. `with()` does not run on MySQL yet, so `findOrFail(id, { with })` is refused.
+
+`findBy()` and `firstWhere()` take each value in the form of its column too: `findBy('id', '5abc')` on an integer column and `findBy('code', 7.5)` on a text column find no row and send no query,
+and `findBy('email', 0)` looks for the text `'0'`. A text column is compared byte for byte, so `'cafe'` never finds `café` and `'a'` never finds `A`, whatever the collation.
+The columns need not be unique, so two matching rows do not throw: the first one is returned. A column of a type that cannot be compared exactly (`time`, `json`, `bit`) is refused with the same `TypeError` as a key.
 
 ### Writing
 
@@ -380,10 +410,10 @@ key given a value that is not empty, `0` or a positive whole number written plai
 case (`ID`). A name with a character outside ASCII must be exactly a column of the table, because MySQL folds case in its own way. On a table the
 migrations did not create, or a connection with `managed: false`, Marmeon does not know which key column the database generates, so an
 insert needs every key value. A key set to an expression, a key column written in another case, and a name outside ASCII that is no column of the table are refused with D29 by `update()` as well; on a table without a single-column
-primary key `update()` throws the `TypeError` it throws on every driver. A key that matches more than one row makes `update()` an error, and the write
-is rolled back: MySQL compares a number with text loosely, so the number `5` also matches the text `'05'`. `delete()`, `forceDelete()` and `restore()` do not check this yet, so pass the key in the column's type.
-A UUID key is compared as it is written, in the case it was stored in (Marmeon makes it lower case): `update()` with an upper-case UUID
-finds no row and returns `undefined`, so pass the id in lower case. A trigger that changes a primary key the row names is not supported on MySQL: the row is read back by the key that was given, which can find another row that has it.
+primary key `update()` throws the `TypeError` it throws on every driver. `update()`, `delete()`, `forceDelete()` and `restore()` read the row by its key first, in a transaction and with a lock, and then change
+the row by the key they read, so they can only touch that one row; two rows for one key throw and roll the write back, and a row whose stored key is not the one
+asked for is not touched (`undefined` or `false`). [Reading on MySQL](#reading-on-mysql) says how keys are compared. A UUID key is compared in lower case, as Marmeon stores it, so `update()` with an
+upper-case UUID finds the row. A trigger that changes a primary key the row names is not supported on MySQL: the row is read back by the key that was given, which can find another row that has it.
 
 A relation's `create()` and `createMany()` read each row back by its primary key like `insert()`, in the order given and without secret columns. They refuse the
 same tables as `insert()` with [D29](errors.md#server-error-codes), and `createMany()` writes nothing of the earlier rows when a later row is refused or cannot be read back.
@@ -572,7 +602,7 @@ await this.relation(noteId, 'tags').detach(4); // 1
 alone, and says which it attached and detached. `attach()` takes one id or a list, skips the ones linked already, also by a
 request at the same moment, and returns those it linked. Only a link on the pivot's two keys is skipped: when another unique
 index of the pivot refuses a link, `attach()` and `sync()` throw and write nothing. On MySQL they skip a link made at the same moment when MySQL reports the duplicate on the pivot's unique index of the two keys, or when the pivot already holds that link, see [Writing on MySQL](#writing-on-mysql). `detach()` returns how many links went: without an argument, every
-one; with an empty list, none. Every write through a relation, also with an empty list, answers 404 when the parent row is
+one; with an empty list, none. On MySQL an id unlinks only the link that stores exactly that key (`5` or `'5'`, never `'05'` or `'5abc'` on a text key). Every write through a relation, also with an empty list, answers 404 when the parent row is
 missing or soft-deleted. Ids that may be `undefined`, such as a field a request did not send, are a compile error and
 refused when the call runs.
 
