@@ -47,6 +47,7 @@ import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
 import { asked, fold, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
+import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
 import { unknownDriver } from './supported-driver.ts';
@@ -118,8 +119,8 @@ export function relationQuery(
   }
   const target = relation.table;
   // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table. Names that differ only by case are one name on SQLite and MySQL, and the secret-column check refuses such a pair on every driver.
-  const ref = target.toLowerCase() === outer.ref.toLowerCase() || sameName(target, outer.ref, metadata.driver) ? alias(target) : target;
-  if (ref !== target && sameName(ref, outer.ref, metadata.driver)) {
+  const ref = target.toLowerCase() === outer.ref.toLowerCase() || sameName(target, outer.ref, metadata.driver, metadata.serverEncoding) ? alias(target) : target;
+  if (ref !== target && sameName(ref, outer.ref, metadata.driver, metadata.serverEncoding)) {
     throw new TypeError(`${label} cannot name the related side of ${target} apart from the table it is loaded for (${outer.ref}) — the names are too alike for ${metadata.driver}. Give the outer table a shorter alias.`);
   }
   let query = marker.arguments[1] as SelectQueryNode;
@@ -127,7 +128,7 @@ export function relationQuery(
   else refuseSetOperations(query, label);
   query = { ...query, from: { ...query.from!, froms: query.from!.froms.map((from) => (isTarget(from) ? (ref === target ? TableNode.create(target) : AliasNode.create(TableNode.create(target), IdentifierNode.create(ref))) : from)) } };
   if (ref !== target) query = new Rename(target, ref).transformNode(query) as SelectQueryNode;
-  refuseShadowing(query, outer, relation, label, metadata.driver);
+  refuseShadowing(query, outer, relation, label, metadata.driver, metadata.serverEncoding);
   refuseOuterColumns(query, label, metadata, use === undefined);
 
   if (use === undefined) query = { ...query, selections: selectionsOf(query, target, ref, metadata, label) };
@@ -174,16 +175,16 @@ export function relationQuery(
  * words of the raw text, folded, are compared with the outer name, and the escaped identifiers Postgres knows (`U&"…"`) are refused
  * outright, since the name they spell cannot be told from the text.
  */
-function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relation, label: string, driver: Driver): void {
-  const same = (name: string) => sameName(name, outer.ref, driver);
+function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relation, label: string, driver: Driver, encoding: string | undefined): void {
+  const same = (name: string) => sameName(name, outer.ref, driver, encoding);
   if (relation.pivot && same(relation.pivot)) {
     throw new TypeError(`${label} joins its pivot table "${relation.pivot}" to the table it is loaded for (${outer.ref}) — the correlation would bind to the pivot. Load it from a table that is not its own pivot.`);
   }
-  // Postgres keeps 63 bytes of a name, raw ones too: a longer word that starts with them is that name.
-  const cut = (name: string) => (driver === 'pgsql' ? cutBytes(name, 63) : name);
-  // Cut first, then folded: folding can change the length in bytes (the Kelvin sign is three bytes, `k` one).
-  const folded = cut(outer.ref).toLowerCase();
+  // Postgres keeps 63 bytes of a name, raw ones too: a longer word that starts with them is that name. Cut first, then folded: folding
+  // can change the length in bytes (the Kelvin sign is three bytes, `k` one).
+  const folded = driver === 'pgsql' ? pgNamePrefix(outer.ref, encoding) : outer.ref.toLowerCase();
   const plain = !/[^\p{L}\p{N}_$]/u.test(folded);
+  const spells = (word: string) => (driver === 'pgsql' ? samePgName(word, outer.ref, encoding, true) : word.toLowerCase() === folded);
   for (const item of [...(query.from?.froms ?? []), ...(query.joins ?? []).map((join) => join.table)]) {
     const source = sourceOf(item);
     if (source && same(source.ref)) {
@@ -201,7 +202,7 @@ function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relati
       ...(TableNode.is(body) || SelectQueryNode.is(body) ? [] : aliased && !RawNode.is(body) ? rawIn(body) : [textOf(body)]),
     ];
     const text = raw.join(' ');
-    if (raw.length > 0 && (text.toLowerCase().includes('u&"') || (plain ? text.split(/[^\p{L}\p{N}_$]+/u).some((word) => cut(word).toLowerCase() === folded) : text.toLowerCase().includes(folded)))) {
+    if (raw.length > 0 && (text.toLowerCase().includes('u&"') || (plain ? text.split(/[^\p{L}\p{N}_$]+/u).some(spells) : text.toLowerCase().includes(folded)))) {
       throw new TypeError(
         `${label} joins raw SQL that may name the table it is loaded for (${outer.ref}) — its correlation could bind to the join, not to the outer row. Give the joined source another alias, and use a query builder subquery instead of raw SQL for a derived table.`,
       );
@@ -209,32 +210,18 @@ function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relati
   }
 }
 
-/** `name` cut to at most `bytes` UTF-8 bytes at a character boundary, as Postgres cuts an identifier (it never keeps half a character). */
-function cutBytes(name: string, bytes: number): string {
-  const encoder = new TextEncoder();
-  let used = 0;
-  let kept = '';
-  for (const character of name) {
-    used += encoder.encode(character).length;
-    if (used > bytes) break;
-    kept += character;
-  }
-  return kept;
-}
-
 /**
  * The name of the related side of a table's relation to itself: `<table>__<n>`. The database must keep the number: Postgres cuts a name
- * at 63 bytes, so the table part is shortened to make room for it.
+ * at 63 bytes of its encoding, so the table part is shortened to make room for it (see `pgSelfAlias`).
  */
-export function selfAlias(table: string, count: number, driver: Driver): string {
+export function selfAlias(table: string, count: number, driver: Driver, encoding?: string): string {
   const suffix = `__${count}`;
-  if (driver === 'pgsql') return cutBytes(table, 63 - suffix.length) + suffix;
-  return table + suffix;
+  return driver === 'pgsql' ? pgSelfAlias(table, suffix, encoding) : table + suffix;
 }
 
-/** Whether two table names are one name for the driver: Postgres compares the names it keeps (63 bytes), SQLite folds ASCII letters only, MySQL may fold every letter. */
-function sameName(a: string, b: string, driver: Driver): boolean {
-  if (driver === 'pgsql') return cutBytes(a, 63) === cutBytes(b, 63);
+/** Whether two table names are one name for the driver: Postgres compares the names it keeps, in its encoding; SQLite folds ASCII letters only, MySQL may fold every letter. */
+function sameName(a: string, b: string, driver: Driver, encoding: string | undefined): boolean {
+  if (driver === 'pgsql') return samePgName(a, b, encoding);
   return driver === 'sqlite' ? fold(a) === fold(b) : a.toLowerCase() === b.toLowerCase();
 }
 

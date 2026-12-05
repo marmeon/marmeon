@@ -383,7 +383,7 @@ class Resolver extends OperationNodeTransformer {
     if (node.func === SOFT_DELETE || node.func === WITH_TRASHED) return NOTHING as unknown as FunctionNode;
     if (node.func === RELATION) {
       // Top-down: the relation's subquery is built in the scope of the select it is in, then resolved as a select of its own.
-      const { query, wrap } = relationQuery(node, this.#frames.at(-1)?.sources ?? [], this.#metadata, (table) => selfAlias(table, ++this.#aliases, this.#metadata.driver));
+      const { query, wrap } = relationQuery(node, this.#frames.at(-1)?.sources ?? [], this.#metadata, (table) => selfAlias(table, ++this.#aliases, this.#metadata.driver, this.#metadata.serverEncoding));
       return wrap(this.transformNode(query, queryId)) as unknown as FunctionNode;
     }
     return super.transformFunction(node, queryId);
