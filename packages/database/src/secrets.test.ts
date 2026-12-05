@@ -836,6 +836,16 @@ describe.each(driversWithMysql)('statements that write, and raw SQL, on %s', (dr
       expect(statements).toBe(1);
     });
 
+    it('does not walk a bound value while it decides what to defer', async () => {
+      // A large binary value is a parameter: counting the keys anything reads of it shows whether it was walked. Compiling runs the
+      // decision (the driver reads the value when it binds it, which is no walk).
+      let read = 0;
+      const payload = new Proxy(new Uint8Array(8), { ownKeys: (target) => ((read += 1), Reflect.ownKeys(target)) });
+      sql`select ${payload} as x`.compile(db.withPlugin(counted));
+      db.withPlugin(counted).schema.createTable('bound').addColumn('b', 'blob', (c: any) => c.defaultTo(sql`${payload}`)).compile();
+      expect(read).toBe(0);
+    });
+
     it('leaves DDL without a generated column alone: it is not deferred', async () => {
       const settle = vi.spyOn(connections.metadata(), 'settle');
       try {

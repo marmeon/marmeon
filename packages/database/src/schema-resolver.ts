@@ -470,6 +470,8 @@ function holdsNodes(node: unknown): boolean {
   if (node === null || typeof node !== 'object') return false;
   if (Array.isArray(node)) return node.some(holdsNodes);
   const kind = (node as { kind?: string }).kind;
+  // A value is sent as a parameter, never compiled: a large binary one is not walked.
+  if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
   if (kind !== undefined && !PLAIN.has(kind)) return true;
   return Object.values(node).some((value) => value !== null && typeof value === 'object' && holdsNodes(value));
 }
@@ -478,7 +480,9 @@ function holdsNodes(node: unknown): boolean {
 function hasGenerated(node: unknown): boolean {
   if (node === null || typeof node !== 'object') return false;
   if (Array.isArray(node)) return node.some(hasGenerated);
-  if ((node as { kind?: unknown }).kind === 'GeneratedNode' && (node as { expression?: unknown }).expression !== undefined) return true;
+  const kind = (node as { kind?: unknown }).kind;
+  if (kind === 'GeneratedNode' && (node as { expression?: unknown }).expression !== undefined) return true;
+  if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return false;
   return Object.values(node).some((value) => value !== null && typeof value === 'object' && hasGenerated(value));
 }
 
