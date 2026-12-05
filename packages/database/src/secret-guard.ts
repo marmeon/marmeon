@@ -414,7 +414,6 @@ class Guard {
     // MySQL may take a new name for a table of the migrations that has secret columns (`İ` is `i`): the expressions would read that one.
     if (this.#mysql && !this.#metadata.kinds.has(name)) {
       const other = this.#secretTableLike(name);
-      if (other && outsideAscii(name)) this.#unknownTable(name);
       if (other) this.#unicode(name, other);
     }
     const known = this.#table(name);
@@ -511,7 +510,10 @@ class Guard {
   /** The names a select gives its columns with `as`. */
   #aliasesOf(selections: readonly SelectionNode[]): ReadonlySet<string> {
     const names = new Set<string>();
-    for (const { selection } of selections) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) names.add(selection.alias.name);
+    for (const { selection } of selections) {
+      const name = AliasNode.is(selection) ? outputName(selection) : undefined;
+      if (name !== undefined) names.add(name);
+    }
     return names;
   }
 
@@ -629,7 +631,10 @@ class Guard {
       }
       const { returning } = node as typeof node & { returning?: ReturningNode };
       // An insert's values are checked as rows (`#copy`); a merge's using clause is a source whose `on` is a part to scan.
-      if (node.kind === 'InsertQueryNode') this.#copy(node);
+      if (node.kind === 'InsertQueryNode') {
+        if (this.#mysql && target) for (const column of node.columns ?? []) this.#exactTarget(target, columnName(column));
+        this.#copy(node);
+      }
       const handled = ['returning', 'with', 'values', 'using'];
       const parts = [...this.#parts(node, shape, 'scan', handled), ...this.#parts(node, shape, 'source', handled)];
       if (node.kind === 'MergeQueryNode' && node.using) parts.push(mergeUsing(node.using)!.on);
@@ -1072,6 +1077,8 @@ class Guard {
       if (aliasOf((node as AliasNode).alias) === undefined) this.#read((node as AliasNode).alias);
       return;
     }
+    // The name of a collation is a name, whatever the clause that holds it.
+    if (kind === 'CollateNode') return void identifier((node as { collation?: unknown }).collation);
     // A lock clause (`for update of users`): the text is read, the tables it names are names, not rows.
     if (kind === 'SelectModifierNode') {
       // The tables a lock names are names, and each must be a table node: anything else there is no name.
@@ -1172,8 +1179,22 @@ class Guard {
       }
       name = column;
     } else this.#read(node.column);
+    // MySQL folds the name of a column written as it does the name of one read: the column it writes is not the one the guard sees.
+    if (this.#mysql && name !== undefined && source) this.#exactTarget(source, name);
     if (name !== undefined && source?.secret.has(fold(name))) this.#scan(node.value);
     else this.#read(node.value);
+  }
+
+  /**
+   * MySQL: a column that is written — a `set()` target or an insert column. A name outside ASCII must be exactly a column of the table
+   * written; an ASCII name that is not one must not be one a column of it named outside ASCII may be read as.
+   */
+  #exactTarget(source: Source, column: string): void {
+    if (source.names?.includes(column)) return;
+    if (outsideAscii(column)) this.#unicode(column);
+    const other = source.names?.find((candidate) => candidate !== undefined && mayFold(candidate, column));
+    if (other !== undefined) this.#unicode(column, other);
+    this.#lookalike(column, [source]);
   }
 
   #relationOf(node: FunctionNode): void {
@@ -1202,6 +1223,8 @@ class Guard {
     if (source.unplaced) {
       const holder = this.#scopes.flat().find((other) => other.secret.has(fold(column)));
       if (holder) this.#refuse(`${holder.table ?? holder.ref}.${column}`);
+      // MySQL may read the column as a secret one of another spelling (`İ` is `i`).
+      if (this.#mysql) this.#lookalike(column, this.#scopes.flat());
     }
   }
 
@@ -1294,7 +1317,7 @@ class Guard {
 
   /** MySQL: a table of the migrations with secret columns that MySQL may take `name` for, if it is not exactly that table. */
   #secretTableLike(name: string): string | undefined {
-    return [...this.#metadata.secrets].find(([other, columns]) => columns.size > 0 && other !== name && tableMayFold(other, name))?.[0];
+    return [...this.#metadata.secrets].find(([other, columns]) => columns.size > 0 && other !== name && mayFold(other, name))?.[0];
   }
 
   /** A reference as a condition or other part that hands out no value: only its spelling is checked (MySQL). */
@@ -1409,40 +1432,23 @@ interface Table {
 }
 
 /**
- * Whether MySQL may take two table names for one where it folds table names: it lowercases them character by character, so the names
- * have as many characters; two ASCII ones are the same letter, and a character outside ASCII may be an ASCII letter only where its
- * lower or upper case starts with it (`İ` is `i`, the Kelvin sign `k`). Two characters outside ASCII may always be one.
+ * Whether MySQL may take the names `a` and `b` for one. It compares names one character to one character, so they have as many
+ * characters; a character outside ASCII is an ASCII letter only where it lowercases to one (`İ` is `i`, the Kelvin sign `k`; `é` is no
+ * `e`, `ß` no `ss`), and two characters outside ASCII may always be one. Two names without a character outside ASCII are no folding:
+ * the case a database ignores is the concern of the check of names that differ only in case.
  */
-function tableMayFold(a: string, b: string): boolean {
+function mayFold(a: string, b: string): boolean {
+  if (a === b || (!outsideAscii(a) && !outsideAscii(b))) return false;
   const left = [...a];
   const right = [...b];
-  if (left.length !== right.length) return false;
-  return left.every((character, at) => sameLetter(character, right[at]!));
+  return left.length === right.length && left.every((character, at) => sameLetter(character, right[at]!));
 }
 
 function sameLetter(a: string, b: string): boolean {
   if (outsideAscii(a) && outsideAscii(b)) return true;
   if (!outsideAscii(a) && !outsideAscii(b)) return a.toLowerCase() === b.toLowerCase();
   const [other, ascii] = outsideAscii(a) ? [a, b.toLowerCase()] : [b, a.toLowerCase()];
-  return [other.toLowerCase(), other.toUpperCase()].some((cased) => cased[0]!.toLowerCase() === ascii);
-}
-
-/**
- * Whether MySQL may take the names `a` and `b` for one, which only a character outside ASCII can make it do: it folds to none or
- * more ASCII ones, so the ASCII characters of the one occur, in order, in the other. Two names outside ASCII may always be one.
- */
-function mayFold(a: string, b: string): boolean {
-  if (a === b) return false;
-  const [folded, plain] = outsideAscii(a) ? [a, b] : [b, a];
-  if (!outsideAscii(folded)) return false;
-  if (outsideAscii(plain)) return true;
-  const rest = [...plain.toLowerCase()];
-  let at = 0;
-  for (const character of [...folded].filter((c) => c.charCodeAt(0) <= 0x7f)) {
-    at = rest.indexOf(character.toLowerCase(), at) + 1;
-    if (at === 0) return false;
-  }
-  return true;
+  return other.toLowerCase()[0] === ascii;
 }
 
 /** Whether `name` has a character outside ASCII. */

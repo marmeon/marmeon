@@ -6,7 +6,9 @@ export default defineMigration({
     schema.create('notes', (table) => {
       table.id();
       table.string('label');
-      table.string('\u00e9t').secret();
+      table.string('\u212aey').secret();
+      // A column named outside ASCII that is no secret one: `ix` is this column to MySQL.
+      table.string('\u0130x').nullable();
     });
     // A table named outside ASCII.
     schema.create('t\u00e9st', (table) => {

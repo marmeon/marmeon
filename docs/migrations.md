@@ -1238,22 +1238,23 @@ A secret column is written like any other, but:
   differ only in case — an alias `K` inside a query on `k`, a common table expression `USERS` — are refused, since Postgres tells
   them apart;
 - on MySQL, a name outside ASCII must be exactly one the check knows. The check does not imitate MySQL's Unicode folding (`İ` is
-  `i`), so it refuses any other name before the statement is sent (D10), in a selection, a `where()`, a join, a `set()` or the expression
-  of a generated column:
-  - an unqualified name outside ASCII must be a column of a source of the query, written exactly as it has it;
-  - a qualified name must name a source of the query, and a column of it, exactly;
-  - a table outside ASCII must be one the migrations created. On a connection with `managed: false` it must be one the database
-    lists. A column outside ASCII of a table no migration created is refused too, since the check does not know its columns;
-  - a common table expression is refused under a name MySQL may read as a table of the migrations with secret columns;
-  - a table alias or a common table expression named outside ASCII is refused next to a source whose name MySQL may read as it,
-    and so is an ASCII alias next to a table the migrations named outside ASCII;
-  - an ASCII name is refused where a secret column named outside ASCII in the query may be read as it;
-  - an ASCII table name that is no table of the migrations is refused where a table the migrations named outside ASCII with secret
-    columns may be read as it (`iade` for `İade`, where MySQL folds table names), and so is a table named outside ASCII in a
-    `db.schema.createTable()` or `db.schema.alterTable()` with a generated column, where a table with secret columns may be read as it (two table names may be one to the check when they have as
-    many characters, and each ASCII letter of the one is the same letter in the other or a character whose upper or lower case starts
-    with it);
-  - in `order by`, `group by` and `having` you may use an output alias of the select, unless a secret column may be read as it;
+  `i`), so it refuses any other name before the statement is sent (D10), in a selection, a `where()`, a join, a `set()` or the
+  expression of a generated column. MySQL compares names one character to one character, and only `İ` and the Kelvin sign become
+  ASCII letters: `é` is no `e` and `ß` no `ss`, so an ASCII name next to such a column is not refused.
+  - **Reading.** An unqualified name outside ASCII must be a column of a source of the query, written exactly as it has it. A
+    qualified name must name a source of the query, and a column of it, exactly. An ASCII name is refused where a secret column
+    named outside ASCII in the query may be read as it. In `order by`, `group by` and `having` you may use an output alias of the
+    select, unless a secret column may be read as it.
+  - **Writing.** A column that a `set()` or an insert writes is held to the same rule: a name outside ASCII must be exactly a
+    column of the table written, and an ASCII name is refused where a column of it named outside ASCII may be read as it.
+  - **Tables and aliases.** A table outside ASCII must be one the migrations created; on a connection with `managed: false` it
+    must be one the database lists. A column outside ASCII of a table no migration created is refused too, since the check does
+    not know its columns. A table alias or a common table expression named outside ASCII is refused next to a source whose name
+    MySQL may read as it, and a common table expression under a name MySQL may read as a table of the migrations with secret
+    columns. An ASCII table name that is no table of the migrations is refused where such a table named outside ASCII may be read
+    as it (`iade` for `İade`, where MySQL folds table names).
+  - **DDL.** A `db.schema.createTable()` or `alterTable()` with a generated column refuses a new table name — ASCII or not — that
+    may be read as a table with secret columns, since the expression would read that one;
 - the value of a `set()` (an update's, an upsert's `doUpdateSet`, a merge's) and the values of an insert are read like a selection,
   so `set((eb) => ({ name: eb.ref('password') }))` is refused: the copy would sit in a readable column. A value may carry a secret
   when a secret column receives it, even one read from another table. `excluded` in an upsert is the row that was to be inserted and
@@ -1262,9 +1263,22 @@ A secret column is written like any other, but:
   for observability whatever the case of its name, since SQLite reads `Users` as `users`;
 - a function or table function in `FROM` that is given one is refused, as a selection of it is: its rows hold the value. A function
   call such as `eb.fn('json_each', …)` sees the items written before it, in a comma list and in any join, and a column it names is
-  read like a selected one. On SQLite a table function sees the items written after it too, and it takes the values of its hidden columns from the conditions of the statement, wherever they stand: SQLite flattens a derived table or a common table expression into the select around it, and moves a `having` term. So when a table the migrations do not list (`json_each` is one, and so is a virtual table of an extension) occurs anywhere in a statement, at any depth, every `where`, `join … on` and `having` of the whole statement is read like a selection. A condition on a secret column in such a statement is therefore refused, also next to a view made by raw SQL; only a comparison of a column with a bound value, which is what `secretEquals()` makes, is allowed, since the value is what you gave and the column is not handed to a function; a plain `where(column, '=', value)` on a secret column is refused there too. A function call or raw text in `FROM` counts as such a table on SQLite, and so does a common table expression whose body is raw text or a write with `returning`. Raw SQL and parentheses in `FROM`, such as ``sql`json_each(json_array(${sql.ref('a.password')}))` ``, are read
-  both ways, as one that sees the items before it and as one that does not, and a refusal of either stands — unless it is the table
-  of a lateral join, which is read only as one that sees the items before it. A table passed straight into the text of a raw item (`sql.table('users')`) is taken as a name, not as the row of the table. The key of a `set()` is a name when it is a column, `sql.ref()`, `sql.id()` or a qualified column of the statement. An alias is a name when it is a plain name or `sql.id('x')`. Raw text in either is read like a value, an alias of several names is refused, and so is a table or subquery under an alias that is raw text. The text of a ``sql`…` `` template is not read. A column you
+  read like a selected one. On SQLite a table function sees the items written after it too, and it takes the values of its
+  hidden columns from the conditions of the statement, wherever they stand: SQLite flattens a derived table or a common table
+  expression into the select around it, and moves a `having` term. So when a table the migrations do not list (`json_each` is
+  one, and so is a virtual table of an extension) occurs anywhere in a statement, at any depth, every `where`, `join … on` and
+  `having` of the whole statement is read like a selection. A condition on a secret column in such a statement is therefore
+  refused, also next to a view made by raw SQL; only a comparison of a column with a bound value, which is what
+  `secretEquals()` makes, is allowed, since the value is what you gave and the column is not handed to a function; a plain
+  `where(column, '=', value)` on a secret column is refused there too. A function call or raw text in `FROM` counts as such a
+  table on SQLite, and so does a common table expression whose body is raw text or a write with `returning`. Raw SQL and
+  parentheses in `FROM`, such as ``sql`json_each(json_array(${sql.ref('a.password')}))` ``, are read both ways, as one that
+  sees the items before it and as one that does not, and a refusal of either stands — unless it is the table of a lateral join,
+  which is read only as one that sees the items before it. A table passed straight into the text of a raw item
+  (`sql.table('users')`) is taken as a name, not as the row of the table. The key of a `set()` is a name when it is a column,
+  `sql.ref()`, `sql.id()` or a qualified column of the statement. An alias is a name when it is a plain name or `sql.id('x')`.
+  Raw text in either is read like a value, an alias of several names is refused, and so is a table or subquery under an alias
+  that is raw text. The text of a ``sql`…` `` template is not read. A column you
   pass into it with `sql.ref()` is checked only as far as the query builder places it, so the text can bind it somewhere else: read a
   secret column with the query builder or `secret()`. The text of a raw statement you run on its own is not read, and neither is a column
   reference you pass into it; its selects, writes and function names are. An update, delete, insert or merge inside raw SQL is checked as a
