@@ -124,11 +124,6 @@ describe.each(driversWithMysql)('selectAll() and returningAll() spell out the co
     const locker = (await lockers.query().selectAll().execute())[0]!;
     expect(locker).toEqual({ id: expect.anything(), name: 'ada' });
     expect(await lockers.find(locker.id as never)).toEqual(locker);
-    if (driver === 'mysql') {
-      // A relation inside a query does not run on MySQL yet.
-      await expect(async () => (ahead.selectFrom('lockers').select('name') as any).with('items').execute()).rejects.toThrow('[marmeon:D29]');
-      return;
-    }
     const withEntries = await (ahead.selectFrom('lockers').select('name') as any).with('items').execute();
     expect(withEntries).toEqual([{ name: 'ada', items: [{ id: expect.anything(), locker_id: locker.id, label: 'main' }] }]);
     const entry = await (ahead.selectFrom('items').select('label') as any).with('locker').execute();

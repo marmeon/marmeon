@@ -214,10 +214,12 @@ withMysql('keys and timestamps on MySQL', () => {
       await expect(ledger.findOrFail('05')).rejects.toBeInstanceOf(RecordNotFoundError);
     });
 
-    it('refuses with() as it does on every MySQL read, before a row is chosen', async () => {
+    it('loads a relation with with(), on the key the row has', async () => {
       await db().insertInto('clubs').values({ slug: 'with-me', label: 'c' }).execute();
-      await expect(clubs.findOrFail('with-me', { with: ['club_items'] })).rejects.toThrow(/D29/);
+      await db().insertInto('club_items').values({ club_slug: 'with-me', name: 'n' }).execute();
+      expect(await clubs.findOrFail('with-me', { with: ['club_items'] })).toEqual({ slug: 'with-me', label: 'c', club_items: [{ id: expect.any(Number), club_slug: 'with-me', name: 'n' }] });
       expect(await clubs.findOrFail('with-me')).toEqual({ slug: 'with-me', label: 'c' });
+      await db().deleteFrom('club_items').execute();
       await db().deleteFrom('clubs').execute();
     });
 
