@@ -277,7 +277,7 @@ export class MembershipRepository extends Repository<'memberships'> {
       .where('role', '=', 'admin')
       .orderBy('workspace_id')
       .orderBy('user_id')
-      .forUpdate() // locks on Postgres; SQLite leaves the clause out, its transaction holds the only write lock
+      .forUpdate() // locks on Postgres and MySQL; SQLite leaves the clause out, its transaction holds the only write lock
       .execute();
   }
 }

@@ -25,8 +25,11 @@ export function hasExecutableComment(text: string): boolean {
   return /\/\*[!+]/.test(text);
 }
 
-/** The text with its string literals and comments replaced by a space; names in quotes stay. */
-function mysqlCode(text: string): string {
+/**
+ * The text with its string literals and comments replaced by a space. A name in quotes keeps its words, or with `names: 'masked'` becomes
+ * a placeholder word (`'kept'`: the name as written, quotes included): a caller that asks whether the text is a bare number must not read the name `"2"` as one.
+ */
+export function mysqlCode(text: string, names: 'words' | 'masked' | 'kept' = 'words'): string {
   let code = '';
   const end = text.length;
   let i = 0;
@@ -49,7 +52,12 @@ function mysqlCode(text: string): string {
         break;
       }
       // Only the words of the name: a `;` or a quote in it starts nothing. Straight after a single `@` they follow it, which is the user variable `@name`.
-      const named = (text.slice(i + 1, close).match(/[A-Za-z0-9_$]+/g) ?? []).join(' ');
+      if (names === 'kept') {
+        code += ` ${text.slice(i, close + 1)} `;
+        i = close + 1;
+        continue;
+      }
+      const named = names === 'masked' ? '_' : (text.slice(i + 1, close).match(/[A-Za-z0-9_$]+/g) ?? []).join(' ');
       code += /(?<!@)@$/.test(code) ? named : ` ${named} `;
       i = close + 1;
     } else if (char === '#') {

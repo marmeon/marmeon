@@ -1,12 +1,14 @@
-import type { Application, InferOutput, ModuleDefinition } from '@marmeon/core';
-import type { Kysely } from 'kysely';
+import type { InferOutput, ModuleDefinition } from '@marmeon/core';
+import { sql, type Generated, type Kysely } from 'kysely';
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { drivers, freshConnections } from './__fixtures__/databases.ts';
+import { appOf, drivers, driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { rules as r } from '@marmeon/validation';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
-import { cursorPaginate, InvalidCursorError, Migrator, pageQuery, paginate, type Connections, type CursorEncrypter, type QueryEvent } from './index.ts';
+import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
+import { migratorConnection } from './migrator-connection.ts';
+import { cursorPaginate, InvalidCursorError, Migrator, pageQuery, paginate, type Connections, type CursorEncrypter, type QueryEvent, type Timestamp } from './index.ts';
 
 const modules: ModuleDefinition[] = [
   { name: 'auth', migrations: new URL('./__fixtures__/migrations/auth/', import.meta.url) },
@@ -20,7 +22,7 @@ describe.each(drivers)('pagination on %s', (driver) => {
 
   beforeAll(async () => {
     ({ connections, close } = await freshConnections(driver));
-    await new Migrator({ modules, root: '/' } as unknown as Application, connections).migrate();
+    await new Migrator(appOf(modules, '/'), connections).migrate();
     db = connections.get<FixtureTables>();
     for (let i = 1; i <= 12; i++) {
       const user = await db.insertInto('users').values({ name: `User ${String(i).padStart(2, '0')}`, email: `u${i}@example.com` }).returning('id').executeTakeFirstOrThrow();
@@ -218,6 +220,155 @@ describe.each(drivers)('pagination on %s', (driver) => {
     expect(fallback.value).toEqual({ page: 1, per_page: 5, q: '' });
     expect(fallback.canonical).toEqual({});
     expect((await paginate(db, people(), fallback.value as InferOutput<typeof schema>)).meta).toMatchObject({ page: 1, perPage: 5 });
+  });
+});
+
+// The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL; the rows are written without `returning`, which MySQL has not.
+describe.each(driversWithMysql)('cursor pages with NULLs last on %s', (driver) => {
+  interface Tables {
+    tasks: { id: number; label: string | null };
+  }
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<Tables>;
+  const encrypter = testEncrypter();
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver, { managed: false }));
+    await migratorConnection(connections)
+      .schema.createTable('tasks')
+      .addColumn('id', 'integer', (c) => c.primaryKey())
+      .addColumn('label', 'varchar(20)')
+      .execute();
+    db = connections.get<Tables>();
+    const labels = ['b', null, 'a', 'b', null, 'c', 'a'];
+    await db.insertInto('tasks').values(labels.map((label, index) => ({ id: index + 1, label }))).execute();
+  }, 60_000);
+  afterAll(() => close());
+
+  async function ids(column: 'label', direction: 'asc' | 'desc', perPage: number): Promise<number[]> {
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { data: { id: number }[]; meta: { nextCursor: string | null } } = await cursorPaginate(db.selectFrom('tasks').select(['id', column]), { column, perPage, cursor, direction, encrypter });
+      seen.push(...page.data.map((row) => row.id));
+      cursor = page.meta.nextCursor;
+      expect(seen.length, 'paging never ends').toBeLessThanOrEqual(7);
+    } while (cursor);
+    return seen;
+  }
+
+  it('orders a nullable column with its NULLs last in both directions, one key per page boundary', async () => {
+    expect(await ids('label', 'asc', 2)).toEqual([3, 7, 1, 4, 6, 2, 5]);
+    expect(await ids('label', 'desc', 2)).toEqual([6, 4, 1, 7, 3, 5, 2]);
+    // The whole list in one page gives the same order as the pages did.
+    expect(await ids('label', 'asc', 7)).toEqual([3, 7, 1, 4, 6, 2, 5]);
+  });
+
+  it('orders by nullsFirst() too, as the other drivers do', async () => {
+    const order = async (direction: 'asc' | 'desc') =>
+      (await db.selectFrom('tasks').select('id').orderBy('label', (o) => o[direction]().nullsFirst()).orderBy('id').execute()).map((row) => row.id);
+    expect(await order('asc')).toEqual([2, 5, 3, 7, 1, 4, 6]);
+    expect(await order('desc')).toEqual([2, 5, 6, 1, 4, 3, 7]);
+  });
+
+  // `order by label` names the select list's `label` on SQLite and Postgres, but a column of the table in MySQL's NULL test: where the two
+  // give other rows, MySQL refuses the statement instead of sorting them differently.
+  it('orders by a select alias that shares a column name as the other drivers do, or refuses it', async () => {
+    const read = () =>
+      db
+        .selectFrom('tasks')
+        .select(['id', sql<string>`coalesce(label, '')`.as('label')])
+        .orderBy('label', (o) => o.asc().nullsLast())
+        .orderBy('id')
+        .execute();
+    if (driver === 'mysql') await expect(read()).rejects.toThrow(/^\[marmeon:D29\] .*names an expression "label"/);
+    else expect((await read()).map((row) => row.id)).toEqual([2, 5, 3, 7, 1, 4, 6]);
+    // The same column under its own name is read the same everywhere; an expression under any other name is refused on MySQL, which cannot tell it from a column.
+    const same = await db.selectFrom('tasks').select(['id', 'label']).orderBy('label', (o) => o.asc().nullsLast()).orderBy('id').execute();
+    expect(same.map((row) => row.id)).toEqual([3, 7, 1, 4, 6, 2, 5]);
+  });
+
+  it('compiles the order as the driver spells it', () => {
+    const text = db.selectFrom('tasks').select('id').orderBy('label', (o) => o.asc().nullsLast()).orderBy('id', (o) => o.desc().nullsFirst()).compile().sql;
+    if (driver === 'mysql') expect(text).toMatch(/order by \(`label` is null\) asc, `label` asc, \(`id` is null\) desc, `id` desc$/);
+    else expect(text).toMatch(/nulls last, "id" desc nulls first$/);
+  });
+});
+
+// The fixture's tables are made for Postgres and MySQL (SQLite cannot add the foreign keys it holds).
+describe.each(driversWithMysql.filter((driver) => driver !== 'sqlite'))('cursor pages by a timestamp on %s', (driver) => {
+  interface Ledger {
+    ledger: { id: Generated<number>; body: string; seen_at: Timestamp | null };
+  }
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<Ledger>;
+  const encrypter = testEncrypter();
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await new Migrator(appOf([{ name: 'keys', migrations: new URL('./__fixtures__/migrations/mysql-keys/', import.meta.url) }], workspaceTempDir('marmeon-pagination-')), connections).migrate();
+    db = connections.get<Ledger>();
+    // Four rows share one instant to the millisecond, which a `datetime(3)` column keeps exactly; one is earlier, two have none.
+    const at = (index: number) => ([2, 4, 7, 5].includes(index) ? '2026-10-01T12:00:00.123Z' : index === 1 ? '2026-09-30T00:00:00.000Z' : null);
+    await db.insertInto('ledger').values([1, 2, 3, 4, 5, 6, 7].map((index) => ({ id: index, body: `row ${index}`, seen_at: at(index) }))).execute();
+  }, 60_000);
+  afterAll(() => close());
+
+  async function ids(direction: 'asc' | 'desc', perPage: number): Promise<number[]> {
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { data: { id: number }[]; meta: { nextCursor: string | null } } = await cursorPaginate(db.selectFrom('ledger').select(['id', 'seen_at']), { column: 'seen_at', perPage, cursor, direction, encrypter });
+      seen.push(...page.data.map((row) => row.id));
+      cursor = page.meta.nextCursor;
+      expect(seen.length, 'paging never ends').toBeLessThanOrEqual(7);
+    } while (cursor);
+    return seen;
+  }
+
+  it('breaks a tie of equal timestamps by the key, so no row is read twice or skipped across a page boundary', async () => {
+    // Ids 2, 4, 5 and 7 share the instant; 1 is earlier; 3 and 6 have none and come last.
+    expect(await ids('asc', 2)).toEqual([1, 2, 4, 5, 7, 3, 6]);
+    expect(await ids('asc', 1)).toEqual([1, 2, 4, 5, 7, 3, 6]);
+    expect(await ids('desc', 3)).toEqual([7, 5, 4, 2, 1, 6, 3]);
+  });
+});
+
+describe.each(driversWithMysql)('a page ordered by a secret column on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    const accounts: ModuleDefinition[] = [...modules, { name: 'accounts', migrations: new URL('./__fixtures__/migrations/accounts/', import.meta.url) }];
+    await new Migrator(appOf(accounts, workspaceTempDir('marmeon-pagination-')), connections).migrate();
+  }, 60_000);
+  afterAll(() => close());
+
+  const HASH = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA';
+  const failure = (work: Promise<unknown>) => work.then(() => undefined, (error: unknown) => error);
+
+  it('sends an order by a secret column that is not selected, with nullsLast as without: the rows carry no secret column', async () => {
+    await connections.get<any>().insertInto('accounts').values({ email: 'ada@example.com', password: HASH, totp_secret: 'JBSWY3DP' }).execute();
+    for (const read of [
+      (q: any) => q.orderBy('totp_secret'),
+      (q: any) => q.orderBy('totp_secret', (o: any) => o.asc().nullsLast()),
+    ]) {
+      const rows = await read(connections.get<any>().selectFrom('accounts').select(['id', 'email'])).execute();
+      expect(rows).toHaveLength(1);
+      expect(Object.keys(rows[0]).sort()).toEqual(['email', 'id']);
+    }
+  });
+
+  it('refuses an order whose subquery reads a secret column with D9, with nullsLast as without', async () => {
+    const leak = (eb: any) => eb.selectFrom('accounts as other').select('other.totp_secret').limit(1);
+    const accounts = () => connections.get<any>().selectFrom('accounts').select('id');
+    const plain = await failure(accounts().orderBy(leak).execute());
+    const withNulls = await failure(accounts().orderBy(leak, (o: any) => o.asc().nullsLast()).execute());
+    expect((plain as Error).message).toMatch(/^\[marmeon:D9\] /);
+    expect((withNulls as Error).message).toBe((plain as Error).message);
   });
 });
 

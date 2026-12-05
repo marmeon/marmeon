@@ -168,7 +168,7 @@ Kysely's own documentation covers the builder: joins, subqueries, `onConflict`, 
 on this page.
 
 MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the builder's `returning()`, `onConflict()` and merge are refused with
-[D29](errors.md#server-error-codes) before the statement is sent, see [Writing on MySQL](#writing-on-mysql).
+[D29](errors.md#server-error-codes) before the statement is sent, see [Writing on MySQL](#writing-on-mysql). Pages by cursor and row locks on MySQL are in [Pages and row locks on MySQL](#pages-and-row-locks-on-mysql).
 
 > [!WARNING]
 > Secret columns, such as the password hash, are left out of every `selectAll()` and `returningAll()` of the query builder, and
@@ -290,6 +290,40 @@ too. A row whose primary key is a secret column is found the same way and comes 
 `findBy()` and `firstWhere()` take each value in the form of its column too: `findBy('id', '5abc')` on an integer column and `findBy('code', 7.5)` on a text column find no row and send no query,
 and `findBy('email', 0)` looks for the text `'0'`. A text column is compared byte for byte, so `'cafe'` never finds `café` and `'a'` never finds `A`, whatever the collation.
 The columns need not be unique, so two matching rows do not throw: the first one is returned. A column of a type that cannot be compared exactly (`time`, `json`, `bit`) is refused with the same `TypeError` as a key.
+
+#### Pages and row locks on MySQL
+
+[MySQL cannot be selected yet](database.md#mysql); what follows is what the framework's own tests run against. MySQL has no `NULLS FIRST` or
+`NULLS LAST`, so the connection writes `nullsLast()` as a test for NULL followed by the column: `order by (col is null) asc, col asc`, and
+`nullsFirst()` as `(col is null) desc`. The rows come in the order Postgres gives them, and `cursorPaginate()` pages through a nullable
+column the same way on both. A timestamp in a cursor goes through the same rewrite as any other timestamp text, so rows with equal
+timestamps are told apart by the key, as on the other drivers. MySQL reads some orders differently, so a statement with `nullsFirst()` or `nullsLast()` is refused with
+[D29](errors.md#server-error-codes) before it is sent when its order is any of these:
+
+- A whole number, however written (`` sql`2` ``, `` sql`(2)` ``, `sql.lit(2)`): MySQL reads it as the position of a column, and the test for NULL would
+  turn it into a constant. A bound value (`eb.val(2)`) is a constant on every driver and stays. Name the column instead.
+- A text that contains `/*!` or `/*+`, in a string too: MySQL may run it as code or read it as a hint.
+- A bare column name that the select list gives to another expression (`` coalesce(label, '') as label `` ordered by `label`, written as a column, `sql.ref('label')`, or raw text; case and accents are not told apart): other drivers sort by the
+  expression, MySQL's test for NULL may read a column of that name. Order by the expression itself.
+
+MySQL has two row locks, and each is at least as strong in its mode as the Postgres lock it stands for:
+
+| You write | Postgres | MySQL |
+| --- | --- | --- |
+| `forUpdate()` | `for update` | `for update` |
+| `forNoKeyUpdate()` | `for no key update` | `for update` |
+| `forShare()` | `for share` | `for share` |
+| `forKeyShare()` | `for key share` | `for share` |
+
+`noWait()` and `skipLocked()` are written as they are. Because MySQL has only the stronger locks, `forNoKeyUpdate()` and `forKeyShare()`
+keep each other out there, which Postgres lets through. The lock of a statement does not reach the rows MySQL reads inside a derived table (a
+subquery in `from` or in a join, with an alias), which Postgres locks too. So a lock on a statement with a derived table that reads a table is refused with
+[D29](errors.md#server-error-codes) before it is sent, unless the subquery locks every table it reads itself, by a clause that names it or none (`forUpdate()` for an exclusive lock, any lock for a shared one), or
+`forUpdate('table')` names only base tables. A lock with `union`, `intersect` or `except`, on a select or on any of its branches (a raw branch counts when its text has a `for` or `lock` word), and a covered derived table that has them, are refused too, as Postgres refuses the lock. A source that is raw SQL (`` sql`(select …)`.as('d') ``) is refused too, because the check cannot read what it reads.
+A common table expression that the locked statement reads itself, subqueries in `where` or in the select list, `values(…)`, function calls and a derived table that reads no table are not refused: Postgres does not lock them either. A common table expression read inside a covered subquery counts as a table there: the subquery needs its own lock, or the outer clause is limited with `forUpdate('table')`. When several lock clauses cover a source, the strongest one counts. A raw lock (`` modifyEnd(sql`for update`) ``) counts when it is exactly
+`for update`, `for share` or `lock in share mode`, with `nowait` or `skip locked`; on the outer statement any other raw text with the phrase `for update`, `for share` or `lock in share mode` outside its strings, comments and quoted names (`for/**/update` counts), or with `/*!` or `/*+` anywhere, counts as an exclusive lock, in an end modifier or in a raw `from`, join, `where`, `group by`, `having`, `order by`, `limit` or `offset`. A function or `values(…)` source is accepted only when its arguments are plain values, columns and named functions of those; anything else is refused.
+What the check cannot see stays your task: the check does not look at a view, so its rows may not be locked through the outer clause, and it does not see an alias that a raw selection hides.
+A lock modifier the connection does not know is refused with [D29](errors.md#server-error-codes) as well.
 
 ### Writing
 
