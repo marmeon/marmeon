@@ -957,7 +957,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     warned.add(path);
     lines.push(
       `${relative(options.root, path)} is out of date and .marmeon/ cannot be written (${unwritable.code}): the packages were discovered in memory, ` +
-        'on every start. Run `marmeon build` (or `marmeon discover`) where the app can write — in a Docker image, in its build stage.',
+        'on every start and command run. Run `marmeon build` (or `marmeon discover`) where the app can write — in a Docker image, in its build stage.',
     );
   }
   // What the lookup left out: said once per process too, from the manifest, so a fresh one says it at every start.

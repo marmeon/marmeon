@@ -246,6 +246,14 @@ export class Application {
 export const CLUSTER_WORKER = 'MARMEON_CLUSTER_WORKER';
 
 /**
+ * @internal Set by `marmeon build` to its own process id for the commands it runs after the first: they do not repeat what discovery
+ * reported (the build phase says it once per build). A command skips the notice only when the value is the id of its parent process:
+ * a value `marmeon build` did not set silences nothing unless it happens to be that id. Where the launcher starts Node a second time
+ * (inside the Marmeon repository), the parent is the launcher and the notice repeats instead.
+ */
+export const DISCOVERY_SAID = 'MARMEON_DISCOVERY_SAID';
+
+/**
  * The statics a package's provider lists drivers in — each service package adds its own through declaration merging —
  * `checks`, what `marmeon check` runs, `migrations`, the migrations a package ships, and `publishes`, the files it lets an app copy in.
  */
@@ -407,7 +415,14 @@ export async function createApplication(definition: ApplicationDefinition, optio
   app.register(providers);
   options.override?.(container);
   // The build phase ends here: registered, not booted — no connection, no driver check, no secret needed.
-  if (phase === 'build') return app;
+  if (phase === 'build') {
+    // What discovery reports (an unwritable .marmeon/, a dependency out of reach, a package with providers the app does not list) is said
+    // here too: `marmeon route:types` would otherwise write types for an app without those providers (no routes, no views) in silence.
+    // The core's own logger, not the app's binding: a build holds no secret, and the app's factory may read one or connect.
+    // `marmeon build` runs several of these commands: after the first it sets DISCOVERY_SAID, so the notice comes once per build.
+    if (discovered?.warning && process.env[DISCOVERY_SAID] !== String(process.ppid)) new ConsoleLogger({}).warn(discovered.warning);
+    return app;
+  }
   // A worker of `marmeon start --workers=N` keeps the boot's warnings to itself: its primary said them once. Only in a
   // node:cluster worker — the variable left in an operator's environment must not silence a single process.
   const quiet = process.env[CLUSTER_WORKER] === '1' && cluster.isWorker ? quietWhileBooting(container) : undefined;

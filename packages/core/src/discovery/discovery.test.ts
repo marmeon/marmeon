@@ -6,7 +6,9 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { createApplication } from '../application.ts';
+import { createApplication, DISCOVERY_SAID } from '../application.ts';
+import { Container } from '../container.ts';
+import { Logger } from '../logger.ts';
 import type { Key } from '../token.ts';
 import { combineDigests, DiscoveryError, fileDigest, generateManifest, loadDiscoveredPackages, manifestHash, manifestPath, marmeonField, packageSurfaces, writeManifest } from './discover.ts';
 import { findPackage, printable, resolveExports, runtimeConditions, splitSpecifier, type PackageInfo } from './resolve.ts';
@@ -1298,6 +1300,65 @@ describe('the packages an app lists', () => {
       list();
       expect(hints(root)).toEqual([]);
       expect((await loadDiscoveredPackages({ root, conditions: PROD })).warning ?? '').not.toContain('has service providers');
+    });
+
+    describe('in the build phase, which route:types and the other commands that do not boot run', () => {
+      /** An app logger whose factory needs a secret and would connect: a build holds none of it. */
+      const built: string[] = [];
+      class ShippingLogger {
+        register(container: Container) {
+          container.singleton(Logger, () => {
+            built.push('app logger');
+            throw new Error('LOG_TOKEN is required');
+          });
+        }
+      }
+      const build = (root: string, definition: { discover?: false } = {}) =>
+        createApplication({ root, providers: [ShippingLogger], ...definition }, { env: {}, phase: 'build' });
+      const said = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((call) => String(call[0])).join('\n');
+
+      it('says it on stderr with the core logger and never builds the logger of the app', async () => {
+        const { root } = kitLayout('hoisted');
+        built.length = 0;
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          await build(root);
+          expect(said(stderr)).toContain(HINT);
+          expect(built).toEqual([]);
+        } finally {
+          stderr.mockRestore();
+        }
+      });
+
+      it.each(['1', String(process.ppid + 1), ''])('still says it with %j left in the environment, which is not the id of the parent process', async (left) => {
+        const { root } = kitLayout('hoisted');
+        vi.stubEnv(DISCOVERY_SAID, left);
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          await build(root);
+          expect(said(stderr)).toContain(HINT);
+        } finally {
+          stderr.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      });
+
+      it.each([
+        ['an app that lists both packages', (root: string, list: () => void) => (list(), {})],
+        ['an app without discovery', () => ({ discover: false as const })],
+        ['a command of `marmeon build` after the first (its parent says its process id)', () => (vi.stubEnv(DISCOVERY_SAID, String(process.ppid)), {})],
+      ])('says nothing for %s', async (_name, prepare) => {
+        const { root, list } = kitLayout('hoisted');
+        const definition = prepare(root, list);
+        const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          await build(root, definition);
+          expect(said(stderr)).toBe('');
+        } finally {
+          stderr.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      });
     });
 
     it.each([

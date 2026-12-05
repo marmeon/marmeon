@@ -16,7 +16,8 @@ describe('marmeon make:* (generated code compiles)', { timeout: 30_000 }, () => 
 
   beforeAll(() => {
     app = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-make-')));
-    writeFileSync(join(app, 'package.json'), JSON.stringify({ type: 'module', dependencies: { '@marmeon/auth': 'workspace:*', '@marmeon/mail': 'workspace:*', '@marmeon/i18n': 'workspace:*' } }));
+    // The app lists what registers the routes (http), as a real app does: a package reached only through another one registers nothing.
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ type: 'module', dependencies: { '@marmeon/auth': 'workspace:*', '@marmeon/mail': 'workspace:*', '@marmeon/i18n': 'workspace:*', '@marmeon/http': 'workspace:*' } }));
     // Resolve the framework and React like an installed app would.
     const link = (name: string, target: string) => {
       mkdirSync(dirname(join(app, 'node_modules', name)), { recursive: true });

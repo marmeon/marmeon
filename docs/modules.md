@@ -285,7 +285,7 @@ A package that is installed only because another package depends on it registers
 imports its code only where a package you list injects one of its classes or tokens and names that package in `dependencies`, `peerDependencies` or `optionalDependencies`. To get its providers, pages and texts, list it in your app, for example with `pnpm marmeon add encryption`. Each listed name means the copy your app
 resolves; a copy of the package below another package is not added.
 
-When a package you list has a package that has service providers in its `dependencies` and your app does not list that package, the app says so in a warning when it starts, once per process: `@marmeon/auth depends on @marmeon/session, which has service providers, but the app does not list it, so they are not registered. To register them, add @marmeon/session to the app's dependencies.` Add the package it names. A package that a listed package asks for only as a peer or an optional dependency gives no warning: providing a peer is your choice.
+When a package you list has a package that has service providers in its `dependencies` and your app does not list that package, the app says so in a warning when it starts, once per process. Every command that registers the app without booting it, such as `route:types`, `schema:project`, `modules:check`, `modules:list`, `make:command`, `check` and `doctor`, says it too, because without the provider of that package its routes and views are missing; `marmeon build` says it once, in its first step that registers the app: `@marmeon/auth depends on @marmeon/session, which has service providers, but the app does not list it, so they are not registered. To register them, add @marmeon/session to the app's dependencies.` Add the package it names. A package that a listed package asks for only as a peer or an optional dependency gives no warning: providing a peer is your choice.
 
 `providers` names classes the package's entry exports. They register in the order of the dependencies: a package after the
 packages it depends on, also when a package between them is not one your app lists. `browser` names the package's files that run only in the browser. The constructor injection leaves them
@@ -314,7 +314,7 @@ The file is data and is never imported, so rewriting it restarts no development 
 ### A read-only `.marmeon/`
 
 On a server whose app folder is read-only, the app cannot rewrite an outdated list. It discovers the packages in memory instead,
-logs one warning and starts. Run `marmeon build` or `marmeon discover` where the folder is writable, such as in the build stage
+logs one warning and starts (the commands that register the app without booting it log it too). Run `marmeon build` or `marmeon discover` where the folder is writable, such as in the build stage
 of an image, and the warning goes away.
 
 ### Without discovery

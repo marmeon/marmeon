@@ -37,7 +37,7 @@ The `make:*` generators of the framework itself (`make:module`, `make:controller
 `make:lint-config` and `make:docker` work without booting, so they run before the app has a valid `.env`. `add` installs without booting,
 but for a package with migrations it runs `publish`, which boots the app: that needs a valid `.env`. The generators of
 packages (`make:auth`, `publish`, `make:*-table`) boot the app. `route:types` and `make:command` register the app's providers without booting them, as the
-build does, and need no secret either.
+build does, and need no secret either. Like every command that registers the app without booting it, they print the warnings of [discovery](modules.md#discovery), such as a package with providers that the app does not list.
 
 A command's options are checked before it runs. An unknown option, an option without its value or a value an option does not take (`--force=x`) is an error that prints
 the command's usage line and exits with 2.
@@ -167,7 +167,7 @@ start`, and `marmeon dev` refuses it.
 | `serve [--workers=N]` | The command behind `dev` and `start`; hidden from `marmeon list`, but its name and options are API. Run `marmeon start` rather than it. |
 | `start [--workers=N]` | Starts the production server on the build. It refuses to run when `NODE_ENV=development` or `test` comes from `.env` alone: use `marmeon dev`, set `NODE_ENV=production` to try the build, or set `NODE_ENV=development` in the shell to start the development stack on purpose. |
 | `route:list [--json]` | Every route with its method, path, name, group, middleware, who may call it (`ACCESS`) and action, with `(island)` after an island's controller. See [listing routes](routing.md#listing-routes). |
-| `route:types [--check]` | Writes `bootstrap/routes.ts`. `--check` fails when it is out of date, for CI. It also exits with 1 and lists every route that does not say who may call it, so `marmeon build` stops on one. See [typed route names](routing.md#typed-route-names) and [every route decides](authorization.md#every-route-decides). |
+| `route:types [--check]` | Writes `bootstrap/routes.ts`. `--check` fails when it is out of date, for CI. It also exits with 1 and lists every route that does not say who may call it, so `marmeon build` stops on one. It also prints a [discovery](modules.md#discovery) warning about a package with providers that the app does not list, whose routes and views the types would miss. See [typed route names](routing.md#typed-route-names) and [every route decides](authorization.md#every-route-decides). |
 | `modules:list [--json]` | The packages, the modules with their providers, commands, jobs, notifications and seeders, the jobs of providers, and the listeners of each event, without booting the app. See [listing the modules](modules.md#listing-the-modules). |
 | `discover` | Finds the packages your app lists and their providers. See [discovery](modules.md#marmeon-discover). |
 | `add <package>... [--dry-run]` | Installs framework packages at exactly the version of your app, runs `discover` and copies the migrations of a package that has some (`publish` boots the app, so that part needs a valid `.env`). `--dry-run` prints the commands and changes nothing. See [packages you add](packages.md#packages-you-add). |
