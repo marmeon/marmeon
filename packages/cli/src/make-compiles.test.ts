@@ -16,14 +16,14 @@ describe('marmeon make:* (generated code compiles)', { timeout: 30_000 }, () => 
 
   beforeAll(() => {
     app = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-make-')));
-    // The app lists what registers the routes (http), as a real app does: a package reached only through another one registers nothing.
-    writeFileSync(join(app, 'package.json'), JSON.stringify({ type: 'module', dependencies: { '@marmeon/auth': 'workspace:*', '@marmeon/mail': 'workspace:*', '@marmeon/i18n': 'workspace:*', '@marmeon/http': 'workspace:*' } }));
+    // The app lists what registers the routes (http) and what auth needs (database, encryption, session), as a real app does: a package reached only through another one registers nothing.
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ type: 'module', dependencies: { '@marmeon/auth': 'workspace:*', '@marmeon/mail': 'workspace:*', '@marmeon/i18n': 'workspace:*', '@marmeon/http': 'workspace:*', '@marmeon/database': 'workspace:*', '@marmeon/encryption': 'workspace:*', '@marmeon/session': 'workspace:*' } }));
     // Resolve the framework and React like an installed app would.
     const link = (name: string, target: string) => {
       mkdirSync(dirname(join(app, 'node_modules', name)), { recursive: true });
       symlinkSync(target, join(app, 'node_modules', name), 'dir');
     };
-    for (const pkg of ['core', 'auth', 'http','router', 'database', 'queue', 'notifications', 'validation', 'testing', 'react', 'mail', 'i18n', 'table']) link(`@marmeon/${pkg}`, join(repo, 'packages', pkg));
+    for (const pkg of ['core', 'auth', 'http','router', 'database', 'encryption', 'session', 'queue', 'notifications', 'validation', 'testing', 'react', 'mail', 'i18n', 'table']) link(`@marmeon/${pkg}`, join(repo, 'packages', pkg));
     link('mjml', realpathSync(join(repo, 'packages/mail/node_modules/mjml'))); // the mail's layout is compiled by it
     link('vitest', realpathSync(join(repo, 'node_modules/vitest'))); // the generated test imports it
     link('marmeon', join(repo, 'packages', 'cli')); // the generated command imports its input type from it

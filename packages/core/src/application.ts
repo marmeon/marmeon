@@ -412,15 +412,29 @@ export async function createApplication(definition: ApplicationDefinition, optio
       }),
   );
 
-  app.register(providers);
-  options.override?.(container);
+  // What discovery reports is said once per process, so it must be said once it is consumed: a provider that throws while it registers or
+  // boots would otherwise hide it, and the later loads of the process would not say it again. The core's own logger says it then.
+  let said = false;
+  const sayOnConsole = () => {
+    // A worker of `marmeon start --workers=N` keeps these to itself: its primary said them once (see below).
+    if (said || !discovered?.warning || (process.env[CLUSTER_WORKER] === '1' && cluster.isWorker)) return;
+    said = true;
+    new ConsoleLogger({}).warn(discovered.warning);
+  };
+  try {
+    app.register(providers);
+    options.override?.(container);
+  } catch (error) {
+    if (phase !== 'build' || process.env[DISCOVERY_SAID] !== String(process.ppid)) sayOnConsole();
+    throw error;
+  }
   // The build phase ends here: registered, not booted — no connection, no driver check, no secret needed.
   if (phase === 'build') {
     // What discovery reports (an unwritable .marmeon/, a dependency out of reach, a package with providers the app does not list) is said
     // here too: `marmeon route:types` would otherwise write types for an app without those providers (no routes, no views) in silence.
     // The core's own logger, not the app's binding: a build holds no secret, and the app's factory may read one or connect.
     // `marmeon build` runs several of these commands: after the first it sets DISCOVERY_SAID, so the notice comes once per build.
-    if (discovered?.warning && process.env[DISCOVERY_SAID] !== String(process.ppid)) new ConsoleLogger({}).warn(discovered.warning);
+    if (process.env[DISCOVERY_SAID] !== String(process.ppid)) sayOnConsole();
     return app;
   }
   // A worker of `marmeon start --workers=N` keeps the boot's warnings to itself: its primary said them once. Only in a
@@ -431,11 +445,19 @@ export async function createApplication(definition: ApplicationDefinition, optio
     // The error reporters are built now, outside any request: what their constructors start is the app's, not a request's.
     if (providers.some((Provider) => Provider.errorReporters?.length)) container.make(ErrorReports);
     // An out-of-date manifest in a read-only .marmeon/: discovered in memory — said once per process, in the app's log.
-    if (discovered?.warning) container.make(Logger).warn(discovered.warning);
+    if (discovered?.warning && !said) {
+      // Marked once the app's logger took it: a logger that throws leaves it to the console, in the catch below.
+      container.make(Logger).warn(discovered.warning);
+      said = true;
+    }
     for (const warning of resolved?.warnings ?? []) container.make(Logger).warn(warning);
     // Modules that changed since `marmeon build`: they were analysed at start — said once per process.
     const staleInjections = takeInjectionWarning();
     if (staleInjections) container.make(Logger).warn(staleInjections);
+  } catch (error) {
+    // The app's logger may be the one that failed: the console says what discovery found before the error leaves.
+    sayOnConsole();
+    throw error;
   } finally {
     quiet?.end();
   }

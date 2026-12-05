@@ -398,8 +398,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   const ordered: FoundPackage[] = [];
   const visited: FoundPackage[] = [];
   const dropped: string[] = [];
-  /** Directory of a package → the first package the app lists that has it in its hard `dependencies`, under the package's own name. */
-  const hardFrom = new Map<string, string>();
+  /** The `dependencies` and `optionalDependencies` edges of every package the walk visited, resolved: what the notice about unregistered providers follows. */
+  const edges = new Map<string, { to: FoundPackage; dep: string; spec: unknown }[]>();
 
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
@@ -424,6 +424,11 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   // A package's peers are what the package depending on it provides (as a package manager resolves them) — looked up from
   // that dependent's directory, not the package's own: in a workspace a package's own node_modules also links its dev
   // dependencies, and an app with @marmeon/testing would otherwise discover every package testing is tested with.
+  const record = (pkg: FoundPackage, kind: 'dependencies' | 'optionalDependencies', dep: string, to: FoundPackage) => {
+    const list = edges.get(pkg.dir) ?? [];
+    list.push({ to, dep, spec: ownRecord(pkg.json, kind)[dep] });
+    edges.set(pkg.dir, list);
+  };
   const visit = (pkg: FoundPackage, dependentDir: string) => {
     if (seen.has(pkg.dir)) return;
     seen.add(pkg.dir);
@@ -431,16 +436,12 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
     const who = { name: pkg.name, unreached: [] as string[] };
     for (const dep of Object.keys(ownRecord(pkg.json, 'dependencies'))) {
       const found = find(dep, pkg.dir, who);
-      // A hint names a package for the developer to add, so an edge counts only when a listed package lists it under the package's own name
-      // and with a plain registry version, range or tag: a string of word characters and `.^~<>=|*+-` and spaces (no `:`, no `/`, so no
-      // protocol, path or user/repo spec), that does not start with `.` and does not end in `.tgz`, `.tar` or `.tar.gz` (npm reads those as
-      // a directory or a file), because `pnpm add` would fetch a registry package of that name instead.
-      const spec = Object.hasOwn(ownRecord(pkg.json, 'dependencies'), dep) ? ownRecord(pkg.json, 'dependencies')[dep] : undefined;
-      if (found && listed.has(pkg.dir) && Object.hasOwn(found.json, 'name') && found.json.name === dep && typeof spec === 'string' && REGISTRY_SPEC.test(spec) && !spec.startsWith('.') && !/\.(?:tgz|tar(?:\.gz)?)$/i.test(spec) && !hardFrom.has(found.dir)) hardFrom.set(found.dir, pkg.name);
+      if (found) record(pkg, 'dependencies', dep, found);
       if (found) visit(found, pkg.dir);
     }
     for (const dep of Object.keys(ownRecord(pkg.json, 'optionalDependencies'))) {
       const found = find(dep, pkg.dir, undefined);
+      if (found) record(pkg, 'optionalDependencies', dep, found);
       if (found) visit(found, pkg.dir);
     }
     for (const dep of Object.keys(ownRecord(pkg.json, 'peerDependencies'))) {
@@ -464,14 +465,74 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   const listed = new Set(direct.flatMap((found) => (found ? [found.dir] : [])));
   for (const found of direct) if (found) visit(found, root);
   report(app);
-  // The hint says which package to list, so only the edges of hardFrom count; looking at `providers` is an existence check, and nothing of the field is printed.
-  // A package with service providers that a listed one needs and the app does not list stays unregistered. A copy of a listed name is no hint, and neither is a peer or optional dependency.
+  const listedAs = new Map(names.flatMap((name, index) => (direct[index] ? [[name, direct[index]!.dir] as const] : [])));
+  const devOnly = new Set(Object.keys(ownRecord(rootJson, 'devDependencies')).filter((name) => !dependencyNames(rootJson).includes(name)));
+  const reached = unregisteredProviders({ visited, listed, listedAs, appLists: new Set(dependencyNames(rootJson)), edges });
+  // Looking at `providers` is an existence check; nothing of the field is printed, and only validated lookup names are.
   for (const pkg of visited) {
-    const from = hardFrom.get(pkg.dir);
-    if (from === undefined || listed.has(pkg.dir) || names.includes(pkg.name) || !listsProviders(pkg.json)) continue;
-    dropped.push(`${from} depends on ${pkg.name}, which has service providers, but the app does not list it, so they are not registered. To register them, add ${pkg.name} to the app's dependencies.`);
+    const reach = reached.get(pkg.dir);
+    if (!reach) continue;
+    if (reach.safe && devOnly.has(pkg.name) && !listedAs.has(pkg.name)) {
+      dropped.push(`${pkg.name} is listed under devDependencies but not installed here; ${reach.from} depends on it, so its providers are not registered — move it to dependencies.`);
+    } else if (reach.safe) {
+      dropped.push(`${reach.from} depends on ${pkg.name}, which has service providers, but the app does not list it, so they are not registered. To register them, add ${pkg.name} to the app's dependencies.`);
+    } else if (devOnly.has(pkg.name) && !listedAs.has(pkg.name)) {
+      dropped.push(`${pkg.name} is listed under devDependencies but not installed here, and comes with ${reach.from}, so its providers are not registered.`);
+    } else {
+      dropped.push(`${pkg.name} has service providers but is not registered: the app does not list it (it comes with ${reach.from}).`);
+    }
   }
   return { ordered, visited, dropped };
+}
+
+/**
+ * The packages with service providers that a package the app lists brings through `dependencies` or `optionalDependencies`, at any depth, and
+ * the app does not list: the first listed package that depends on each directly with advice, else the first that reaches it, and whether the app can be told to add it — only for a direct edge, under
+ * the package's own name, with a plain registry version, range or tag (no `:`, no `/`, so no protocol, path or user/repo spec; not starting
+ * with `.`; not ending in `.tgz`, `.tar` or `.tar.gz`) and not bundled, in every list that names it, because `pnpm add` would fetch a registry package of that name. Peers are
+ * never followed: the app provides its peers. A copy of a listed name that the app resolves to another directory is no notice.
+ */
+function unregisteredProviders({ visited, listed, listedAs, appLists, edges }: {
+  visited: readonly FoundPackage[];
+  listed: ReadonlySet<string>;
+  listedAs: ReadonlyMap<string, string>;
+  appLists: ReadonlySet<string>;
+  edges: ReadonlyMap<string, readonly { to: FoundPackage; dep: string; spec: unknown }[]>;
+}): Map<string, { from: string; safe: boolean }> {
+  const reached = new Map<string, { from: string; safe: boolean }>();
+  const roots = visited.filter((pkg) => listed.has(pkg.dir));
+  // A name the app lists under `dependencies`, `optionalDependencies` or `peerDependencies` is the app's own business, found or not: only a name listed under `devDependencies` alone gets a notice.
+  const qualifies = (to: FoundPackage) => !listed.has(to.dir) && !appLists.has(to.name) && !(listedAs.has(to.name) && listedAs.get(to.name) !== to.dir) && listsProviders(to.json);
+  const plain = (spec: unknown) => typeof spec === 'string' && REGISTRY_SPEC.test(spec) && !spec.startsWith('.') && !/\.(?:tgz|tar(?:\.gz)?)$/i.test(spec);
+  const bundled = (json: object, name: string) =>
+    ['bundleDependencies', 'bundledDependencies'].some((key) => {
+      if (!Object.hasOwn(json, key)) return false;
+      const value = (json as Record<string, unknown>)[key];
+      return value === true || (Array.isArray(value) && value.includes(name)) || (typeof value === 'object' && value !== null && !Array.isArray(value) && Object.hasOwn(value, name));
+    });
+  for (const root of roots) {
+    // Every edge from the listed package to a folder must pass: a registry spec under `dependencies` does not make safe a `https://…` one under `optionalDependencies`.
+    const verdicts = new Map<string, { to: FoundPackage; safe: boolean }>();
+    for (const { to, dep, spec } of edges.get(root.dir) ?? []) {
+      const passes = Object.hasOwn(to.json, 'name') && to.json.name === dep && plain(spec) && !bundled(root.json, dep);
+      const before = verdicts.get(to.dir);
+      verdicts.set(to.dir, { to, safe: passes && (before?.safe ?? true) });
+    }
+    for (const { to, safe } of verdicts.values()) if (safe && qualifies(to) && !reached.has(to.dir)) reached.set(to.dir, { from: root.name, safe: true });
+  }
+  for (const root of roots) {
+    const seen = new Set<string>([root.dir]);
+    const queue = [root];
+    for (let at = queue.shift(); at; at = queue.shift()) {
+      for (const { to } of edges.get(at.dir) ?? []) {
+        if (listed.has(to.dir) || seen.has(to.dir)) continue;
+        seen.add(to.dir);
+        if (qualifies(to) && !reached.has(to.dir)) reached.set(to.dir, { from: root.name, safe: false });
+        queue.push(to);
+      }
+    }
+  }
+  return reached;
 }
 
 /** A dependency spec that names a registry version, range or tag; every protocol, path and `user/repo` form has a `:` or a `/`. */

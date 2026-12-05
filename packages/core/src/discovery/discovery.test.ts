@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
+import cluster from 'node:cluster';
 import { promisify } from 'node:util';
 import { chmodSync, cpSync, existsSync, mkdirSync, statSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { createApplication, DISCOVERY_SAID } from '../application.ts';
+import { CLUSTER_WORKER, createApplication, DISCOVERY_SAID } from '../application.ts';
 import { Container } from '../container.ts';
 import { Logger } from '../logger.ts';
 import type { Key } from '../token.ts';
@@ -1286,7 +1287,8 @@ describe('the packages an app lists', () => {
 
   describe('the hint for a package the app has to add', () => {
     const HINT = '@acme/kit depends on @acme/extra, which has service providers, but the app does not list it, so they are not registered. To register them, add @acme/extra to the app\'s dependencies.';
-    const hints = (root: string): string[] => (generateManifest({ root, conditions: PROD }).manifest.dropped ?? []).filter((line) => line.includes('has service providers'));
+    const hints = (root: string): string[] => (generateManifest({ root, conditions: PROD }).manifest.dropped ?? []).filter((line) => /service providers|its providers are not registered/.test(line));
+    const unsafe = (name: string, from: string) => `${name} has service providers but is not registered: the app does not list it (it comes with ${from}).`;
 
     it('names the package once per process, and not once the app lists it', async () => {
       const { root, list } = kitLayout('hoisted');
@@ -1363,7 +1365,6 @@ describe('the packages an app lists', () => {
 
     it.each([
       ['a peer dependency of the listed package', { peerDependencies: { '@acme/extra': '1.0.0' } }, {}],
-      ['an optional dependency of the listed package', { optionalDependencies: { '@acme/extra': '1.0.0' } }, {}],
       ['an empty "providers" list', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: { providers: [] } }],
       ['no "marmeon" field', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: undefined }],
       ['a "marmeon" field that is null', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: null }],
@@ -1391,15 +1392,61 @@ describe('the packages an app lists', () => {
       expect(hints(root)).toEqual([]);
     });
 
-    it('names nothing for a package that only a package the app does not list depends on', () => {
+    it('names a package only through an unlisted package, without install advice, however deep', () => {
       const top = realpathSync(tempDir('marmeon-listed-'));
       const root = join(top, 'app');
       listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
-      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/mid': '1.0.0' } });
-      unit(join(root, 'node_modules/@acme/mid'), '@acme/mid', 'Mid', undefined, { marmeon: {}, dependencies: { '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/core': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/core'), '@acme/core', 'Core', undefined, { marmeon: {}, dependencies: { '@acme/deep': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/deep'), '@acme/deep', 'Deep', undefined, { marmeon: {}, optionalDependencies: { '@acme/extra': '1.0.0' } });
       unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
 
-      expect(hints(root)).toEqual([]);
+      expect(hints(root)).toEqual([unsafe('@acme/extra', '@acme/kit')]);
+    });
+
+    it('names a package a listed package depends on as an optional dependency, with the advice', () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { optionalDependencies: { '@acme/extra': '^1.0.0' } });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([HINT]);
+    });
+
+    it.each([['true', true], ['a list with the name', ['@acme/extra']]])('gives no install advice for a dependency the listed package bundles (%s)', (_label, bundled) => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': '1.0.0' }, bundleDependencies: bundled });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([unsafe('@acme/extra', '@acme/kit')]);
+    });
+
+    it('says a package listed under devDependencies is not installed, when a listed package depends on it', () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' }, devDependencies: { '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit/node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual(['@acme/extra is listed under devDependencies but not installed here; @acme/kit depends on it, so its providers are not registered — move it to dependencies.']);
+    });
+
+    it('says what discovery found when a provider throws while the app boots, and not a second time in the process', async () => {
+      const { root } = kitLayout('hoisted');
+      writeFileSync(join(root, 'node_modules/@acme/kit/index.js'), 'export class Kit {\n  register() {}\n  boot() {\n    throw new Error("kit boot");\n  }\n}\n');
+      const lines: string[] = [];
+      const spies = (['log', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' '))));
+      try {
+        await expect(createApplication({ root })).rejects.toThrow('kit boot');
+        expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
+        await expect(createApplication({ root })).rejects.toThrow('kit boot');
+        expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
     });
 
     it.each([
@@ -1413,14 +1460,14 @@ describe('the packages an app lists', () => {
       ['extra.tar.gz'],
       ['..'],
       [''],
-    ])('names nothing for a dependency the listed package lists as "%s"', (spec) => {
+    ])('names a dependency the listed package lists as "%s" without install advice', (spec) => {
       const top = realpathSync(tempDir('marmeon-listed-'));
       const root = join(top, 'app');
       listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
       unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': spec } });
       unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
 
-      expect(hints(root)).toEqual([]);
+      expect(hints(root)).toEqual([unsafe('@acme/extra', '@acme/kit')]);
     });
 
     it.each([['^1.0.0'], ['1.x'], ['~2.3.4'], ['>=1 <3'], ['latest']])('names the package for the registry spec "%s"', (spec) => {
@@ -1433,14 +1480,99 @@ describe('the packages an app lists', () => {
       expect(hints(root)).toEqual([HINT]);
     });
 
-    it('names nothing for a dependency the listed package lists under an alias', () => {
+    /** The kit of `kitLayout('hoisted')` with a `boot()` that throws, and what the console and the app's logger got while `run` ran. */
+    async function bootingKit(run: (root: string, lines: string[]) => Promise<void>) {
+      const { root } = kitLayout('hoisted');
+      writeFileSync(join(root, 'node_modules/@acme/kit/index.js'), 'export class Kit {\n  register() {}\n  boot() {\n    throw new Error("kit boot");\n  }\n}\n');
+      const lines: string[] = [];
+      const spies = (['log', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' '))));
+      try {
+        await run(root, lines);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    }
+
+    it('says it on the console when the app\'s logger throws on it', async () => {
+      const { root } = kitLayout('hoisted');
+      const lines: string[] = [];
+      const spies = (['log', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' '))));
+      const sink: Logger = { debug() {}, info() {}, error() {}, warn: () => { throw new Error('sink down'); }, child: () => sink };
+      try {
+        await expect(createApplication({ root }, { override: (c) => c.instance(Logger, sink) })).rejects.toThrow('sink down');
+        expect(lines.filter((line) => line.includes(HINT))).toHaveLength(1);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    });
+
+    it('leaves it to the primary in a cluster worker', async () => {
+      const before = process.env[CLUSTER_WORKER];
+      process.env[CLUSTER_WORKER] = '1';
+      Object.defineProperty(cluster, 'isWorker', { value: true, configurable: true });
+      try {
+        await bootingKit(async (root, lines) => {
+          await expect(createApplication({ root })).rejects.toThrow('kit boot');
+          expect(lines.filter((line) => line.includes(HINT))).toEqual([]);
+        });
+      } finally {
+        Object.defineProperty(cluster, 'isWorker', { value: false, configurable: true });
+        if (before === undefined) delete process.env[CLUSTER_WORKER];
+        else process.env[CLUSTER_WORKER] = before;
+      }
+    });
+
+    it.each([['dependencies', 'optionalDependencies'], ['optionalDependencies', 'dependencies']] as const)('gives no advice when %s name the package with a registry version and %s with another kind of spec', (good, bad) => {      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { [good]: { '@acme/extra': '^1.0.0' }, [bad]: { '@acme/extra': 'https://example.com/extra.tgz' } });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([unsafe('@acme/extra', '@acme/kit')]);
+    });
+
+    it('counts a bundled dependency given as an object', () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': '1.0.0' }, bundleDependencies: { '@acme/extra': true } });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([unsafe('@acme/extra', '@acme/kit')]);
+    });
+
+    it.each([
+      ['a git spec', { '@acme/kit': { dependencies: { '@acme/extra': 'github:acme/extra' } } }],
+      ['a package between', { '@acme/kit': { dependencies: { '@acme/mid': '1.0.0' } }, '@acme/mid': { marmeon: {}, dependencies: { '@acme/extra': '1.0.0' } } }],
+    ])('says a not installed devDependencies package only neutrally when the way to it is not a plain direct dependency (%s)', (_label, packages) => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' }, devDependencies: { '@acme/extra': '1.0.0' } });
+      for (const [name, json] of Object.entries(packages)) unit(join(root, 'node_modules', name), name, 'P' + name.length, undefined, json);
+      unit(join(root, 'node_modules/@acme/kit/node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+      unit(join(root, 'node_modules/@acme/mid/node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual(['@acme/extra is listed under devDependencies but not installed here, and comes with @acme/kit, so its providers are not registered.']);
+    });
+
+    it('says nothing for a name the app lists under dependencies that only a package below another one installs', () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0', '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit/node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([]);
+    });
+
+    it('names a dependency the listed package lists under an alias without install advice', () => {
       const top = realpathSync(tempDir('marmeon-listed-'));
       const root = join(top, 'app');
       listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
       unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/kit-extra': 'npm:@acme/extra@1.0.0' } });
       unit(join(root, 'node_modules/@acme/kit-extra'), '@acme/extra', 'Extra', undefined);
 
-      expect(hints(root)).toEqual([]);
+      expect(hints(root)).toEqual([unsafe('@acme/kit-extra', '@acme/kit')]);
     });
   });
 
