@@ -289,7 +289,7 @@ first hint.
 
 The `database` driver needs its table. Without it the app starts, but `/up/ready` and `marmeon check` (readiness) are red and say
 `marmeon make:live-table && marmeon migrate`. They are red as well for a `live_hints` table whose `id` does not count up for good
-(`AUTOINCREMENT` on SQLite, an identity or serial column on Postgres): a table made by hand with a plain `integer primary key` would hand out
+(`AUTOINCREMENT` on SQLite, an identity or serial column on Postgres, `AUTO_INCREMENT` on MySQL): a table made by hand with a plain `integer primary key` would hand out
 the id of a deleted row again, and a process would skip the new hint. Create the table again from the migration of the command.
 
 ### Limits
@@ -332,7 +332,7 @@ a row when it sends a hint, and polls the table every `LIVE_POLL_MILLISECONDS` f
 - **In the process that sends a hint** its streams hear it at once. **In every other process** a hint arrives within the poll
   interval (500 milliseconds by default), and so does the end of a session. Lower the interval for a faster reaction at the price of
   more queries. They are per process, not per stream: a poll reads the new rows, and one that finds none also reads the table's id
-  counter, which takes two small queries on SQLite and one on Postgres.
+  counter, which takes one or two small queries, according to the database.
 - **On SQLite**, every process of **one machine** shares the file: `marmeon start --workers`, `marmeon queue:work` and the
   scheduler. The file is written in WAL mode, and a poll only reads. Give the hints a SQLite file of their own with
   `LIVE_CONNECTION=system`, as [the database page](database.md#infrastructure-connections) describes for the other drivers.
@@ -348,6 +348,19 @@ While polls fail, such as when the database is down, the streams stay open, the 
 polling works again. The end of a session (signed out) or of an account's sign-ins, announced meanwhile, reaches the
 streams of a process whose polls failed for more than five minutes only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`)
 runs out and its browser is checked again, the same as during a Redis outage.
+
+### MySQL
+
+MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` driver works once it can. MySQL has no `RETURNING`,
+so a hint's id is the insert id of its statement, and the id column is `AUTO_INCREMENT`. A process finds a table made anew (`migrate:fresh`)
+by reading the table's counter, which is the next id, on one connection that turns off MySQL's cache of table statistics first. A counter it
+cannot read counts as "not made anew". The prune deletes in single-table statements: it reads the ids of the rows a newer hint replaced first,
+then deletes them by id, and it runs a delete again when InnoDB picked it as a deadlock victim (three runs at most). InnoDB can make a lower id visible after a higher one, and the poller asks again for such an id, as it does on Postgres.
+
+The table must be exactly what the migration of `marmeon make:live-table` creates: the same columns and types, a `channel` that compares
+byte by byte, the same indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table) and the InnoDB engine. On first
+use the driver compares the table and refuses every difference, the `id` included, with [D6](errors.md#server-error-codes) before it writes anything. Readiness says
+[H7](errors.md#server-error-codes) for an `id` without `AUTO_INCREMENT`, and D6 for any other difference.
 
 ### The Redis driver
 

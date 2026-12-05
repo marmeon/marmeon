@@ -10,12 +10,12 @@ import { LiveServiceProvider } from './index.ts';
 import { LiveTableHealthCheck } from './table-check.ts';
 
 /** Makes the named connection answer with a driver the packages have no SQL for, and records every connection taken from it. */
-function onMysql(connection: string): { taken: string[]; restore: () => void } {
+function onUnknownDriver(connection: string): { taken: string[]; restore: () => void } {
   const taken: string[] = [];
   const options = Connections.prototype.options;
   const spies = [
     vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === connection ? ({ driver: 'mysql', url: 'mysql://x@127.0.0.1/db' } as never) : options.call(this, name);
+      return (name ?? 'default') === connection ? ({ driver: 'oracle', url: 'oracle://x@127.0.0.1/db' } as never) : options.call(this, name);
     }),
     vi.spyOn(Connections.prototype, 'get').mockImplementation((name?: string) => {
       taken.push(`get ${name ?? ''}`);
@@ -42,47 +42,73 @@ const boot = (env: Record<string, string>): Promise<Application> =>
 
 describe('LIVE_DRIVER=database on a driver it has no SQL for', () => {
   it('refuses the start (D29) before a connection is taken', async () => {
-    const mysql = onMysql('reporting');
+    const unknown = onUnknownDriver('reporting');
     try {
       await expect(boot({ LIVE_DRIVER: 'database', LIVE_CONNECTION: 'reporting' })).rejects.toThrow(
-        /\[marmeon:D29\] LIVE_DRIVER=database needs a sqlite or pgsql connection, not "mysql"; use LIVE_DRIVER=redis or memory\./,
+        /\[marmeon:D29\] LIVE_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"; use LIVE_DRIVER=redis or memory\./,
       );
-      expect(mysql.taken).toEqual([]);
+      expect(unknown.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      unknown.restore();
     }
   });
 
   it('refuses the backend on first use when the connection changed driver after the start, before a connection is taken', async () => {
     await using app = await boot({ LIVE_DRIVER: 'database' });
-    const mysql = onMysql('default');
+    const unknown = onUnknownDriver('default');
     try {
-      await expect(app.container.make(LiveBackend).seqs(['a'])).rejects.toThrow(/\[marmeon:D29\] LIVE_DRIVER=database needs a sqlite or pgsql connection, not "mysql"/);
-      expect(mysql.taken).toEqual([]);
+      await expect(app.container.make(LiveBackend).seqs(['a'])).rejects.toThrow(/\[marmeon:D29\] LIVE_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"/);
+      expect(unknown.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      unknown.restore();
     }
   });
 
   it('refuses the readiness check of the hints table before a connection is taken', async () => {
     await using app = await boot({ LIVE_DRIVER: 'database' });
-    const mysql = onMysql('default');
+    const unknown = onUnknownDriver('default');
     try {
-      await expect(new LiveTableHealthCheck(app, app.container.make(LiveConfig)).handle()).rejects.toThrow(/\[marmeon:D29\] LIVE_DRIVER=database needs a sqlite or pgsql connection, not "mysql"/);
-      expect(mysql.taken).toEqual([]);
+      await expect(new LiveTableHealthCheck(app, app.container.make(LiveConfig)).handle()).rejects.toThrow(/\[marmeon:D29\] LIVE_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"/);
+      expect(unknown.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      unknown.restore();
     }
   });
 
   it('starts LIVE_DRIVER=memory on a connection of a driver the backend has no SQL for', async () => {
-    const mysql = onMysql('default');
+    const unknown = onUnknownDriver('default');
     try {
       await using app = await boot({ LIVE_DRIVER: 'memory' });
       expect(app.container.make(LiveBackend)).toBeDefined();
-      expect(mysql.taken).toEqual([]);
+      expect(unknown.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      unknown.restore();
+    }
+  });
+
+  it('passes the start check of a mysql connection, and the backend speaks the SQL of MySQL', async () => {
+    const options = Connections.prototype.options;
+    const asMysql = () => vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
+      return (name ?? 'default') === 'default' ? ({ driver: 'mysql', url: 'mysql://x@127.0.0.1/db' } as never) : options.call(this, name);
+    });
+    const start = asMysql();
+    try {
+      await (await boot({ LIVE_DRIVER: 'database' })).shutdown();
+    } finally {
+      start.mockRestore();
+    }
+    await using app = await boot({ LIVE_DRIVER: 'database' });
+    const queries: string[] = [];
+    const connections = app.container.make(Connections);
+    const sqlite = connections.get();
+    connections.onQuery((query) => void queries.push(query.sql));
+    // The app's own SQLite connection stands in for the infrastructure connection: the first statement is the check of the table, in MySQL's words.
+    const spies = [asMysql(), vi.spyOn(Connections.prototype, 'infrastructure').mockImplementation(() => sqlite as never)];
+    try {
+      await expect(app.container.make(LiveBackend).seqs(['a'])).rejects.toThrow();
+      expect(queries.some((query) => query.includes('information_schema.tables'))).toBe(true);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
     }
   });
 });

@@ -6,7 +6,9 @@ import { HttpServiceProvider } from '@marmeon/http';
 import { SessionEndings, SessionServiceProvider } from '@marmeon/session';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { connectionsAt, freshPostgres, migrate, PGSQL_URL, sqliteTarget, type LiveTarget } from './__fixtures__/database.ts';
+import { connectionsAt, freshMysql, freshPostgres, migrate, PGSQL_URL, sqliteTarget, type LiveTarget } from './__fixtures__/database.ts';
+import { LiveConfig } from './config.ts';
+import { LiveTableHealthCheck } from './table-check.ts';
 import { LiveHub } from './hub.ts';
 import { LiveTokens } from './signer.ts';
 import { Broadcaster, LiveServiceProvider } from './index.ts';
@@ -286,5 +288,41 @@ describe.runIf(PGSQL_URL !== undefined)('LIVE_DRIVER=database on Postgres', () =
 
   it.each(['commits', 'rolls back'] as const)('a sign-out whose end cannot be written, inside a transaction that %s: logged once, never thrown', async (outcome) => {
     await failingSignOut(await fresh(), outcome);
+  });
+});
+
+// An app cannot select MySQL yet, so the readiness check runs on a connection of its own, the way the provider hands it one.
+describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the live table check on MySQL', () => {
+  async function check() {
+    const { target, drop } = await freshMysql();
+    const connections = connectionsAt(target);
+    cleanups.push(drop, () => connections.destroy());
+    const app = { container: { make: () => connections } } as unknown as Application;
+    const health = new LiveTableHealthCheck(app, { connection: 'default' } as LiveConfig);
+    return { connections, run: () => health.handle().then(() => undefined, (error: unknown) => (error as Error).message) };
+  }
+
+  it('is ready with the AUTO_INCREMENT id of the migration', async () => {
+    const { run } = await check();
+    expect(await run()).toBeUndefined();
+  });
+
+  it('refuses a table without AUTO_INCREMENT on its id with H7 — fails closed', async () => {
+    const { connections, run } = await check();
+    await sql`drop table live_hints`.execute(connections.get());
+    await sql`create table live_hints (id bigint not null primary key, channel varchar(200) collate utf8mb4_0900_bin null, message longtext not null, created_at bigint not null)`.execute(connections.get());
+    expect(await run()).toMatch(/^\[marmeon:H7\] .*its id is not AUTO_INCREMENT/);
+  });
+
+  it('names a missing table with D6', async () => {
+    const { connections, run } = await check();
+    await sql`drop table live_hints`.execute(connections.get());
+    expect(await run()).toMatch(/^\[marmeon:D6\] The live_hints table is missing/);
+  });
+
+  it('refuses an AUTO_INCREMENT table that differs from the migration with D6: a channel that compares loosely', async () => {
+    const { connections, run } = await check();
+    await sql`alter table live_hints modify channel varchar(200) collate utf8mb4_0900_ai_ci null`.execute(connections.get());
+    expect(await run()).toMatch(/^\[marmeon:D6\] .*channel.*utf8mb4_0900_ai_ci/);
   });
 });
