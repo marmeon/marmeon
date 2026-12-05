@@ -1,4 +1,4 @@
-import { AliasNode, IdentifierNode, type KyselyPlugin, type RootOperationNode } from 'kysely';
+import { AliasNode, IdentifierNode, type KyselyPlugin, type OperationNode, ParensNode, type RootOperationNode, SelectQueryNode, type SelectionNode } from 'kysely';
 import { isSecretSelection } from './secret-guard.ts';
 import type { SelectQuery } from './builder.ts';
 
@@ -13,6 +13,33 @@ export function selectionsOf(query: SelectQuery<any, any, any>): { selected: Rea
     if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) (isSecretSelection(selection) ? secret : selected).add(selection.alias.name);
   }
   return { selected, secret };
+}
+
+/** The `returning` or select list of the statement at its top level. */
+function listOf(node: RootOperationNode): readonly SelectionNode[] {
+  return SelectQueryNode.is(node) ? (node.selections ?? []) : ((node as { returning?: { selections: readonly SelectionNode[] } }).returning?.selections ?? []);
+}
+
+/** Whether a statement reads a value with `secret()` at its top level, in any operand of a set operation (an `explain` returns a plan, not rows). */
+export function readsSecret(node: RootOperationNode): boolean {
+  if ((node as { explain?: unknown }).explain !== undefined) return false;
+  const lists = SelectQueryNode.is(node) ? operandsOf(node).map((operand) => operand.selections ?? []) : [listOf(node)];
+  return lists.some((list) => list.some(({ selection }) => isSecretSelection(selection)));
+}
+
+/** The names under which the rows of a statement carry a value read with `secret()`, as `convert` found them for the statement that ran (keyed by the compiled query). */
+export const hiddenOf = new WeakMap<object, readonly string[]>();
+
+/** The select and its set operations' selects, at every depth. */
+function operandsOf(node: SelectQueryNode): SelectQueryNode[] {
+  const operands = [node];
+  for (const { expression } of node.setOperations ?? []) {
+    let operand: OperationNode = expression;
+    // A node of another shape is for the secret guard to refuse.
+    while (typeof operand === 'object' && operand !== null && ParensNode.is(operand)) operand = operand.node;
+    if (typeof operand === 'object' && operand !== null && SelectQueryNode.is(operand)) operands.push(...operandsOf(operand));
+  }
+  return operands;
 }
 
 /** The query without the values it selects under these names — whatever builds on it, as a subquery too. */

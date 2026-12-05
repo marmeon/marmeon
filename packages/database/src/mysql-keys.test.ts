@@ -2,7 +2,7 @@ import type { Application, ModuleDefinition } from '@marmeon/core';
 import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { freshConnections, unfresh, withMysql } from './__fixtures__/databases.ts';
-import { Migrator, RecordNotFoundError, Repository, type Connections, type Timestamp } from './index.ts';
+import { Migrator, RecordNotFoundError, Repository, secret, type Connections, type Timestamp } from './index.ts';
 import { kindOf, SchemaMetadata } from './metadata.ts';
 import { RelationsPlugin } from './relations.ts';
 import { SchemaResolver } from './schema-resolver.ts';
@@ -98,6 +98,13 @@ class Teams extends Repository<'teams', KeyTables> {
 }
 class Lockbox extends Repository<'lockbox', KeyTables> {
   static table = 'lockbox' as const;
+}
+/** A repository whose scope reads the secret key itself with `secret()`. */
+class ScopedLockbox extends Lockbox {
+  static routeKey = 'note';
+  override query() {
+    return super.query().select((eb) => secret(eb as never, 'token' as never)) as never;
+  }
 }
 class Articles extends Repository<'articles', KeyTables> {
   static table = 'articles' as const;
@@ -234,6 +241,37 @@ withMysql('keys and timestamps on MySQL', () => {
   });
 
   describe('a primary key that is a secret column', () => {
+    it('keeps the scope\'s secret readable by name when a route binding finds the row by a text key', async () => {
+      await db().insertInto('lockbox').values({ token: 'tok-b', note: 'bound' }).execute();
+      const scoped = new ScopedLockbox(connections) as unknown as Loose;
+      const row = await scoped.resolveRouteBinding('bound', { ctx: {} });
+      expect(row).toMatchObject({ note: 'bound' });
+      expect(row.token).toBe('tok-b');
+      expect(JSON.parse(JSON.stringify(row))).toEqual({ note: 'bound' });
+      await db().deleteFrom('lockbox').where('token', '=', 'tok-b').execute();
+    });
+
+    it('keeps the scope\'s secret readable by name when firstWhere() compares a text column exactly', async () => {
+      await db().insertInto('lockbox').values({ token: 'tok-f', note: 'first' }).execute();
+      const scoped = new ScopedLockbox(connections) as unknown as Loose;
+      const row = await scoped.firstWhere({ note: 'first' });
+      expect(row).toMatchObject({ note: 'first' });
+      expect(row.token).toBe('tok-f');
+      expect(JSON.parse(JSON.stringify(row))).toEqual({ note: 'first' });
+      await db().deleteFrom('lockbox').where('token', '=', 'tok-f').execute();
+    });
+
+    it('keeps a value the repository reads with secret() readable by name next to the key it reads to compare', async () => {
+      await db().insertInto('lockbox').values({ token: 'tok-s', note: 'scoped' }).execute();
+      const scoped = new ScopedLockbox(connections) as unknown as Loose;
+      const row = await scoped.find('tok-s');
+      expect(row).toMatchObject({ note: 'scoped' });
+      expect(row.token).toBe('tok-s');
+      expect(Object.getOwnPropertyNames(row)).not.toContain('__marmeon_key');
+      expect(JSON.parse(JSON.stringify(row))).toEqual({ note: 'scoped' });
+      await db().deleteFrom('lockbox').where('token', '=', 'tok-s').execute();
+    });
+
     it('finds, checks, updates and deletes by it without returning it', async () => {
       await db().insertInto('lockbox').values({ token: 'tok-1', note: 'one' }).execute();
       await db().insertInto('lockbox').values({ token: 'tok-2', note: 'two' }).execute();

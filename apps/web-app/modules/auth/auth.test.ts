@@ -797,7 +797,9 @@ describe('password reset', () => {
     await open();
     const rows = await app.make(Database).selectFrom('password_reset_tokens').select(['email', (eb) => secret(eb, 'token_hash')]).execute();
     expect(rows).toHaveLength(1);
-    expect(JSON.stringify(rows)).not.toContain(token);
+    const stored = rows.map((row) => row.token_hash); // by name: the hidden value is not in JSON.stringify(rows)
+    expect(stored[0]).toEqual(expect.any(String));
+    expect(stored[0]).not.toContain(token);
     expect(lines.some((line) => line.includes('GET /reset-password'))).toBe(true); // the request was logged …
     expect(lines.join('\n')).not.toContain(token); // … without its query
   });

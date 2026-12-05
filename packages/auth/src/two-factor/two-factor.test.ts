@@ -1150,7 +1150,9 @@ describe('TwoFactor: rows', () => {
     const { recoveryCodes } = await enable(booted);
     const rows = await booted.connections.get<{ [RECOVERY_CODES_TABLE]: RecoveryCodeTable }>().selectFrom(RECOVERY_CODES_TABLE).select((eb) => [secret(eb, 'code_hash')]).execute();
     expect(rows).toHaveLength(10);
-    for (const code of recoveryCodes) expect(JSON.stringify(rows)).not.toContain(code.replaceAll('-', ''));
+    const hashes = rows.map((row) => row.code_hash); // by name: the hidden value is not in JSON.stringify(rows)
+    expect(hashes.every((hash) => typeof hash === 'string' && hash.length > 0)).toBe(true);
+    for (const code of recoveryCodes) expect(JSON.stringify(hashes)).not.toContain(code.replaceAll('-', ''));
   });
 });
 

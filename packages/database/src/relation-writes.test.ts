@@ -227,7 +227,7 @@ describe.each(driversWithMysql)('writing through relations on %s', (driver) => {
       const [many] = await users.relation(ids.ada, 'api_keys').createMany([{ name: 'deploy', token: 'deploy-secret-token' }]);
       expect(Object.keys(many!).sort()).toEqual(['id', 'name', 'user_id']);
       const stored = await db.selectFrom('api_keys').select((eb) => ['name', secret(eb, 'token')]).orderBy('id').execute();
-      expect(stored).toEqual([
+      expect(stored).toMatchObject([
         { name: 'ci', token: 'another-secret-token' },
         { name: 'deploy', token: 'deploy-secret-token' },
       ]);

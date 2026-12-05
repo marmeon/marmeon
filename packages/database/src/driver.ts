@@ -5,6 +5,7 @@ import { changesSchema, isRawSchemaChange, type SchemaMetadata } from './metadat
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
 import { PREFIX, SECRET } from './placeholders.ts';
+import { hiddenOf } from './selections.ts';
 import type { Driver as SqlDriver } from './schema/blueprint.ts';
 
 /** A connection could not be opened — with the connection's name and where it points, never its password. */
@@ -1107,13 +1108,19 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
     : undefined;
   const finished = (inner: Execute): Execute =>
     after ? (query, ...rest) => inner(query, ...rest).then((result) => (after(query, result), result)) : inner;
+  // The aliases a result hides are recorded under the query that ran; the executor that checks them later holds the query it sent, so
+  // each resolution step hands them back to the query it received.
+  const carry = (resolved: CompiledQuery, query: CompiledQuery) => {
+    const hidden = resolved === query ? undefined : hiddenOf.get(resolved);
+    if (hidden !== undefined) hiddenOf.set(query, hidden);
+  };
   const resolvedExecute = (logged: Execute): Execute => {
     const inner = finished(logged);
     return (query, ...rest) => {
       const refusal = admit?.(query);
       if (refusal) return Promise.reject(refusal);
       const pending = resolving(query);
-      return pending ? pending.then((resolved) => inner(resolved, ...rest)) : inner(query, ...rest);
+      return pending ? pending.then((resolved) => inner(resolved, ...rest).then((result) => (carry(resolved, query), result))) : inner(query, ...rest);
     };
   };
   const resolvedStream = (inner: Stream): Stream =>
@@ -1123,6 +1130,7 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       const resolved = (await resolving(query)) ?? query;
       for await (const chunk of inner(resolved, ...rest)) {
         after?.(resolved, chunk);
+        carry(resolved, query);
         yield chunk;
       }
     };

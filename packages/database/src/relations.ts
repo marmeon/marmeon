@@ -44,10 +44,12 @@ import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'ky
 import type { Relation } from './introspection.ts';
 import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
-import { asked, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
+import { asked, checkSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
+import { withCode } from '@marmeon/core/internal';
+import { hiddenOf, readsSecret } from './selections.ts';
 import { unknownDriver } from './supported-driver.ts';
 
 /**
@@ -503,6 +505,8 @@ export class RelationsPlugin implements KyselyPlugin {
   readonly #lastShapes = new WeakMap<QueryId, Map<string, Shape>>();
   /** What {@link transform} returned: checked and rewritten already (`secret()` unwrapped) — never again. */
   readonly #done = new WeakSet<RootOperationNode>();
+  /** By what {@link transform} returned: the names under which its rows carry a value read with `secret()`, as the secret guard lined them up. */
+  readonly #hidden = new WeakMap<RootOperationNode, readonly string[]>();
   /** By query id, the node this plugin handed on while compiling, checked or not (the metadata was not fresh): the last Marmeon's own plugins produced. */
   readonly #passed = new WeakMap<QueryId, RootOperationNode>();
 
@@ -537,10 +541,11 @@ export class RelationsPlugin implements KyselyPlugin {
       this.#lastShapes.set(queryId, this.#shapes.get(node) ?? new Map());
       return node;
     }
-    const spelled = guardSecrets(node, this.#metadata);
+    const { spelled, hidden } = checkSecrets(node, this.#metadata);
     const relations = hasPlaceholder(node, RELATIONS);
     const transformed = relations || spelled.size > 0 || hasPlaceholder(node, SECRET) ? new RelationTransformer(this.#driver, spelled).transformNode(node, queryId) : node;
     this.#done.add(transformed);
+    this.#hidden.set(transformed, hidden);
     // Only the keys of the query's own rows (a nested relation's shape is reached through its parent's) — for every compile, an
     // empty map included: a builder derived from the same one shares the query id, never what this compile loads.
     const shapes = new Map<string, Shape>();
@@ -574,14 +579,31 @@ export class RelationsPlugin implements KyselyPlugin {
     return result;
   }
 
-  /** @internal — converts the nested values of `result`, the rows of `query` as it ran (called by the connection). */
+  /** @internal — converts the nested values of `result`, the rows of `query` as it ran, and hides the values read with `secret()` (called by the connection). */
   convert(query: CompiledQuery, result: QueryResult<unknown>): void {
+    // A value read with `secret()` stays readable by name and leaves JSON, spread, `Object.keys` and the like.
+    const hidden = this.#hidden.get(query.query) ?? unchecked(query);
+    hiddenOf.set(query, hidden);
+    if (hidden.length > 0) {
+      for (const row of result.rows as Record<string, unknown>[]) {
+        for (const alias of hidden) {
+          if (Object.hasOwn(row, alias)) Object.defineProperty(row, alias, { value: row[alias], enumerable: false, writable: true, configurable: true });
+        }
+      }
+    }
     const shapes = this.#shapes.get(query.query) ?? this.#lastShapes.get(query.queryId);
     if (!shapes?.size || result.rows.length === 0) return;
     // Loaded by the driver on the connection this query ran on (a lookup here could deadlock inside a transaction).
     const kinds = this.#metadata.kinds;
     for (const row of result.rows) convertRow(row as Record<string, unknown>, shapes, kinds, this.#driver);
   }
+}
+
+/** The hidden names of a statement {@link RelationsPlugin.transform} never saw: none, unless it reads with `secret()` — then it was not checked. */
+function unchecked(query: CompiledQuery): readonly string[] {
+  // SECURITY: fail closed — a `secret()` that reached the database without the guard could not be hidden by name.
+  if (readsSecret(query.query)) throw new Error(withCode('D10', 'A statement that reads a value with secret() reached the connection without the secret guard: the statement ran, but its rows were refused. See docs/migrations.md#secret-columns.'));
+  return [];
 }
 
 class RelationTransformer extends OperationNodeTransformer {

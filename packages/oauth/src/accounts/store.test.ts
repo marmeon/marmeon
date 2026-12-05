@@ -307,7 +307,7 @@ describe.each(drivers)('SocialAccountStore on %s', (driver) => {
   it('the stub migration creates every column the store reads', async () => {
     const record = await created(1);
     const row = (await rows())[0]!;
-    for (const column of SOCIAL_ACCOUNT_COLUMNS) expect(Object.keys(row), column).toContain(column);
+    for (const column of SOCIAL_ACCOUNT_COLUMNS) expect(row, column).toHaveProperty(column);
     expect(record.id).toBe(Number(row.id));
     expect(await store.touch(record.id, socialUser({ email: null, nickname: 'ada2' }))).toBe(true);
     expect(await store.find('github', 'gh-1')).toMatchObject({ email: null, nickname: 'ada2' });

@@ -13,6 +13,7 @@ import { MarmeonDriver, DatabaseConnectionError, shielded, unshielded, multipleC
 import { InfrastructureDriver, type InfrastructureUsage } from './infrastructure.ts';
 import { onlyMigratorTables, registerInspection, registerMigrator } from './migrator-connection.ts';
 import { SchemaMetadata, type SchemaSource } from './metadata.ts';
+import { guardHiddenRows } from './hidden-rows.ts';
 import { createMysqlDialect } from './mysql.ts';
 import { unknownDriver } from './supported-driver.ts';
 import { MigrationStateError } from './migration-state.ts';
@@ -308,6 +309,7 @@ export class Connections {
       // In this order: placeholders resolved, then the relations' JSON built and the query checked for secret columns.
       const plugins = [resolver, relations];
       const db = new Kysely<any>({ dialect, plugins, log: (event) => this.#log(name, event) });
+      guardHiddenRows(db.getExecutor());
       // The migrator's own way to the same connections (see migrator-connection.ts): it must reach a database `db` refuses (migrations pending,
       // a record of migrations of a newer Marmeon, tables and no record), and `db:show` looks at one. Their driver reports the queries itself:
       // Kysely instances patching one shared connection would log each query twice.

@@ -89,8 +89,8 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
     it('keeps what it is given: the (already encrypted) secret and the hashes, nothing else', async () => {
       await confirmed(1, ['hash-a']);
       const db = connections.get<{ [TWO_FACTOR_TABLE]: TwoFactorTable; [RECOVERY_CODES_TABLE]: RecoveryCodeTable }>();
-      expect(await db.selectFrom(own.twoFactor as typeof TWO_FACTOR_TABLE).select((eb) => [secret(eb, 'secret')]).execute()).toEqual([{ secret: 'enc-2' }]);
-      expect(await db.selectFrom(own.recoveryCodes as typeof RECOVERY_CODES_TABLE).select((eb) => [secret(eb, 'code_hash'), 'used_at']).execute()).toEqual([{ code_hash: 'hash-a', used_at: null }]);
+      expect(await db.selectFrom(own.twoFactor as typeof TWO_FACTOR_TABLE).select((eb) => [secret(eb, 'secret')]).execute()).toMatchObject([{ secret: 'enc-2' }]);
+      expect(await db.selectFrom(own.recoveryCodes as typeof RECOVERY_CODES_TABLE).select((eb) => [secret(eb, 'code_hash'), 'used_at']).execute()).toMatchObject([{ code_hash: 'hash-a', used_at: null }]);
     });
 
     it('confirm rolls back completely when the recovery codes cannot be stored', async () => {

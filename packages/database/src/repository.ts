@@ -820,8 +820,9 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     }
     if (keyClass === undefined) return (await query.executeTakeFirst()) as RowOf<DB[T]> | undefined;
     for (const record of (await query.select(keyRead(key) as never).limit(2).execute()) as Record<string, unknown>[]) {
-      const { [KEY_ALIAS]: stored, ...row } = record;
-      if (sameMysqlKey(keyClass, compared, stored)) return row as RowOf<DB[T]>;
+      const stored = record[KEY_ALIAS];
+      delete record[KEY_ALIAS];
+      if (sameMysqlKey(keyClass, compared, stored)) return record as RowOf<DB[T]>;
     }
     return undefined;
   }
@@ -933,8 +934,9 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     if (rows.length > 1) throw new TypeError(this.#looseMessage(method, key.column, rows.length));
     const record = rows[0] as Record<string, unknown> | undefined;
     if (record === undefined) return undefined;
-    const { [KEY_ALIAS]: stored, ...row } = record;
-    return key.matches!(stored) ? row : undefined;
+    const stored = record[KEY_ALIAS];
+    delete record[KEY_ALIAS];
+    return key.matches!(stored) ? record : undefined;
   }
 
   #looseMessage(method: string, column: string, count: number): string {
@@ -1034,13 +1036,14 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     for (const [at, { column }] of exact.entries()) query = query.select(keyRead(column, `${KEY_ALIAS}${at}`) as never);
     const record = (await query.executeTakeFirst()) as Record<string, unknown> | undefined;
     if (record === undefined) return undefined;
-    const row: Record<string, unknown> = {};
     const stored: unknown[] = [];
-    for (const [name, field] of Object.entries(record)) {
-      if (name.startsWith(KEY_ALIAS)) stored[Number(name.slice(KEY_ALIAS.length))] = field;
-      else row[name] = field;
+    // The key reads are hidden properties of the row (`secret()`): `Object.entries` does not list them.
+    for (const name of Object.getOwnPropertyNames(record)) {
+      if (!name.startsWith(KEY_ALIAS)) continue;
+      stored[Number(name.slice(KEY_ALIAS.length))] = record[name];
+      delete record[name];
     }
-    return exact.every(({ kind, value }, at) => sameMysqlKey(kind, value, stored[at])) ? (row as RowOf<DB[T]>) : undefined;
+    return exact.every(({ kind, value }, at) => sameMysqlKey(kind, value, stored[at])) ? (record as RowOf<DB[T]>) : undefined;
   }
 
   #statics(): RepositoryStatics {
