@@ -127,6 +127,99 @@ export const HANDLED_KINDS = {
 } as const satisfies Record<string, { readonly visits: readonly string[]; readonly skips: Readonly<Record<string, string>> }>;
 
 /**
+ * What a property of a statement holds: the kind of node a builder puts there, `*` for an expression of any kind (a source, a value, a
+ * modifier of raw text), or a tuple of one of those for a list of them.
+ * @internal
+ */
+export type Expected = OperationNodeKind | '*' | readonly [OperationNodeKind | '*'];
+
+/** The properties of a statement that hold nodes: all but the ones its shape skips. */
+type Held<K extends keyof typeof STATEMENT_SHAPES> = {
+  readonly [P in keyof (typeof STATEMENT_SHAPES)[K] as (typeof STATEMENT_SHAPES)[K][P] extends 'skip' ? never : P]: Expected;
+};
+
+/**
+ * What each property of each statement holds, for every property that is not skipped: a missing or an extra key is a compile error. A raw
+ * node that carries the properties of the kind expected is refused (D10): the compiler would write its text and what it holds, and the
+ * guard would have read the properties it was never given.
+ * @internal
+ */
+export const EXPECTED_KINDS = {
+  SelectQueryNode: {
+    with: 'WithNode',
+    from: 'FromNode',
+    joins: ['JoinNode'],
+    selections: ['SelectionNode'],
+    distinctOn: ['*'],
+    groupBy: 'GroupByNode',
+    orderBy: 'OrderByNode',
+    where: 'WhereNode',
+    having: 'HavingNode',
+    frontModifiers: ['SelectModifierNode'],
+    endModifiers: ['SelectModifierNode'],
+    limit: 'LimitNode',
+    offset: 'OffsetNode',
+    fetch: 'FetchNode',
+    top: 'TopNode',
+    setOperations: ['SetOperationNode'],
+    explain: 'ExplainNode',
+  },
+  InsertQueryNode: {
+    with: 'WithNode',
+    into: 'TableNode',
+    columns: ['ColumnNode'],
+    values: '*',
+    returning: 'ReturningNode',
+    onConflict: 'OnConflictNode',
+    onDuplicateKey: 'OnDuplicateKeyNode',
+    orAction: 'OrActionNode',
+    endModifiers: ['*'],
+    top: 'TopNode',
+    output: 'OutputNode',
+    explain: 'ExplainNode',
+  },
+  UpdateQueryNode: {
+    with: 'WithNode',
+    table: '*',
+    from: 'FromNode',
+    joins: ['JoinNode'],
+    where: 'WhereNode',
+    updates: ['ColumnUpdateNode'],
+    returning: 'ReturningNode',
+    endModifiers: ['*'],
+    limit: 'LimitNode',
+    top: 'TopNode',
+    output: 'OutputNode',
+    orderBy: 'OrderByNode',
+    explain: 'ExplainNode',
+  },
+  DeleteQueryNode: {
+    with: 'WithNode',
+    from: 'FromNode',
+    using: 'UsingNode',
+    joins: ['JoinNode'],
+    where: 'WhereNode',
+    returning: 'ReturningNode',
+    orderBy: 'OrderByNode',
+    limit: 'LimitNode',
+    endModifiers: ['*'],
+    top: 'TopNode',
+    output: 'OutputNode',
+    explain: 'ExplainNode',
+  },
+  MergeQueryNode: {
+    with: 'WithNode',
+    into: '*',
+    using: 'JoinNode',
+    whens: ['WhenNode'],
+    top: 'TopNode',
+    returning: 'ReturningNode',
+    output: 'OutputNode',
+    endModifiers: ['*'],
+  },
+} as const satisfies { readonly [K in keyof typeof STATEMENT_SHAPES]: Held<K> };
+
+/**
  * Every kind of node Kysely has, and what the guard's walk does with it. `satisfies` makes a kind Kysely adds a compile error here, and
  * {@link childrenOf} refuses one that still gets through at runtime (a plugin's node, a newer Kysely than the types).
  *

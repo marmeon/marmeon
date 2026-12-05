@@ -1204,6 +1204,197 @@ describe.each(driversWithMysql)('a name or a clause the guard resolved the way t
     });
   });
 
+  // SQLite flattens a derived table and a common table expression and moves a condition into a table function wherever it stands.
+  describe.runIf(driver === 'sqlite')('a table function behind a derived table, a common table expression or a having (SQLite)', () => {
+    const feeds = (column: string) => (e: any) => e.fn('json_array', [e.ref(column)]);
+    const derived = () => db.selectFrom('json_each').select(['value', 'json']).as('d');
+
+    const shapes: Record<string, () => { execute(): Promise<unknown> }> = {
+      'a derived table': () => counting().selectFrom([derived(), 'accounts as a']).where('d.json' as never, '=', feeds('a.password') as never).select('d.value' as never),
+      'a common table expression': () => counting().with('d', (q: any) => q.selectFrom('json_each').select(['value', 'json'])).selectFrom(['d', 'accounts as a'] as never).where('d.json' as never, '=', feeds('a.password') as never).select('d.value' as never),
+      'a join on a derived table': () => counting().selectFrom('accounts as a').innerJoin(derived(), (j: any) => j.on('d.json', '=', feeds('a.password'))).select('d.value' as never),
+      'a having': () => counting().selectFrom(['accounts as a', 'json_each as j'] as never).select('j.value' as never).groupBy(['j.value', 'j.json', 'a.password'] as never).having('j.json' as never, '=', feeds('a.password') as never),
+    };
+
+    it.each(Object.keys(shapes))('is fed through %s: refused, and what it holds in no way comes out', async (shape) => {
+      await refused(shapes[shape]!);
+    });
+
+    it('reads a column that is no secret one the same way', async () => {
+      const rows = await counting().selectFrom([derived(), 'accounts as a']).where('d.json' as never, '=', feeds('a.email') as never).select('d.value' as never).execute();
+      expect(rows).toEqual([{ value: 'ada@example.com' }]);
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('a table function written as a function call or as raw text (SQLite)', () => {
+    const feeds = (e: any) => e.fn('json_array', [e.ref('a.password')]);
+    const call = () => db.fn('json_each', []).as('j');
+    const text = () => sql`json_each`.as('j');
+    // What it returns is read as text of the statement: the guard can only refuse the condition that feeds it.
+    const value = sql<string>`j.value`.as('v');
+    const shapes: Record<string, () => { execute(): Promise<unknown> }> = {
+      'a function call': () => (counting() as any).selectFrom(['accounts as a', call()] as never).where('j.json' as never, '=', feeds as never).select(value as never),
+      'raw text': () => (counting() as any).selectFrom(['accounts as a', text()] as never).where('j.json' as never, '=', feeds as never).select(value as never),
+      'a join on a function call': () => (counting() as any).selectFrom('accounts as a').innerJoin(call() as never, (j: any) => j.on('j.json', '=', feeds)).select(value as never),
+      'a having': () => (counting() as any).selectFrom(['accounts as a', call()] as never).select(value as never).groupBy(['j.value', 'j.json', 'a.password'] as never).having('j.json' as never, '=', feeds as never),
+    };
+
+    it.each(Object.keys(shapes))('is fed by a condition when it is %s: refused', async (shape) => {
+      expect((await outcome(shapes[shape]!))?.message).toMatch(/^\[marmeon:D(9|10)\] /);
+      expect(statements).toBe(0);
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('a table function inside a derived table or a common table expression, fed from outside (SQLite)', () => {
+    const feeds = (e: any) => e.fn('json_array', [e.ref('a.password')]);
+    const item = (kind: 'function' | 'raw') => (kind === 'function' ? db.fn('json_each', []).as('j') : sql`json_each`.as('j'));
+    const inner = (kind: 'function' | 'raw') => db.selectFrom(item(kind) as never).select([sql<string>`j.value`.as('value'), sql<string>`j.json`.as('json')] as never);
+    const value = sql<string>`d.value`.as('v');
+    const shapes: Record<string, () => { execute(): Promise<unknown> }> = {
+      'a function item in a derived table': () => (counting() as any).selectFrom([inner('function').as('d'), 'accounts as a']).where('d.json', '=', feeds).select(value),
+      'a raw item in a derived table': () => (counting() as any).selectFrom([inner('raw').as('d'), 'accounts as a']).where('d.json', '=', feeds).select(value),
+      'a function item in a common table expression': () => (counting() as any).with('d', () => inner('function')).selectFrom(['d', 'accounts as a']).where('d.json', '=', feeds).select(value),
+      'a raw item in a common table expression': () => (counting() as any).with('d', () => inner('raw')).selectFrom(['d', 'accounts as a']).where('d.json', '=', feeds).select(value),
+    };
+
+    it.each(Object.keys(shapes))('is fed by a condition outside when it is %s: refused', async (shape) => {
+      expect((await outcome(shapes[shape]!))?.message).toMatch(/^\[marmeon:D(9|10)\] /);
+      expect(statements).toBe(0);
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('a common table expression whose body is raw text (SQLite)', () => {
+    const feeds = (e: any) => e.fn('json_array', [e.ref('a.password')]);
+    const body = () => sql`(select value, json from json_each)`;
+    const value = sql<string>`d.value`.as('v');
+
+    it('is fed by a condition around it: refused in a where', async () => {
+      await refused(() => (counting() as any).with('d', body).selectFrom(['d', 'accounts as a']).where('d.json', '=', feeds).select(value), 'D9');
+    });
+
+    it('is fed by a condition around it: refused in a join on', async () => {
+      await refused(() => (counting() as any).with('d', body).selectFrom('accounts as a').innerJoin('d', (j: any) => j.on('d.json', '=', feeds)).select(value), 'D9');
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('a raw-body common table expression reached through a derived table or a second one (SQLite)', () => {
+    const feeds = (e: any) => e.fn('json_array', [e.ref('a.password')]);
+    const body = () => sql`(select value, json from json_each)`;
+    const inner = (from: string) => db.selectFrom(from as never).select([sql<string>`${sql.raw(from)}.value`.as('value'), sql<string>`${sql.raw(from)}.json`.as('json')] as never);
+    const value = sql<string>`e.value`.as('v');
+
+    it('is fed by a condition outside a derived table over it', async () => {
+      await refused(() => (counting() as any).with('d', body).selectFrom([inner('d').as('e'), 'accounts as a']).where('e.json', '=', feeds).select(value), 'D9');
+    });
+
+    it('is fed by a condition outside a second common table expression over it', async () => {
+      await refused(() => (counting() as any).with('d', body).with('e', () => inner('d')).selectFrom(['e', 'accounts as a']).where('e.json', '=', feeds).select(value), 'D9');
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('a raw-body common table expression that holds a select asking for a secret column (SQLite)', () => {
+    const body = () => sql`(select * from ${eb.selectFrom('accounts').select((e: any) => [secret(e, 'password' as never)] as never)})`;
+    const feeds = (e: any) => e.fn('json_array', [e.ref('x.password')]);
+
+    it('is refused: what it holds under secret() is not a column a condition may feed into a function (L1)', async () => {
+      const error = await outcome(() => (counting() as any).with('x', body).selectFrom(['x', 'json_each as j']).where('j.json', '=', feeds).select('j.value'));
+      expect(error?.message).toMatch(/^\[marmeon:D9\] .*password of a subquery/);
+      expect(statements).toBe(0);
+    });
+
+    it('is refused when a subquery in an `in` feeds it (L2)', async () => {
+      const inSelect = (e: any) => e.selectFrom('x').select(e.fn('json_array', [e.ref('x.password')]).as('v'));
+      const error = await outcome(() => (counting() as any).with('x', body).selectFrom('json_each as j').select('j.value').where('j.json', 'in', inSelect));
+      expect(error?.message).toMatch(/^\[marmeon:D9\] .*password of a subquery/);
+      expect(statements).toBe(0);
+    });
+
+    it('is refused when the body is a write that returns the column under secret() (L3)', async () => {
+      const write = (q: any) => q.updateTable('accounts').set({ email: 'ada@example.com' }).returning((e: any) => [secret(e, 'password' as never)]);
+      const error = await outcome(() => (counting() as any).with('x', write).selectFrom(['x', 'json_each as j']).where('j.json', '=', feeds).select('j.value'));
+      expect(error?.message).toMatch(/^\[marmeon:D9\] .*password of a subquery/);
+      expect(statements).toBe(0);
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('a condition that names a column of a source whose columns are not known (SQLite)', () => {
+    const body = () => sql`(select id, name from users)`;
+
+    const name = sql<string>`c.name`.as('n');
+    const shapes: Record<string, () => { execute(): Promise<unknown> }> = {
+      'a qualified column of a raw-body common table expression': () => (counting() as any).with('c', body).selectFrom('c').select(name).where('c.name', '=', 'Ada'),
+      'an unqualified column of it': () => (counting() as any).with('c', body).selectFrom('c').select(name).where('name', '=', 'Ada'),
+      'a column of it in a join on': () => (counting() as any).with('c', body).selectFrom('users').innerJoin('c', 'c.id', 'users.id').select('users.id').where('users.name', '=', 'Ada'),
+      'a column of a raw table item': () => (counting() as any).selectFrom(sql.table('users').as('u')).select(sql<string>`u.name`.as('n')).where('u.name', '=', 'Ada'),
+    };
+
+    it.each(Object.keys(shapes))('is no refusal for %s: the column is not secret and its value stays in the database', async (shape) => {
+      expect((await shapes[shape]!().execute()) as unknown[]).toHaveLength(1);
+    });
+
+    it('is still refused when the same condition names a secret column of a typed source', async () => {
+      const call = db.fn('json_each', []).as('j');
+      await refused(() => (counting() as any).selectFrom(['accounts as a', call]).select(sql`j.value`.as('v')).where('j.json', '=', (e: any) => e.fn('json_array', [e.ref('a.password')])), 'D9');
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('an update fed through a derived table over a table function (SQLite)', () => {
+    it('is refused in its conditions, as a select is', async () => {
+      const derived = db.selectFrom('json_each').select(['value', 'json']).as('d');
+      await refused(() => counting().updateTable('accounts').from(derived).set({ email: sql`d.value` } as never).where('d.json' as never, '=', (e: any) => e.fn('json_array', [e.ref('accounts.password')])));
+    });
+  });
+
+  describe.runIf(driver === 'sqlite')('secretEquals() next to a table the migrations do not list (SQLite)', () => {
+    const view = async () => void (await sql`create view if not exists account_emails as select id as account_id, email from accounts`.execute(db));
+
+    it('compares the column with the bound value, and the value is all that can reach a table function', async () => {
+      await view();
+      const equal = (e: any) => secretEquals(e, 'accounts.password' as never, HASH as never);
+      expect(await counting().selectFrom('accounts').innerJoin('account_emails as v', 'v.account_id', 'accounts.id').select('v.email' as never).where(equal).execute()).toEqual([{ email: 'ada@example.com' }]);
+      // A condition that feeds the table function from another column of the row: the bound value is the one that the comparison names.
+      const rows = await counting().selectFrom(['accounts as a', 'json_each as j'] as never).select('j.value' as never).where((e: any) => secretEquals(e, 'a.password' as never, HASH as never)).where('j.json' as never, '=', (e: any) => e.fn('json_array', [e.ref('a.email')])).execute();
+      expect(JSON.stringify(rows)).not.toContain('argon2id');
+    });
+
+    // Only `column = <bound value>` is allowed: a column against a column, a literal or a plain `where()` is read like a selection.
+    const conditions: Record<string, (e: any) => unknown> = {
+      'a column compared with a column': (e: any) => e(e.ref('accounts.password'), '=', e.ref('v.email')),
+      'the same as raw text': (e: any) => sql<boolean>`${e.ref('accounts.password')} = ${e.ref('v.email')}`,
+      'a column compared with a literal': (e: any) => sql<boolean>`${e.ref('accounts.password')} = ${e.lit(1)}`,
+      'a plain where() on a secret column': (e: any) => e('accounts.password', '=', HASH),
+      'a plain where() on a secret column in a subquery': (e: any) => e.exists(e.selectFrom('accounts').select(e.lit(1).as('one')).where('accounts.password', '=', HASH)),
+    };
+
+    it.each(Object.keys(conditions))('refuses %s, and names the table that makes it so', async (name) => {
+      await view();
+      const error = await outcome(() => counting().selectFrom('accounts').innerJoin('account_emails as v', 'v.account_id', 'accounts.id').select('v.email' as never).where(conditions[name] as never));
+      expect(error?.message).toMatch(/^\[marmeon:D9\] .*A condition is read like a selection here: `account_emails` may be a table function, which SQLite feeds from a condition/);
+      // The sentence is said once, however deep the condition stands.
+      expect(error?.message.match(/A condition is read like a selection here/g)).toHaveLength(1);
+    });
+  });
+
+  it.runIf(driver === 'pgsql')('refuses a long name that the other rules reach through a whole row', async () => {
+    const long = 'x'.repeat(63);
+    await refused(() => counting().selectFrom(`accounts as ${long}` as never).select((e: any) => e.fn('to_json', [e.table(`${long}b`)]).as('row')), 'D10');
+  });
+
+  describe('a table or a view made from a select', () => {
+    const secrets = (e: any) => [secret(e, 'password' as never)];
+
+    it('is refused when the select outputs a secret column', async () => {
+      await refused(() => counting().schema.createTable('dump').as(db.selectFrom('accounts').select(secrets as never) as never) as never);
+      await refused(() => counting().schema.createView('dump_view').as(db.selectFrom('accounts').select(secrets as never) as never) as never);
+    });
+
+    it('is made from columns that are no secret ones', async () => {
+      await counting().schema.createTable('dump_ok').as(db.selectFrom('accounts').select(['id', 'email']) as never).execute();
+      await counting().schema.createView('dump_view_ok').as(db.selectFrom('accounts').select(['id', 'email']) as never).execute();
+      expect(statements).toBe(2);
+    });
+  });
+
   describe('every node kind the walk lists', () => {
     it('reads the expressions the builder offers: a case, a cast, a negation, a range and a tuple', async () => {
       const rows = await counting()

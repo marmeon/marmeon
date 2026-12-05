@@ -4,7 +4,7 @@ import { TableNode, type RootOperationNode } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { SchemaMetadata } from './metadata.ts';
 import { guardSecrets } from './secret-guard.ts';
-import { childrenOf, HANDLED_KINDS, NODE_KINDS, STATEMENT_SHAPES } from './secret-guard-nodes.ts';
+import { childrenOf, EXPECTED_KINDS, type Expected, HANDLED_KINDS, NODE_KINDS, STATEMENT_SHAPES } from './secret-guard-nodes.ts';
 
 // The guard decides what to do with every property of the nodes it walks. A property a newer Kysely adds is on no list, so these tests
 // turn red until someone reads what the property holds and files it under `visit`, `scan`, `read`, `source` or `skip`.
@@ -151,6 +151,9 @@ const WRAPPED: Record<string, (node: object, kind: string) => object> = {
   selections: (node) => [{ kind: 'SelectionNode', selection: node }],
   setOperations: (node) => [{ kind: 'SetOperationNode', operator: 'union', expression: node, all: false }],
   returning: (node) => ({ kind: 'ReturningNode', selections: [{ kind: 'SelectionNode', selection: node }] }),
+  frontModifiers: (node) => [{ kind: 'SelectModifierNode', rawModifier: node }],
+  endModifiers: (node, kind) => (kind === 'SelectQueryNode' ? [{ kind: 'SelectModifierNode', rawModifier: node }] : [node]),
+  output: (node) => ({ kind: 'OutputNode', selections: [{ kind: 'SelectionNode', selection: node }] }),
   using: (node, kind) => (kind === 'DeleteQueryNode' ? { kind: 'UsingNode', tables: [node] } : { kind: 'JoinNode', joinType: 'InnerJoin', table: node }),
 };
 
@@ -322,5 +325,72 @@ describe('every kind the walk lists', () => {
       const body = { ...BASE.SelectQueryNode, selections: [{ kind: 'SelectionNode', selection }] };
       expect(() => guard({ ...BASE.SelectQueryNode, with: { kind: 'WithNode', expressions: [{ kind: 'CommonTableExpressionNode', name: { kind: 'CommonTableExpressionNameNode', table: TableNode.create('c') }, expression: body }] } })).toThrow(expected);
     }
+  });
+});
+
+describe('what each property of a statement holds', () => {
+  it.each(Object.entries(STATEMENT_SHAPES))('is given for every property of %s that is not skipped, and for no other', (kind, shape) => {
+    const held = Object.entries(shape).filter(([, mode]) => mode !== 'skip').map(([property]) => property).sort();
+    expect(Object.keys(EXPECTED_KINDS[kind as keyof typeof EXPECTED_KINDS]).sort()).toEqual(held);
+  });
+
+  it('expects an expression of any kind only in the slots that hold one', () => {
+    const anyKind = Object.entries(EXPECTED_KINDS).flatMap(([kind, held]) =>
+      Object.entries(held as Record<string, Expected>).filter(([, expected]) => expected === '*' || (Array.isArray(expected) && expected[0] === '*')).map(([property]) => `${kind}.${property}`),
+    );
+    expect(anyKind.sort()).toEqual([
+      'DeleteQueryNode.endModifiers',
+      'InsertQueryNode.endModifiers',
+      'InsertQueryNode.values',
+      'MergeQueryNode.endModifiers',
+      'MergeQueryNode.into',
+      'SelectQueryNode.distinctOn',
+      'UpdateQueryNode.endModifiers',
+      'UpdateQueryNode.table',
+    ]);
+  });
+});
+
+describe('a raw node in a slot of a statement', () => {
+  // The compiler writes a raw node as its text and what it holds. This one holds a column of a table with a secret column, bare (only a
+  // read refuses it) and a select that outputs one (a walk refuses it), and it carries the properties of what the slot expects. A slot
+  // that takes it for what it expects reads nothing of what it holds; a slot that expects any expression walks it. Either way: refused.
+  const select = { ...BASE.SelectQueryNode, selections: [{ kind: 'SelectionNode', selection: PASSWORD }] };
+  const holds = { kind: 'RawNode', sqlFragments: ['', ' ', ''], parameters: [PASSWORD, select], froms: [accounts], joinType: 'InnerJoin', table: TableNode.create('c'), selections: [id], selection: id.selection, expressions: [], tables: [accounts], on: raw('true'), updates: [], items: [] };
+  const lists = new Set(['joins', 'selections', 'setOperations', 'whens', 'columns', 'updates', 'distinctOn', 'endModifiers', 'frontModifiers']);
+  const cases = Object.entries(STATEMENT_SHAPES).flatMap(([kind, shape]) => Object.entries(shape).filter(([, mode]) => mode !== 'skip').map(([property]) => [kind, property] as const));
+
+  // The same, holding nothing a walk would refuse: a slot that expects a kind refuses it for its kind alone.
+  const benign = { ...holds, parameters: [] };
+  const anyKind = (kind: string, property: string) => {
+    const expected = (EXPECTED_KINDS[kind as keyof typeof EXPECTED_KINDS] as Record<string, Expected | undefined>)[property];
+    return expected === undefined || expected === '*' || expected[0] === '*';
+  };
+
+  it.each(cases)('%s.%s refuses it', (kind, property) => {
+    const base = BASE[kind as keyof typeof BASE];
+    const node = anyKind(kind, property) ? holds : benign;
+    expect(() => guard({ ...base, [property]: lists.has(property) ? [node] : node })).toThrow(refusal);
+    // As the list itself, for a slot that holds a list.
+    if (lists.has(property)) expect(() => guard({ ...base, [property]: node })).toThrow(refusal);
+  });
+
+  it.each([
+    ['the expressions of a with clause', { ...BASE.SelectQueryNode, with: { kind: 'WithNode', expressions: [{ ...benign, name: { kind: 'CommonTableExpressionNameNode', table: TableNode.create('c') }, expression: BASE.SelectQueryNode }] } }],
+    ['the name of a common table expression', { ...BASE.SelectQueryNode, with: { kind: 'WithNode', expressions: [{ kind: 'CommonTableExpressionNode', name: benign, expression: BASE.SelectQueryNode }] } }],
+    ['the tables of a delete using', { ...BASE.DeleteQueryNode, using: { ...benign } }],
+    ['the join a merge uses', { ...BASE.MergeQueryNode, using: benign }],
+    ['the assignments of an upsert', { ...BASE.InsertQueryNode, onConflict: { kind: 'OnConflictNode', updates: [benign] } }],
+    ['the assignments of a duplicate key', { ...BASE.InsertQueryNode, onDuplicateKey: { kind: 'OnDuplicateKeyNode', updates: [benign] } }],
+    ['the assignments of a merge', { ...BASE.MergeQueryNode, whens: [{ kind: 'WhenNode', condition: raw('true'), result: { kind: 'UpdateQueryNode', updates: [benign] } }] }],
+  ])('%s refuses it', (_, node) => {
+    expect(() => guard(node)).toThrow(refusal);
+  });
+
+  it('refuses a long name where a whole row is read, on Postgres', () => {
+    const long = 'x'.repeat(63);
+    const selection = { kind: 'SelectionNode', selection: { kind: 'FunctionNode', func: 'to_json', arguments: [{ kind: 'TableNode', table: { kind: 'SchemableIdentifierNode', identifier: ident(`${long}b`) } }] } };
+    const node = { ...BASE.SelectQueryNode, from: { kind: 'FromNode', froms: [{ kind: 'AliasNode', node: accounts, alias: ident(long) }] }, selections: [selection] };
+    expect(() => guardSecrets(node as unknown as RootOperationNode, new SchemaMetadata('pgsql'))).toThrow(/^\[marmeon:D10\] .*63 bytes/);
   });
 });
