@@ -150,8 +150,7 @@ describe.each(driversWithMysql)('a relation callback that joins the table it is 
   });
 
   it.runIf(driver === 'pgsql')('keeps a typed table function that reads the outer row working', async () => {
-    const series = (q: any) =>
-      q.innerJoin((eb: any) => eb.fn('generate_series', [eb.ref('users.id'), eb.ref('users.id')]).as('t'), 't.t', 'posts.author_id');
+    const series = (q: any) => q.innerJoin((eb: any) => eb.fn('generate_series', [eb.ref('users.id'), eb.ref('users.id')]).as('t'), 't.t', 'posts.author_id');
     expect(await asked(series).whereHas()).toEqual([{ name: 'Ada' }]);
   });
 
@@ -280,6 +279,75 @@ describe.each(driversWithMysql)('a relation callback that joins the table it is 
       expect(viaDefinition).toEqual([{ name: 'root', kids: [{ name: 'a' }, { name: 'b' }] }]);
     }
   });
+
+  it('refuses a union in the callback of with() and withRelation() — its other rows would reach every row, soft-deleted ones too', async () => {
+    const union = (q: any) => q.select('posts.title').union((eb: any) => eb.selectFrom('posts').select('title'));
+    const unionAll = (q: any) => q.select('posts.title').unionAll((eb: any) => eb.selectFrom('posts').select('title'));
+    const refusal = /loads the related rows its callback's conditions match — (union|unionAll)\(\) in the callback would add rows of other owners/;
+    await expect(db.selectFrom('users').select('name').with('authored_posts', union).execute()).rejects.toThrow(refusal);
+    await expect(db.selectFrom('users').select('name').with('authored_posts', unionAll).execute()).rejects.toThrow(refusal);
+    await expect(db.selectFrom('users').select('name').withRelation('posts', { table: 'posts', foreignKey: 'author_id' }, union).execute()).rejects.toThrow(
+      refusal,
+    );
+  });
+
+  // with() does not run on MySQL on this branch.
+  it.runIf(driver !== 'mysql').each(['intersect', 'except'] as const)(
+    'refuses a union inside the operand of an %s() — Kysely writes the chain flat',
+    async (operator) => {
+      const nested = (q: any) =>
+        q
+          .select('posts.title')
+          [operator]((eb: any) => eb.selectFrom('posts').select('title').where('title', '=', 'nope').union(eb.selectFrom('posts').select('title')));
+      const refusal = /in the callback would add rows of other owners/;
+      await expect(db.selectFrom('users').select('name').with('authored_posts', nested).execute()).rejects.toThrow(refusal);
+      await expect(db.selectFrom('users').select('name').withRelation('posts', { table: 'posts', foreignKey: 'author_id' }, nested).execute()).rejects.toThrow(
+        refusal,
+      );
+    },
+  );
+
+  it.runIf(driver !== 'mysql')('refuses a raw operand of an intersect that holds a union, and keeps one without', async () => {
+    const withUnion = (q: any) => q.select('posts.title').intersect(sql<{ title: string }>`select title from posts where 1 = 0 UNION select title from posts`);
+    const without = (q: any) => q.select('posts.title').intersect(sql<{ title: string }>`select title from posts where title = 'First'`);
+    const refusal = /in the callback would add rows of other owners/;
+    await expect(db.selectFrom('users').select('name').with('authored_posts', withUnion).execute()).rejects.toThrow(refusal);
+    await expect(db.selectFrom('users').select('name').withRelation('posts', { table: 'posts', foreignKey: 'author_id' }, withUnion).execute()).rejects.toThrow(
+      refusal,
+    );
+    const rows = await db.selectFrom('users').select('name').with('authored_posts', without).orderBy('name').execute();
+    expect(rows).toEqual([
+      { name: 'Ada', authored_posts: [{ title: 'First' }] },
+      { name: 'Alan', authored_posts: [] },
+    ]);
+  });
+
+  it.runIf(driver !== 'mysql')(
+    'keeps loading when the callback ends in an intersect or an except — they only take rows away from the linked select',
+    async () => {
+      const posts = (eb: any) => eb.selectFrom('posts').select('title').where('title', '=', 'First');
+      const intersect = await db
+        .selectFrom('users')
+        .select('name')
+        .with('authored_posts', (q: any) => q.select('posts.title').intersect(posts))
+        .orderBy('name')
+        .execute();
+      expect(intersect).toEqual([
+        { name: 'Ada', authored_posts: [{ title: 'First' }] },
+        { name: 'Alan', authored_posts: [] },
+      ]);
+      const except = await db
+        .selectFrom('users')
+        .select('name')
+        .with('authored_posts', (q: any) => q.select('posts.title').except(posts))
+        .orderBy('name')
+        .execute();
+      expect(except).toEqual([
+        { name: 'Ada', authored_posts: [{ title: 'Second' }] },
+        { name: 'Alan', authored_posts: [] },
+      ]);
+    },
+  );
 
   it('refuses a self-relation whose callback joins the table again under its own name', async () => {
     await expect(

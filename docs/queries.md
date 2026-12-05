@@ -541,7 +541,7 @@ The callback gets the related table's query. Select, filter, order and limit it 
 `` links.where(sql<boolean>`profile_links.label <> users.name`) ``. When it selects columns of that table, the relation holds those
 columns. A column under another name (`'label as title'`) does not count: it comes on top of every column but the secret ones,
 until the callback names one column of the table as it is. When it selects none, because it only orders, filters or nests, the
-relation keeps every column but the secret ones. `selectAll()` means the same:
+relation keeps every column but the secret ones. `selectAll()` means the same. A `union()` or `unionAll()` in the callback is refused, because the rows of its other select would belong to no outer row; `intersect()` and `except()` only take rows away and work, unless a union is inside one of their selects, which is refused too (a raw operand counts when its text has the word `union`, also inside a string). Raw SQL in a selection or a condition is not read, so a union it writes goes unchecked. A callback narrows, orders, limits and nests:
 
 ```ts
 this.#db
@@ -623,7 +623,7 @@ common table expression or a subquery without named columns (`selectAll()`) is l
 
 A callback that joins a table, or a derived table, under the name of the table the relation is loaded for (`users`, in `users.with('posts')`) is refused with
 an error before the query runs, because SQL would read the relation's link to the outer row as that join. MySQL may fold every letter, so there a name that differs only by case is refused on every server, also one that tells case apart. A pivot named like the outer table is refused. Raw SQL is not
-parsed, so the text of a raw table or derived table (a ``sql`…` `` template) and the raw SQL inside the arguments of a joined function are read: a join is refused when a whole word of that text, or an escaped identifier (`U&"…"`), may spell the outer name, also when its alias is another one. Use a query builder subquery instead of raw SQL for a derived table, and `eb.ref()` instead of raw SQL in a function's arguments; neither is read. Raw SQL in a join condition or inside a builder subquery is not read either, so raw SQL that brings a table into the FROM from there goes unchecked: keep the join to the builder. Give the joined source another alias (`innerJoin('users as author', …)`). A relation of a table to itself needs no alias: the related
+parsed, so the text of a raw table or derived table (a ``sql`…` `` template) and the raw SQL inside the arguments of a joined function are read: a join is refused when a whole word of that text, or an escaped identifier (`U&"…"`), may spell the outer name, also when its alias is another one. Use a query builder subquery instead of raw SQL for a derived table, and `eb.ref()` instead of raw SQL in a function's arguments; neither is read. Raw SQL in a selection, a condition, a join condition, inside a builder subquery or in `modifyFront()` and `modifyEnd()` is not read either, so a table or a union that raw SQL brings in from there goes unchecked: keep the join to the builder. Give the joined source another alias (`innerJoin('users as author', …)`). A relation of a table to itself needs no alias: the related
 side gets a name of its own, and a callback names it by the table's name.
 
 ### Writing through relations
