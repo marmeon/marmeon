@@ -207,7 +207,7 @@ describe('SESSION_DRIVER', () => {
 
   it('database: names what is missing at startup', async () => {
     await expect(boot({ SESSION_DRIVER: 'database' }, [])).rejects.toThrow(
-      'SESSION_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (installed packages register it: marmeon discover).',
+      'SESSION_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).',
     );
     await expect(boot({ SESSION_DRIVER: 'database', SESSION_CONNECTION: 'reporting', DB_MANAGED: 'false', DB_DATABASE: ':memory:' }, [DatabaseServiceProvider])).rejects.toThrow(
       /Database connection "reporting" is not configured/,
@@ -276,7 +276,7 @@ describe('SESSION_DRIVER', () => {
 
   it('redis: names what is missing at startup', async () => {
     await expect(boot({ SESSION_DRIVER: 'redis' }, [])).rejects.toThrow(
-      '[marmeon:A3] SESSION_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (installed packages register it: marmeon discover).',
+      '[marmeon:A3] SESSION_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (add it to the app: marmeon add redis).',
     );
   });
 

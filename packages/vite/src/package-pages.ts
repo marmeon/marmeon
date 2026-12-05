@@ -52,14 +52,14 @@ export function packagePages(packages: () => readonly PackageSurface[]): Plugin 
     resolveId(source) {
       if (!source.startsWith(PAGES_PREFIX)) return undefined;
       if (find(source.slice(PAGES_PREFIX.length)) === undefined) {
-        this.error(`${JSON.stringify(source)}: no installed package declares that namespace together with an entry and views in its "marmeon" field.`);
+        this.error(`${JSON.stringify(source)}: no package the app lists declares that namespace together with an entry and views in its "marmeon" field.`);
       }
       return `\0${source}`;
     },
     load(id) {
       if (!id.startsWith(`\0${PAGES_PREFIX}`)) return undefined;
       const found = find(id.slice(PAGES_PREFIX.length + 1));
-      if (found === undefined) this.error(`${JSON.stringify(id.slice(1))}: no installed package declares that namespace together with an entry and views in its "marmeon" field.`);
+      if (found === undefined) this.error(`${JSON.stringify(id.slice(1))}: no package the app lists declares that namespace together with an entry and views in its "marmeon" field.`);
       const surface = found;
       const directory = surface.dir;
       const entries: string[] = [];

@@ -62,7 +62,7 @@ prints a fresh key for `APP_KEY`. The files are yours from now on, and `make:doc
 4. type-checks the app against them, so a renamed route or a missing view fails the build,
 5. builds the browser's files into `dist/client/` and the server rendering into `dist/server/`,
 6. writes a `.br` and a `.gz` copy next to every script, stylesheet and other text asset that gets smaller by it,
-7. writes the list of installed packages, `.marmeon/manifest.json`.
+7. writes the list of the packages your app lists, `.marmeon/manifest.json`.
 
 `marmeon build` also warns about every import of a framework internal (`@marmeon/*/internal`) in your code, and builds anyway; [`marmeon check`](check.md#imports-of-framework-internals) fails on them.
 

@@ -20,7 +20,7 @@ describe('storage without @marmeon/http installed', () => {
     expect(await disk.text('a.txt')).toBe('hi');
     await expect(disk.temporaryUrl('a.txt', { expiresIn: 60 })).rejects.toMatchObject({
       message:
-        '[marmeon:S2] temporaryUrl() on the disk "local" needs @marmeon/http — its UrlSigner signs the URL and its router serves it (marmeon add http; if it is installed already: marmeon discover).',
+        '[marmeon:S2] temporaryUrl() on the disk "local" needs @marmeon/http — its UrlSigner signs the URL and its router serves it (add it to the app: marmeon add http).',
     });
   });
 });

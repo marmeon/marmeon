@@ -34,10 +34,10 @@ export function createMeilisearchDriver(context: SearchDriverContext, options: {
     async boot(app: Application): Promise<void> {
       const found = await importFetch();
       if (found === undefined) {
-        throw setup('SEARCH_DRIVER=meilisearch talks to Meilisearch through @marmeon/fetch (marmeon add fetch; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/fetch@<version of your app>).');
+        throw setup('SEARCH_DRIVER=meilisearch talks to Meilisearch through @marmeon/fetch (add it to the app: marmeon add fetch; if the app does not boot yet: pnpm add -E @marmeon/fetch@<version of your app>).');
       }
       if (!app.container.has(found.HttpClient)) {
-        throw setup("SEARCH_DRIVER=meilisearch talks to Meilisearch through the HttpClient of @marmeon/fetch, which this app does not register. Run marmeon discover (or add FetchServiceProvider to the app's providers).");
+        throw setup("SEARCH_DRIVER=meilisearch talks to Meilisearch through the HttpClient of @marmeon/fetch, which this app does not register. Add @marmeon/fetch to the app: marmeon add fetch (or add FetchServiceProvider to the app's providers).");
       }
       module = found;
     },

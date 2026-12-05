@@ -281,9 +281,11 @@ in the `package.json` of `@marmeon/http`:
 }
 ```
 
-A package that is installed only because another package depends on it registers nothing, and discovery never reads its `"marmeon"` field. Discovery
+A package that is installed only because another package depends on it registers nothing. Discovery only looks whether its `"marmeon"` field lists providers, for the warning below, and reads nothing else of it. Discovery
 imports its code only where a package you list injects one of its classes or tokens and names that package in `dependencies`, `peerDependencies` or `optionalDependencies`. To get its providers, pages and texts, list it in your app, for example with `pnpm marmeon add encryption`. Each listed name means the copy your app
 resolves; a copy of the package below another package is not added.
+
+When a package you list has a package that has service providers in its `dependencies` and your app does not list that package, the app says so in a warning when it starts, once per process: `@marmeon/auth depends on @marmeon/session, which has service providers, but the app does not list it, so they are not registered. To register them, add @marmeon/session to the app's dependencies.` Add the package it names. A package that a listed package asks for only as a peer or an optional dependency gives no warning: providing a peer is your choice.
 
 `providers` names classes the package's entry exports. They register in the order of the dependencies: a package after the
 packages it depends on, also when a package between them is not one your app lists. `browser` names the package's files that run only in the browser. The constructor injection leaves them

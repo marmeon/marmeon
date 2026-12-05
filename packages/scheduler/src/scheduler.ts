@@ -249,7 +249,7 @@ export class Scheduler {
   async checkProcess(): Promise<void> {
     const tasks = this.tasks;
     if (!this.#container.has(Cache)) {
-      throw new ScheduleError(withCode('Q5', 'The scheduler keeps its locks and its last tick in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).'));
+      throw new ScheduleError(withCode('Q5', 'The scheduler keeps its locks and its last tick in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (add it to the app: marmeon add cache).'));
     }
     // A command limited to other environments is never run here — and may not exist here (`devtools:prune` locally:
     // its package is a dev dependency, absent in a production install).
@@ -266,7 +266,7 @@ export class Scheduler {
     const jobs = tasks.filter((task) => task.definition.kind === 'job');
     if (jobs.length > 0) {
       const queue = await importQueue();
-      if (!this.#container.has(queue.Queue)) throw new ScheduleError(withCode('Q5', 's.job() queues jobs — register the QueueServiceProvider of @marmeon/queue (installed packages register it: marmeon discover).'));
+      if (!this.#container.has(queue.Queue)) throw new ScheduleError(withCode('Q5', 's.job() queues jobs — register the QueueServiceProvider of @marmeon/queue (add it to the app: marmeon add queue).'));
       if (this.#container.has(queue.JobRegistry)) {
         const registry = this.#container.make(queue.JobRegistry);
         for (const task of jobs) {

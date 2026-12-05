@@ -89,7 +89,7 @@ describe('storage without its optional peers installed', () => {
     expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
     expect(run.stdout).toContain(`refused ${name}`);
-    expect(run.stdout).toContain('uploads off: [marmeon:S2] Uploads need @marmeon/http, @marmeon/database and @marmeon/encryption');
+    expect(run.stdout).toContain('uploads off: [marmeon:S2] Uploads need @marmeon/http, @marmeon/database and @marmeon/encryption in the app (add them: marmeon add http database encryption, or add HttpServiceProvider, DatabaseServiceProvider and EncryptionServiceProvider to the app\'s providers).');
   });
 
   it('stops the boot when @marmeon/database is installed but one of its own dependencies is missing', () => {

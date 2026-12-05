@@ -12,7 +12,7 @@ describe('MAIL_DRIVER=postmark without @marmeon/fetch installed', () => {
       { env: { LOG_LEVEL: 'silent', MAIL_DRIVER: 'postmark', MAIL_POSTMARK_TOKEN: ['pm', 'secret', 'token'].join('-') } },
     ).catch((caught: unknown) => caught);
     expect(String(error)).toContain(
-      '[marmeon:Q8] MAIL_DRIVER=postmark sends through @marmeon/fetch (marmeon add fetch; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/fetch@<version of your app>).',
+      '[marmeon:Q8] MAIL_DRIVER=postmark sends through @marmeon/fetch (add it to the app: marmeon add fetch; if the app does not boot yet: pnpm add -E @marmeon/fetch@<version of your app>).',
     );
     expect(String(error)).not.toContain('pm-secret-token');
   });
@@ -23,7 +23,7 @@ describe('MAIL_DRIVER=postmark without @marmeon/fetch installed', () => {
       { root: import.meta.dirname, discover: false, providers: [MailServiceProvider] },
       { env: { LOG_LEVEL: 'silent', MAIL_DRIVER: 'resend', MAIL_RESEND_API_KEY: key } },
     ).catch((caught: unknown) => caught);
-    expect(String(error)).toContain('[marmeon:Q8] MAIL_DRIVER=resend sends through @marmeon/fetch (marmeon add fetch;');
+    expect(String(error)).toContain('[marmeon:Q8] MAIL_DRIVER=resend sends through @marmeon/fetch (add it to the app: marmeon add fetch;');
     expect(String(error)).not.toContain(key);
   });
 });

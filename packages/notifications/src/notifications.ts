@@ -142,7 +142,7 @@ export class NotificationDeliverer {
     if (message) message.channels = names;
     const unknown = names.filter((name) => !registry.has(name));
     if (unknown.length > 0) {
-      const hint = unknown.includes('mail') ? ' (the mail channel needs @marmeon/mail)' : '';
+      const hint = unknown.includes('mail') ? " (the mail channel needs @marmeon/mail in the app: marmeon add mail, or add MailServiceProvider to the app's providers)" : '';
       throw new NotificationChannelError(`${Class.name} (${Class.notification}): via() returned ${unknown.map((name) => `"${name}"`).join(', ')}, which this app does not have${hint}. Channels: ${registry.names().join(', ')}.`);
     }
     if (names.length === 0) return 'delivered';

@@ -66,7 +66,7 @@ After the tools come the checks that need the app, in this order: `boot`, the ch
 
 The `build` phase registers the app and boots nothing: it reads no secret and connects to nothing. The `run` phase boots it. If the
 app does not load, `boot` fails and the checks that needed it are `skipped` with the reason "the app did not load" (or `error`, exit 3, with that reason when `boot` is not selected). Checks that
-a package adds are known by the installed packages when the app does not load; those the app adds itself are not.
+a package adds are known by the packages your app lists when the app does not load; those the app adds itself are not.
 
 The default run needs the app's `.env` (or the variables in the environment) and, for `readiness`, the services it depends on.
 `readiness` connects to them, such as the database and Redis. In CI without services, leave it out:
@@ -93,7 +93,7 @@ Each check ends in one status:
 | `passed` | It ran and found nothing. |
 | `warning` | It found problems of the level warning only. |
 | `failed` | It found at least one error. |
-| `skipped` | It was not run, said in `reason`: no `tsconfig.json`, no `AGENTS.md`, oxlint is not installed (lint is the app's choice), or the app did not load ("the app did not load"); for `marmeon doctor` also "no Node version to compare with" and "@marmeon/database is not installed". |
+| `skipped` | It was not run, said in `reason`: no `tsconfig.json`, no `AGENTS.md`, oxlint is not installed (lint is the app's choice), or the app did not load ("the app did not load"); for `marmeon doctor` also "no Node version to compare with" and "@marmeon/database is not in the app's package.json". |
 | `error` | It could not run, said in `reason`: TypeScript is not installed, a tool crashed, a check of a package threw or took longer than its time limit (a minute unless the check says `static timeout`, in seconds), or the app did not load and `boot` was not selected. |
 
 ## Exit codes
@@ -472,8 +472,8 @@ pnpm marmeon doctor
 | `packages` | The [packages check](#the-packages-check) of `marmeon check`. | nothing |
 | `boot` | Starts the app, so a `.env` that does not fit the schema and a missing `APP_KEY` fail here; the fix is `marmeon key:generate`. Same as [`boot`](#the-app-checks) of `check`. | the `.env` or the variables |
 | `route-types` | `bootstrap/routes.ts` is current and the routes pass the route checks. Same as [`route-types`](#the-app-checks) of `check`. | nothing |
-| `package-migrations` | The migrations of the packages you publish from are in the app. Same as [`package-migrations`](#the-app-checks). `skipped` as "@marmeon/database is not installed" when that package is not installed; when it is installed but its provider is not registered, the check is an `error`. | `@marmeon/database` |
-| `db-types` | `bootstrap/database.d.ts` is current. Same as [`db-types`](#the-app-checks). `skipped` when `@marmeon/database` is not installed; an `error` when it is installed and its provider is not registered. | `@marmeon/database` |
+| `package-migrations` | The migrations of the packages you publish from are in the app. Same as [`package-migrations`](#the-app-checks). `skipped` as "@marmeon/database is not in the app's package.json" when that package is not in the app's package.json; when it is listed but its provider is not registered, the check is an `error`. | `@marmeon/database` |
+| `db-types` | `bootstrap/database.d.ts` is current. Same as [`db-types`](#the-app-checks). `skipped` when `@marmeon/database` is not in the app's package.json; an `error` when it is listed and its provider is not registered. | `@marmeon/database` |
 | `migrations` | Each migration the database has not run is a problem, with the fix `marmeon migrate`, from [`marmeon migrate:status`](migrations.md#status). A MySQL migration that [started and has not finished](migrations.md#a-migration-that-stopped-halfway) (it may be running now) is an error, listed first, with no single fix: its message names `marmeon migrate --interrupted=retry` (after you undid it) and `--interrupted=done` (after you finished it). It is not listed again as not run. Each warning of that command (a changed file, a gone file, a connection it cannot tell) is a warning. [Details below](#the-migrations-check). | `@marmeon/database`, the database |
 | `readiness` | The [readiness checks](health.md#liveness-and-readiness) of the app and its packages. | the services of the app |
 
@@ -497,7 +497,7 @@ connects to the database like `readiness` does: it reads the record of migration
 
 `failed` means that a migration has not run, or that a MySQL migration stopped halfway. `migrations` is `skipped` in two cases:
 
-- "@marmeon/database is not installed": the app has the CLI provider, but `@marmeon/database` is not one of its packages.
+- "@marmeon/database is not in the app's package.json": the app has the CLI provider, but `@marmeon/database` is not one of its packages.
 - "the app did not load": `boot` runs and failed.
 
 It is an `error` (exit `3`), never `failed`, when it could not decide:

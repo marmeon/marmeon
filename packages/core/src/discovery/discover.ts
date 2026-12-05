@@ -100,7 +100,10 @@ export interface Manifest {
   readonly sources: readonly string[];
   /** Over the bytes of the files in `sources`: differs when one of them changes or is deleted. */
   readonly sourcesHash: string;
-  /** One line per package with a dependency that is installed but out of reach of discovery: the app says it once per process. Paths are relative to the app. */
+  /**
+   * One line per package with a dependency that is installed but out of reach of discovery, and one per package with service providers
+   * that a listed package depends on and the app does not list: the app says them once per process. Paths are relative to the app.
+   */
   readonly dropped?: readonly string[];
 }
 
@@ -384,7 +387,7 @@ function walkDependencies(root: string): PackageInfo[] {
 /**
  * The walk: `ordered` are the packages the app lists that have a `marmeon` field; `visited` every package it reached, listed or not; `dropped` one line
  * per package with a dependency that is installed but out of reach of the lookup (above the app's workspace, behind a folder it refuses, or
- * beyond the install tree of a package linked from outside it).
+ * beyond the install tree of a package linked from outside it), then one per unlisted package with service providers that a package lists in its `dependencies`.
  */
 function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
   const rootJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -395,6 +398,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   const ordered: FoundPackage[] = [];
   const visited: FoundPackage[] = [];
   const dropped: string[] = [];
+  /** Directory of a package → the first package the app lists that has it in its hard `dependencies`, under the package's own name. */
+  const hardFrom = new Map<string, string>();
 
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
@@ -426,6 +431,12 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
     const who = { name: pkg.name, unreached: [] as string[] };
     for (const dep of Object.keys(ownRecord(pkg.json, 'dependencies'))) {
       const found = find(dep, pkg.dir, who);
+      // A hint names a package for the developer to add, so an edge counts only when a listed package lists it under the package's own name
+      // and with a plain registry version, range or tag: a string of word characters and `.^~<>=|*+-` and spaces (no `:`, no `/`, so no
+      // protocol, path or user/repo spec), that does not start with `.` and does not end in `.tgz`, `.tar` or `.tar.gz` (npm reads those as
+      // a directory or a file), because `pnpm add` would fetch a registry package of that name instead.
+      const spec = Object.hasOwn(ownRecord(pkg.json, 'dependencies'), dep) ? ownRecord(pkg.json, 'dependencies')[dep] : undefined;
+      if (found && listed.has(pkg.dir) && Object.hasOwn(found.json, 'name') && found.json.name === dep && typeof spec === 'string' && REGISTRY_SPEC.test(spec) && !spec.startsWith('.') && !/\.(?:tgz|tar(?:\.gz)?)$/i.test(spec) && !hardFrom.has(found.dir)) hardFrom.set(found.dir, pkg.name);
       if (found) visit(found, pkg.dir);
     }
     for (const dep of Object.keys(ownRecord(pkg.json, 'optionalDependencies'))) {
@@ -453,7 +464,29 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   const listed = new Set(direct.flatMap((found) => (found ? [found.dir] : [])));
   for (const found of direct) if (found) visit(found, root);
   report(app);
+  // The hint says which package to list, so only the edges of hardFrom count; looking at `providers` is an existence check, and nothing of the field is printed.
+  // A package with service providers that a listed one needs and the app does not list stays unregistered. A copy of a listed name is no hint, and neither is a peer or optional dependency.
+  for (const pkg of visited) {
+    const from = hardFrom.get(pkg.dir);
+    if (from === undefined || listed.has(pkg.dir) || names.includes(pkg.name) || !listsProviders(pkg.json)) continue;
+    dropped.push(`${from} depends on ${pkg.name}, which has service providers, but the app does not list it, so they are not registered. To register them, add ${pkg.name} to the app's dependencies.`);
+  }
   return { ordered, visited, dropped };
+}
+
+/** A dependency spec that names a registry version, range or tag; every protocol, path and `user/repo` form has a `:` or a `/`. */
+const REGISTRY_SPEC = /^[\w.^~<>=|*+\s-]+$/;
+
+/**
+ * Whether an unlisted package's `marmeon` field has a non-empty `providers` array. Only that existence is looked at: the field is not
+ * parsed and nothing of it is printed.
+ */
+function listsProviders(json: object): boolean {
+  if (!Object.hasOwn(json, 'marmeon')) return false;
+  const field = (json as { marmeon: unknown }).marmeon;
+  if (typeof field !== 'object' || field === null || Array.isArray(field) || !Object.hasOwn(field, 'providers')) return false;
+  const providers = (field as { providers: unknown }).providers;
+  return Array.isArray(providers) && providers.length > 0;
 }
 
 /** A dependency list of a `package.json`, from its own properties only — never one an altered Object.prototype supplies. */

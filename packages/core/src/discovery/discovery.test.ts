@@ -1282,6 +1282,107 @@ describe('the packages an app lists', () => {
     expect((await createApplication({ root })).packages).toEqual(['@acme/extra', '@acme/kit']);
   });
 
+  describe('the hint for a package the app has to add', () => {
+    const HINT = '@acme/kit depends on @acme/extra, which has service providers, but the app does not list it, so they are not registered. To register them, add @acme/extra to the app\'s dependencies.';
+    const hints = (root: string): string[] => (generateManifest({ root, conditions: PROD }).manifest.dropped ?? []).filter((line) => line.includes('has service providers'));
+
+    it('names the package once per process, and not once the app lists it', async () => {
+      const { root, list } = kitLayout('hoisted');
+
+      expect(hints(root)).toEqual([HINT]);
+      const first = await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(first.warning).toContain(HINT);
+      const second = await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(second.warning ?? '').not.toContain(HINT);
+
+      list();
+      expect(hints(root)).toEqual([]);
+      expect((await loadDiscoveredPackages({ root, conditions: PROD })).warning ?? '').not.toContain('has service providers');
+    });
+
+    it.each([
+      ['a peer dependency of the listed package', { peerDependencies: { '@acme/extra': '1.0.0' } }, {}],
+      ['an optional dependency of the listed package', { optionalDependencies: { '@acme/extra': '1.0.0' } }, {}],
+      ['an empty "providers" list', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: { providers: [] } }],
+      ['no "marmeon" field', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: undefined }],
+      ['a "marmeon" field that is null', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: null }],
+      ['a "marmeon" field that is a list', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: ['Extra'] }],
+      ['a "marmeon" field without providers', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: {} }],
+      ['a "providers" field that is no list', { dependencies: { '@acme/extra': '1.0.0' } }, { marmeon: { providers: 'Extra' } }],
+    ])('names nothing for %s', (_name, kitLists, extraJson) => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, kitLists);
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined, extraJson);
+
+      expect(hints(root)).toEqual([]);
+    });
+
+    it('names nothing for a second copy of a package the app lists', () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0', '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit/node_modules/@acme/extra'), '@acme/extra', 'ExtraTwo', undefined);
+
+      expect(hints(root)).toEqual([]);
+    });
+
+    it('names nothing for a package that only a package the app does not list depends on', () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/mid': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/mid'), '@acme/mid', 'Mid', undefined, { marmeon: {}, dependencies: { '@acme/extra': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([]);
+    });
+
+    it.each([
+      ['github:acme/extra'],
+      ['file:../extra'],
+      ['workspace:*'],
+      ['link:../x'],
+      ['acme/extra'],
+      ['git+https://example.com/acme/extra.git'],
+      ['extra-1.0.0.tgz'],
+      ['extra.tar.gz'],
+      ['..'],
+      [''],
+    ])('names nothing for a dependency the listed package lists as "%s"', (spec) => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': spec } });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([]);
+    });
+
+    it.each([['^1.0.0'], ['1.x'], ['~2.3.4'], ['>=1 <3'], ['latest']])('names the package for the registry spec "%s"', (spec) => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': spec } });
+      unit(join(root, 'node_modules/@acme/extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([HINT]);
+    });
+
+    it('names nothing for a dependency the listed package lists under an alias', () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/kit-extra': 'npm:@acme/extra@1.0.0' } });
+      unit(join(root, 'node_modules/@acme/kit-extra'), '@acme/extra', 'Extra', undefined);
+
+      expect(hints(root)).toEqual([]);
+    });
+  });
+
   it('does not stop on a bad "marmeon" field of a package the app does not list, and stops once the app lists it', async () => {
     const { root, extra, list } = kitLayout('hoisted');
     write(extra, { name: '@acme/extra', version: '1.0.0', type: 'module', marmeon: { provider: ['Extra'] } });

@@ -187,9 +187,9 @@ describe('virtual:marmeon/pages/<namespace>', () => {
     const root = appWith({ ...statusBoard, 'node_modules/ui-kit/package.json': { name: 'ui-kit', marmeon: { namespace: 'ui-kit' } } }, { 'status-board': '*', 'ui-kit': '*' });
     const plugin = pluginFor(root);
     for (const namespace of ['nope', 'ui-kit', 'x"y', 'App', '']) {
-      expect(() => call(plugin, 'resolveId', `virtual:marmeon/pages/${namespace}`)).toThrow(/no installed package declares that namespace/);
+      expect(() => call(plugin, 'resolveId', `virtual:marmeon/pages/${namespace}`)).toThrow(/no package the app lists declares that namespace/);
     }
-    expect(() => call(plugin, 'load', '\0virtual:marmeon/pages/nope')).toThrow(/no installed package declares that namespace/);
+    expect(() => call(plugin, 'load', '\0virtual:marmeon/pages/nope')).toThrow(/no package the app lists declares that namespace/);
     expect(call(plugin, 'resolveId', 'virtual:marmeon/pages')).toBeUndefined();
     expect(call(plugin, 'load', '\0virtual:marmeon/pages')).toBeUndefined();
   });

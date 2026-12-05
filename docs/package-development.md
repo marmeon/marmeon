@@ -2,7 +2,7 @@
 
 ## Introduction
 
-A package brings services, configuration, commands, middleware and routes into every app that installs it, and the app registers
+A package brings services, configuration, commands, middleware and routes into every app that lists it, and the app registers
 nothing by hand. The framework's own packages work this way, and a package of yours does the same. It opts in with a `"marmeon"` field
 in its `package.json` that names its service provider:
 
