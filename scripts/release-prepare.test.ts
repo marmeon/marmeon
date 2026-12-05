@@ -169,6 +169,14 @@ describe('parseNotes and sectionBody', () => {
 });
 
 describe('prepare', () => {
+  it('prints the release commit with a sign-off, as the DCO check demands', () => {
+    const { log } = go(repository(), { generate: { default: notes({ fix: fixes }) } });
+    const next = log.at(-1)!;
+    expect(next).toContain('  git commit -s -m "Release 0.1.3"');
+    expect(next).toContain('git add -A, git commit -s, pnpm run ci');
+    expect(next).not.toMatch(/git commit(?! -s)/);
+  });
+
   it('makes 0.1.3 from fixes: versions, identical sections, nothing else touched', () => {
     const repo = repository();
     const { generated, result } = go(repo, { generate: { default: notes({ fix: fixes }) } });
