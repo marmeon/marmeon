@@ -2,13 +2,13 @@ import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { chmodSync, cpSync, existsSync, mkdirSync, statSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import { createApplication } from '../application.ts';
 import type { Key } from '../token.ts';
-import { combineDigests, DiscoveryError, fileDigest, generateManifest, loadDiscoveredPackages, manifestHash, manifestPath, marmeonField, writeManifest } from './discover.ts';
+import { combineDigests, DiscoveryError, fileDigest, generateManifest, loadDiscoveredPackages, manifestHash, manifestPath, marmeonField, packageSurfaces, writeManifest } from './discover.ts';
 import { findPackage, printable, resolveExports, runtimeConditions, splitSpecifier, type PackageInfo } from './resolve.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -21,8 +21,8 @@ const PROD = runtimeConditions([], '');
 
 /**
  * Lays packages out like pnpm does: each lives in its own store directory, and
- * only declared dependencies are linked next to it. The app therefore cannot
- * import @acme/clock — only @acme/mailer can.
+ * only declared dependencies are linked next to it. The app lists @acme/clock and
+ * links it, so discovery registers its provider; one test takes the listing away.
  */
 function createFixtureApp(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'marmeon-discovery-')));
@@ -50,8 +50,9 @@ function createFixtureApp(): string {
   mkdirSync(app);
   writeFileSync(
     join(app, 'package.json'),
-    JSON.stringify({ type: 'module', dependencies: { '@acme/mailer': '1.0.0', '@acme/source': '1.0.0', '@marmeon/core': '*' } }),
+    JSON.stringify({ type: 'module', dependencies: { '@acme/clock': '1.0.0', '@acme/mailer': '1.0.0', '@acme/source': '1.0.0', '@marmeon/core': '*' } }),
   );
+  link(store('acme-clock'), join(app, 'node_modules/@acme/clock'));
   link(store('acme-mailer'), join(app, 'node_modules/@acme/mailer'));
   link(store('acme-source'), join(app, 'node_modules/@acme/source'));
   link(corePackage, join(app, 'node_modules/@marmeon/core'));
@@ -167,7 +168,7 @@ describe('marmeon discover', () => {
   it('makes classes of installed packages injectable and registers their providers', () => {
     const result = run();
 
-    // Clock comes from @acme/clock, which the app itself cannot even import.
+    // Clock comes from @acme/clock, which the app lists but never imports itself.
     expect(result.sent).toBe('SMTP → ada@example.com at 09:00');
     expect(result.retries).toBe(3); // optional parameter left to its default
     expect(result.fake).toBe('fake → bob@example.com at 09:00'); // subpath export
@@ -261,6 +262,32 @@ describe('marmeon discover', () => {
     } finally {
       renameSync(`${workspace}-gone`, workspace);
       symlinkSync(workspace, link, 'dir');
+    }
+  });
+
+  it('registers no provider of a package the app does not list, though a listed package injects its token', async () => {
+    const json = readFileSync(join(app, 'package.json'), 'utf8');
+    const link = join(app, 'node_modules/@acme/clock');
+    const store = join(dirname(app), 'store/acme-clock/node_modules/@acme/clock');
+    // The app drops @acme/clock from its package.json; the link stays, as a package manager's hoisting would leave it.
+    const { dependencies, ...rest } = JSON.parse(json) as { dependencies: Record<string, string> };
+    delete dependencies['@acme/clock'];
+    writeFileSync(join(app, 'package.json'), JSON.stringify({ ...rest, dependencies }));
+    rmSync(link);
+    try {
+      const { manifest } = generateManifest({ root: app, conditions: PROD });
+      expect(manifest.packages).toEqual(['@acme/mailer', '@acme/source']);
+      expect(manifest.providers.map(([, name]) => name)).not.toContain('ClockServiceProvider');
+      const smtp = manifest.injections.find((entry) => entry.class[1] === 'SmtpMailer')!;
+      expect('inject' in smtp && smtp.inject.map(([module, name]) => `${manifest.modules[module]}#${name}`)).toContain(
+        '../store/acme-clock/node_modules/@acme/clock/dist/index.js#Clock',
+      );
+      const { container } = await createApplication({ root: app });
+      const mailer = (await import(pathToFileURL(join(app, 'node_modules/@acme/mailer/dist/index.js')).href)) as { Mailer: Key<unknown> };
+      expect(() => container.make(mailer.Mailer)).toThrow(/Clock/);
+    } finally {
+      writeFileSync(join(app, 'package.json'), json);
+      symlinkSync(store, link, 'dir');
     }
   });
 
@@ -687,6 +714,31 @@ describe('where discovery looks for packages', () => {
     });
   }
 
+  /** A package `name` without a "marmeon" field that exports a class `Dep`: discovery imports its module only when an injection names it. */
+  function dependency(dir: string, name: string) {
+    write(dir, { name, version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' }, {
+      'index.js': 'export class Dep {}\n',
+      'index.d.ts': 'export declare class Dep {}\n',
+    });
+  }
+
+  /** A "marmeon" package `name` whose class `Svc` injects the `Dep` of `dep`, which the package lists in its `dependencies`. */
+  function injecting(dir: string, name: string, dep: string, json: object = {}) {
+    write(dir, { name, version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', dependencies: { [dep]: '1.0.0' }, marmeon: {}, ...json }, {
+      'index.js': 'export class Svc {}\n',
+      'index.d.ts': `import { Dep } from '${dep}';\nexport declare class Svc {\n    constructor(d: Dep);\n}\n`,
+    });
+  }
+
+  /** Whether the manifest lists the module of `dep` (a package injected by a listed one): the app would import it at boot. */
+  const reached = (app: string, dep: string) => generateManifest({ root: app, conditions: PROD }).manifest.modules.some((path) => path.endsWith(`/${dep}/index.js`));
+
+  /** Lists `names` in the `devDependencies` of the app at `root`. */
+  function listDev(root: string, ...names: string[]) {
+    const json = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ ...json, devDependencies: Object.fromEntries(names.map((name) => [name, '*'])) }));
+  }
+
   /** `<top>/project/app` with its own lockfile, an installed `@acme/kit` and an optional peer of it that is not installed. */
   function app(top: string, lockfile = true): string {
     const app = join(top, 'project/app');
@@ -706,6 +758,7 @@ describe('where discovery looks for packages', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     const marker = join(top, 'ran');
     const root = app(top);
+    listDev(root, '@acme/opt');
     planted(join(top, 'node_modules/@acme/opt'), marker);
 
     expect(listed(root)).toEqual(['@acme/kit']);
@@ -720,6 +773,7 @@ describe('where discovery looks for packages', () => {
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('does not walk past a folder that everyone can write to', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     const root = app(top, false);
+    listDev(root, '@acme/opt');
     // The workspace is `top`; `project` between the app and it is open to everyone. After the chmod the way up ends below `project`: the limit is the app, not `top`.
     writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
     planted(join(top, 'node_modules/@acme/opt'), join(top, 'ran'));
@@ -747,9 +801,9 @@ describe('where discovery looks for packages', () => {
   /** `dir` with an extra package `name` that the kit of {@link app} depends on, installed in `into`. */
   function dependOn(root: string, name: string, into: string) {
     const kit = join(root, 'node_modules/@acme/kit');
-    const json = JSON.parse(readFileSync(join(kit, 'package.json'), 'utf8'));
-    writeFileSync(join(kit, 'package.json'), JSON.stringify({ ...json, dependencies: { [name]: '1.0.0' } }));
-    write(join(into, 'node_modules', name), { name, version: '1.0.0', marmeon: {} });
+    const { peerDependencies, peerDependenciesMeta } = JSON.parse(readFileSync(join(kit, 'package.json'), 'utf8'));
+    injecting(kit, '@acme/kit', name, { peerDependencies, peerDependenciesMeta });
+    dependency(join(into, 'node_modules', name), name);
   }
 
   it.skipIf(unavailable)('finds a dependency of a dependency when the app folder is open to everyone', () => {
@@ -758,7 +812,8 @@ describe('where discovery looks for packages', () => {
     dependOn(root, '@acme/dep', root);
     chmodSync(root, 0o777);
     onTestFinished(() => chmodSync(root, 0o755));
-    expect(listed(root)).toEqual(['@acme/dep', '@acme/kit']);
+    expect(listed(root)).toEqual(['@acme/kit']);
+    expect(reached(root, '@acme/dep')).toBe(true);
   });
 
   it.skipIf(unavailable)('finds a dependency of a dependency when the scope folder in node_modules is open to everyone', () => {
@@ -767,7 +822,8 @@ describe('where discovery looks for packages', () => {
     dependOn(root, '@acme/dep', root);
     chmodSync(join(root, 'node_modules/@acme'), 0o777);
     onTestFinished(() => chmodSync(join(root, 'node_modules/@acme'), 0o755));
-    expect(listed(root)).toEqual(['@acme/dep', '@acme/kit']);
+    expect(listed(root)).toEqual(['@acme/kit']);
+    expect(reached(root, '@acme/dep')).toBe(true);
   });
 
   it.skipIf(unavailable)('trusts a folder owned by the owner of the app, though another user runs the process', () => {
@@ -785,6 +841,7 @@ describe('where discovery looks for packages', () => {
   it.skipIf(unavailable)('stops the way up to the lockfile at a folder open to everyone, also when only the lockfile is above it', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     const root = app(top, false);
+    listDev(root, '@acme/opt');
     writeFileSync(join(top, 'pnpm-lock.yaml'), '');
     planted(join(top, 'node_modules/@acme/opt'), join(top, 'ran'));
     expect(listed(root)).toEqual(['@acme/opt', '@acme/kit']);
@@ -896,7 +953,7 @@ describe('where discovery looks for packages', () => {
       const root = join(top, 'app');
       write(root, { name: 'app', type: 'module', dependencies: { pa: '1.0.0' } });
       writeFileSync(join(root, 'pnpm-lock.yaml'), '');
-      write(join(top, 'store/a/node_modules/pa'), { name: 'pa', version: '1.0.0', dependencies: { pb: '1.0.0' }, marmeon: {} });
+      injecting(join(top, 'store/a/node_modules/pa'), 'pa', 'pb');
       mkdirSync(join(root, 'node_modules'), { recursive: true });
       symlinkSync(join(top, 'store/a/node_modules/pa'), join(root, 'node_modules/pa'), 'dir');
       return root;
@@ -905,31 +962,35 @@ describe('where discovery looks for packages', () => {
     it('finds a dependency in its own install tree', () => {
       const top = realpathSync(tempDir('marmeon-bounded-'));
       const root = stored(top);
-      write(join(top, 'store/a/node_modules/pb'), { name: 'pb', version: '1.0.0', marmeon: {} });
-      expect(listed(root)).toEqual(['pb', 'pa']);
+      dependency(join(top, 'store/a/node_modules/pb'), 'pb');
+      expect(listed(root)).toEqual(['pa']);
+      expect(reached(root, 'pb')).toBe(true);
     });
 
     it('does not find a dependency that is only in a node_modules above its install tree', () => {
       const top = realpathSync(tempDir('marmeon-bounded-'));
       const root = stored(top);
-      write(join(top, 'node_modules/pb'), { name: 'pb', version: '1.0.0', marmeon: {} });
+      dependency(join(top, 'node_modules/pb'), 'pb');
       expect(listed(root)).toEqual(['pa']);
+      expect(reached(root, 'pb')).toBe(false);
       expect(dropped(root)).toEqual(["pa depends on pb (it lies beyond ../store/a, where pa is installed): installed, but out of reach of discovery, so not listed."]);
     });
 
     it.skipIf(unavailable)('does not find a name through a folder open to everyone inside the workspace', () => {
       const top = realpathSync(tempDir('marmeon-bounded-'));
       writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
-      planted(join(top, 'node_modules/@acme/opt'), join(top, 'ran'));
-      write(join(top, 'shared/lib'), { name: '@acme/lib', version: '1.0.0', dependencies: { '@acme/opt': '*' }, marmeon: {} });
+      dependency(join(top, 'node_modules/@acme/opt'), '@acme/opt');
+      injecting(join(top, 'shared/lib'), '@acme/lib', '@acme/opt');
       const root = join(top, 'project/app');
       write(root, { name: 'app', type: 'module', dependencies: { '@acme/lib': '*' } });
       mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
       symlinkSync(join(top, 'shared/lib'), join(root, 'node_modules/@acme/lib'), 'dir');
-      expect(listed(root)).toEqual(['@acme/opt', '@acme/lib']);
+      expect(listed(root)).toEqual(['@acme/lib']);
+      expect(reached(root, '@acme/opt')).toBe(true);
       chmodSync(join(top, 'shared'), 0o777);
       onTestFinished(() => chmodSync(join(top, 'shared'), 0o755));
       expect(listed(root)).toEqual(['@acme/lib']);
+      expect(reached(root, '@acme/opt')).toBe(false);
       expect(dropped(root)).toEqual(["@acme/lib depends on @acme/opt (the search stopped at ../../shared, which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed."]);
     });
 
@@ -953,13 +1014,14 @@ describe('where discovery looks for packages', () => {
   it('looks in the hoisted node_modules of the workspace from a folder named like a parent link', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     writeFileSync(join(top, 'pnpm-lock.yaml'), '');
-    write(join(top, 'node_modules/@acme/hoisted'), { name: '@acme/hoisted', version: '1.0.0', marmeon: {} });
-    write(join(top, '..cache/lib'), { name: '@acme/lib', version: '1.0.0', dependencies: { '@acme/hoisted': '*' }, marmeon: {} });
+    dependency(join(top, 'node_modules/@acme/hoisted'), '@acme/hoisted');
+    injecting(join(top, '..cache/lib'), '@acme/lib', '@acme/hoisted');
     const root = join(top, 'app');
     write(root, { name: 'app', type: 'module', dependencies: { '@acme/lib': '*' } });
     mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
     symlinkSync(join(top, '..cache/lib'), join(root, 'node_modules/@acme/lib'), 'dir');
-    expect(listed(root)).toEqual(['@acme/hoisted', '@acme/lib']);
+    expect(listed(root)).toEqual(['@acme/lib']);
+    expect(reached(root, '@acme/hoisted')).toBe(true);
   });
 
   /** A package whose class takes a `Dep` of the package `name`: what its constructor needs decides the text discovery writes. */
@@ -1037,6 +1099,7 @@ describe('where discovery looks for packages', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     planted(join(top, 'node_modules/@acme/opt'), join(top, 'ran'));
     const root = app(top);
+    listDev(root, '@acme/opt');
     const kit = join(root, 'node_modules/@acme/kit');
     const json = JSON.parse(readFileSync(join(kit, 'package.json'), 'utf8'));
     writeFileSync(join(kit, 'package.json'), JSON.stringify({ ...json, optionalDependencies: { '@acme/opt': '*' } }));
@@ -1075,30 +1138,32 @@ describe('where discovery looks for packages', () => {
   it.skipIf(unavailable)('finds a name for a linked package beside the app when the owner of the app owns the folders, though another user runs the process', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     writeFileSync(join(top, 'pnpm-lock.yaml'), '');
-    write(join(top, 'node_modules/@acme/hoisted'), { name: '@acme/hoisted', version: '1.0.0', marmeon: {} });
-    write(join(top, 'libs/foo'), { name: '@acme/foo', version: '1.0.0', dependencies: { '@acme/hoisted': '*' }, marmeon: {} });
+    dependency(join(top, 'node_modules/@acme/hoisted'), '@acme/hoisted');
+    injecting(join(top, 'libs/foo'), '@acme/foo', '@acme/hoisted');
     const root = join(top, 'apps/app');
     write(root, { name: 'app', type: 'module', dependencies: { '@acme/foo': '*' } });
     mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
     symlinkSync(join(top, 'libs/foo'), join(root, 'node_modules/@acme/foo'), 'dir');
     vi.spyOn(process, 'getuid').mockReturnValue(process.getuid!() + 1);
     onTestFinished(() => void vi.restoreAllMocks());
-    expect(listed(root)).toEqual(['@acme/hoisted', '@acme/foo']);
+    expect(listed(root)).toEqual(['@acme/foo']);
+    expect(reached(root, '@acme/hoisted')).toBe(true);
   });
 
   it.skipIf(unavailable)('finds the dependencies of a pnpm store of the workspace that is open to everyone', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     writeFileSync(join(top, 'pnpm-workspace.yaml'), '');
     const store = join(top, 'node_modules/.pnpm/k@1/node_modules');
-    write(join(store, 'k'), { name: 'k', version: '1.0.0', dependencies: { d: '1.0.0' }, marmeon: {} });
-    write(join(store, 'd'), { name: 'd', version: '1.0.0', marmeon: {} });
+    injecting(join(store, 'k'), 'k', 'd');
+    dependency(join(store, 'd'), 'd');
     const root = join(top, 'apps/app');
     write(root, { name: 'app', type: 'module', dependencies: { k: '1.0.0' } });
     mkdirSync(join(root, 'node_modules'), { recursive: true });
     symlinkSync(join(store, 'k'), join(root, 'node_modules/k'), 'dir');
     chmodSync(store, 0o777);
     onTestFinished(() => chmodSync(store, 0o755));
-    expect(listed(root)).toEqual(['d', 'k']);
+    expect(listed(root)).toEqual(['k']);
+    expect(reached(root, 'd')).toBe(true);
   });
 
   it.skipIf(unavailable)('does not trust a store outside the workspace that is open to everyone', () => {
@@ -1106,31 +1171,35 @@ describe('where discovery looks for packages', () => {
     const root = join(top, 'app');
     write(root, { name: 'app', type: 'module', dependencies: { pa: '1.0.0' } });
     writeFileSync(join(root, 'pnpm-lock.yaml'), '');
-    write(join(top, 'store/a/node_modules/pa'), { name: 'pa', version: '1.0.0', dependencies: { pb: '1.0.0' }, marmeon: {} });
-    write(join(top, 'store/a/node_modules/pb'), { name: 'pb', version: '1.0.0', marmeon: {} });
+    injecting(join(top, 'store/a/node_modules/pa'), 'pa', 'pb');
+    dependency(join(top, 'store/a/node_modules/pb'), 'pb');
     mkdirSync(join(root, 'node_modules'), { recursive: true });
     symlinkSync(join(top, 'store/a/node_modules/pa'), join(root, 'node_modules/pa'), 'dir');
-    expect(listed(root)).toEqual(['pb', 'pa']);
+    expect(listed(root)).toEqual(['pa']);
+    expect(reached(root, 'pb')).toBe(true);
     chmodSync(join(top, 'store/a'), 0o777);
     onTestFinished(() => chmodSync(join(top, 'store/a'), 0o755));
     expect(listed(root)).toEqual(['pa']);
+    expect(reached(root, 'pb')).toBe(false);
     expect(dropped(root)).toEqual(["pa depends on pb (the search stopped at ../store/a, which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed."]);
   });
 
   it.skipIf(unavailable)('does not find a name in a folder above the app for a pnpm store outside the workspace, when that folder is open to everyone', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     const store = join(top, 'node_modules/.pnpm/k@1/node_modules');
-    write(join(store, 'k'), { name: 'k', version: '1.0.0', dependencies: { d: '1.0.0' }, marmeon: {} });
-    write(join(top, 'node_modules/d'), { name: 'd', version: '1.0.0', marmeon: {} });
+    injecting(join(store, 'k'), 'k', 'd');
+    dependency(join(top, 'node_modules/d'), 'd');
     const root = join(top, 'project/app');
     write(root, { name: 'app', type: 'module', dependencies: { k: '1.0.0' } });
     writeFileSync(join(root, 'pnpm-lock.yaml'), '');
     mkdirSync(join(root, 'node_modules'), { recursive: true });
     symlinkSync(join(store, 'k'), join(root, 'node_modules/k'), 'dir');
-    expect(listed(root)).toEqual(['d', 'k']);
+    expect(listed(root)).toEqual(['k']);
+    expect(reached(root, 'd')).toBe(true);
     chmodSync(top, 0o777);
     onTestFinished(() => chmodSync(top, 0o755));
     expect(listed(root)).toEqual(['k']);
+    expect(reached(root, 'd')).toBe(false);
     expect(dropped(root)).toEqual(["k depends on d (the search stopped at ../.., which everyone can write to or another user owns): installed, but out of reach of discovery, so not listed."]);
   });
 
@@ -1138,6 +1207,217 @@ describe('where discovery looks for packages', () => {
     const top = realpathSync(tempDir('marmeon-bounded-'));
     const root = app(top, false);
     expect(listed(root)).toEqual(['@acme/kit']);
+  });
+});
+
+describe('the packages an app lists', () => {
+  const unavailable = process.platform === 'win32' || process.getuid?.() === 0;
+  const write = (dir: string, json: object, files: Record<string, string> = {}) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(json));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+  };
+
+  /** A package `name` with the provider `provider`; its module writes `marker` when it is imported. */
+  function unit(dir: string, name: string, provider: string, marker: string | undefined, json: object = {}) {
+    write(dir, { name, version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts', marmeon: { providers: [provider] }, ...json }, {
+      'index.js': `${marker === undefined ? '' : `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\n`}export class ${provider} {\n  register() {}\n}\n`,
+      'index.d.ts': `export declare class ${provider} {\n    register(): void;\n}\n`,
+    });
+  }
+
+  /** Rewrites the dependency lists of the app at `root`. */
+  const listing = (root: string, lists: Record<string, Record<string, string>>) =>
+    write(root, { name: 'app', type: 'module', ...lists });
+  const names = (loaded: { providers: readonly { name: string }[] }) => loaded.providers.map((provider) => provider.name);
+  const manifestModules = (root: string): string[] => JSON.parse(readFileSync(manifestPath(root, PROD), 'utf8')).modules;
+  const link = (target: string, at: string) => {
+    mkdirSync(dirname(at), { recursive: true });
+    symlinkSync(target, at, 'dir');
+  };
+
+  /** The app lists `@acme/kit`, whose `dependencies` name `@acme/extra`, which the app does not list. `extra` lives where `where` says. */
+  function kitLayout(layout: 'hoisted' | 'pnpm') {
+    const top = realpathSync(tempDir('marmeon-listed-'));
+    const marker = join(top, 'extra-ran');
+    const root = join(top, 'app');
+    listing(root, { dependencies: { '@acme/kit': '1.0.0' } });
+    const extra = layout === 'hoisted' ? join(root, 'node_modules/@acme/extra') : join(top, 'store/extra/node_modules/@acme/extra');
+    unit(extra, '@acme/extra', 'Extra', marker);
+    if (layout === 'hoisted') {
+      unit(join(root, 'node_modules/@acme/kit'), '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': '1.0.0' } });
+    } else {
+      const kit = join(top, 'store/kit/node_modules/@acme/kit');
+      unit(kit, '@acme/kit', 'Kit', undefined, { dependencies: { '@acme/extra': '1.0.0' } });
+      link(extra, join(top, 'store/kit/node_modules/@acme/extra'));
+      link(kit, join(root, 'node_modules/@acme/kit'));
+    }
+    const list = () => {
+      listing(root, { dependencies: { '@acme/kit': '1.0.0', '@acme/extra': '1.0.0' } });
+      if (layout === 'pnpm') link(extra, join(root, 'node_modules/@acme/extra'));
+    };
+    return { top, root, marker, extra, list };
+  }
+
+  it.each(['hoisted', 'pnpm'] as const)('registers a package only because the app lists it, not because a listed one depends on it (%s layout)', async (layout) => {
+    const { root, marker, extra, list } = kitLayout(layout);
+
+    const unlisted = await loadDiscoveredPackages({ root, conditions: PROD });
+    expect(unlisted.packages).toEqual(['@acme/kit']);
+    expect(names(unlisted)).toEqual(['Kit']);
+    expect(existsSync(marker)).toBe(false);
+    const app = await createApplication({ root });
+    expect(app.packages).toEqual(['@acme/kit']);
+    expect(app.providers.map((provider) => provider.name)).not.toContain('Extra');
+    expect(existsSync(marker)).toBe(false);
+
+    list();
+    const listed = await loadDiscoveredPackages({ root, conditions: PROD });
+    expect(listed.regenerated).toBe(true);
+    expect(listed.packages).toEqual(['@acme/extra', '@acme/kit']);
+    expect(names(listed)).toContain('Extra');
+    expect(existsSync(marker)).toBe(true);
+    // The copy the app resolves, at the path the app reaches it by.
+    expect(manifestModules(root)).toContain(relative(root, join(extra, 'index.js')).split(sep).join('/'));
+    expect((await createApplication({ root })).packages).toEqual(['@acme/extra', '@acme/kit']);
+  });
+
+  it('does not stop on a bad "marmeon" field of a package the app does not list, and stops once the app lists it', async () => {
+    const { root, extra, list } = kitLayout('hoisted');
+    write(extra, { name: '@acme/extra', version: '1.0.0', type: 'module', marmeon: { provider: ['Extra'] } });
+
+    expect((await loadDiscoveredPackages({ root, conditions: PROD })).packages).toEqual(['@acme/kit']);
+    expect(packageSurfaces({ root, conditions: PROD })).toEqual([]);
+
+    list();
+    await expect(loadDiscoveredPackages({ root, conditions: PROD })).rejects.toThrow(/^\[marmeon:K7\] @acme\/extra has an unknown key "provider"/);
+  });
+
+  describe('a copy below another package', () => {
+    /** The app lists `@acme/x` and `@acme/other`; `other` depends on `@acme/x` and finds `second` first. */
+    function twoCopies(layout: 'hoisted' | 'pnpm-other' | 'pnpm-same') {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const marker = join(top, 'two-ran');
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/other': '1.0.0', '@acme/x': '1.0.0' } });
+      const other = { name: '@acme/other', dependencies: { '@acme/x': '1.0.0' } };
+      if (layout === 'hoisted') {
+        unit(join(root, 'node_modules/@acme/x'), '@acme/x', 'XOne', undefined);
+        unit(join(root, 'node_modules/@acme/other'), other.name, 'Other', undefined, { dependencies: other.dependencies });
+        unit(join(root, 'node_modules/@acme/other/node_modules/@acme/x'), '@acme/x', 'XTwo', marker, { version: '2.0.0' });
+      } else {
+        const one = join(top, 'store/x1/node_modules/@acme/x');
+        const otherDir = join(top, 'store/other/node_modules/@acme/other');
+        unit(one, '@acme/x', 'XOne', undefined);
+        unit(otherDir, other.name, 'Other', undefined, { dependencies: other.dependencies });
+        let second = one;
+        if (layout === 'pnpm-other') {
+          second = join(top, 'store/x2/node_modules/@acme/x');
+          unit(second, '@acme/x', 'XTwo', marker, { version: '2.0.0' });
+        }
+        link(second, join(top, 'store/other/node_modules/@acme/x'));
+        link(one, join(root, 'node_modules/@acme/x'));
+        link(otherDir, join(root, 'node_modules/@acme/other'));
+      }
+      return { root, marker };
+    }
+
+    it.each(['hoisted', 'pnpm-other'] as const)('is never registered, though the package that depends on it resolves it first (%s)', async (layout) => {
+      const { root, marker } = twoCopies(layout);
+      const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+      // The copy below `other` is no dependency of `other` that the app lists, so `other` keeps its place in the app's list.
+      expect(loaded.packages).toEqual(['@acme/other', '@acme/x']);
+      expect(names(loaded)).toEqual(['Other', 'XOne']);
+      expect(existsSync(marker)).toBe(false);
+      expect(generateManifest({ root, conditions: PROD }).summary.packages).toEqual(['@acme/other', '@acme/x']);
+    });
+
+    it('is one package when the dependent resolves the same store directory as the app: listed once, before the package that depends on it', async () => {
+      const { root, marker } = twoCopies('pnpm-same');
+      const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(loaded.packages).toEqual(['@acme/x', '@acme/other']);
+      expect(names(loaded)).toEqual(['XOne', 'Other']);
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
+  describe('the order', () => {
+    it('keeps a package after the packages it depends on, also through a package the app does not list', async () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const marker = join(top, 'mid-ran');
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/top': '1.0.0', '@acme/base': '1.0.0' } });
+      const modules = join(root, 'node_modules/@acme');
+      unit(join(modules, 'top'), '@acme/top', 'Top', undefined, { dependencies: { '@acme/mid': '1.0.0' } });
+      unit(join(modules, 'mid'), '@acme/mid', 'Mid', marker, { dependencies: { '@acme/base': '1.0.0' } });
+      unit(join(modules, 'base'), '@acme/base', 'Base', undefined);
+
+      const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(loaded.packages).toEqual(['@acme/base', '@acme/top']);
+      expect(names(loaded)).toEqual(['Base', 'Top']);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('puts a package the app lists before the one that depends on it, whatever the order of the app\'s list', async () => {
+      const top = realpathSync(tempDir('marmeon-listed-'));
+      const root = join(top, 'app');
+      listing(root, { dependencies: { '@acme/a': '1.0.0', '@acme/b': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/a'), '@acme/a', 'A', undefined, { dependencies: { '@acme/b': '1.0.0' } });
+      unit(join(root, 'node_modules/@acme/b'), '@acme/b', 'B', undefined);
+      expect((await loadDiscoveredPackages({ root, conditions: PROD })).packages).toEqual(['@acme/b', '@acme/a']);
+    });
+  });
+
+  it.each(['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies'])('counts a package the app lists under %s', async (key) => {
+    const top = realpathSync(tempDir('marmeon-listed-'));
+    const marker = join(top, 'solo-ran');
+    const root = join(top, 'app');
+    listing(root, { [key]: { '@acme/solo': '1.0.0' } });
+    unit(join(root, 'node_modules/@acme/solo'), '@acme/solo', 'Solo', marker);
+    const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+    expect(loaded.packages).toEqual(['@acme/solo']);
+    expect(names(loaded)).toEqual(['Solo']);
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  describe('a manifest of an older core', () => {
+    /** The manifest of the unlisted layout, rewritten as an older core wrote it: version 5, and it names the module of `@acme/extra`. */
+    async function older() {
+      const { root, marker, extra } = kitLayout('hoisted');
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      const file = manifestPath(root, PROD);
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+      const index = manifest.modules.push(relative(root, join(extra, 'index.js')).split(sep).join('/')) - 1;
+      manifest.providers.push([index, 'Extra']);
+      // The hash is the one of the current version, so nothing but the version tells the file apart from a fresh one.
+      writeFileSync(file, JSON.stringify({ ...manifest, version: '5', hash: manifestHash(root, PROD) }));
+      return { root, marker, file };
+    }
+
+    it('is regenerated before anything it lists is imported', async () => {
+      const { root, marker } = await older();
+      const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(loaded.regenerated).toBe(true);
+      expect(names(loaded)).toEqual(['Kit']);
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it.skipIf(unavailable)('is not imported either when .marmeon/ cannot be written: discovered in memory, with the file left as it is', async () => {
+      const { root, marker, file } = await older();
+      const bytes = readFileSync(file, 'utf8');
+      chmodSync(dirname(file), 0o555);
+      chmodSync(file, 0o444);
+      onTestFinished(() => {
+        chmodSync(dirname(file), 0o755);
+        chmodSync(file, 0o644);
+      });
+      const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(loaded.regenerated).toBe(true);
+      expect(loaded.warning).toMatch(/cannot be written/);
+      expect(names(loaded)).toEqual(['Kit']);
+      expect(existsSync(marker)).toBe(false);
+      expect(readFileSync(file, 'utf8')).toBe(bytes);
+    });
   });
 });
 

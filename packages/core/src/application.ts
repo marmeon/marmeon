@@ -46,7 +46,7 @@ export interface ApplicationDefinition {
   config?: readonly ConfigDefinition<any>[];
   /** App-level readiness checks for `/up/ready`; packages and modules bring their own through `health`. */
   health?: readonly HealthCheckClass[];
-  /** Register providers of installed packages (`marmeon discover`). Default: true. */
+  /** Register providers of the packages the app lists (`marmeon discover`). Default: true. See docs/modules.md#discovery. */
   discover?: boolean;
   /**
    * Names and patterns every redactor of the app masks besides the core's lists — logs, failed jobs, the devtools, traces and the
@@ -95,7 +95,7 @@ export function defineApplication(definition: ApplicationDefinition): Applicatio
  * variables fails before anything else runs, listing every problem at once.
  *
  * Boot order — every provider registers before any provider boots:
- * 1. providers of installed packages (dependencies first, from `marmeon discover`)
+ * 1. providers of the packages the app lists (dependencies first, from `marmeon discover`)
  * 2. app-level providers
  * 3. module providers, in module order
  */
@@ -103,7 +103,7 @@ export class Application {
   readonly root: string;
   readonly container: Container;
   readonly modules: readonly ModuleDefinition[];
-  /** Names of the installed packages whose providers were discovered. */
+  /** Names of the listed packages whose providers were discovered. */
   readonly packages: readonly string[];
   /**
    * The provider classes in register order: the packages', the app's, the modules'. Set before any provider registers, so

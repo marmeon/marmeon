@@ -2,8 +2,8 @@
 
 ## Introduction
 
-A package brings services, configuration, commands, middleware and routes into every app that installs it, and the app lists
-nothing. The framework's own packages work this way, and a package of yours does the same. It opts in with a `"marmeon"` field
+A package brings services, configuration, commands, middleware and routes into every app that installs it, and the app registers
+nothing by hand. The framework's own packages work this way, and a package of yours does the same. It opts in with a `"marmeon"` field
 in its `package.json` that names its service provider:
 
 ```json title="package.json"
@@ -78,9 +78,10 @@ The tables below list every part.
 | `lang` | The subpath of the package's texts, such as `"./lang"`, with the pattern `"./lang/*"` in `exports`. |
 | `serverModules` | Only in the app's own package.json: globs of server code beyond the conventions. Ignored in a dependency. See [Server folders of your own](vite.md#server-folders-of-your-own). |
 
-The field is an object with these keys and no others. The app finds it when it walks its dependencies, the dev dependencies
-included, and the dependencies of those, and a field that does not hold to this stops the app, because the package's `package.json`
-is someone else's file and a key that is silently skipped hides a mistake:
+The field is an object with these keys and no others. The app reads the field of the packages it lists, the dev dependencies
+included. A field that does not hold to this stops the app, because the package's `package.json`
+is someone else's file and a key that is silently skipped hides a mistake. A bad field of a package the app does not list stops nothing.
+A field of a package the app lists stops the app when it breaks one of these rules:
 
 - A key that is not listed, such as `provider` for `providers`, ends discovery with `K7`: `@acme/marmeon-request-log has an unknown key
   "provider" in its "marmeon" field (known: providers, browser, experimental, serverModules, namespace, entry, views, lang) — a misspelt key would leave its providers out.`
@@ -93,7 +94,7 @@ is someone else's file and a key that is silently skipped hides a mistake:
   without `views` or the reverse, or two packages with one namespace also end discovery with `K7`, naming both packages in the last case.
 
 A package's providers register after the providers of the packages it depends on, so list the framework packages you build on as
-dependencies. A name in `providers` that the entry does not export stops the app with
+dependencies. A package you depend on registers only when the app lists it too, so tell the developers of the app to add it, for example in your README. A name in `providers` that the entry does not export stops the app with
 `@acme/marmeon-request-log lists provider "RequestLogServiceProvider" in package.json, but its entry does not export it.`
 A listed name that is exported but is no class at run time (for example a type-only export), or that a package resolved to its TypeScript sources lists without a matching export, stops the app with `K7`, naming the file and the export.
 

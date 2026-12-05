@@ -3,7 +3,7 @@
 ## Introduction
 
 Marmeon is a set of packages that are released together. A new app depends on most of them already, and you add the others when
-you need what they bring. Each installed package registers itself through [discovery](modules.md#discovery), so adding one is a
+you need what they bring. Each package your app lists registers itself through [discovery](modules.md#discovery), so adding one is a
 single command, in the version your app already has:
 
 ```sh

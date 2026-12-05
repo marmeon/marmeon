@@ -16,7 +16,7 @@ export function codeString(value: string): string {
   return JSON.stringify(value).replace(/[<>\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
-/** Every installed package that declares a namespace, with the real directory discovery found it in (`dir`). */
+/** Every package the app lists that declares a namespace, with the real directory discovery found it in (`dir`). */
 export function uiPackages(root: string, conditions: readonly string[]): readonly PackageSurface[] {
   // An app without a readable package.json has no packages to read; the check that names that file's problem runs elsewhere (H14).
   try {
@@ -38,7 +38,7 @@ export function uiPackageSettings(packages: readonly PackageSurface[]): { names:
 
 /**
  * `virtual:marmeon/pages/<namespace>` — the pages of a package with an entry, keyed `<namespace>::<view>` and loaded lazily. Paths are
- * real paths, because a package installed below another is not resolvable from the app. A namespace no package declares, or one whose
+ * real paths, checked again at load, so a link swapped in since the discovery cannot lead a page out of the package. A namespace no package declares, or one whose
  * package has no pages, is an error: an empty module would hide a typo.
  */
 export function packagePages(packages: () => readonly PackageSurface[]): Plugin {

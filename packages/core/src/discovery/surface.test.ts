@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from '
 import { dirname, join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { DiscoveryError, generateManifest, marmeonField, packageServerEntries, packageSurfaces } from './discover.ts';
+import { DiscoveryError, generateManifest, marmeonField, packageServerEntries, packageSurfaces, packageTexts } from './discover.ts';
 import type { PackageInfo } from './resolve.ts';
 import { isNamespace, isViewName } from './surface.ts';
 
@@ -255,7 +255,7 @@ describe('the files a package declares, resolved', () => {
 });
 
 describe('what discovery refuses instead of passing over', () => {
-  it('refuses two copies of one package that declare one namespace, and accepts one package reached twice', () => {
+  it('ignores a copy of a listed package below another package, refuses two listed names that declare one namespace, and accepts one package reached twice', () => {
     const root = appWith({ '@acme/status-board': { files: FILES } });
     const nested = join(root, 'node_modules/@acme/other/node_modules/@acme/status-board');
     mkdirSync(dirname(nested), { recursive: true });
@@ -263,10 +263,14 @@ describe('what discovery refuses instead of passing over', () => {
     writeFileSync(join(nested, 'package.json'), JSON.stringify({ name: '@acme/status-board', version: '2.0.0', exports: EXPORTS, marmeon: UI }));
     writeFileSync(join(root, 'node_modules/@acme/other/package.json'), JSON.stringify({ name: '@acme/other', version: '1.0.0', dependencies: { '@acme/status-board': '2.0.0' } }));
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', type: 'module', dependencies: { '@acme/status-board': '1.0.0', '@acme/other': '1.0.0' } }));
-    for (const run of [() => packageSurfaces({ root }), () => generateManifest({ root })]) {
-      const message = messageOf(run);
-      expect(message).toContain('@acme/status-board is installed twice');
-      expect(message).toContain('namespace "status"');
+    const own = realpathSync(join(root, 'node_modules/@acme/status-board'));
+    expect(packageSurfaces({ root }).map((surface) => surface.dir)).toEqual([own]);
+    expect(generateManifest({ root }).manifest.packages).toEqual(['@acme/status-board']);
+
+    // Two names the app lists that resolve to two copies are two packages.
+    const copies = appWith({ '@acme/status-board': { files: FILES }, 'status-alias': { files: FILES } });
+    for (const run of [() => packageSurfaces({ root: copies }), () => generateManifest({ root: copies })]) {
+      expect(messageOf(run)).toContain('@acme/status-board and status-alias both declare the namespace "status"');
     }
 
     const linked = appWith({ '@acme/status-board': { files: FILES } });
@@ -274,6 +278,43 @@ describe('what discovery refuses instead of passing over', () => {
     symlinkSync(target, join(linked, 'node_modules/status-alias'));
     writeFileSync(join(linked, 'package.json'), JSON.stringify({ name: 'app', type: 'module', dependencies: { '@acme/status-board': '1.0.0', 'status-alias': '1.0.0' } }));
     expect(packageSurfaces({ root: linked })).toHaveLength(1);
+  });
+
+  describe('a package the app does not list', () => {
+    /** The app lists `@acme/host` only; `host` depends on `@acme/status-board`, installed beside it. `list` adds the board to the app's list. */
+    function hosted(board: Layout) {
+      const root = appWith({ '@acme/status-board': board, '@acme/host': { marmeon: {} } });
+      writeFileSync(join(root, 'node_modules/@acme/host/package.json'), JSON.stringify({ name: '@acme/host', version: '1.0.0', dependencies: { '@acme/status-board': '1.0.0' }, marmeon: {} }));
+      const app = (dependencies: Record<string, string>) => writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', type: 'module', dependencies }));
+      app({ '@acme/host': '1.0.0' });
+      return { root, list: () => app({ '@acme/host': '1.0.0', '@acme/status-board': '1.0.0' }) };
+    }
+
+    it('has no surface, server entry or texts, and has all three once the app lists it', () => {
+      const { root, list } = hosted({ files: FILES });
+      expect(packageSurfaces({ root })).toEqual([]);
+      expect(packageServerEntries({ root })).toEqual(new Map());
+      expect(packageTexts({ root })).toEqual([]);
+
+      list();
+      const dir = realpathSync(join(root, 'node_modules/@acme/status-board'));
+      expect(packageSurfaces({ root }).map((surface) => surface.dir)).toEqual([dir]);
+      expect([...packageServerEntries({ root }).keys()]).toEqual(['status']);
+      expect(packageTexts({ root }).map((entry) => entry.package)).toEqual(['@acme/status-board']);
+    });
+
+    it('stops none of the three with an invalid field, until the app lists it', () => {
+      const { root, list } = hosted({ marmeon: { namespace: 'status', provider: ['Bad'] }, files: FILES });
+      expect(packageSurfaces({ root })).toEqual([]);
+      expect(packageServerEntries({ root })).toEqual(new Map());
+      expect(packageTexts({ root })).toEqual([]);
+      expect(generateManifest({ root }).manifest.packages).toEqual(['@acme/host']);
+
+      list();
+      for (const run of [() => packageSurfaces({ root }), () => packageServerEntries({ root }), () => packageTexts({ root })]) {
+        expect(messageOf(run)).toContain('@acme/status-board has an unknown key "provider"');
+      }
+    });
   });
 
   it.skipIf(process.getuid?.() === 0)('refuses a folder under views that cannot be read, instead of listing the rest', () => {

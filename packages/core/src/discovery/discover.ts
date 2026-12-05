@@ -1,7 +1,8 @@
 /**
- * `marmeon discover`: reads the `.d.ts` files of installed packages with a `"marmeon"` field and writes `.marmeon/manifest*.json`
- * — the injection lists of their classes and their providers, dependencies first (docs/modules.md#discovery). One file per set
- * of resolution conditions; module paths are relative to the app, so transitive dependencies resolve. The manifest is read, not
+ * `marmeon discover`: reads the `.d.ts` files of the packages the app lists (under any of the four dependency keys of its package.json)
+ * that have a `"marmeon"` field, and the declarations their constructors point to, and writes `.marmeon/manifest*.json` — the injection lists of their classes and their providers,
+ * dependencies first (docs/modules.md#discovery). One file per set of resolution conditions; module paths are relative to the app, so
+ * packages installed below other packages resolve. The manifest is read, not
  * imported: `node --watch` never sees it, so regenerating it never restarts a dev server.
  */
 import { withoutCode } from '../error-codes.ts';
@@ -33,8 +34,11 @@ import {
   type PackageInfo,
 } from './resolve.ts';
 
-/** Bump when the manifest format changes, so old manifests are regenerated. */
-const MANIFEST_VERSION = '5';
+/**
+ * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
+ * may name modules this core would not import.
+ */
+const MANIFEST_VERSION = '6';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -79,6 +83,7 @@ type ExportRef = readonly [number, string];
 export interface Manifest {
   readonly version: string;
   readonly hash: string;
+  /** The packages the app lists that declare a `marmeon` field, dependencies first. */
   readonly packages: readonly string[];
   /** Module files relative to the app root (`node_modules/.pnpm/…/dist/index.js`); everything else refers to them by index. */
   readonly modules: readonly string[];
@@ -99,7 +104,7 @@ export interface Manifest {
   readonly dropped?: readonly string[];
 }
 
-/** Builds the manifest data (without writing it). */
+/** Builds the manifest data (without writing it) from the packages the app lists. */
 export function generateManifest({ root, conditions = runtimeConditions() }: DiscoverOptions): {
   manifest: Manifest;
   summary: DiscoverySummary;
@@ -304,8 +309,8 @@ function uiField(pkg: PackageInfo, own: (key: string) => unknown): PackageUiFiel
 
 /**
  * Throws when two packages declare one namespace. Packages are told apart by their real directory, so one package reached twice
- * (a workspace link) is one; two copies of a package (two versions) are two. Both are named, the namespace is shown (it passed the
- * namespace check).
+ * (a workspace link) is one; two names the app lists that resolve to two copies are two. Both are named, the namespace is shown
+ * (it passed the namespace check).
  */
 function checkNamespaces(declared: readonly { readonly package: string; readonly dir: string; readonly namespace: string }[]): void {
   const owners = new Map<string, { package: string; dir: string }>();
@@ -313,9 +318,7 @@ function checkNamespaces(declared: readonly { readonly package: string; readonly
     const first = owners.get(namespace);
     if (first !== undefined && first.dir !== dir) {
       throw new DiscoveryError(
-        first.package === name
-          ? `${name} is installed twice, and both copies declare the namespace "${namespace}" in their "marmeon" field — a namespace belongs to one package.`
-          : `${first.package} and ${name} both declare the namespace "${namespace}" in their "marmeon" field — a namespace belongs to one package.`,
+        `${first.package} and ${name} both declare the namespace "${namespace}" in their "marmeon" field — a namespace belongs to one package.`,
       );
     }
     owners.set(namespace, { package: name, dir });
@@ -323,7 +326,7 @@ function checkNamespaces(declared: readonly { readonly package: string; readonly
 }
 
 /**
- * The user interface of every installed package that declares one, resolved under `conditions` and in dependency order: its
+ * The user interface of every package the app lists that declares one, resolved under `conditions` and in dependency order: its
  * namespace, entry, view files and language files. Reads `package.json` files and lists the declared directories; runs no code
  * of a package. Throws `K7` for a field that is wrong, a path that leaves its package and a namespace two packages share.
  */
@@ -341,7 +344,7 @@ export function packageSurfaces({ root, conditions = runtimeConditions() }: Disc
 }
 
 /**
- * The server entry of every installed package that declares a namespace and an entry, by namespace, resolved under `conditions`: one file
+ * The server entry of every package the app lists that declares a namespace and an entry, by namespace, resolved under `conditions`: one file
  * per package, with the checks `packageSurfaces` makes of an entry, and no other part of the field read. Under the server's conditions a
  * package may map its client entry, views or texts to a browser-only target, which `packageSurfaces` would refuse there.
  */
@@ -356,7 +359,7 @@ export function packageServerEntries({ root, conditions = runtimeConditions() }:
 }
 
 /**
- * The language files of every installed package that declares a namespace and `lang`, in dependency order, resolved under `conditions`:
+ * The language files of every package the app lists that declares a namespace and `lang`, in dependency order, resolved under `conditions`:
  * the package, its namespace and its locale → real path map, with the checks `packageSurfaces` makes of `lang`, and no other part of the
  * field resolved. A package whose client entry or views have no target under the server's conditions is no reason to refuse its texts.
  */
@@ -373,13 +376,13 @@ export function packageTexts({ root, conditions = runtimeConditions() }: Discove
   return texts.filter((entry) => Object.keys(entry.lang).length > 0);
 }
 
-/** Post-order walk over installed dependencies: a package's dependencies come before it. */
+/** Post-order walk from the app: the listed packages, each after the packages it depends on. */
 function walkDependencies(root: string): PackageInfo[] {
   return walk(root).ordered;
 }
 
 /**
- * The walk: `ordered` are the packages with a `marmeon` field; `visited` every package it reached, with or without one; `dropped` one line
+ * The walk: `ordered` are the packages the app lists that have a `marmeon` field; `visited` every package it reached, listed or not; `dropped` one line
  * per package with a dependency that is installed but out of reach of the lookup (above the app's workspace, behind a folder it refuses, or
  * beyond the install tree of a package linked from outside it).
  */
@@ -434,16 +437,20 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
       if (found) visit(found, dependentDir);
     }
     report(who);
-    if (marmeonField(pkg)) ordered.push(pkg);
+    // Security invariant: a package the app does not list, and a second copy of one it does, is walked for the order only. Its
+    // `marmeon` field is never parsed and its providers, pages and texts never register; a module of it is imported only as the
+    // home of a class or token that an injected class of a listed package names (resolveDependency). Keep `listed.has` first.
+    if (listed.has(pkg.dir) && marmeonField(pkg)) ordered.push(pkg);
   };
 
   // The app's dev dependencies count too — they are simply absent in production installs.
   const app = { name: 'the app', unreached: [] as string[] };
   const hard = new Set(Object.keys(ownRecord(rootJson, 'dependencies')));
-  for (const dep of [...dependencyNames(rootJson), ...Object.keys(ownRecord(rootJson, 'devDependencies'))]) {
-    const found = find(dep, root, hard.has(dep) ? app : undefined);
-    if (found) visit(found, root);
-  }
+  const names = [...new Set([...dependencyNames(rootJson), ...Object.keys(ownRecord(rootJson, 'devDependencies'))])];
+  // All names are resolved before any visit: visiting one can reach the directory of a later one through the graph.
+  const direct = names.map((dep) => find(dep, root, hard.has(dep) ? app : undefined));
+  const listed = new Set(direct.flatMap((found) => (found ? [found.dir] : [])));
+  for (const found of direct) if (found) visit(found, root);
   report(app);
   return { ordered, visited, dropped };
 }
