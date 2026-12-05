@@ -1,6 +1,8 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
-import { CamelCasePlugin, ColumnNode, expressionBuilder, type Expression, RawNode, ColumnUpdateNode, CommonTableExpressionNameNode, CommonTableExpressionNode, WithNode, type UpdateQueryNode, ExplainNode, OperationNodeTransformer, TableNode, type InsertQueryNode, type Kysely, type KyselyPlugin, type SelectQueryNode } from 'kysely';
+import { AliasNode, CamelCasePlugin, ColumnNode, expressionBuilder, FunctionNode, IdentifierNode, ParensNode, SelectionNode, ValueNode, type Expression, RawNode, ColumnUpdateNode, CommonTableExpressionNameNode, CommonTableExpressionNode, WithNode, type UpdateQueryNode, ExplainNode, OperationNodeTransformer, TableNode, type InsertQueryNode, type Kysely, type KyselyPlugin, type SelectQueryNode } from 'kysely';
 import { jsonArrayFrom } from 'kysely/helpers/sqlite';
+import { MANY } from './placeholders.ts';
+import { guardSecrets } from './secret-guard.ts';
 import { afterAll, afterEach, beforeAll, beforeEach, vi, describe, expect, expectTypeOf, it } from 'vitest';
 import { drivers, driversWithMysql, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
@@ -860,6 +862,380 @@ describe.each(driversWithMysql)('statements that write, and raw SQL, on %s', (dr
         expect(await helper.execute()).toEqual([{ emails: expect.anything() }]);
       }
     });
+  });
+});
+
+// The MySQL case runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+describe.each(driversWithMysql)('a name or a clause the guard resolved the way the database does not, on %s', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let db: Kysely<any>;
+  let statements = 0;
+  // Counts what reaches the database: a refusal sends nothing.
+  const counted: KyselyPlugin = { transformQuery: ({ node }) => node, transformResult: async ({ result }) => ((statements += 1), result) };
+  const eb = expressionBuilder<any, never>();
+
+  beforeAll(async () => {
+    ({ connections, close } = await freshConnections(driver));
+    await migrator(connections).migrate();
+    db = connections.get<any>();
+    await db.insertInto('accounts').values({ email: 'ada@example.com', password: HASH }).execute();
+    await db.insertInto('users').values({ name: 'Ada', email: 'ada@example.com' }).execute();
+  });
+  afterAll(() => close());
+  beforeEach(() => {
+    statements = 0;
+  });
+
+  const counting = () => db.withPlugin(counted);
+  const outcome = (run: () => { execute(): Promise<unknown> }) => (async () => run().execute())().then(() => undefined, (error: Error) => error);
+  const refused = async (run: () => { execute(): Promise<unknown> }, code: 'D9' | 'D10' = 'D9') => {
+    expect((await outcome(run))?.message).toMatch(new RegExp(`^\\[marmeon:${code}\\] `));
+    expect(statements).toBe(0);
+  };
+
+  // The table functions of SQLite see every item of the FROM, the ones written after them too.
+  describe.runIf(driver === 'sqlite')('a table function that sees the item after it (SQLite)', () => {
+    const fn = (column: string) => db.fn('json_each', [db.fn('json_array', [column])]).as('j');
+    const raw = (column: string) => sql`json_each(json_array(${sql.ref(column)}))`.as('j');
+    const read = sql<string>`j.value`.as('read');
+
+    it.each(['function', 'raw'] as const)('is refused when its %s item is written first', async (kind) => {
+      const item = kind === 'function' ? fn : raw;
+      await refused(() => counting().selectFrom([item('s.password'), 'accounts as s']).select(read));
+      await refused(() => counting().selectFrom(item('s.password')).innerJoin('accounts as s', (on: any) => on.onTrue()).select(read));
+    });
+
+    it('is refused with a harmless derived table of the same name around it', async () => {
+      const emails = db.selectFrom('accounts').select('email as password').as('s');
+      await refused(() => counting().selectFrom(emails).select((e: any) => e.selectFrom([fn('s.password'), 'accounts as s']).select(read).limit(1).as('read')));
+    });
+
+    it('reads a column that is no secret one, in either order', async () => {
+      expect(await counting().selectFrom([fn('s.email'), 'accounts as s']).select(read).execute()).toEqual([{ read: 'ada@example.com' }]);
+    });
+
+    it('is refused when a condition feeds the hidden column of a table the migrations do not list', async () => {
+      await refused(() => counting().selectFrom(['accounts as a', 'json_each as j']).where('j.json', '=', (e: any) => e.fn('json_array', [e.ref('a.password')])).select('j.value'));
+      await refused(() => counting().selectFrom('accounts as a').innerJoin('json_each as j', (join: any) => join.on('j.json', '=', (e: any) => e.fn('json_array', [e.ref('a.password')]))).select('j.value'));
+      expect(await counting().selectFrom(['accounts as a', 'json_each as j']).where('j.json', '=', (e: any) => e.fn('json_array', [e.ref('a.email')])).select('j.value').execute()).toEqual([{ value: 'ada@example.com' }]);
+    });
+  });
+
+  describe('an operand in parentheses', () => {
+    const emails = () => db.selectFrom('users').select(['id', 'email']);
+    const parens = (select: (e: any) => unknown) => (e: any) => e.parens(select(e));
+
+    it('is checked like the operand of a set operation without them', async () => {
+      await refused(() => emails().unionAll(parens((e) => e.selectFrom('accounts').select(['id', 'password'])) as never));
+      await refused(() => db.selectFrom(emails().intersect(parens((e) => e.selectFrom('accounts').select(['id', 'password'])) as never).as('u')).select('u.id'));
+    });
+
+    it('has its selectAll() spelled out without the secret columns', async () => {
+      if (driver === 'sqlite') return;
+      const same = db.selectFrom('accounts').select(['id', 'email', 'email as a', 'email as b', 'email as c', 'email as d', 'email as e']);
+      // `accounts` without its secrets has four columns, the first part seven: the database refuses the width, and the hash never comes back.
+      const error = await outcome(() => counting().selectFrom(same.unionAll(parens((e) => e.selectFrom('accounts').selectAll()) as never).as('u')).selectAll());
+      expect(error?.message).toMatch(/number of columns|same number/i);
+      expect(error?.message).not.toContain('argon2id');
+    });
+
+    it('is checked in an insert that copies it', async () => {
+      const copy = (e: any) => e.parens(e.selectFrom('accounts').select([secret(e, 'password' as never), sql.lit('x@example.com').as('email')]));
+      await refused(() => counting().insertInto('users').columns(['name', 'email']).expression(copy as never));
+    });
+
+    it('is checked in a selection', async () => {
+      await refused(() => counting().selectFrom('users').select((e: any) => e.parens(e.selectFrom('accounts').select('password')).as('p')));
+    });
+  });
+
+  describe.runIf(driver === 'pgsql')('old and new in a returning clause (Postgres 18)', () => {
+    it.each([
+      ['old.password of an update', () => counting().updateTable('accounts').set({ email: 'ada@example.com' }).returning(['old.password as p'])],
+      ['new.password of an update', () => counting().updateTable('accounts').set({ email: 'ada@example.com' }).returning(sql.ref('new.password').as('p'))],
+      ['old.password of a delete', () => counting().deleteFrom('accounts').where('id', '=', -1).returning(['old.password as p'])],
+      ['new.password of an insert', () => counting().insertInto('accounts').values({ email: 'n@example.com', password: 'x' }).returning(['new.password as p'])],
+      ['the row old', () => counting().updateTable('accounts').set({ email: 'ada@example.com' }).returning((e: any) => e.fn('to_json', [e.table('old')]).as('p'))],
+    ])('refuses %s', async (_, run) => {
+      await refused(run);
+    });
+
+    it('reads a column that is no secret one', async () => {
+      expect(await counting().updateTable('accounts').set({ email: 'ada@example.com' }).returning(['old.email as e']).execute()).toEqual([{ e: 'ada@example.com' }]);
+    });
+  });
+
+  it('refuses a column that is secret in a source in scope behind a qualifier that names nothing', async () => {
+    await refused(() => counting().selectFrom('accounts').select(sql.ref('elsewhere.password').as('p')));
+  });
+
+  describe('what worked before and must still work', () => {
+    it('reads a table written as raw SQL in FROM', async () => {
+      expect(await counting().selectFrom(sql.table('users').as('u')).select(sql<number>`count(*)`.as('n')).execute()).toEqual([{ n: expect.anything() }]);
+      expect(await counting().selectFrom('users').innerJoin(sql`${sql.table('accounts')}`.as('a'), (on: any) => on.onTrue()).select('users.email').execute()).toHaveLength(1);
+      expect(await counting().selectFrom(sql`(select 1 as n from ${sql.table('users')})`.as('x')).select(sql`x.n`.as('n')).execute()).toHaveLength(1);
+      // A name in the text of the item is the item's own text, on SQLite too, where the item is read again with the others.
+      expect(await counting().selectFrom(sql`${sql.id('users')}`.as('u')).select(sql<number>`count(*)`.as('n')).execute()).toEqual([{ n: expect.anything() }]);
+    });
+
+    it.runIf(driver === 'mysql')('updates several tables at once (MySQL)', async () => {
+      await counting().updateTable(['users', 'accounts']).set('users.name', 'Ada L').whereRef('users.email', '=', 'accounts.email').execute();
+      expect(await db.selectFrom('users').select('name').execute()).toEqual([{ name: 'Ada L' }]);
+    });
+  });
+
+  describe('a modifier, a limit and an offset', () => {
+    const inner = () => eb.selectFrom('accounts').select('password').limit(1);
+
+    it('is read: a select in a modifier of the statement is refused', async () => {
+      await refused(() => counting().selectFrom('users').select('id').modifyFront(sql`${inner()} as p,`));
+      if (driver !== 'sqlite') await refused(() => counting().selectFrom('users').select(['id', 'email']).modifyEnd(sql`union all ${eb.selectFrom('accounts').select(['id', 'password'])}`));
+    });
+
+    it('is scanned: a select in a limit or an offset is refused', async () => {
+      await refused(() => counting().selectFrom('users').select('id').limit(sql`${eb.selectFrom('accounts').select((e: any) => e.fn('length', ['password']).as('n'))}` as never));
+      await refused(() => counting().selectFrom('users').select('id').offset(sql`${eb.selectFrom('accounts').select((e: any) => e.fn('length', ['password']).as('n'))}` as never));
+    });
+  });
+
+  it('checks the select of a relation whose argument is in parentheses', async () => {
+    // Built without the guard and replayed: the argument of a relation is wrapped in parentheses, as an operand of a union is.
+    const plain = db.withoutPlugins();
+    const inner = ParensNode.create(plain.selectFrom('accounts').select('password').toOperationNode());
+    const relation = FunctionNode.create(MANY, [inner, ValueNode.createImmediate('keys')]);
+    const select = plain.selectFrom('accounts').select('id').toOperationNode();
+    const node = { ...select, selections: [...(select.selections ?? []), SelectionNode.create(AliasNode.create(relation, IdentifierNode.create('keys')))] };
+    const replay: KyselyPlugin = { transformQuery: () => node as never, transformResult: async ({ result }) => result };
+    const error = await outcome(() => counting().selectFrom('accounts').select('id').withPlugin(replay));
+    expect(error?.message).toMatch(/^\[marmeon:D9\] keys selects accounts\.password, a secret column — a relation never loads one/);
+    expect(statements).toBe(0);
+  });
+
+  it('refuses a column of a table passed to a builder function in the text of a raw FROM item', async () => {
+    const rows = db.fn('jsonb_array_elements_text', [db.fn('jsonb_build_array', [sql.table('accounts')])]);
+    await refused(() => counting().selectFrom(['accounts', sql`${rows}`.as(sql`j(value)`)]).select(sql`j.value`.as('v')));
+  });
+
+  describe.runIf(driver === 'sqlite')('an update whose FROM has a table function (SQLite)', () => {
+    const fn = eb.fn('json_each', [eb.fn('json_array', ['s.password' as never])]).as('j');
+    const read = sql<string>`j.value`;
+
+    it('is refused when the function is written before the item it reads', async () => {
+      await refused(() => counting().updateTable('users').from([fn, 'accounts as s']).set({ name: read }));
+      await refused(() => counting().updateTable('users').from([sql`json_each(json_array(${sql.ref('s.password')}))`.as('j'), 'accounts as s']).set({ name: read }));
+    });
+
+    it('is refused when a condition feeds the hidden column of a join', async () => {
+      await refused(() => counting().updateTable('users').from('accounts as a').innerJoin('json_each as j', (on: any) => on.on('j.json', '=', (e: any) => e.fn('json_array', [e.ref('a.password')]))).set({ name: read }));
+    });
+  });
+
+  it('refuses the select of an insert that comes as raw SQL, whatever it copies', async () => {
+    const copy = eb.selectFrom('accounts').select((e: any) => [secret(e, 'password' as never), sql.lit('r@example.com').as('e')]);
+    await refused(() => counting().insertInto('users').columns(['name', 'email']).expression(sql`${copy}` as never));
+  });
+
+  it('refuses a row of values that is neither a list of values nor of nodes, and an operation that is no set operation', async () => {
+    const plain = db.withoutPlugins();
+    const insert = plain.insertInto('users').values({ name: 'x', email: 'y@example.com' }).toOperationNode() as any;
+    const rows = { ...insert, values: { ...insert.values, values: [RawNode.createWithSql('select 1')] } };
+    const select = plain.selectFrom('users').select('id').toOperationNode() as any;
+    const operations = { ...select, setOperations: [RawNode.createWithSql('union all select 1')] };
+    const replay = (node: unknown): KyselyPlugin => ({ transformQuery: () => node as never, transformResult: async ({ result }) => result });
+    await refused(() => counting().insertInto('users').values({ name: 'x', email: 'y@example.com' }).withPlugin(replay(rows)), 'D10');
+    await refused(() => counting().selectFrom('users').select('id').withPlugin(replay(operations)), 'D10');
+  });
+
+  it('reads an alias that is text of the statement', async () => {
+    await refused(() => counting().selectFrom('users').select(sql`1`.as(sql`x, ${eb.selectFrom('accounts').select('password')} as y`) as never));
+    await refused(() => counting().selectFrom('accounts').select(sql`1`.as(sql`x, ${sql.ref('accounts.password')} as y`) as never));
+  });
+
+  it('reads an alias in FROM that is text adding another item to the statement', async () => {
+    const item = sql`(select 1 as v)`.as(sql`t, ${eb.selectFrom('accounts').select('password')} as p`);
+    await refused(() => counting().selectFrom(item as never).select(sql`t.v`.as('v')));
+  });
+
+  it('scans the options of an explain: a select in them is refused', async () => {
+    // `explain()` runs the statement itself.
+    await refused(() => ({ execute: () => counting().selectFrom('users').select('id').explain('json', sql`${eb.selectFrom('accounts').select('password')}`) }));
+  });
+
+  describe.runIf(driver !== 'sqlite')('a lock clause', () => {
+    it('names tables, not rows', async () => {
+      expect(await counting().selectFrom('accounts').select('id').forUpdate('accounts').execute()).toHaveLength(1);
+      expect(await counting().selectFrom('users').innerJoin('accounts', 'accounts.email', 'users.email').select('users.id').forUpdate(['users']).execute()).toHaveLength(1);
+      expect(await counting().selectFrom('users').select('id').forShare('users').skipLocked().execute()).toHaveLength(1);
+    });
+  });
+
+  it.runIf(driver === 'sqlite')('reads the conditions next to any table the migrations do not list, since it may be a table function', async () => {
+    // `sqlite_master` is none; the guard cannot tell, so a condition on a secret column next to it is read like a selection.
+    await refused(() => counting().selectFrom('accounts as a').innerJoin('sqlite_master as m', (on: any) => on.onTrue()).select('a.id').where('a.totp_secret', 'is', null));
+    // One that names no secret column is no refusal.
+    expect((await counting().selectFrom('accounts as a').innerJoin('sqlite_master as m', (on: any) => on.onTrue()).select('a.id').where('a.id', '>', 0).execute()).length).toBeGreaterThan(0);
+  });
+
+  it('refuses the rows old and new of a write at the guard, whichever the database', async () => {
+    const plain = db.withoutPlugins();
+    const writes = [
+      plain.updateTable('accounts').set({ email: 'ada@example.com' }).returning((e: any) => e.fn('to_json', [e.table('new')]).as('p')),
+      plain.updateTable('accounts').set({ email: 'ada@example.com' }).returning((e: any) => e.fn('to_json', [e.table('old')]).as('p')),
+      plain.updateTable('accounts').set({ email: 'ada@example.com' }).returning(['new.password as p']),
+      plain.deleteFrom('accounts').returning(['old.password as p']),
+    ];
+    for (const write of writes) expect(() => guardSecrets(write.toOperationNode() as never, connections.metadata())).toThrow(/^\[marmeon:D9\] /);
+  });
+
+  describe('the key of an assignment', () => {
+    const key = () => sql`name = (${eb.selectFrom('accounts').select('password').limit(1)}), email`;
+
+    it('is read when it is raw text: a select in it is refused', async () => {
+      await refused(() => counting().updateTable('users').set(key() as never, 'ada@example.com' as never));
+      await refused(() => counting().mergeInto('users').using('accounts', 'accounts.email', 'users.email').whenMatched().thenUpdateSet(key() as never, 'ada@example.com' as never));
+    });
+
+    it('is read in the updates of an upsert and of a duplicate key', () => {
+      const plain = db.withoutPlugins();
+      const raw = RawNode.create(['name = (', ')'], [eb.selectFrom('accounts').select('password').toOperationNode()]);
+      const insert = plain.insertInto('users').values({ name: 'x', email: 'y@example.com' }).toOperationNode() as any;
+      const update = { kind: 'ColumnUpdateNode', column: raw, value: { kind: 'ValueNode', value: 'x' } };
+      expect(() => guardSecrets({ ...insert, onConflict: { kind: 'OnConflictNode', updates: [update] } }, connections.metadata())).toThrow(/^\[marmeon:D9\] /);
+      expect(() => guardSecrets({ ...insert, onDuplicateKey: { kind: 'OnDuplicateKeyNode', updates: [update] } }, connections.metadata())).toThrow(/^\[marmeon:D9\] /);
+    });
+  });
+
+  it('reads an alias of an asked column that is text of the select list', async () => {
+    await refused(() => counting().selectFrom('accounts').select(sql`/* secret() */ ${sql.ref('password')}`.as(sql`p, ${eb.selectFrom('accounts as a2').select('a2.totp_secret').limit(1)} as t`) as never));
+  });
+
+  it('takes a table in the alias of a selection for a whole row, as in any value', async () => {
+    await refused(() => counting().selectFrom('users').select(sql`1`.as(sql`x, ${sql.table('accounts')} as y`) as never));
+  });
+
+  it('keeps the rows of a returning clause in scope while SQLite reads a table function again (SQLite)', async () => {
+    if (driver !== 'sqlite') return;
+    const fn = eb.fn('json_each', [eb.fn('json_array', ['s.email' as never])]).as('j');
+    const write = db
+      .withoutPlugins()
+      .updateTable('accounts')
+      .from([fn, 'users as s'])
+      .set({ email: 'ada@example.com' })
+      .returning((e: any) => e.fn('json', [e.table('old')]).as('p'));
+    expect(() => guardSecrets(write.toOperationNode() as never, connections.metadata())).toThrow(/^\[marmeon:D9\] /);
+  });
+
+  it('refuses a row of values in a raw statement of its own', () => {
+    const rows = RawNode.create(['', ''], [{ kind: 'ValuesNode', values: [RawNode.createWithSql('1')] } as never]);
+    expect(() => guardSecrets(rows, connections.metadata())).toThrow(/^\[marmeon:D10\] .*a row of values/);
+  });
+
+  it('reads the tables a lock clause names as names, at the guard, whichever the database', () => {
+    const plain = db.withoutPlugins();
+    for (const select of [
+      plain.selectFrom('accounts').select('id').forUpdate('accounts'),
+      plain.selectFrom('users').innerJoin('accounts', 'accounts.email', 'users.email').select('users.id').forUpdate(['users']),
+      plain.selectFrom('users').select('id').forShare('users').skipLocked(),
+    ]) {
+      expect(() => guardSecrets(select.toOperationNode() as never, connections.metadata())).not.toThrow();
+    }
+  });
+
+  describe('the key of an assignment that is only a name', () => {
+    it('is the column written: sql.ref() and sql.id() of a secret column take a value, on every driver', async () => {
+      await counting().updateTable('accounts').set(sql.ref('password') as never, 'NEW' as never).where('id', '=', -1).execute();
+      await counting().updateTable('accounts').set(sql.id('password') as never, 'NEW' as never).where('id', '=', -1).execute();
+      expect(statements).toBe(2);
+    });
+
+    it('is the column written when it is qualified by a table of the statement', async () => {
+      const plain = db.withoutPlugins();
+      for (const node of [
+        plain.updateTable('accounts').set('accounts.password', 'NEW' as never).toOperationNode(),
+        plain.updateTable(['accounts', 'users'] as never).set('accounts.password' as never, 'NEW' as never).toOperationNode(),
+        plain.mergeInto('accounts').using('users', 'users.email', 'accounts.email').whenMatched().thenUpdateSet('accounts.password' as never, 'NEW' as never).toOperationNode(),
+      ]) expect(() => guardSecrets(node as never, connections.metadata())).not.toThrow();
+      if (driver === 'mysql') await counting().updateTable('accounts').set('accounts.password', 'NEW' as never).where('id', '=', -1).execute();
+    });
+  });
+
+  describe('a table or a column under an alias that is the text sql.id() makes', () => {
+    it('is known by the alias, not by its own name', async () => {
+      const aliased = (e: any) => e.table('accounts').as(sql.id('users'));
+      await refused(() => counting().selectFrom(aliased).select(sql.ref('users.password').as('p') as never));
+      expect(await counting().selectFrom(aliased).select(sql.ref('users.email').as('p') as never).execute()).toEqual([{ p: 'ada@example.com' }]);
+    });
+
+    it('is refused under an alias that is raw text, for a table and a subquery, wherever it stands', async () => {
+      const raw = (e: any) => e.table('accounts').as(sql`users`);
+      await refused(() => counting().selectFrom(raw).select(sql.ref('users.password').as('p') as never), 'D10');
+      await refused(() => counting().selectFrom('users as u').innerJoin(raw, (on: any) => on.onTrue()).select(sql.ref('users.password').as('p') as never), 'D10');
+      await refused(() => counting().selectFrom((e: any) => e.table('accounts').as(sql`users(i, e, password)`)).select(sql.ref('users.password').as('p') as never), 'D10');
+      await refused(() => counting().selectFrom(db.selectFrom('accounts').select('email').as(sql`d` as never)), 'D10');
+      await refused(() => counting().updateTable(raw as never).set({ email: 'x@example.com' } as never).returning(sql.ref('users.password').as('p') as never), 'D10');
+    });
+
+    it('keeps the raw alias of a raw item', async () => {
+      expect(await counting().selectFrom(sql`(select 1 as value)`.as(sql`j`) as never).select(sql<number>`j.value`.as('v')).execute()).toEqual([{ v: 1 }]);
+    });
+
+    it('is refused when it names several things', async () => {
+      await refused(() => counting().selectFrom((e: any) => e.table('accounts').as(sql.id('a', 'b'))).select(sql.ref('b.email').as('p') as never), 'D10');
+    });
+
+    it('gives a derived table the column it is named: a secret one under it is tracked', async () => {
+      const inner = db.selectFrom('accounts').select(sql`/* secret() */ ${sql.ref('password')}`.as(sql.id('x')) as never).as('d');
+      await refused(() => counting().selectFrom(inner).select('d.x' as never));
+    });
+  });
+
+  it('names the mistake of a set() key that is a column of no table of the statement', async () => {
+    const error = await outcome(() => counting().updateTable('users').set(sql.ref('nope.name') as never, 'x' as never));
+    expect(error?.message).toMatch(/^\[marmeon:D10\] .*`nope`, which is no table or alias of this statement — name one of its tables\./);
+    expect(error?.message).not.toContain('Report it as a bug');
+  });
+
+  describe('an alias that is only names', () => {
+    it('is no value: sql.id() of a column, an alias of the query or a table is accepted', async () => {
+      for (const name of ['password', 'u', 'users']) {
+        expect(await counting().selectFrom('users as u').select(sql`1`.as(sql.id(name)) as never).execute()).toHaveLength(1);
+      }
+    });
+  });
+
+  describe('every node kind the walk lists', () => {
+    it('reads the expressions the builder offers: a case, a cast, a negation, a range and a tuple', async () => {
+      const rows = await counting()
+        .selectFrom('users')
+        .select((e: any) => [
+          e.case().when('users.id', '>', 0).then('positive').else('other').end().as('sign'),
+          e.cast('users.id', 'char').as('text'),
+          e.not(e('users.id', '=', -1)).as('other'),
+        ])
+        .where((e: any) => e.between('users.id', 0, 1000))
+        .where((e: any) => e(e.refTuple('users.id', 'users.name'), 'in', [e.tuple(-1, 'nobody')]))
+        .execute();
+      expect(rows).toEqual([]);
+      const some = await counting().selectFrom('users').select((e: any) => [e.case().when('users.id', '>', 0).then('positive').else('other').end().as('sign'), e.cast('users.id', 'char').as('text')]).execute();
+      expect(some).toEqual([{ sign: 'positive', text: expect.anything() }]);
+    });
+
+    it('refuses a node of a kind it does not know, wherever it sits', async () => {
+      const unknown = sql`${{ toOperationNode: () => ({ kind: 'FutureNode', inner: db.withoutPlugins().selectFrom('accounts').select('password').toOperationNode() }) } as never}`;
+      await refused(() => counting().selectFrom('users').select(unknown.as('x')), 'D10');
+    });
+  });
+
+  it.runIf(driver === 'pgsql')('refuses a name Postgres would cut at 63 bytes', async () => {
+    const long = 'x'.repeat(63);
+    const emails = db.selectFrom('users').select(['email as password']).as(`${long}b`);
+    await refused(
+      () => counting().selectFrom(emails).select((e: any) => e.selectFrom(`accounts as ${long}a`).select(sql.ref(`${long}b.password`).as('p')).limit(1).as('read')),
+      'D10',
+    );
+    // Sixty-three bytes are the whole name.
+    expect(await counting().selectFrom(db.selectFrom('users').select('email').as('x'.repeat(63))).select(`${'x'.repeat(63)}.email`).execute()).toHaveLength(1);
   });
 });
 
