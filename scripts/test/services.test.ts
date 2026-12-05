@@ -229,10 +229,22 @@ describe('this repository', () => {
 
   it('runs every test file that uses the MySQL helpers on MySQL: such a file names the variable itself, since the helper spells it in pieces', () => {
     // In pieces: this file would be one of the files it looks for.
-    const helpers = new RegExp(`\\b(?:drivers${'With'}Mysql|with${'Mysql'})\\b`);
+    const helpers = new RegExp(`\\b(?:drivers${'With'}Mysql|with${'Mysql'}|queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'})\\b`);
     const using = candidates.filter((file) => file !== 'scripts/test/services.test.ts' && helpers.test(readFileSync(join(repo, file), 'utf8')));
     expect(using.length).toBeGreaterThan(5);
     expect(using.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);
+  });
+
+  it('runs the queue suites that have MySQL cases on MySQL: the contract, the claims, the failed jobs, the apps with a MySQL cache and the stub migrations', () => {
+    for (const file of [
+      'packages/queue/src/drivers/drivers.test.ts',
+      'packages/queue/src/drivers/mysql.test.ts',
+      'packages/queue/src/reliability.test.ts',
+      'packages/queue/src/heartbeat-mysql.test.ts',
+      'packages/queue/src/mysql-cache.test.ts',
+    ]) {
+      expect(selection.get(file)!.has('mysql'), file).toBe(true);
+    }
   });
 
   it('runs a storage test that reads the disks on S3', () => {

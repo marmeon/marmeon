@@ -489,6 +489,18 @@ describe('the queue commands', () => {
     expect(await pg.container.make(QueueConnections).poolLimit('redis')).toBeUndefined();
   });
 
+  it('QueueConnections.poolLimit: the pool of a MySQL connection, ten without a poolMax', async () => {
+    // An app cannot select MySQL yet, so its connection is a stand-in that only says what it is configured with.
+    const configured = (options: object) => ({ options: () => options }) as unknown as Connections;
+    for (const [options, limit] of [[{ driver: 'mysql', url: 'mysql://u:p@127.0.0.1:1/none', poolMax: 4 }, 4], [{ driver: 'mysql', url: 'mysql://u:p@127.0.0.1:1/none' }, 10]] as const) {
+      await using mysql = await createApplication(
+        { root: tempDir('marmeon-queue-commands-'), discover: false, providers: [CliServiceProvider, DatabaseServiceProvider, QueueServiceProvider], modules: [] },
+        { phase: 'build', env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' }, override: (container) => container.instance(Connections, configured(options)) },
+      );
+      expect(await mysql.container.make(QueueConnections).poolLimit('database')).toEqual({ driver: 'mysql', limit, database: 'default' });
+    }
+  });
+
   describe('queue:work with a pool to warn about', () => {
     type Pool = Awaited<ReturnType<QueueConnections['poolLimit']>>;
     const runWith = async (pool: () => Promise<Pool>, concurrency: string, run: () => Promise<unknown> = async () => ({ processed: 0, failed: 0, released: 0, reason: 'empty' })) => {
@@ -527,6 +539,12 @@ describe('the queue commands', () => {
         const { lines, code, ran } = await runWith(pool, concurrency);
         expect([lines, code, ran.length]).toEqual([[], 0, 1]);
       }
+    });
+
+    it('warns about a MySQL pool as about a Postgres one', async () => {
+      const { lines } = await runWith(async (): Promise<Pool> => ({ driver: 'mysql', limit: 4, database: 'default' }), '4');
+      expect(lines).toEqual([expect.stringMatching(/^! --concurrency=4 is not below the pool of the queue's database connection "default" \(4; poolMax/)]);
+      expect((await runWith(async (): Promise<Pool> => ({ driver: 'mysql', limit: 4, database: 'default' }), '3')).lines).toEqual([]);
     });
 
     it('speaks of the pool, not of SQLite, for a Postgres pool of one', async () => {

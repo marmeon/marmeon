@@ -1,26 +1,32 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { CACHE_MIGRATION } from '@marmeon/cache/internal';
-import type { Clock, Logger } from '@marmeon/core';
+import { CACHE_MIGRATION, DatabaseStore } from '@marmeon/cache/internal';
+import type { Clock, Logger, ServiceProviderClass } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, sql, type Connection, type ConnectionOptions, type Migration } from '@marmeon/database';
+import { Connections, Migrator, sql, type Connection, type ConnectionOptions, type Migration } from '@marmeon/database';
 import { requireDriver, runMigration, tableHasColumn } from '@marmeon/database/internal';
 import { RedisConnections } from '@marmeon/redis';
+import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } from '../commands/failed.ts';
 import type { MemberState } from '../composition.ts';
+import { QueueConfig } from '../config.ts';
 import type { FailedJobStore, QueueDriver } from '../driver.ts';
-import { DatabaseFailedJobStore, DatabaseQueueDriver, tablesFound } from '../drivers/database.ts';
+import { DatabaseFailedJobStore, DatabaseQueueDriver, tablesFound, type DatabaseQueueConnection } from '../drivers/database.ts';
 import { MemoryFailedJobStore, memoryBatches, memoryMembers, memoryResults, MemoryQueueDriver } from '../drivers/memory.ts';
 import { RedisQueueDriver } from '../drivers/redis.ts';
 
-/** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), Redis when `MARMEON_TEST_REDIS_URL` is (`pnpm test:redis`). */
+/**
+ * Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), Redis when `MARMEON_TEST_REDIS_URL` is (`pnpm test:redis`), MySQL when the variable of
+ * `pnpm test:mysql` is. The MySQL variable is spelled in parts: a file that only imports this module is not a MySQL test — the suites that use `queueKinds` name it themselves.
+ */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 export const REDIS_URL = process.env.MARMEON_TEST_REDIS_URL;
+export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
 
 export const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent };
 
@@ -32,11 +38,19 @@ export type QueueTarget = { kind: 'memory' } | { kind: 'sqlite'; file: string } 
 export type QueueKind = QueueTarget['kind'];
 /** A target worker processes can share. */
 export type SharedTarget = Exclude<QueueTarget, { kind: 'memory' }>;
+/** MySQL, which only the suites that name it run on (the database queue runs there without priorities and batches), and no worker process: an app cannot select it yet. */
+export type MysqlTarget = { kind: 'mysql'; url: string };
+/** A target of a database several connections can share, MySQL included. */
+export type DatabaseTarget = Exclude<SharedTarget, { kind: 'redis' }> | MysqlTarget;
 
-/** Every driver the suite runs against: memory and SQLite always, Postgres and Redis with their URLs. */
+/** Every driver the suite runs against: memory and SQLite always, Postgres and Redis with their URLs. MySQL runs without priorities and batches: only the suites that name it use {@link queueKindsAndMysql}. */
 export const queueKinds: readonly QueueKind[] = ['memory', 'sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(REDIS_URL ? (['redis'] as const) : [])];
+/** {@link queueKinds} and MySQL (with its URL), for the suites of what the database queue does on MySQL: claims, pushes, settling and failed jobs of a `jobs` table without priority. */
+export const queueKindsAndMysql: readonly (QueueKind | 'mysql')[] = [...queueKinds, ...(MYSQL_URL ? (['mysql'] as const) : [])];
 /** The database drivers (what the transactions of the database queue need). */
 export const databaseKinds: readonly Exclude<QueueKind, 'memory' | 'redis'>[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : [])];
+/** {@link databaseKinds} and MySQL (with its URL). */
+export const databaseKindsAndMysql: readonly (Exclude<QueueKind, 'memory' | 'redis'> | 'mysql')[] = [...databaseKinds, ...(MYSQL_URL ? (['mysql'] as const) : [])];
 /** The drivers real `queue:work` processes run against (one suite for all). */
 export const processKinds: readonly SharedTarget['kind'][] = [...databaseKinds, ...(REDIS_URL ? (['redis'] as const) : [])];
 
@@ -45,7 +59,8 @@ export function databaseConnections(options: ConnectionOptions): Connections {
 }
 
 /** The database of a target — for a Redis queue, the SQLite file beside it. */
-export function connectionOptions(target: SharedTarget, poolMax = 5): ConnectionOptions {
+export function connectionOptions(target: SharedTarget | MysqlTarget, poolMax = 5): ConnectionOptions {
+  if (target.kind === 'mysql') return { driver: 'mysql', url: target.url, poolMax };
   return target.kind === 'pgsql' ? { driver: 'pgsql', url: target.url, poolMax } : { driver: 'sqlite', database: target.file };
 }
 
@@ -73,8 +88,63 @@ export async function migrate(connections: Connections, { priorities = true, bat
   });
 }
 
-/** A fresh, empty, migrated target (a new SQLite file or Postgres database); `priorities: false`: a `jobs` table without the priority column; `batches: false`: without the tables of job batches and results. */
-export async function freshTarget(kind: QueueKind, options: { priorities?: boolean; batches?: boolean } = {}): Promise<{ target: QueueTarget; drop: () => Promise<void> }> {
+/**
+ * The stub migrations as an app runs them on MySQL: through the `Migrator` (MySQL commits at a schema change, so they cannot run inside the transaction
+ * `runMigration` opens). `files` are the migrations of the queue and the cache that run, linked into a directory of their own: `jobs` and `failed_jobs` without
+ * the priority and the tables of batches are what the database queue runs on MySQL.
+ */
+export function mysqlMigrator(connections: Connections, files: readonly URL[]): Migrator {
+  const directory = workspaceTempDir('marmeon-queue-mysql-migrations-');
+  mkdirSync(directory, { recursive: true });
+  for (const file of files) symlinkSync(fileURLToPath(file), join(directory, file.pathname.slice(file.pathname.lastIndexOf('/') + 1)));
+  const config = { driver: 'database', connection: 'default', failed: { driver: 'database', connection: 'default' }, connections: { database: { connection: 'default' } } };
+  const app = { modules: [{ name: 'stubs', migrations: new URL(`file://${directory}/`) }], root: workspaceTempDir('marmeon-queue-mysql-app-'), container: { has: () => false, make: () => config } };
+  return new Migrator(app as never, connections);
+}
+
+/** A managed MySQL connection (it keeps the record of migrations the `Migrator` needs). */
+export function mysqlManaged(url: string): Connections {
+  return new Connections({ connections: { default: { driver: 'mysql', url, poolMax: 2 } }, root: '/', logger: silent });
+}
+
+/** A fresh MySQL database (default collation `collation`: a test of what the Migrator gives its tables starts from another); `close()` drops it. */
+export async function freshMysql(files: readonly URL[], { record = false, collation = 'utf8mb4_0900_bin' }: { record?: boolean; collation?: string } = {}): Promise<{ url: string; close: () => Promise<void> }> {
+  // `marmeon_test_<tag>_`: the prefix the test run's cleanup drops after an interrupted run.
+  const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_queue_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const admin = databaseConnections({ driver: 'mysql', url: MYSQL_URL!, poolMax: 1 });
+  try {
+    await sql`create database ${sql.id(name)} default character set utf8mb4 collate ${sql.raw(collation)}`.execute(admin.get());
+  } catch (error) {
+    await admin.destroy();
+    throw error;
+  }
+  const url = new URL(MYSQL_URL!);
+  url.pathname = `/${name}`;
+  const close = async () => {
+    await sql`drop database ${sql.id(name)}`.execute(admin.get());
+    await admin.destroy();
+  };
+  const connections = mysqlManaged(url.href);
+  try {
+    await mysqlMigrator(connections, files).migrate();
+    await sql`create table handled (uuid varchar(64) not null, n int not null, attempt int not null, pid int not null, event varchar(255) not null, at bigint null)`.execute(connections.get<any>());
+    // The queue opens the database unmanaged, as the other targets do: the migrator's own tables go (unless the test migrates again).
+    if (!record) for (const { table_name } of (await sql<{ table_name: string }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name not in ('jobs', 'failed_jobs', 'cache', 'cache_locks', 'handled')`.execute(connections.get<any>())).rows) {
+      await sql`drop table ${sql.id(table_name)}`.execute(connections.get<any>());
+    }
+    await connections.destroy();
+  } catch (error) {
+    await connections.destroy().catch(() => {});
+    await close();
+    throw error;
+  }
+  return { url: url.href, close };
+}
+
+/** A fresh, empty, migrated target (a new SQLite file or Postgres or MySQL database); `priorities: false`: a `jobs` table without the priority column; `batches: false`: without the tables of job batches and results. */
+export async function freshTarget(kind: QueueKind, options?: { priorities?: boolean; batches?: boolean }): Promise<{ target: QueueTarget; drop: () => Promise<void> }>;
+export async function freshTarget(kind: QueueKind | 'mysql', options?: { priorities?: boolean; batches?: boolean }): Promise<{ target: QueueTarget | MysqlTarget; drop: () => Promise<void> }>;
+export async function freshTarget(kind: QueueKind | 'mysql', options: { priorities?: boolean; batches?: boolean } = {}): Promise<{ target: QueueTarget | MysqlTarget; drop: () => Promise<void> }> {
   switch (kind) {
     case 'memory':
       return { target: { kind }, drop: async () => {} };
@@ -99,6 +169,12 @@ export async function freshTarget(kind: QueueKind, options: { priorities?: boole
         },
       };
     }
+    case 'mysql': {
+      // The database queue runs on MySQL without priorities and batches: `priorities` and `batches` default to `false` here.
+      const files = [QUEUE_MIGRATION, ...(options.priorities === true ? [QUEUE_PRIORITY_MIGRATION] : []), ...(options.batches === true ? [QUEUE_BATCHES_MIGRATION] : []), CACHE_MIGRATION];
+      const { url, close } = await freshMysql(files);
+      return { target: { kind, url }, drop: close };
+    }
     case 'pgsql': {
       const name = `marmeon_queue_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
       const admin = databaseConnections({ driver: 'pgsql', url: PGSQL_URL! });
@@ -120,11 +196,11 @@ export async function freshTarget(kind: QueueKind, options: { priorities?: boole
 }
 
 /** A queue under test: its driver and failed store on a fresh target, a test clock, and its connections (database kinds). */
-export interface QueueUnderTest {
+export interface QueueUnderTest<Target extends QueueTarget | MysqlTarget = QueueTarget> {
   readonly driver: QueueDriver;
   readonly failed: FailedJobStore;
   readonly clock: TestClock;
-  readonly target: QueueTarget;
+  readonly target: Target;
   readonly connections: Connections | undefined;
   /** Writes the stored batch `id` again with its format version `v` (`undefined`: the field removed) — what a process of another release leaves behind. */
   markBatchFormat(id: string, v: unknown): Promise<void>;
@@ -141,7 +217,9 @@ export interface QueueUnderTest {
   close(): Promise<void>;
 }
 
-export async function queueUnderTest(kind: QueueKind, options: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean } = {}): Promise<QueueUnderTest> {
+export async function queueUnderTest(kind: QueueKind, options?: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean }): Promise<QueueUnderTest>;
+export async function queueUnderTest(kind: QueueKind | 'mysql', options?: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean }): Promise<QueueUnderTest<QueueTarget | MysqlTarget>>;
+export async function queueUnderTest(kind: QueueKind | 'mysql', options: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean } = {}): Promise<QueueUnderTest<QueueTarget | MysqlTarget>> {
   const { target, drop } = await freshTarget(kind, options);
   const clock = new TestClock();
   const retryAfterSeconds = options.retryAfterSeconds ?? 90;
@@ -191,7 +269,7 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
   const connections = databaseConnections(connectionOptions(target));
   const connection = {
     db: connections.get(),
-    driver: requireDriver(connections.options().driver, ['sqlite', 'pgsql'] as const, { what: 'A queue under test' }),
+    driver: requireDriver(connections.options().driver, ['sqlite', 'pgsql', 'mysql'] as const, { what: 'A queue under test' }),
     hasPriority: (through?: Connection<any>) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through),
     hasTables: (through?: Connection<any>) => tablesFound((table, column) => tableHasColumn(connections, 'default', table, column, undefined, through)),
   };
@@ -275,8 +353,48 @@ export async function queueUnderTest(kind: QueueKind, options: { retryAfterSecon
   };
 }
 
+/** The name of the queue connection, the failed-job store and the cache an app of the suites gets on MySQL: `QUEUE_DRIVER=mysql-database`. */
+export const MYSQL_DRIVER = 'mysql-database';
+
+/**
+ * What an app of the suites needs to keep its jobs, failed jobs and cache on MySQL. An app cannot select MySQL yet (`DB_DRIVER` refuses it, and so does
+ * `QUEUE_DRIVER=database`), so its own connection stays on SQLite and a provider brings drivers of its own, on connections of their own to the target:
+ * the queue (the database driver), its failed-job store and the cache (`CACHE_DRIVER=database`'s store). `close()` ends those connections. An app's own
+ * `connections.transaction()` is a SQLite one: what a dispatch inside a transaction does on MySQL is for the driver's own suites.
+ */
+export function mysqlApp(target: MysqlTarget): { provider: ServiceProviderClass; env: Record<string, string>; close(): Promise<void> } {
+  const connections = databaseConnections(connectionOptions(target, 4));
+  const database = (): DatabaseQueueConnection => ({
+    db: connections.get(),
+    driver: 'mysql',
+    inTransaction: () => connections.inTransaction(),
+    transaction: (work, options) => connections.transaction(() => work(), options),
+    hasPriority: (through) => tableHasColumn(connections, 'default', 'jobs', 'priority', 'integer', through),
+    hasTables: (through) => tablesFound((table, column) => tableHasColumn(connections, 'default', table, column, undefined, through)),
+  });
+  type Container = { make<T>(token: unknown): T };
+  const provider = class MysqlDrivers {
+    static queueDrivers = {
+      [MYSQL_DRIVER]: ({ container, clock }: { container: Container; clock: Clock }) => {
+        const options = container.make<QueueConfig>(QueueConfig).connections.database!;
+        const retryAfterSeconds = options.driver === 'database' ? options.retryAfterSeconds : 90;
+        return { driver: new DatabaseQueueDriver(database(), { retryAfterSeconds, clock }), queue: 'default', retryAfterSeconds };
+      },
+    };
+    static failedJobDrivers = { [MYSQL_DRIVER]: () => new DatabaseFailedJobStore(database()) };
+    static cacheDrivers = {
+      [MYSQL_DRIVER]: ({ clock }: { clock: Clock }) => {
+        const store = new DatabaseStore({ db: connections.get(), driver: 'mysql' }, clock);
+        return { store, locks: store };
+      },
+    };
+  } as unknown as ServiceProviderClass;
+  const env = { APP_NAME: 'Queue Fixture', DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', QUEUE_DRIVER: MYSQL_DRIVER, QUEUE_FAILED_DRIVER: MYSQL_DRIVER, CACHE_DRIVER: MYSQL_DRIVER };
+  return { provider, env, close: () => connections.destroy() };
+}
+
 /** The queue driver of a shared target, as another process opens it (with the system clock). */
-export function openDriver(target: SharedTarget, connections: Connections, options: { retryAfterSeconds?: number; clock?: Clock } = {}): { driver: QueueDriver; close(): Promise<void> } {
+export function openDriver(target: SharedTarget | MysqlTarget, connections: Connections, options: { retryAfterSeconds?: number; clock?: Clock } = {}): { driver: QueueDriver; close(): Promise<void> } {
   const retryAfterSeconds = options.retryAfterSeconds ?? 90;
   if (target.kind === 'redis') {
     const redis = redisConnections(target.url, target.prefix);

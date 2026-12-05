@@ -1,13 +1,14 @@
 import { sql, type Connection } from '@marmeon/database';
 import { tableHasColumn } from '@marmeon/database/internal';
 import { describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, queueKinds, queueUnderTest, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
+import { connectionOptions, databaseConnections, databaseKinds, databaseKindsAndMysql, queueKinds, queueKindsAndMysql, queueUnderTest, type MysqlTarget, type QueueTarget, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
 import type { FailedJob, FailedJobStore, ReservedJob } from '../driver.ts';
 import { MAX_DELAY_SECONDS, QueueError } from '../registry.ts';
 import { MemoryQueueDriver } from './memory.ts';
-import { claimAnyStatement, claimByIdStatement, claimFallbackStatement, DatabaseQueueDriver, FAIR_CLAIM_INDEX, PICK_ATTEMPTS, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX } from './database.ts';
+import { claimAnyStatement, claimByIdStatement, claimSelectStatements, claimFallbackStatement, DatabaseQueueDriver, FAIR_CLAIM_INDEX, PICK_ATTEMPTS, pickAnyStatement, pickQueueStatement, PRIORITY_HEAD_INDEX } from './database.ts';
 
-async function withQueue(kind: (typeof queueKinds)[number], test: (queue: QueueUnderTest) => Promise<void>, options: { retryAfterSeconds?: number; priorities?: boolean } = {}): Promise<void> {
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the contract suite, the settling and failed jobs of a `jobs` table without priority.
+async function withQueue(kind: (typeof queueKindsAndMysql)[number], test: (queue: QueueUnderTest<QueueTarget | MysqlTarget>) => Promise<void>, options: { retryAfterSeconds?: number; priorities?: boolean } = {}): Promise<void> {
   const queue = await queueUnderTest(kind, options);
   try {
     await test(queue);
@@ -17,18 +18,20 @@ async function withQueue(kind: (typeof queueKinds)[number], test: (queue: QueueU
 }
 
 /** Whether a driver orders by priority: `priorities()` of a driver without it is `undefined` (every driver of the suite orders). */
-const ORDERS_BY_PRIORITY: Record<(typeof queueKinds)[number], boolean | undefined> = { memory: true, sqlite: true, pgsql: true, redis: true };
+const ORDERS_BY_PRIORITY: Record<(typeof queueKindsAndMysql)[number], boolean | undefined> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: false };
 
 /** What a driver that orders by priority does among jobs of one priority: `due` takes the one that became due first (an expired claim by its time too), `list` is redis — see `docs/queues.md#priorities`. */
-const ORDER_WITHIN_PRIORITY: Record<(typeof queueKinds)[number], 'due' | 'list'> = { memory: 'due', sqlite: 'due', pgsql: 'due', redis: 'list' };
+const ORDER_WITHIN_PRIORITY: Record<(typeof queueKindsAndMysql)[number], 'due' | 'list'> = { memory: 'due', sqlite: 'due', pgsql: 'due', redis: 'list', mysql: 'due' };
 
 /** The most values a statement binds, per database (the driver packs four to a row, five with the priority column). */
-const PARAMETER_LIMIT = { sqlite: 32_766, pgsql: 65_535 } as const;
+const PARAMETER_LIMIT = { sqlite: 32_766, pgsql: 65_535, mysql: 65_535 } as const;
 
 /** A trigger that refuses a job with the payload `explode`. */
-async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql'): Promise<void> {
+async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql' | 'mysql'): Promise<void> {
   if (kind === 'sqlite') {
     await sql`create trigger refuse before insert on jobs when new.payload = 'explode' begin select raise(abort, 'refused'); end`.execute(db);
+  } else if (kind === 'mysql') {
+    await sql.raw(`create trigger refuse before insert on jobs for each row begin if new.payload = 'explode' then signal sqlstate '45000' set message_text = 'refused'; end if; end`).execute(db);
   } else {
     await sql.raw(`create function refuse() returns trigger language plpgsql as $$ begin if new.payload = 'explode' then raise exception 'refused'; end if; return new; end $$`).execute(db);
     await sql`create trigger refuse before insert on jobs for each row execute function refuse()`.execute(db);
@@ -36,7 +39,7 @@ async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql'): Pro
 }
 
 // One suite, every driver: the contract a worker relies on.
-describe.each(queueKinds)('the %s queue driver', (kind) => {
+describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
   it('hands out jobs oldest first, counting the attempt at the claim', async () => {
     await withQueue(kind, async ({ driver }) => {
       await driver.push('default', 'a', 0);
@@ -652,7 +655,7 @@ describe.each(queueKinds)('the %s queue driver', (kind) => {
     });
   });
 
-  it('clear: removes the unclaimed jobs of every priority, waiting and delayed, and keeps the claimed ones of every priority', async () => {
+  it.skipIf(ORDERS_BY_PRIORITY[kind] === false)('clear: removes the unclaimed jobs of every priority, waiting and delayed, and keeps the claimed ones of every priority', async () => {
     await withQueue(kind, async ({ driver, clock }) => {
       clock.freeze();
       // A delayed job keeps its priority in its record (redis reads it there when the job is due).
@@ -901,7 +904,7 @@ describe.each(queueKinds)('the %s queue driver, given a delay it cannot hold', (
   });
 });
 
-describe.each(databaseKinds)('the database queue driver on %s, in a transaction', (kind) => {
+describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a transaction', (kind) => {
   it('queues a job dispatched in a transaction only with its commit — and not at all after a rollback', async () => {
     await withQueue(kind, async ({ driver, connections, target }) => {
       const db = connections!.get();
@@ -936,13 +939,9 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
   it('hands a chain on in one transaction: when queuing the next job fails, the job stays claimed (and runs again)', async () => {
     await withQueue(kind, async ({ driver, connections }) => {
       const db = connections!.get();
-      // The next job cannot be inserted — a failure between the acknowledgement and the hand-off.
-      if (kind === 'sqlite') {
-        await sql`create trigger refuse before insert on jobs when new.payload = 'explode' begin select raise(abort, 'refused'); end`.execute(db);
-      } else {
-        await sql.raw(`create function refuse() returns trigger language plpgsql as $$ begin if new.payload = 'explode' then raise exception 'refused'; end if; return new; end $$`).execute(db);
-        await sql`create trigger refuse before insert on jobs for each row execute function refuse()`.execute(db);
-      }
+      // The next job cannot be inserted — a failure between the acknowledgement and the hand-off. (A driver on MySQL refuses a table with a trigger at its first use: it has made that check already.)
+      await driver.size('default');
+      await refuseExplode(db, kind);
       await driver.push('default', 'first', 0);
       const job = (await driver.reserve(['default']))!;
       await expect(driver.ack(job, [{ queue: 'default', payload: 'explode', delaySeconds: 0 }])).rejects.toThrow(/refused/);
@@ -977,6 +976,8 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
         transformResult: async ({ result }) => result,
       });
       const driver = new DatabaseQueueDriver({ db: counting, driver: kind }, { retryAfterSeconds: 90, clock });
+      // The first statement of a driver on MySQL checks the shape of its table: not one of pushMany's.
+      await driver.size('default');
       const entries = Array.from({ length: 1200 }, (_, n) => ({ queue: 'default', payload: `job ${n}`, delaySeconds: 0 }));
       statements = 0;
       await driver.pushMany(entries);
@@ -1007,8 +1008,9 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
     it('uses a second statement and leaves no job when the second fails — without a transaction', async () => {
       await withQueue(kind, async ({ connections, clock }) => {
         const db = connections!.get();
-        await refuseExplode(db, kind);
         const driver = new DatabaseQueueDriver({ db, driver: kind }, { retryAfterSeconds: 90, clock });
+        await driver.size('default');
+        await refuseExplode(db, kind);
         await expect(driver.pushMany(entries('explode'))).rejects.toThrow(/refused/);
         expect(await driver.size('default')).toBe(0);
         await driver.pushMany(entries());
@@ -1019,11 +1021,12 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
     it('leaves no job when the second statement fails, through the connection an app hands the driver (its own transaction())', async () => {
       await withQueue(kind, async ({ connections, clock }) => {
         const db = connections!.get();
-        await refuseExplode(db, kind);
         const driver = new DatabaseQueueDriver(
           { db, driver: kind, transaction: (work) => connections!.transaction(() => work()), inTransaction: () => connections!.inTransaction() },
           { retryAfterSeconds: 90, clock },
         );
+        await driver.size('default');
+        await refuseExplode(db, kind);
         await expect(driver.pushMany(entries('explode'))).rejects.toThrow(/refused/);
         expect(await driver.size('default')).toBe(0);
       });
@@ -1059,7 +1062,8 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
       for (const queue of ['default', 'mail', 'reports']) await driver.push(queue, 'later', 60);
       statements = 0;
       expect(await driver.reserveAny()).toBeUndefined();
-      expect(statements, 'statements of an idle round of reserveAny').toBe(1);
+      // MySQL has no `update … where id = (select …)` on the table it changes: a claim there is a locking select for an expired claim, one for a due job, and the write — an idle round is the two selects.
+      expect(statements, 'statements of an idle round of reserveAny').toBe(kind === 'mysql' ? 2 : 1);
       statements = 0;
       expect(await driver.reserve(['default', 'mail', 'reports'])).toBeUndefined();
       expect(statements, 'statements of an idle round of reserve — one per queue').toBe(3);
@@ -1067,7 +1071,22 @@ describe.each(databaseKinds)('the database queue driver on %s, in a transaction'
   });
 
   it('reserveAny claims through the index of the fair claim — no sort, no scan of every due job (EXPLAIN)', async () => {
-    await withQueue(kind, async ({ connections }) => {
+    await withQueue(kind, async ({ connections, driver }) => {
+      if (kind === 'mysql') {
+        // Rows to plan for, and statistics that know them: on an empty table the optimizer reads nothing and may name no index.
+        await driver.pushMany!(Array.from({ length: 300 }, (_, n) => ({ queue: n % 2 === 0 ? 'default' : 'mail', payload: `job ${n}`, delaySeconds: n % 3 })));
+        await sql`analyze table jobs`.execute(connections!.get());
+        const statements = [...claimSelectStatements(sql, { now: 2_000_000, expired: 1_000_000, except: [] }), ...claimSelectStatements(sql, { now: 2_000_000, expired: 1_000_000, except: ['mail'] })];
+        expect(statements).toHaveLength(4);
+        for (const statement of statements) {
+          const { rows } = await sql<{ 'EXPLAIN': string }>`explain format=json ${statement}`.execute(connections!.get());
+          const plan = JSON.stringify(JSON.parse(String(Object.values(rows[0]!)[0])));
+          expect(plan, `walks ${FAIR_CLAIM_INDEX}: ${plan}`).toContain(`"key":"${FAIR_CLAIM_INDEX}"`);
+          expect(plan, `no sort: ${plan}`).not.toContain('"using_filesort":true');
+          expect(plan, `no full scan: ${plan}`).not.toContain('"access_type":"ALL"');
+        }
+        return;
+      }
       const claim = claimAnyStatement(sql, kind, { now: 2_000_000, expired: 1_000_000, except: [] });
       const plan =
         kind === 'sqlite'
@@ -1700,7 +1719,7 @@ describe.each(databaseKinds)('the database queue driver on %s, with a priority c
   });
 });
 
-describe.each(databaseKinds)('the database queue driver on %s, with the jobs table of before the priority column', (kind) => {
+describe.each(databaseKindsAndMysql)('the database queue driver on %s, with the jobs table of before the priority column', (kind) => {
   it('claims by arrival, says it does not order by priority, and its readiness columns are unchanged', async () => {
     await withQueue(kind, async ({ driver, connections }) => {
       expect(await driver.priorities?.()).toBe(false);

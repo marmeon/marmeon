@@ -3,7 +3,7 @@ import { durationToSeconds, inTransaction, outsideTransaction, Redactor, type Cl
 import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
-import { COMPOSITION_TABLES_MISSING, DatabaseQueueDriver } from './drivers/database.ts';
+import { noStoreReason } from './drivers/database.ts';
 import { batchGateOf, childOutcomes, childResultValues, FlowFailedError, flowGateOf, flowOf as storedFlowOf, prepareAdded, readState, toBatch } from './batches.ts';
 import { BatchRefusedError, type BatchSettlement, type FailedJobStore, type JobRecord, type QueueComposition, type QueueDriver, type ReservedJob, type Settlement, type StoredBatchState, type StoredMember } from './driver.ts';
 import type { Batch, ChildOutcome, JobClass, PendingJob } from './job.ts';
@@ -1506,7 +1506,7 @@ export class Worker {
     const { record } = prepared;
     const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({ outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim) });
     const store = await this.#deps.driver.composition?.();
-    if (store === undefined) return hold(`${record.job} belongs to a batch, but the ${this.#deps.connection} queue connection keeps no batches: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} It waits for a worker whose connection does.`);
+    if (store === undefined) return hold(`${record.job} belongs to a batch, but the ${this.#deps.connection} queue connection keeps no batches: ${await noStoreReason(this.#deps.driver)} It waits for a worker whose connection does.`);
     try {
       return { stored: await readState(store, record.batch!.id) };
     } catch (error) {
@@ -1562,7 +1562,7 @@ export class Worker {
     const flow = record.parentOf!;
     const hold = async (reason: string): Promise<{ readonly outcome: Outcome }> => ({ outcome: await this.#hold(reserved, { kind: 'foreign', reason, envelope: envelopeOf(record), record }, attempt, claim) });
     const store = await this.#deps.driver.composition?.();
-    if (store === undefined) return hold(`${record.job} is the parent of a flow, but the ${this.#deps.connection} queue connection keeps no flows: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} It waits for a worker whose connection does.`);
+    if (store === undefined) return hold(`${record.job} is the parent of a flow, but the ${this.#deps.connection} queue connection keeps no flows: ${await noStoreReason(this.#deps.driver)} It waits for a worker whose connection does.`);
     let stored;
     try {
       stored = await store.find(flow);
@@ -1695,7 +1695,7 @@ export class Worker {
   /** The store of this connection, for a parent that reads its flow: a `QueueError` when there is none or the flow is gone — a parent never reads an empty list for a flow it cannot see. */
   async #flowOf(id: string): Promise<{ readonly store: QueueComposition; readonly members: readonly StoredMember[]; readonly failed: ReadonlySet<string> }> {
     const store = await this.#deps.driver.composition?.();
-    if (store === undefined) throw new QueueError(`The ${this.#deps.connection} queue connection keeps no flows: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} The children of ${id} cannot be read.`);
+    if (store === undefined) throw new QueueError(`The ${this.#deps.connection} queue connection keeps no flows: ${await noStoreReason(this.#deps.driver)} The children of ${id} cannot be read.`);
     return { store, ...(await storedFlowOf(store, id)) };
   }
 
@@ -1719,7 +1719,7 @@ export class Worker {
     if (inTransaction()) throw new QueueError('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.');
     // A member runs only after the worker read its batch from the store, so the store is there; a driver that lost it meanwhile is refused all the same.
     const store = await this.#deps.driver.composition?.();
-    if (store === undefined) throw new QueueError(`The ${connection} queue connection keeps no batches: ${this.#deps.driver instanceof DatabaseQueueDriver ? `the tables ${COMPOSITION_TABLES_MISSING}` : 'its driver has no store for them.'} There is no batch to add jobs to.`);
+    if (store === undefined) throw new QueueError(`The ${connection} queue connection keeps no batches: ${await noStoreReason(this.#deps.driver)} There is no batch to add jobs to.`);
     const { pushes, ids, names } = await prepareAdded({ registry: runner.registry, cipher: runner.cipher, clock }, id, jobs, { queue, connection: batchConnection?.(id) ?? connection, ...(priority === undefined ? {} : { priority }) });
     if (!(await store.add(id, pushes))) throw new QueueError(`The batch ${id} takes no more jobs: it is finished, cancelled, a flow or gone.`);
     for (const [index, push] of pushes.entries()) await this.#emit(new JobQueued({ connection, queue: push.queue, job: names[index]!, jobId: ids[index]!, delaySeconds: 0 }));

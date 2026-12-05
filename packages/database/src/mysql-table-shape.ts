@@ -39,6 +39,19 @@ export interface MysqlShapeFeature {
   readonly command: string;
 }
 
+/**
+ * The characters MySQL 8.4 takes for the lower-case form JavaScript gives them in a column name: ranges `[first, last, step]` of code points. MySQL compares identifiers with an older, smaller
+ * case table than JavaScript's `toLowerCase` (it keeps `ẞ` apart from `ß`, and more than four hundred letters added to Unicode later apart from their lower case), so the set was read from the
+ * server (the test of this file compares it with the server for the whole basic plane, the only plane identifiers may use).
+ */
+const FOLDED: readonly (readonly [number, number, number])[] = [[65, 90, 1], [192, 214, 1], [216, 222, 1], [256, 310, 2], [313, 327, 2], [330, 376, 2], [377, 381, 2], [385, 385, 1], [386, 390, 2], [391, 391, 1], [393, 395, 1], [398, 401, 1], [403, 403, 1], [404, 404, 1], [406, 408, 1], [412, 412, 1], [413, 413, 1], [415, 415, 1], [416, 422, 2], [423, 423, 1], [425, 425, 1], [428, 428, 1], [430, 430, 1], [431, 431, 1], [433, 435, 1], [437, 437, 1], [439, 439, 1], [440, 440, 1], [444, 444, 1], [452, 452, 1], [453, 453, 1], [455, 455, 1], [456, 456, 1], [458, 458, 1], [459, 475, 2], [478, 494, 2], [497, 497, 1], [498, 502, 2], [503, 503, 1], [504, 542, 2], [546, 562, 2], [902, 902, 1], [904, 906, 1], [908, 908, 1], [910, 910, 1], [911, 911, 1], [913, 929, 1], [931, 939, 1], [986, 1006, 2], [1024, 1071, 1], [1120, 1152, 2], [1164, 1214, 2], [1217, 1217, 1], [1219, 1227, 4], [1232, 1268, 2], [1272, 1272, 1], [1329, 1366, 1], [7680, 7828, 2], [7840, 7928, 2], [7944, 7951, 1], [7960, 7965, 1], [7976, 7983, 1], [7992, 7999, 1], [8008, 8013, 1], [8025, 8031, 2], [8040, 8047, 1], [8072, 8079, 1], [8088, 8095, 1], [8104, 8111, 1], [8120, 8124, 1], [8136, 8140, 1], [8152, 8155, 1], [8168, 8172, 1], [8184, 8188, 1], [8486, 8486, 1], [8490, 8490, 1], [8491, 8491, 1], [8544, 8559, 1], [9398, 9423, 1], [65313, 65338, 1]];
+const FOLDED_POINTS = new Set(FOLDED.flatMap(([first, last, step]) => Array.from({ length: Math.floor((last - first) / step) + 1 }, (_, i) => first + i * step)));
+
+/** A name as MySQL compares column names: the characters of {@link FOLDED} in lower case (the first character of it: `İ` is `i`), all others as they are. */
+export function foldIdentifier(name: string): string {
+  return [...name].map((char) => (FOLDED_POINTS.has(char.codePointAt(0)!) ? [...char.toLowerCase()][0]! : char)).join('');
+}
+
 /** The columns whose values the stores compare with `=`: keys, lock owners, session ids and user ids, queue names and the uuids of failed jobs. */
 const COMPARED = new Set(['key', 'owner', 'id', 'user_id', 'queue', 'uuid']);
 const COLLATION = 'utf8mb4_0900_bin';
@@ -60,7 +73,8 @@ interface IndexRow {
   index_name: string;
   non_unique: number | string;
   seq_in_index: number | string;
-  column_name: string;
+  /** `null` for a part of a functional index, which has no column. */
+  column_name: string | null;
   sub_part: number | string | null;
 }
 
@@ -123,8 +137,9 @@ export async function requireMysqlTables(db: Kysely<any>, shapes: readonly Mysql
 function withAdded(shape: MysqlTableShape, columns: readonly ColumnRow[], indexes: readonly IndexRow[]): MysqlTableShape {
   const { added } = shape;
   if (!added) return shape;
-  const names = new Set(added.columns.map(({ name }) => name));
-  if (!columns.some((row) => names.has(row.column_name)) && !indexes.some((row) => names.has(row.column_name))) return shape;
+  // A column named like an added one in another case is that column: MySQL does not tell them apart, and it is then judged with the added part (and renamed).
+  const names = new Set(added.columns.map(({ name }) => foldIdentifier(name)));
+  if (!columns.some((row) => names.has(foldIdentifier(row.column_name))) && !indexes.some((row) => row.column_name !== null && names.has(foldIdentifier(row.column_name)))) return shape;
   return { ...shape, columns: [...shape.columns, ...added.columns], indexes: [...shape.indexes, ...added.indexes] };
 }
 
@@ -172,7 +187,7 @@ class Difference {
     // A column that is a column of the shape under another case (MySQL does not tell them apart) is renamed, never dropped: dropping it would lose its data. This comes first,
     // also for a column that carries an extra (an AUTO_INCREMENT `Id`), which the loop below would otherwise take for an unknown one.
     for (const row of unknown) {
-      const same = missing.find(({ name }) => name === row.column_name.toLowerCase());
+      const same = missing.find(({ name }) => foldIdentifier(name) === foldIdentifier(row.column_name));
       if (same) this.#refuse(`has the column ${row.column_name}, which is the column ${same.name} of the migration under another case`, `alter table ${table} rename column ${quote(row.column_name)} to ${quote(same.name)}`);
     }
     // A column of the shape that is missing comes before an unknown one: the unknown column may be its data under another name, and dropping it first would lose it.
@@ -241,7 +256,7 @@ class Difference {
     const all = [...byName].map(([name, parts]) => ({ name, parts, unique: Number(parts[0]!.non_unique) === 0 }));
     all.sort((a, b) => (a.name === 'PRIMARY' ? -1 : b.name === 'PRIMARY' ? 1 : a.name < b.name ? -1 : 1));
     const whole = (parts: readonly IndexRow[], columns: readonly string[]) => parts.length === columns.length && parts.every((part, i) => part.column_name === columns[i] && part.sub_part === null);
-    const on = (parts: readonly IndexRow[]) => parts.map((part) => quote(part.column_name)).join(', ');
+    const on = (parts: readonly IndexRow[]) => parts.map((part) => (part.column_name === null ? '<expression>' : quote(part.column_name))).join(', ');
     const key = unique.map(quote).join(', ');
 
     const uniques = all.filter((index) => index.unique);
@@ -250,7 +265,7 @@ class Difference {
     else if (!whole(first.parts, unique)) {
       const instead = first.name === 'PRIMARY' ? `alter table ${table} drop primary key, add primary key (${key})` : `alter table ${table} drop index ${quote(first.name)}, add primary key (${key})`;
       if (first.parts.length > 1) this.#refuse(`has the unique index ${first.name} on more than one column (${on(first.parts)})`, instead);
-      if (first.parts[0]!.sub_part !== null && unique.includes(first.parts[0]!.column_name)) this.#refuse(`has the unique index ${first.name} on a prefix of ${quote(first.parts[0]!.column_name)}`, instead);
+      if (first.parts[0]!.sub_part !== null && first.parts[0]!.column_name !== null && unique.includes(first.parts[0]!.column_name)) this.#refuse(`has the unique index ${first.name} on a prefix of ${quote(first.parts[0]!.column_name)}`, instead);
       this.#refuse(`has the unique index ${first.name} on ${on(first.parts)}, not on ${key}`, instead);
     }
     if (further[0]) this.#refuse(`has a further unique index, ${further[0].name}, besides ${first!.name}`, `alter table ${table} drop index ${quote(further[0].name)}`);

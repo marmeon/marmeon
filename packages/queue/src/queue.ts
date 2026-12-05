@@ -4,7 +4,7 @@ import { followsTransaction, guardedLog, messageBase, startedByReporter, trace }
 import type { Transaction } from '@marmeon/database';
 import type { BatchSettlement, JobRecord, NewBatch, QueueComposition, QueueDriver, QueuedPush, ResultWrite, Settlement, StoredBatch, UniqueRecord } from './driver.ts';
 import { isCompositionId } from './composition.ts';
-import { COMPOSITION_TABLES_MISSING, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
+import { noStoreReason, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
@@ -309,8 +309,8 @@ interface Prepared {
 export const CANCEL_IN_TRANSACTION = 'cancelBatch() cannot run inside a transaction: a rollback would undo a cancel that it reported as done. Call it after connections.transaction() has returned, or from afterCommit() of @marmeon/core.';
 
 /** Why a connection keeps no batches: the tables a `database` connection lacks (and what to run), or a driver without a store. */
-function noBatchStore(driver: string, name: string, what: 'batches' | 'flows' = 'batches'): string {
-  return driver === 'database' ? `The queue connection "${name}" cannot keep ${what} yet: the tables ${COMPOSITION_TABLES_MISSING}` : `The ${driver} queue connection "${name}" does not keep ${what} (its driver has no store for them).`;
+async function noBatchStore(instance: unknown, driver: string, name: string, what: 'batches' | 'flows' = 'batches'): Promise<string> {
+  return driver === 'database' ? `The queue connection "${name}" cannot keep ${what} yet: ${await noStoreReason(instance)}` : `The ${driver} queue connection "${name}" does not keep ${what} (its driver has no store for them).`;
 }
 
 /** The `Queue` of a running app: one driver per connection (`QUEUE_DRIVER`, or `{ connection }` per dispatch). */
@@ -408,7 +408,7 @@ export class QueueManager implements Queue {
     const driver = this.#driver(name);
     await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
     const store = await driver.composition?.();
-    if (store === undefined) throw new QueueError(noBatchStore(connection.driver, name));
+    if (store === undefined) throw new QueueError(await noBatchStore(driver, connection.driver, name));
     const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, options, { queue: connection.queue }, traceparent);
     const delay = delaySeconds(options.delay);
     const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: (pending[index]![0] as JobClass).job, jobId: ids[index]!, delaySeconds: delay }))));
@@ -442,7 +442,7 @@ export class QueueManager implements Queue {
     const driver = this.#driver(name);
     await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
     const store = await driver.composition?.();
-    if (store === undefined) throw new QueueError(noBatchStore(connection.driver, name, 'flows'));
+    if (store === undefined) throw new QueueError(await noBatchStore(driver, connection.driver, name, 'flows'));
     const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, tree, { queue: connection.queue }, traceparent);
     const delay = delaySeconds(options.delay);
     const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }))));
@@ -476,7 +476,7 @@ export class QueueManager implements Queue {
     // The sync connection keeps nothing, and an id that is no UUID names nothing: neither asks a store.
     if (connection.driver === 'sync' || !isCompositionId(id)) return undefined;
     const store = await this.#driver(name).composition?.();
-    if (store === undefined) throw new QueueError(`${noBatchStore(connection.driver, name)} There is no batch to read.`);
+    if (store === undefined) throw new QueueError(`${await noBatchStore(this.#driver(name), connection.driver, name)} There is no batch to read.`);
     const found = await store.find(id);
     return found === undefined ? undefined : toBatch(found);
   }
@@ -488,7 +488,7 @@ export class QueueManager implements Queue {
     if (connection.driver === 'sync' || !isCompositionId(id)) return false;
     if (this.#transaction !== undefined || inTransaction()) throw new QueueError(CANCEL_IN_TRANSACTION);
     const store = await this.#driver(name).composition?.();
-    if (store === undefined) throw new QueueError(`${noBatchStore(connection.driver, name)} There is no batch to cancel.`);
+    if (store === undefined) throw new QueueError(`${await noBatchStore(this.#driver(name), connection.driver, name)} There is no batch to cancel.`);
     return store.cancel(id);
   }
 
@@ -553,7 +553,7 @@ export class QueueManager implements Queue {
       if (store === undefined) {
         throw new QueueError(
           this.#connection(name).driver === 'database'
-            ? `The queue connection "${name}" cannot keep job results yet: the tables ${COMPOSITION_TABLES_MISSING}`
+            ? `The queue connection "${name}" cannot keep job results yet: ${await noStoreReason(this.#driver(name))}`
             : `The queue connection "${name}" cannot keep job results (its driver has no store for them), so there is no result to read.`,
         );
       }

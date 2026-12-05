@@ -6,7 +6,7 @@ import { Connections, DatabaseServiceProvider, InfrastructureTransactionError } 
 import { RedisServiceProvider } from '@marmeon/redis';
 import * as v from 'valibot';
 import { describe, expect, it, vi } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, freshTarget, openDriver, PGSQL_URL, processKinds, REDIS_URL, redisConnections, silent, targetEnv, type SharedTarget } from './__fixtures__/targets.ts';
+import { connectionOptions, databaseConnections, databaseKinds, freshTarget, MYSQL_URL, mysqlApp, openDriver, PGSQL_URL, processKinds, REDIS_URL, redisConnections, silent, targetEnv, type MysqlTarget, type SharedTarget } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { QueueRetryCommand } from './commands/failed.ts';
 import { QueueFake } from './fake.ts';
@@ -27,7 +27,15 @@ import {
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 // Unique jobs, chains, job.once, withoutOverlapping and job events — on every driver that
-// keeps jobs (database on SQLite and Postgres, redis), with the cache the app would use there.
+// keeps jobs (database on SQLite, Postgres and MySQL, redis), with the cache the app would use there.
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): an app cannot select MySQL yet (neither `DB_DRIVER` nor `QUEUE_DRIVER=database`), so its
+// queue, failed jobs and database cache come from a provider (`mysqlApp`) on connections of their own, while the app's own connection stays on SQLite.
+// What needs the app's own `connections.transaction()` to be on the queue's database is left out there (`needsAppTransaction`); the driver's own suites cover it.
+
+/** The drivers an app of these suites runs on: the real queue drivers and, with its URL, MySQL (through its provider). */
+const appKinds: readonly (SharedTarget['kind'] | 'mysql')[] = [...processKinds, ...(MYSQL_URL ? (['mysql'] as const) : [])];
+/** A test of a transaction the app opens itself, which on MySQL is a SQLite one: the queue's own connection is not the app's. */
+const needsAppTransaction = (kind: string) => kind === 'mysql';
 
 class Seen {
   readonly entries: { n: number; attempt: number; note?: string }[] = [];
@@ -156,25 +164,26 @@ class DoomedJob {
   }
 }
 
-type TestApp = Application & { seen: Seen; queue: Queue; target: SharedTarget; clock: TestClock; work(queues?: string[] | 'every queue'): Promise<void> };
+type TestApp = Application & { seen: Seen; queue: Queue; target: SharedTarget | MysqlTarget; clock: TestClock; work(queues?: string[] | 'every queue'): Promise<void> };
 
 /** The cache a target's app would use for the queue's locks: memory beside SQLite (a shared file cannot lock inside a transaction). */
 function cacheFor(target: SharedTarget): Record<string, string> {
   return { CACHE_DRIVER: target.kind === 'sqlite' ? 'memory' : target.kind === 'pgsql' ? 'database' : 'redis' };
 }
 
-async function withApp(kind: SharedTarget['kind'], test: (app: TestApp) => Promise<void>, env: Record<string, string> = {}): Promise<void> {
+async function withApp(kind: SharedTarget['kind'] | 'mysql', test: (app: TestApp) => Promise<void>, env: Record<string, string> = {}): Promise<void> {
   const { target: fresh, drop } = await freshTarget(kind);
-  const target = fresh as SharedTarget;
+  const target = fresh as SharedTarget | MysqlTarget;
+  const mysql = target.kind === 'mysql' ? mysqlApp(target) : undefined;
   const seen = new Seen();
   const clock = new TestClock();
   const application = await createApplication({
     root: tempDir('marmeon-queue-reliability-'),
     discover: false,
-    providers: [DatabaseServiceProvider, RedisServiceProvider, CacheServiceProvider, QueueServiceProvider],
+    providers: [DatabaseServiceProvider, RedisServiceProvider, CacheServiceProvider, QueueServiceProvider, ...(mysql ? [mysql.provider] : [])],
     modules: [{ name: 'test', jobs: [NoteJob, MailJob, OnceJob, GuardedJob, DoomedJob], listeners: [listen(JobEvent, RecordJobEvents)] }],
   }, {
-    env: { ...targetEnv(target), ...cacheFor(target), ...env },
+    env: { ...(mysql ? mysql.env : { ...targetEnv(target as SharedTarget), ...cacheFor(target as SharedTarget) }), ...env },
     override: (container) => {
       container.instance(Seen, seen);
       container.instance(Logger, silent);
@@ -195,11 +204,12 @@ async function withApp(kind: SharedTarget['kind'], test: (app: TestApp) => Promi
     await test(app);
   } finally {
     await application.shutdown();
+    await mysql?.close();
     await drop();
   }
 }
 
-describe.each(processKinds)('a job that fails for good on %s', (kind) => {
+describe.each(appKinds)('a job that fails for good on %s', (kind) => {
   it('calls failed() once, on the last attempt, after the retry — and once more is not called', async () => {
     await withApp(kind, async (app) => {
       await app.queue.dispatch(DoomedJob, { n: 7 });
@@ -242,7 +252,7 @@ describe.runIf(REDIS_URL)('a delayed record with a number that is no JSON on red
   });
 });
 
-describe.each(processKinds)('unique jobs on %s', (kind) => {
+describe.each(appKinds)('unique jobs on %s', (kind) => {
   it('queues a second job with the same key not at all until the first is done — then again', async () => {
     await withApp(kind, async (app) => {
       const first = await app.queue.dispatch(NoteJob, { n: 1 }, { unique: 'report' });
@@ -302,7 +312,7 @@ describe.each(processKinds)('unique jobs on %s', (kind) => {
     });
   });
 
-  it('frees the key when the transaction around the dispatch rolls back (also a savepoint) — a later dispatch is queued', async () => {
+  it.skipIf(needsAppTransaction(kind))('frees the key when the transaction around the dispatch rolls back (also a savepoint) — a later dispatch is queued', async () => {
     await withApp(kind, async (app) => {
       const connections = app.container.make(Connections);
       await expect(
@@ -331,7 +341,7 @@ describe.each(processKinds)('unique jobs on %s', (kind) => {
   });
 });
 
-describe.each(processKinds)("unique jobs with uniqueUntil: 'expiry' on %s", (kind) => {
+describe.each(appKinds)("unique jobs with uniqueUntil: 'expiry' on %s", (kind) => {
   const window = 2;
   /** Moves past the window: the app's clock for memory and database locks, real time for Redis, which keeps its own. */
   const pass = async (app: TestApp) => {
@@ -383,7 +393,7 @@ describe.each(processKinds)("unique jobs with uniqueUntil: 'expiry' on %s", (kin
     });
   });
 
-  it('frees the key when the transaction around the dispatch rolls back', async () => {
+  it.skipIf(needsAppTransaction(kind))('frees the key when the transaction around the dispatch rolls back', async () => {
     await withApp(kind, async (app) => {
       if (kind !== 'redis') app.clock.freeze();
       await expect(
@@ -588,8 +598,8 @@ describe("unique jobs with uniqueUntil: 'expiry'", () => {
   });
 });
 
-describe.each(processKinds)('unique jobs through queue.using(trx) on %s', (kind) => {
-  it('refuses a transaction the app began itself, taking no lock', async () => {
+describe.each(appKinds)('unique jobs through queue.using(trx) on %s', (kind) => {
+  it.skipIf(needsAppTransaction(kind))('refuses a transaction the app began itself, taking no lock', async () => {
     await withApp(kind, async (app) => {
       const db = app.container.make(Connections).get();
       await expect(db.transaction().execute((trx) => app.queue.using(trx).dispatch(NoteJob, { n: 1 }, { unique: 'report' }))).rejects.toThrow(/unique job cannot follow a transaction you began yourself/);
@@ -629,8 +639,8 @@ describe.each(databaseKinds)('unique jobs through queue.using(trx) of connection
   });
 });
 
-describe.each(processKinds)('dispatching inside connections.transaction() on %s', (kind) => {
-  it('queues nothing when the transaction rolls back, and one job with the commit — as another process sees it', async () => {
+describe.each(appKinds)('dispatching inside connections.transaction() on %s', (kind) => {
+  it.skipIf(needsAppTransaction(kind))('queues nothing when the transaction rolls back, and one job with the commit — as another process sees it', async () => {
     await withApp(kind, async (app) => {
       const connections = app.container.make(Connections);
       // Another process's view of the queue: its own connections.
@@ -660,7 +670,7 @@ describe.each(processKinds)('dispatching inside connections.transaction() on %s'
   });
 });
 
-describe.each(processKinds)('chains on %s', (kind) => {
+describe.each(appKinds)('chains on %s', (kind) => {
   it('runs the jobs of a chain one after the other — the next queued only with the success of the one before', async () => {
     await withApp(kind, async (app) => {
       const ids = await app.queue.chain([
@@ -705,7 +715,7 @@ describe.each(processKinds)('chains on %s', (kind) => {
   });
 });
 
-describe.each(processKinds)('job.once, withoutOverlapping and job events on %s', (kind) => {
+describe.each(appKinds)('job.once, withoutOverlapping and job events on %s', (kind) => {
   it('runs a job.once side effect once although the attempt after it failed (twice without job.once)', async () => {
     await withApp(kind, async (app) => {
       await app.queue.dispatch(MailJob, { n: 1, once: true });
@@ -798,7 +808,7 @@ describe.each(processKinds)('job.once, withoutOverlapping and job events on %s',
     });
   });
 
-  it('dispatches JobQueued of a job queued in a transaction only with its commit', async () => {
+  it.skipIf(needsAppTransaction(kind))('dispatches JobQueued of a job queued in a transaction only with its commit', async () => {
     await withApp(kind, async (app) => {
       const connections = app.container.make(Connections);
       await connections.transaction(async () => {
@@ -810,7 +820,7 @@ describe.each(processKinds)('job.once, withoutOverlapping and job events on %s',
   });
 });
 
-describe.each(processKinds)('which queues a worker takes on %s', (kind) => {
+describe.each(appKinds)('which queues a worker takes on %s', (kind) => {
   // A full default queue, one mail behind it, more default jobs after it.
   async function fill(app: TestApp): Promise<void> {
     for (let n = 1; n <= 20; n++) await app.queue.dispatch(NoteJob, { n });
