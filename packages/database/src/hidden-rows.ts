@@ -60,7 +60,7 @@ function checkHidden(query: CompiledQuery, result: QueryResult<unknown>): void {
       if (kept !== undefined && !kept.enumerable) continue;
       const written = WRITES.has(query.query.kind) ? ' The write has run; connections.transaction() rolls it back when this error leaves the callback.' : '';
       throw new Error(
-        withCode('D10', `The rows of this query lost the protection of the value read with secret() as "${alias}": ${PLUGINS}, so the rows were refused after the statement ran.${written} Run it in a query without that plugin. See docs/migrations.md#secret-columns.`),
+        withCode('D10', `The rows of this query lost the protection of the value read with secret() as "${alias}": a row does not carry that column as the hidden property the secret guard expected, so the rows were refused after the statement ran.${written} One cause is a result plugin that rebuilds rows (such as CamelCasePlugin, or ParseJSONResultsPlugin with objectStrategy 'create'), which cannot be combined with secret(): run the query without it. See docs/migrations.md#secret-columns.`),
       );
     }
   }

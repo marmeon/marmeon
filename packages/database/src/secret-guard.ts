@@ -32,9 +32,10 @@ import {
   type SetOperationNode,
   type UpdateQueryNode,
 } from 'kysely';
+import { isColumnDataType, isOperator } from 'kysely';
 import type { SchemaMetadata } from './metadata.ts';
 import { childrenOf, EXPECTED_KINDS, STATEMENT_SHAPES, type Mode } from './secret-guard-nodes.ts';
-import { MANY, ONE, SECRET } from './placeholders.ts';
+import { MANY, ONE, RELATION, SECRET } from './placeholders.ts';
 
 // A secret column leaves the database only where a query asks for it with `secret()`. Every source of a query — a table, a common
 // table expression, a subquery — carries the secret columns it outputs; any reference to one of them, or to a whole row of a source
@@ -56,6 +57,14 @@ interface Output {
   readonly known: boolean;
   /** A statement's `returning` as a common table expression: not followed. */
   readonly untyped?: boolean;
+  /** Its select list (or a part of its set operation) keeps a `*`, whose columns the database names itself (a `selectAll()` the guard did not spell out). */
+  readonly wildcard?: boolean;
+  /** A kept `*` of something other than a table the metadata lists with its columns: a common table expression, a derived table, a view. */
+  readonly unlistedStar?: boolean;
+  /** A column of it, or of a part of its set operation, has no name the guard knows (raw text, a raw alias, an unaliased expression). */
+  readonly unnamed?: boolean;
+  /** A column of it, or of a part of its set operation, holds raw SQL text: a raw fragment or a string literal compiled into the statement. */
+  readonly rawText?: boolean;
 }
 
 /**
@@ -492,9 +501,20 @@ class Guard {
       // The parts of a union see none of the first part's sources: a name in one resolves in the selects around the compound.
       this.#hidden.push(sources);
       try {
-        for (const operation of listOf(node.setOperations, (candidate) => candidate.kind === 'SetOperationNode', 'a set operation') as SetOperationNode[]) {
-          this.#union(output, this.#operand(operation.expression));
-        }
+        const operations = listOf(node.setOperations, (candidate) => candidate.kind === 'SetOperationNode', 'a set operation') as SetOperationNode[];
+        const operands = operations.map((operation) => this.#operand(operation.expression));
+        const parts = [output, ...operands];
+        const subject = 'A set operation (union, intersect, except) of this query';
+        // SECURITY: a column a secret() lines up with must be named by every part: a `*` in any of them, even of a listed table, is
+        // named by the database, and the guard's names for it need not line up with the columns the database returns.
+        if (operations.length > 0 && parts.some((part) => part.wildcard) && parts.some((part) => part.secret.size > 0)) this.#wildcardNextToSecret(subject);
+        for (const operand of operands) this.#union(output, operand);
+        // An enclosing set operation sees a `*` or an unnamed column of any part, a nested one's too.
+        if (operands.some((operand) => operand.wildcard)) output.wildcard = true;
+        if (operands.some((operand) => operand.unnamed)) output.unnamed = true;
+        if (parts.some((part) => part.rawText)) output.rawText = true;
+        // With the names a later part's secret() lined up with: every column named, each once.
+        if (operations.length > 0) this.#nameable(output.names, output.secret, false, output.unnamed === true, output.rawText === true, subject);
       } finally {
         this.#hidden.pop();
       }
@@ -731,7 +751,8 @@ class Guard {
         } finally {
           ctes.set(name, previous);
         }
-        const names = named ?? output.names;
+        // Postgres takes a column list shorter than the body: the columns past it keep their own names (SQLite and MySQL refuse that).
+        const names = named === undefined ? output.names : [...named, ...output.names.slice(named.length)];
         // Grows from pass to pass; the first starts from nothing (`self` is only how its own body sees it).
         const secret = new Set(previous === self ? [] : previous.secret);
         output.names.forEach((own, at) => {
@@ -739,6 +760,8 @@ class Guard {
         });
         if (recursive.has(name) && secret.size) for (const column of names) if (column !== undefined) secret.add(fold(column));
         const known = output.known && names.length === output.names.length;
+        // A column list may name two columns alike: the database labels one of them anew (SQLite's `a:1`).
+        this.#nameable(names, secret, false, false, false, `The common table expression ${name} of this query`);
         if (secret.size === previous.secret.size && known === previous.known && names.length === previous.names.length && names.every((column, at) => column === previous.names[at])) continue;
         ctes.set(name, { names, secret, known });
         changed = true;
@@ -877,6 +900,8 @@ class Guard {
         for (const source of all) if (source.untyped) this.#untyped(source);
         if (all.every((source) => source.secret.size === 0 && !source.spelled)) {
           kept.push(node);
+          output.wildcard = true;
+          if (all.some((source) => !catalogNamed(source))) output.unlistedStar = true;
           for (const source of all) {
             if (source.names) output.names.push(...source.names);
             else output.known = false;
@@ -888,6 +913,8 @@ class Guard {
         for (const source of all) {
           if (source.secret.size === 0 && !source.spelled) {
             kept.push(SelectionNode.createSelectAllFromTable(TableNode.create(source.ref)));
+            output.wildcard = true;
+            if (!catalogNamed(source)) output.unlistedStar = true;
             if (source.names) output.names.push(...source.names);
             else output.known = false;
             columns++;
@@ -911,6 +938,8 @@ class Guard {
       const name = outputName(selection);
       if (name !== undefined) this.#length(name);
       const column = AliasNode.is(selection) ? askedOf(selection) : undefined;
+      // Raw text may hold a comma, or open a comment or a string a later column closes: next to a secret() nothing lines up after it.
+      if (holdsRawText(selection)) output.rawText = true;
       if (column) {
         // Asked for: it leaves this select as a secret column — and a relation's JSON never holds one.
         if (this.#relation !== undefined) this.#read(column);
@@ -930,10 +959,56 @@ class Guard {
       output.names.push(name);
       kept.push(node);
     }
+    if (output.names.includes(undefined)) output.unnamed = true;
+    this.#nameable(output.names, output.secret, output.unlistedStar === true, output.unnamed === true, output.rawText === true, this.#relation ?? 'This query');
     // Checked again (a later pass over a with clause): what this pass found replaces what an earlier one did.
     if (changed) this.spelled.set(owner, kept);
     else this.spelled.delete(owner);
     return output;
+  }
+
+  /**
+   * A select list (or a set operation, or a common table expression's column list) that carries a value read with `secret()` names
+   * every column itself, each once: the rows hide the value by the name the guard knows. A `*` the guard did not spell out is named by
+   * the database, a column without a name the guard knows may be any, and a name it holds twice the database may label anew (SQLite's
+   * `id:1`, then `id:2`) — so the value would be hidden under the wrong name, or not at all. Raw SQL text in the list may hold a
+   * comma, or open a comment or a string a later column closes, so no column after it lines up with the name the guard knows.
+   */
+  #nameable(names: readonly (string | undefined)[], secret: ReadonlySet<string>, star: boolean, unnamed: boolean, rawText: boolean, subject: string): void {
+    if (secret.size === 0) return;
+    if (star) this.#wildcardNextToSecret(subject);
+    if (rawText) {
+      throw new Error(
+        withCode('D10', `${subject} reads a value with secret() next to raw SQL text in its select list (sql\`…\`, sql.raw(), sql.join() or a string in ` +
+          'sql.lit()), which may shift the columns after it, so the value could not be hidden reliably — the query was not sent. Build those columns ' +
+          "with the expression builder: eb.lit() for a number, boolean or null, eb.val() for a string, eb(a, '+', b), eb.fn() or eb.case() for an expression, " +
+          'sql.ref() for a column. See docs/migrations.md#secret-columns.'),
+      );
+    }
+    if (unnamed || names.includes(undefined)) {
+      throw new Error(
+        withCode('D10', `${subject} reads a value with secret() next to a column without a name the check for secret columns knows (raw text, a raw alias or an ` +
+          'expression without .as()), so the value could not be hidden reliably — the query was not sent. Give every column a plain name. See docs/migrations.md#secret-columns.'),
+      );
+    }
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(baseName(name!), (counts.get(baseName(name!)) ?? 0) + 1);
+    for (const name of secret) {
+      if ((counts.get(baseName(name)) ?? 0) > 1) {
+        throw new Error(
+          withCode('D10', `${subject} reads a value with secret() as ${name} and has another column of that name, so the database may label one of ` +
+            'them anew and the value could not be hidden — the query was not sent. Give every column a name of its own. See docs/migrations.md#secret-columns.'),
+        );
+      }
+    }
+  }
+
+  #wildcardNextToSecret(subject: string): never {
+    throw new Error(
+      withCode('D10', `${subject} reads a value with secret() next to a selectAll() whose columns the database names itself (one the check for secret columns ` +
+        'keeps as *: of a common table expression, a derived table, a view or a table no migration created, and in a set operation of any table it does not spell out), so the value could not be hidden reliably — the query was not sent. Name the columns instead of ' +
+        'selectAll() when you read a secret column. See docs/migrations.md#secret-columns.'),
+    );
   }
 
   /** The selections that spell out a source without its secret columns — the same nodes for a table every time (a query is hot). */
@@ -1300,10 +1375,77 @@ function tablesOf(metadata: SchemaMetadata): ReadonlyMap<string, Table> {
   return tables;
 }
 
+/**
+ * Whether a selection holds text the database parses as SQL beyond single values and names: a raw fragment (`sql\`…\``, `sql.raw()`,
+ * `sql.join()`) or a string literal compiled into the statement (`sql.lit('…')`), anywhere in it, a subquery included.
+ * Such text may hold a comma, or open a comment or a string a later column closes, and so shift the columns after it. `sql.ref()`,
+ * `sql.val()`, `sql.id()` of one name, `sql.table()` and a number, boolean or null `sql.lit()` compile to one name or value each: allowed.
+ * The column `secret()` compiles to is no raw text of the select. Nor is a keyword Kysely writes as raw text itself (`asc`, `desc`, the
+ * `true` of `onTrue()`). Text the compiler appends as written from other nodes counts unless it is one Kysely's builders allow: an
+ * operator, a data type, the `nulls` of an order, a set operation's or a fetch's or a top's keyword (such a node may be built by hand).
+ */
+function holdsRawText(node: unknown): boolean {
+  if (Array.isArray(node)) return node.some(holdsRawText);
+  if (typeof node !== 'object' || node === null || typeof (node as { kind?: unknown }).kind !== 'string') return false;
+  const operation = node as OperationNode;
+  if (RawNode.is(operation)) {
+    const column = askedOf(operation);
+    if (column !== undefined) return holdsRawText(column);
+    if (operation.parameters.length === 0 && operation.sqlFragments.length === 1 && KYSELY_KEYWORDS.has(operation.sqlFragments[0]!)) return false;
+    return operation.sqlFragments.some((fragment) => fragment !== '') || operation.parameters.some(holdsRawText);
+  }
+  if (ValueNode.is(operation) && operation.immediate === true) return typeof operation.value === 'string' || operation.value instanceof Date;
+  // A relation's placeholder carries its spec (RELATION's first argument) or label (MANY's, ONE's second) as an immediate value Marmeon
+  // never compiles into the statement: only its query is the app's.
+  if (FunctionNode.is(operation) && operation.func === RELATION) return operation.arguments.slice(1).some(holdsRawText);
+  if (FunctionNode.is(operation) && (operation.func === MANY || operation.func === ONE)) return operation.arguments.some((argument, at) => at !== 1 && holdsRawText(argument));
+  if (verbatimText(operation)) return true;
+  return Object.values(operation).some(holdsRawText);
+}
+
+/** The keywords Kysely's builders write as a raw node of their own: an order's direction, and the condition of `onTrue()`. */
+const KYSELY_KEYWORDS: ReadonlySet<string> = new Set(['asc', 'desc', 'true']);
+
+/** Whether a node carries text the compiler appends as written that is none of the forms Kysely's builders allow. */
+function verbatimText(node: OperationNode): boolean {
+  const fields = node as unknown as Record<string, unknown>;
+  switch (node.kind) {
+    case 'OperatorNode':
+      return !isOperator(fields.operator);
+    case 'DataTypeNode':
+      return typeof fields.dataType !== 'string' || !isColumnDataType(fields.dataType);
+    case 'OrderByItemNode':
+      return fields.nulls !== undefined && fields.nulls !== 'first' && fields.nulls !== 'last';
+    case 'SetOperationNode':
+      return !['union', 'intersect', 'except'].includes(fields.operator as string);
+    case 'FetchNode':
+      return fields.modifier !== 'only' && fields.modifier !== 'with ties';
+    case 'TopNode':
+      if (typeof fields.expression !== 'number' && typeof fields.expression !== 'bigint') return true;
+      return fields.modifiers !== undefined && !['percent', 'with ties', 'percent with ties'].includes(fields.modifiers as string);
+    default:
+      return false;
+  }
+}
+
+/** A name folded, without the `:N` SQLite adds to a repeated name in a derived table: `x`, `x:1` and `X:2` are one name to it. */
+function baseName(name: string): string {
+  return fold(name).replace(/:\d+$/, '');
+}
+
+/** A source whose `*` the database names by the catalog columns the metadata lists for it: a table, not a derived one or a view. */
+function catalogNamed(source: Source): boolean {
+  return source.table !== undefined && source.names !== undefined && source.unlisted !== true;
+}
+
 interface MutableOutput {
   readonly names: (string | undefined)[];
   readonly secret: Set<string>;
   known: boolean;
+  wildcard?: boolean;
+  unlistedStar?: boolean;
+  unnamed?: boolean;
+  rawText?: boolean;
 }
 
 /** Every table name a node mentions — a source, a qualifier, a whole row — at any depth (more rather than fewer, on purpose). */

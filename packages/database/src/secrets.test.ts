@@ -245,7 +245,7 @@ describe.each(drivers)('secret columns on %s', (driver) => {
         .onConflict((conflict) => conflict.column('email').doUpdateSet((eb) => ({ password: eb.ref('excluded.password') })))
         .execute();
       await db.updateTable('accounts').set((eb) => ({ totp_secret: eb.ref('password') })).execute();
-      const copy = await db.insertInto('accounts').columns(['email', 'password']).expression(db.selectFrom('accounts').select((e) => [sql<string>`'grace@example.com'`.as('email'), secret(e, 'password')])).returning('id').execute();
+      const copy = await db.insertInto('accounts').columns(['email', 'password']).expression(db.selectFrom('accounts').select((e) => [e.val('grace@example.com').as('email'), secret(e, 'password')])).returning('id').execute();
       expect(copy).toHaveLength(1);
       const read = await db.selectFrom('accounts').select((eb) => ['email', secret(eb, 'password'), secret(eb, 'totp_secret')]).orderBy('id').execute();
       expect(read).toMatchObject([
@@ -952,7 +952,7 @@ describe.each(driversWithMysql)('a name or a clause the guard resolved the way t
     });
 
     it('is checked in an insert that copies it', async () => {
-      const copy = (e: any) => e.parens(e.selectFrom('accounts').select([secret(e, 'password' as never), sql.lit('x@example.com').as('email')]));
+      const copy = (e: any) => e.parens(e.selectFrom('accounts').select([secret(e, 'password' as never), e.val('x@example.com').as('email')]));
       await refused(() => counting().insertInto('users').columns(['name', 'email']).expression(copy as never));
     });
 
@@ -1043,7 +1043,7 @@ describe.each(driversWithMysql)('a name or a clause the guard resolved the way t
   });
 
   it('refuses the select of an insert that comes as raw SQL, whatever it copies', async () => {
-    const copy = eb.selectFrom('accounts').select((e: any) => [secret(e, 'password' as never), sql.lit('r@example.com').as('e')]);
+    const copy = eb.selectFrom('accounts').select((e: any) => [secret(e, 'password' as never), e.val('r@example.com').as('e')]);
     await refused(() => counting().insertInto('users').columns(['name', 'email']).expression(sql`${copy}` as never));
   });
 
@@ -1613,7 +1613,7 @@ describe.each(driversWithMysql)('a value read with secret() is hidden on %s', (d
     });
 
     it('hides it under a first-select name written with sql.id()', async () => {
-      const named = db.selectFrom('accounts').select(['id', sql<string>`email`.as(sql.id('token') as never)]).where('id', '=', -1);
+      const named = db.selectFrom('accounts').select(['id', sql.ref<string>('email').as(sql.id('token') as never)]).where('id', '=', -1);
       const rows = await (named.union(later() as never) as never as { execute(): Promise<Record<string, unknown>[]> }).execute();
       expect(rows[0]!.token).toBe(HASH);
       expect(JSON.stringify(rows)).not.toContain(HASH);
@@ -1632,65 +1632,155 @@ describe.each(driversWithMysql)('a value read with secret() is hidden on %s', (d
       }
     });
 
-    /** Three named columns; the third (`z`) is the one a later operand's secret() lines up with behind a two-column selectAll(). */
-    const three = () => db.selectFrom('accounts').select(['accounts.id as x', 'accounts.email as token', 'accounts.email as z']).where('accounts.id', '=', -1);
-    type Rows = { execute(): Promise<Record<string, unknown>[]> };
-    const expectZHidden = (rows: Record<string, unknown>[]) => {
-      expect(rows).toHaveLength(1);
-      expect(rows[0]!.z).toBe(HASH);
-      expect(JSON.stringify(rows)).not.toContain(HASH);
-      expect(JSON.parse(JSON.stringify(rows))).toEqual([{ x: id, token: rows[0]!.token }]);
-      expect(rows[0]!.token).toBe('ada@example.com');
+    type Rows = { execute(): Promise<Record<string, unknown>[]>; stream(): AsyncIterable<Record<string, unknown>> };
+    const wildcard = /^\[marmeon:D10\] (A set operation \(union, intersect, except\) of this query|This query) reads a value with secret\(\) next to a selectAll\(\) whose columns the database names itself .* — the query was not sent\. Name the columns instead of selectAll\(\)/;
+    const twice = /^\[marmeon:D10\] This query reads a value with secret\(\) as password and has another column of that name, .* — the query was not sent\./;
+    /** What a query gives: its rows as JSON, or the message of its refusal. */
+    const outcome = (query: Rows) => query.execute().then((rows) => JSON.stringify(rows), (error: Error) => error.message);
+    /** Refused before it is sent (the message says so), and nothing of the hash in what comes back. */
+    const counted = async (query: () => Rows, refusal: RegExp) => {
+      const result = await Promise.resolve()
+        .then(() => outcome(query()))
+        .catch((error: Error) => error.message);
+      expect(result).toMatch(refusal);
+      expect(result).not.toContain(HASH);
     };
-    const fromCte = () =>
-      db
-        .with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']))
-        .selectFrom('accounts')
-        .select(['accounts.id as x', 'accounts.email as token', 'accounts.email as z'])
-        .where('accounts.id', '=', -1)
-        .union((eb) => eb.selectFrom('a').innerJoin('accounts', 'accounts.email', 'a.email').selectAll('a').select((e) => secret(e, 'accounts.password')) as never) as never as Rows;
+    /** Fourteen columns, the eleventh read with secret(): it lines up with the second `id` of `users` joined to `accounts`. */
+    const fourteen = (eb: any) =>
+      eb.selectFrom('accounts').select((e: any) => [...Array.from({ length: 10 }, (_, at) => e.val(`f${at}`).as(`f${at}`)), secret(e, 'accounts.password' as never), ...Array.from({ length: 3 }, (_, at) => e.val(`g${at}`).as(`g${at}`))]);
 
-    it('hides the column a later operand reads with secret() behind a selectAll() of a common table expression, counting every column of it', async () => {
-      expectZHidden(await fromCte().execute());
+    it('refuses a set operation one of whose parts keeps a selectAll() of a derived table with two columns of one name', async () => {
+      const joined = db.selectFrom('users').innerJoin('accounts', 'accounts.email', 'users.email').selectAll(['users', 'accounts'] as never);
+      await counted(() => db.selectFrom(joined.as('d')).selectAll('d').where(sql`1`, '=', 0).unionAll((eb) => fourteen(eb) as never) as never as Rows, wildcard);
     });
 
-    it('hides it behind a selectAll() of a common table expression on a connection whose schema is not loaded yet', async () => {
+    it('refuses it before sending on a connection whose schema is not loaded yet, and in stream()', async () => {
+      const query = () =>
+        db
+          .with('a', (q) => q.selectFrom('users').innerJoin('accounts', 'accounts.email', 'users.email').select(['users.id', 'accounts.id']))
+          .selectFrom('a')
+          .selectAll('a')
+          .unionAll(db.selectFrom('accounts').select((e) => ['accounts.id', secret(e, 'accounts.password')]) as never) as never as Rows;
       const restore = unfresh(connections);
       try {
-        expectZHidden(await fromCte().execute());
+        await counted(query, wildcard);
       } finally {
         restore();
       }
+      const streamed = await (async () => {
+        try {
+          for await (const row of query().stream()) return JSON.stringify(row);
+          return '';
+        } catch (error) {
+          return (error as Error).message;
+        }
+      })();
+      expect(streamed).toMatch(wildcard);
     });
 
-    it('hides the column a later operand reads with secret() behind a selectAll() of a derived table', async () => {
+    it('refuses a later part that reads with secret() next to a selectAll() of a common table expression or a derived table', async () => {
+      const three = () => db.selectFrom('accounts').select(['accounts.id as x', 'accounts.email as token', 'accounts.email as z']).where('accounts.id', '=', -1);
+      const fromCte = () =>
+        db
+          .with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']))
+          .selectFrom('accounts')
+          .select(['accounts.id as x', 'accounts.email as token', 'accounts.email as z'])
+          .where('accounts.id', '=', -1)
+          .union((eb) => eb.selectFrom('a').innerJoin('accounts', 'accounts.email', 'a.email').selectAll('a').select((e) => secret(e, 'accounts.password')) as never) as never as Rows;
+      await counted(fromCte, wildcard);
       const derived = db.selectFrom(db.selectFrom('accounts').select(['accounts.id', 'accounts.email']).as('d')).innerJoin('accounts', 'accounts.id', 'd.id').selectAll('d').select((e) => secret(e, 'accounts.password'));
-      expectZHidden(await (three().union(derived as never) as never as Rows).execute());
+      await counted(() => three().union(derived as never) as never as Rows, wildcard);
     });
 
-    it('hides a secret() of the first select under its own name behind a selectAll() of a common table expression, and does not refuse it', async () => {
-      const query = db
-        .with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']))
-        .selectFrom('a')
-        .innerJoin('accounts', 'accounts.email', 'a.email')
-        .selectAll('a')
-        .select((e) => secret(e, 'accounts.password'))
-        .union(db.selectFrom('accounts').select(['accounts.id', 'accounts.email', 'accounts.email as other']).where('accounts.id', '=', -1) as never) as never as Rows;
-      const rows = await query.execute();
-      expect(rows).toHaveLength(1);
+    it('refuses a first select that reads with secret() next to a selectAll() of a common table expression, before sending', async () => {
+      const query = () =>
+        db
+          .with('a', (q) => q.selectFrom('accounts').select(['accounts.id', 'accounts.email']))
+          .selectFrom('a')
+          .innerJoin('accounts', 'accounts.email', 'a.email')
+          .selectAll('a')
+          .select((e) => secret(e, 'accounts.password'))
+          .union(db.selectFrom('accounts').select(['accounts.id', 'accounts.email', 'accounts.email as other']).where('accounts.id', '=', -1) as never) as never as Rows;
+      await counted(query, wildcard);
+    });
+
+    it('refuses a set operation whose first select keeps a selectAll() of a common table expression', async () => {
+      const wild = db.with('a', (q) => q.selectFrom('users').selectAll()).selectFrom('a').selectAll().where('id', '=', -1);
+      await counted(() => wild.union(later() as never) as never as Rows, wildcard);
+    });
+
+    it('still hides a secret() next to a selectAll() of a migrated table, which the guard spells out', async () => {
+      const rows = await db.selectFrom('accounts').selectAll().select((e) => secret(e, 'password')).where('id', '=', id).execute();
       expect(rows[0]!.password).toBe(HASH);
       expect(JSON.stringify(rows)).not.toContain(HASH);
-      expect(JSON.parse(JSON.stringify(rows))).toEqual([{ id, email: 'ada@example.com' }]);
+      expect(JSON.parse(JSON.stringify(rows))[0]).toMatchObject({ id, email: 'ada@example.com' });
     });
 
-    it('is refused by the guard when the first select is a selectAll() of a common table expression whose columns are not known', async () => {
-      const wild = db.with('a', (q) => q.selectFrom('users').selectAll()).selectFrom('a').selectAll().where('id', '=', -1);
-      const outcome = await (wild.union(later() as never) as never as { execute(): Promise<unknown> }).execute().then(
-        (rows) => JSON.stringify(rows),
-        (error: Error) => error.message,
+    it('refuses a set operation whose first select names a column twice, which a later part reads with secret() (SQLite labels it id:1)', async () => {
+      const twice = /^\[marmeon:D10\] A set operation \(union, intersect, except\) of this query reads a value with secret\(\) as id and has another column of that name/;
+      const later = () => db.selectFrom('accounts').select((e) => ['accounts.email', secret(e, 'accounts.password')]);
+      const first = () => db.selectFrom('users').innerJoin('accounts', 'accounts.email', 'users.email').select(['users.id', 'accounts.id']).where('users.id', '=', -1);
+      await counted(() => db.selectFrom(first().unionAll(later() as never).as('d')).select('d.id:1' as never) as never as Rows, twice);
+      await counted(() => db.with('c', () => first().unionAll(later() as never)).selectFrom('c').select('c.id:1' as never) as never as Rows, twice);
+      const cased = db.selectFrom('users').innerJoin('accounts', 'accounts.email', 'users.email').select(['users.id', 'accounts.id as ID']).where('users.id', '=', -1);
+      await counted(() => db.selectFrom(cased.unionAll(later() as never).as('d')).select('d.ID:1' as never) as never as Rows, /^\[marmeon:D10\] A set operation .* has another column of that name/);
+    });
+
+    it('refuses a common table expression whose column list names a column twice next to a secret()', async () => {
+      await counted(
+        () => db.with('c(a, a)' as never, (q: any) => q.selectFrom('accounts').select((e: any) => ['id', secret(e, 'password' as never)])).selectFrom('c' as never).select('c.a:1' as never) as never as Rows,
+        /^\[marmeon:D10\] The common table expression c of this query reads a value with secret\(\) as a and has another column of that name/,
       );
-      expect(outcome).toMatch(/^\[marmeon:D10\] This query combines a select that passes on a secret column with one whose columns are not known/);
-      expect(outcome).not.toContain(HASH);
+    });
+
+    it('refuses a column without a name the guard knows next to a secret(), in a derived table and across a set operation', async () => {
+      const unnamed = /^\[marmeon:D10\] (This query|A set operation \(union, intersect, except\) of this query) reads a value with secret\(\) next to a column without a name/;
+      const bare = db.selectFrom('accounts').select((e) => [e('accounts.id', '+', 1) as never, secret(e, 'password')]);
+      await counted(() => db.selectFrom(bare.as('d')).select('d.password' as never) as never as Rows, unnamed);
+      const first = db.selectFrom('users').select((e) => [e('users.id', '+', 1) as never, 'users.name as y']).where('users.id', '=', -1);
+      const later = db.selectFrom('accounts').select((e) => ['accounts.email', secret(e, 'password')]);
+      await counted(() => first.unionAll(later as never) as never as Rows, unnamed);
+    });
+
+    it('counts the columns past a common table expression column list shorter than its body, which keep their own names on Postgres', async () => {
+      await counted(
+        () => db.with('c(a)' as never, (q: any) => q.selectFrom('accounts').select((e: any) => ['id', secret(e, 'password' as never)])).selectFrom('c' as never).select('c.password' as never) as never as Rows,
+        /^\[marmeon:D9\] /,
+      );
+    });
+
+    it('refuses raw SQL text in a select list next to a secret(), in a derived table and across a set operation, and runs builder forms', async () => {
+      const raw = /^\[marmeon:D10\] (This query|A set operation \(union, intersect, except\) of this query) reads a value with secret\(\) next to raw SQL text in its select list .* eb\.lit\(\) for a number/;
+      const comma = db.selectFrom('accounts').select((e) => [sql`email as password, 1`.as('x'), secret(e, 'password')]);
+      await counted(() => db.selectFrom(comma.as('d')).select('d.password:1' as never) as never as Rows, raw);
+      const nested = db.selectFrom('accounts').select((e) => [e(sql`email as password, 1`, '+', sql.lit(1)).as('x'), secret(e, 'password')]);
+      await counted(() => db.selectFrom(nested.as('d')).select('d.password:1' as never) as never as Rows, raw);
+      // A comment opened in one column and closed in the next swallows the comma between them.
+      const swallowed = db.selectFrom('accounts').select((e) => [sql`'a' /*`.as('x'), sql`*/ email as password`.as('y'), secret(e, 'password')]);
+      await counted(() => db.selectFrom(swallowed.as('d')).select('d.password' as never) as never as Rows, raw);
+      const first = db.selectFrom('users').select([sql`'a', 'b'`.as('y'), 'users.name as z']).where('users.id', '=', -1);
+      const later = db.selectFrom('accounts').select((e) => [secret(e, 'password'), 'accounts.email']);
+      await counted(() => first.unionAll(later as never) as never as Rows, raw);
+      await counted(() => db.selectFrom('accounts').select((e) => [sql<number>`0`.as('depth'), secret(e, 'password')]) as never as Rows, raw);
+      await counted(() => db.selectFrom('accounts').select((e) => [sql.lit('a').as('depth'), secret(e, 'password')]) as never as Rows, raw);
+      // The builder forms compile to one value or name each: they run, and the value stays hidden.
+      const rows = await db
+        .selectFrom('accounts')
+        .select((e) => [e.lit(0).as('depth'), e('accounts.id', '+', 1).as('next'), sql.ref('accounts.email').as('mail'), e.val('v').as('v'), secret(e, 'password')])
+        .where('id', '=', id)
+        .execute();
+      expect(rows[0]).toMatchObject({ next: id + 1, mail: 'ada@example.com', v: 'v' });
+      expect(Number(rows[0]!.depth)).toBe(0);
+      expect(rows[0]!.password).toBe(HASH);
+      expect(JSON.stringify(rows)).not.toContain(HASH);
+    });
+
+    it('refuses a derived table or common table expression that reads with secret() under a name another of its columns has', async () => {
+      const twin = () => db.selectFrom('accounts').select((e) => ['accounts.email as password', secret(e, 'accounts.password')]);
+      await counted(() => db.selectFrom(twin().as('d')).select('d.password:1' as never) as never as Rows, twice);
+      await counted(() => db.selectFrom(twin().as('d')).select('password:1' as never) as never as Rows, twice);
+      await counted(() => db.selectFrom(twin().as('d')).select(sql.ref('d.password:1').as('leak')) as never as Rows, twice);
+      await counted(() => db.with('d', () => twin()).selectFrom('d').select('d.password:1' as never) as never as Rows, twice);
     });
 
     it('is refused by the guard when the first select has no name for the column that a later operand reads with secret()', async () => {
@@ -1825,5 +1915,10 @@ describe.each(drivers)('a value read with secret() next to a relation on %s', (d
     expect(row.token).toBe('the-secret-token');
     expect(JSON.parse(JSON.stringify(row))).toEqual({ name: 'cli', user: { name: 'Ada' } });
     expect(Object.keys(row).sort()).toEqual(['name', 'user']);
+  });
+
+  it('refuses raw SQL text in the select of a relation next to a secret(), before it is sent', () => {
+    const query = db.selectFrom('api_keys').select((eb) => ['name', secret(eb, 'token')]).with('user', (q) => q.select(['name', sql<string>`'a' /*`.as('x')] as never));
+    expect(() => query.compile()).toThrow(/^\[marmeon:D10\] This query reads a value with secret\(\) next to raw SQL text in its select list/);
   });
 });

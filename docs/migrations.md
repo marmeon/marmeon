@@ -1285,11 +1285,29 @@ it, so code that reads the value off a copy reads `undefined`: a check such as w
 row. `set(row)` or `values(row)` does not write it back: name the field. In a test, use `toMatchObject` or read the field by name,
 since `toEqual` does not see it.
 
-A `union`, `intersect` or `except` takes its column names from the first select. A `secret()` in a later operand hides the first
-select's column it lines up with, where a `selectAll()` counts every column it outputs. Name that column in the first select: a set
-operation whose first select gives it no name is refused (D9), and so is one whose columns are not known, such as a `selectAll()` of a
-table no migration created (D10). A value read with `secret()` under an alias that is not a plain name is refused too (D10): keep the
-name `secret()` gives it.
+The value is hidden by its name, so a select that reads with `secret()` names its columns, each once. A `selectAll()` of a table your
+migrations created is spelled out to its columns and is fine next to `secret()`. So is a `selectAll()` of a table on a connection with
+`managed: false`, whose columns the catalog names. Before the query is sent, these are refused next to a `secret()` (D10):
+
+- a `selectAll()` of a common table expression, a derived table, a view or a table no migration created, whose columns the database
+  names itself: name the columns instead;
+- raw SQL text anywhere in the select list, a subquery or a relation in it included: a `` sql`…` `` with text of its own,
+  `sql.raw()`, `sql.join()` or a string in `sql.lit()`. Such text may hold a comma, or open a comment or a string that a later column
+  closes, and so shift the columns after it. Build those columns with the expression builder: `eb.lit()` for a number, boolean or
+  null, `eb.val()` for a string, `eb(a, '+', b)`, `eb.fn()` or `eb.case()` for an expression, `sql.ref()` for a column. `sql.val()`
+  and `sql.id()` of one name are fine too;
+- a column without a name the check knows, such as a raw alias or an expression without `.as()`;
+- another column under the name the value is read as, also in a common table expression's column list;
+- an alias of the `secret()` that is not a plain name.
+
+A `union`, `intersect` or `except` takes its column names from the first select. A `secret()` in a later part hides the first select's
+column it lines up with. Name that column in the first select: a set operation whose first select gives it no name is refused (D9). A
+set operation in which any part reads with `secret()` is refused when a part keeps a `selectAll()` the check does not spell out, of any
+table, when any part holds raw SQL text in its select list, or when the first select has that column's name twice (D10).
+
+The check covers the select lists the value passes through. Raw SQL text in another clause of such a query, such as `where`, `from` or
+a modifier, is raw SQL as everywhere else and your responsibility: a comment or a string it opens can move a value read with `secret()`
+to a column the check does not hide, and the value then comes back as an ordinary property.
 
 A result plugin that rebuilds the rows, such as `CamelCasePlugin` or `ParseJSONResultsPlugin` with `objectStrategy: 'create'`, cannot be
 combined with `secret()`: it would return the value enumerable or under another name. The connection refuses a query that reads with
