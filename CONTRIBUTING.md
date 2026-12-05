@@ -570,10 +570,10 @@ pnpm release:prepare                          # write them and print the next st
   commit has to sit directly on that commit; if another pull request merged in between, the release workflow refuses with
   "main moved after the release was prepared" — merge nothing else first, or run `pnpm release:prepare` again, which rewrites the
   section and the base.
-- Then follow the printed next steps: a branch `release-<version>`, `git add -A`, the commit `Release <version>`,
+- Then follow the printed next steps: a branch `release-<version>`, `git add -A`, the signed-off commit `Release <version>` (`git commit -s`),
   **`pnpm run ci`**, and a pull request titled `Release <version>` with the label `internal` (it is no line of the notes
   itself). To update an open release pull request instead, recreate its branch from `main` (`git switch -C release-<version>`),
-  commit, and push with `--force-with-lease`; if the version changed (0.1.3 became 0.2.0 because a `breaking` pull request
+  commit with `-s`, and push with `--force-with-lease`; if the version changed (0.1.3 became 0.2.0 because a `breaking` pull request
   arrived), close the old one and open a new one.
 - **A release pull request changes the release files only:** the package versions and changelogs, `UPGRADING.md`,
   `.github/release-base` and `scripts/check-release.ts` (the anchor list). The release guard refuses a release commit that
