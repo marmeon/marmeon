@@ -39,7 +39,7 @@ import {
 import { withCode } from '@marmeon/core/internal';
 import type { SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, RELATION, SOFT_DELETE, SOFT_DELETE_FILTER, sourcesOf, TOUCH_COLUMN, WITH_TRASHED, type Source } from './placeholders.ts';
-import { labelOf, relationQuery, type RelationSpec, type RelationsPlugin } from './relations.ts';
+import { labelOf, relationQuery, selfAlias, type RelationSpec, type RelationsPlugin } from './relations.ts';
 import { fold, outputName, rootKind } from './secret-guard.ts';
 
 // Placeholders for what only the schema metadata knows — whether a table has soft deletes or timestamps, which relations its
@@ -383,7 +383,7 @@ class Resolver extends OperationNodeTransformer {
     if (node.func === SOFT_DELETE || node.func === WITH_TRASHED) return NOTHING as unknown as FunctionNode;
     if (node.func === RELATION) {
       // Top-down: the relation's subquery is built in the scope of the select it is in, then resolved as a select of its own.
-      const { query, wrap } = relationQuery(node, this.#frames.at(-1)?.sources ?? [], this.#metadata, (table) => `${table}__${++this.#aliases}`);
+      const { query, wrap } = relationQuery(node, this.#frames.at(-1)?.sources ?? [], this.#metadata, (table) => selfAlias(table, ++this.#aliases, this.#metadata.driver, this.#metadata.serverEncoding));
       return wrap(this.transformNode(query, queryId)) as unknown as FunctionNode;
     }
     return super.transformFunction(node, queryId);
