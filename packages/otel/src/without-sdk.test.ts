@@ -8,31 +8,13 @@ import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@open
 import { afterAll, describe, expect, it } from 'vitest';
 import { OtelServiceProvider } from './index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
+import { RecordingLogger } from './test-helpers/recording-logger.ts';
 
 // This file registers no SDK first (its own worker: Vitest isolates test files), then one without a context manager.
 afterAll(() => trace.disable());
 
-class Recording implements Logger {
-  readonly lines: { level: string; message: string }[] = [];
-  debug(message: string) {
-    this.lines.push({ level: 'debug', message });
-  }
-  info(message: string) {
-    this.lines.push({ level: 'info', message });
-  }
-  warn(message: string) {
-    this.lines.push({ level: 'warn', message });
-  }
-  error(message: string) {
-    this.lines.push({ level: 'error', message });
-  }
-  child(): Logger {
-    return this;
-  }
-}
-
 async function boot(env: Record<string, string> = {}) {
-  const logger = new Recording();
+  const logger = new RecordingLogger();
   const app = await createApplication({
     root: import.meta.dirname,
     discover: false,
