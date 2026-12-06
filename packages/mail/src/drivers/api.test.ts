@@ -117,7 +117,8 @@ describe('postJson reads an answer up to 64 KiB only', () => {
     const seen = { pulls: 0, cancelled: false };
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
-        seen.pulls++;
+        // a regression that reads without a limit errors here instead of hanging the run
+        if (++seen.pulls > 50) return controller.error(new Error('read past the limit'));
         controller.enqueue(new Uint8Array(16 * 1024));
       },
       cancel() {

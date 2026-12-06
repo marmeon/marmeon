@@ -287,11 +287,27 @@ describe('ResendTransport', () => {
   it('keeps the status of an answer that declares 70 KiB: an accepted mail is not a retry', async () => {
     const http = new HttpClientFake().respond(ENDPOINT, new Response('x'.repeat(100), { status: 200, headers: { 'content-length': '71680' } }));
     expect(await withClient(http).send(message())).toEqual({ messageId: undefined });
+    http.assertSentCount(1);
   });
 
-  it('reads a body of more than 64 KiB as no body, and keeps the status', async () => {
-    const http = new HttpClientFake().respond(ENDPOINT, new Response('x'.repeat(70 * 1024), { status: 200 }));
-    expect(await withClient(http).send(message())).toEqual({ messageId: undefined });
+  // JSON followed by spaces is JSON: the body is valid at any size, so only the limit decides whether its code is read.
+  const padded = (json: string, bytes: number) => json + ' '.repeat(bytes - Buffer.byteLength(json));
+
+  it('reads a body of exactly 64 KiB, and takes the provider code from it', async () => {
+    const http = new HttpClientFake().respond(ENDPOINT, new Response(padded('{"name":"invalid_api_key"}', 64 * 1024), { status: 403 }));
+    const error = await failure(withClient(http).send(message()));
+    expect(error.reason).toBe('unauthorized');
+    expect(error.providerCode).toBe('invalid_api_key');
+    http.assertSentCount(1);
+  });
+
+  it('reads a body of more than 64 KiB as no body: no provider code, and the status is kept', async () => {
+    const http = new HttpClientFake().respond(ENDPOINT, new Response(padded('{"name":"invalid_api_key"}', 64 * 1024 + 1), { status: 403 }));
+    const error = await failure(withClient(http).send(message()));
+    expect(error.reason).toBe('unavailable');
+    expect(error).not.toHaveProperty('providerCode');
+    expect(error.status).toBe(403);
+    http.assertSentCount(1);
   });
 
   it('keeps the reason and Retry-After of a throttled answer with a large body', async () => {
@@ -299,6 +315,7 @@ describe('ResendTransport', () => {
     const error = await failure(withClient(http).send(message()));
     expect(error.reason).toBe('throttled');
     expect(error.retryAfterSeconds).toBe(12);
+    http.assertSentCount(1);
   });
 
   it('keeps a 403 with a large body unavailable when it has no provider code', async () => {
