@@ -889,6 +889,48 @@ describe('Rebuilder on Meilisearch', () => {
     ]);
   });
 
+  it('counts and reports a batch from the rows of its last write', async () => {
+    const { app, db } = await start('sqlite');
+    await insertPages(db, 1, 2);
+    const meili = fakeMeilisearch();
+    meili.indexes.set('pages', new Map());
+    const upsert = meili.driver.upsert;
+    let changed = false;
+    meili.driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      // A row is gone after the first write: the batch is written again without it, and counts what that write held.
+      if (!changed) {
+        changed = true;
+        await sql`delete from pages where id = 2`.execute(db);
+      }
+    };
+    const options = run(500);
+    expect(await rebuilder(app, { driver: meili.driver }).rebuild(PageIndex, options)).toEqual({ status: 'done', indexed: 1, removed: 1 });
+    expect(options.lines.at(-1)).toMatch(/^pages: done in .+, 1 indexed, 1 removed\.$/);
+    expect(meili.titles('pages')).toEqual(['Title 1']);
+  });
+
+  it('saves the checkpoint of a batch only after its rows read the same again', async () => {
+    const { app, db } = await start('sqlite');
+    await insertPages(db, 1, 2);
+    const meili = fakeMeilisearch();
+    meili.indexes.set('pages', new Map());
+    const upsert = meili.driver.upsert;
+    const seen: Array<string | null | undefined> = [];
+    let changed = false;
+    meili.driver.upsert = async (index, documents) => {
+      seen.push((await rebuildRows(db))[0]?.after);
+      await upsert(index, documents);
+      if (!changed) {
+        changed = true;
+        await sql`update pages set title = 'Newer' where id = 1`.execute(db);
+      }
+    };
+    expect(await rebuilder(app, { driver: meili.driver }).rebuild(PageIndex, run(1))).toMatchObject({ status: 'done' });
+    // A checkpoint between the rounds of a batch would show '1' at the second call.
+    expect(seen).toEqual([null, null, '1']);
+  });
+
   it('keeps the target of a resumed run, and deletes the target of a discarded one', async () => {
     const { app, db } = await start('sqlite');
     await insertPages(db, 1, 4);
@@ -1067,7 +1109,7 @@ describe('Rebuilder: the lock, the transaction of a batch and the resume of a sw
 });
 
 describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild', () => {
-  it('fails a batch whose rows change at each of its three writes, and keeps the checkpoint before it', async () => {
+  it('fails a batch whose rows change at each of its three writes, and keeps the checkpoint before it, with its last write in the target', async () => {
     const { app, db } = await start('sqlite');
     await insertPages(db, 1, 2);
     const meili = fakeMeilisearch();
@@ -1081,7 +1123,9 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
     const error = await rejection(rebuilder(app, { driver: meili.driver }).rebuild(PageIndex, run(500)));
     expect(error.message).toBe('The rows of a batch of "pages" changed each of the 3 times the rebuild wrote them; run marmeon search:rebuild pages again to resume.');
     expect(writes).toBe(3);
-    expect((await rebuildRows(db))[0]).toMatchObject({ phase: 'copy', after: null, holder: null });
+    const [row] = await rebuildRows(db);
+    expect(row).toMatchObject({ phase: 'copy', after: null, holder: null });
+    expect(meili.titles(row!.target!)).toContain('Changed 2');
   });
 
   async function jobApp() {
@@ -1140,6 +1184,41 @@ describe('Rebuilder and the job on Meilisearch: the edges of a running rebuild',
     };
     expect((await rejection(job.handle({ index: 'pages', keys: [1] }, jobContext()))).message).toBe('target broken');
     expect(meili.titles('pages')).toEqual(['Newest']);
+  });
+
+  it('writes the target before the index in every round while the rows change', async () => {
+    const { db, meili, job, runRow } = await jobApp();
+    meili.indexes.set('pages', new Map());
+    meili.indexes.set('pages__rebuild_0a1b2c3d', new Map());
+    await runRow('pages__rebuild_0a1b2c3d');
+    const upsert = meili.driver.upsert;
+    meili.driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      // The row changes once, right after the first write to the index.
+      if (meili.driver.upserts.length === 2) await sql`update pages set title = 'Newest' where id = 1`.execute(db);
+    };
+    await job.handle({ index: 'pages', keys: [1] }, jobContext());
+    expect(meili.driver.upserts.map((entry) => entry.index)).toEqual(['pages__rebuild_0a1b2c3d', 'pages', 'pages__rebuild_0a1b2c3d', 'pages']);
+    expect(meili.titles('pages')).toEqual(['Newest']);
+    expect(meili.titles('pages__rebuild_0a1b2c3d')).toEqual(['Newest']);
+  });
+
+  it('fails with the exhaustion, not the failed target write, when the rows change at every write', async () => {
+    const { db, meili, job, runRow } = await jobApp();
+    meili.indexes.set('pages', new Map());
+    await runRow('pages__rebuild_0a1b2c3d');
+    const upsert = meili.driver.upsert;
+    let live = 0;
+    meili.driver.upsert = async (index, documents) => {
+      if (index.name !== 'pages') throw new Error('target broken');
+      await upsert(index, documents);
+      await sql`update pages set title = ${`Live ${++live}`} where id = 1`.execute(db);
+    };
+    expect((await rejection(job.handle({ index: 'pages', keys: [1] }, jobContext()))).message).toBe(
+      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails, and the job tries again.',
+    );
+    expect(live).toBe(3);
+    expect(meili.titles('pages')).toEqual(['Live 2']);
   });
 
   it('keeps a change live when the swap lands between its two writes', async () => {

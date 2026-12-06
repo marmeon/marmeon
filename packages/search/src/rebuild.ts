@@ -7,7 +7,8 @@ import type { SearchDriver, SearchKey } from './driver.ts';
 import { DatabaseSearchDriver } from './drivers/database/index.ts';
 import { DocumentsTooLongError } from './errors.ts';
 import { WEIGHT_LEVELS, type IndexInfo, type SearchIndexes } from './registry.ts';
-import { BATCH_SIZE, checkKey, keyId, lockDocuments, MAX_WRITES, sameRead, write, type IndexReader, type ReadResult } from './search.ts';
+import { BATCH_SIZE, checkKey, keyId, lockDocuments, write, type IndexReader, type ReadResult } from './search.ts';
+import { MAX_WRITES, reconcile } from './reconcile.ts';
 import type { SearchIndex, SearchIndexClass } from './search-index.ts';
 
 /** How long a lock holds without a heartbeat: a run that stopped without releasing it frees the index after this. */
@@ -392,16 +393,11 @@ export class Rebuilder {
       } else {
         // The rows are read again after each write, and written again while they changed: a job of the same rows that wrote between
         // this read and this write would otherwise be overwritten with the older state, which a swap would then put live.
-        found = await reader.read(Index, keys);
-        for (let round = 1; ; round++) {
-          await write(driver, into, found);
-          const again = await reader.read(Index, keys);
-          if (sameRead(found, again)) break;
-          if (round === MAX_WRITES) {
-            throw new Error(`The rows of a batch of "${info.name}" changed each of the ${MAX_WRITES} times the rebuild wrote them; run marmeon search:rebuild ${info.name} again to resume.`);
-          }
-          found = again;
-        }
+        found = await reconcile(await reader.read(Index, keys), {
+          write: (read) => write(driver, into, read),
+          read: () => reader.read(Index, keys),
+          exhausted: () => new Error(`The rows of a batch of "${info.name}" changed each of the ${MAX_WRITES} times the rebuild wrote them; run marmeon search:rebuild ${info.name} again to resume.`),
+        });
         await this.#beat(info.name, me, { after: keyId(last) });
       }
       counts.indexed += found.documents.length - (tooLong?.keys.length ?? 0);

@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import type { ReadResult } from './search.ts';
+import { MAX_WRITES, reconcile, sameRead, type ReconcileSteps } from './reconcile.ts';
+
+function result(title: string, { removed = [] as Array<number | string> } = {}): ReadResult {
+  return { documents: [{ key: 1, locale: null, fields: { title }, filters: {} }], removed, failed: [] };
+}
+
+/** Steps over a scripted list of reads; every call lands in `events`, every written read in `written`. */
+function script(reads: ReadResult[], extra: Partial<ReconcileSteps> = {}) {
+  const events: string[] = [];
+  const written: ReadResult[] = [];
+  const exhausted = new Error('exhausted');
+  let next = 0;
+  const steps: ReconcileSteps = {
+    write: async (found) => {
+      events.push('write');
+      written.push(found);
+    },
+    read: async () => {
+      events.push('read');
+      return reads[next++]!;
+    },
+    afterWrite: () => {
+      events.push('afterWrite');
+    },
+    beforeRewrite: () => {
+      events.push('beforeRewrite');
+    },
+    exhausted: () => exhausted,
+    ...extra,
+  };
+  return { steps, events, written, exhausted };
+}
+
+describe('reconcile()', () => {
+  it('writes once and reads once when the read again matches, and returns the read it wrote', async () => {
+    const first = result('A');
+    const { steps, events, written } = script([result('A')]);
+    expect(await reconcile(first, steps)).toBe(first);
+    expect(events).toEqual(['write', 'afterWrite', 'read']);
+    expect(written).toEqual([first]);
+  });
+
+  it('writes the read again when the rows changed once, and returns that read', async () => {
+    const second = result('B');
+    const { steps, events, written } = script([second, result('B')]);
+    expect(await reconcile(result('A'), steps)).toBe(second);
+    expect(events).toEqual(['write', 'afterWrite', 'read', 'beforeRewrite', 'write', 'afterWrite', 'read']);
+    expect(written[1]).toBe(second);
+  });
+
+  it('throws what exhausted() returned after the last of its writes, without a hook after it', async () => {
+    const reads = [result('1'), result('2'), result('3')];
+    const { steps, events, written, exhausted } = script(reads);
+    const first = result('0');
+    await expect(reconcile(first, steps)).rejects.toBe(exhausted);
+    expect(written).toEqual([first, reads[0], reads[1]]);
+    expect(events.filter((event) => event === 'write')).toHaveLength(MAX_WRITES);
+    expect(events.filter((event) => event === 'read')).toHaveLength(MAX_WRITES);
+    expect(events.filter((event) => event === 'beforeRewrite')).toHaveLength(MAX_WRITES - 1);
+    expect(events.at(-1)).toBe('read');
+  });
+
+  it('stops before the read when afterWrite throws, and passes its error on', async () => {
+    const stop = new Error('stop');
+    const { steps, events } = script([result('A')], {
+      afterWrite: () => {
+        throw stop;
+      },
+    });
+    await expect(reconcile(result('A'), steps)).rejects.toBe(stop);
+    expect(events).toEqual(['write']);
+  });
+
+  it('stops without a read when the write rejects, and passes its error on', async () => {
+    const broken = new Error('broken');
+    let writes = 0;
+    const { steps, events } = script([result('A')], {
+      write: async () => {
+        writes++;
+        throw broken;
+      },
+    });
+    await expect(reconcile(result('A'), steps)).rejects.toBe(broken);
+    expect(writes).toBe(1);
+    expect(events).toEqual([]);
+  });
+
+  it('writes no second time when beforeRewrite throws', async () => {
+    const late = new Error('late');
+    const { steps, events } = script([result('B')], {
+      beforeRewrite: () => {
+        throw late;
+      },
+    });
+    await expect(reconcile(result('A'), steps)).rejects.toBe(late);
+    expect(events).toEqual(['write', 'afterWrite', 'read']);
+  });
+});
+
+describe('sameRead()', () => {
+  const doc = (filters: Record<string, string>, key: number | string = 1): ReadResult => ({ documents: [{ key, locale: null, fields: { title: 'T' }, filters }], removed: [], failed: [] });
+
+  it('takes filters in another key order as the same', () => {
+    expect(sameRead(doc({ a: 'x', b: 'y' }), doc({ b: 'y', a: 'x' }))).toBe(true);
+  });
+
+  it('takes documents in another order as the same', () => {
+    const one = result('A').documents[0]!;
+    const two = { ...one, key: 2 };
+    expect(sameRead({ documents: [one, two], removed: [], failed: [] }, { documents: [two, one], removed: [], failed: [] })).toBe(true);
+  });
+
+  it('tells another set of removals apart', () => {
+    expect(sameRead(result('A', { removed: [1] }), result('A', { removed: [2] }))).toBe(false);
+    expect(sameRead(result('A'), result('A', { removed: [2] }))).toBe(false);
+  });
+
+  it('tells another locale apart', () => {
+    const one = result('A');
+    const other: ReadResult = { ...one, documents: [{ ...one.documents[0]!, locale: 'de' }] };
+    expect(sameRead(one, other)).toBe(false);
+  });
+
+  it('tells another filter value apart', () => {
+    expect(sameRead(doc({ audience: 'members' }), doc({ audience: 'everyone' }))).toBe(false);
+  });
+
+  it('tells the key 42 from the key "42"', () => {
+    expect(sameRead(doc({}, 42), doc({}, '42'))).toBe(false);
+  });
+});

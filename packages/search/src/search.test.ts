@@ -432,7 +432,7 @@ describe('Search on a driver that writes after the commit', () => {
     expect(driver.calls.filter((call) => call.method === 'upsert')).toHaveLength(3);
   });
 
-  it('fails the call when the rows change at each of three writes after the commit', async () => {
+  it('fails the call when the rows change at each of three writes after the commit, and leaves the last write in the index', async () => {
     const { search, driver, connections } = await start('after-commit');
     await insertPage(connections, { id: 1 });
     const upsert = driver.upsert.bind(driver);
@@ -444,6 +444,7 @@ describe('Search on a driver that writes after the commit', () => {
     };
     await expect(connections.transaction(() => search.index(PageIndex, 1))).rejects.toThrow('The rows of "pages" changed each of the 3 times search.index() wrote them after the commit; call it again.');
     expect(count).toBe(3);
+    expect((await driver.documents('pages'))[0]?.fields.title).toBe('Title 2');
   });
 
   it('removes after the commit only', async () => {

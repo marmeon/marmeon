@@ -3,6 +3,8 @@ import { withCode } from '@marmeon/core/internal';
 import { Connections, Database, sql, type PageMeta, type Paginated } from '@marmeon/database';
 import type { DriverQuery, SearchDriver, SearchFailure, SearchKey, StoredDocument } from './driver.ts';
 import { DocumentsTooLongError, SearchSetupError } from './errors.ts';
+import { keyId } from './key.ts';
+import { MAX_WRITES, reconcile } from './reconcile.ts';
 import { WEIGHTS, type IndexInfo, type SearchIndexes } from './registry.ts';
 import type { FiltersOf, IndexRowOf, KeyOf, SearchIndex, SearchIndexClass } from './search-index.ts';
 import { normalizedText, searchText, tokens, type ExcerptSegment, type FilterScalar } from './terms.ts';
@@ -88,8 +90,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 /** Whether a driver can store the string: well-formed Unicode (no lone surrogate) without NUL, which Postgres cannot keep. */
 const storable = (text: string): boolean => text.isWellFormed() && !text.includes('\u0000');
 
-/** A key as it is compared and stored: `42` and `"42"` are two keys. */
-export const keyId = (key: SearchKey): string => JSON.stringify(key);
+export { keyId } from './key.ts';
 
 /** Checks one key: a string of 1 to 253 characters or a safe integer. */
 export function checkKey(value: unknown, where: string): SearchKey {
@@ -267,22 +268,6 @@ export async function write(driver: SearchDriver, info: IndexInfo, found: { read
   if (found.documents.length > 0) await driver.upsert(info, found.documents);
 }
 
-/** The most times one call writes its rows while they keep changing: the job, a rebuild batch and an after-commit write. */
-export const MAX_WRITES = 3;
-
-/** @internal Whether two reads of the same keys found the same documents and the same removals. */
-export function sameRead(first: ReadResult, second: ReadResult): boolean {
-  // Filters keep the order toDocument() gave them, so they are compared sorted; fields are already in declared order.
-  const shape = (found: ReadResult): string =>
-    JSON.stringify([
-      found.documents
-        .map((document) => [keyId(document.key), { ...document, filters: Object.fromEntries(Object.entries(document.filters).sort(([a], [b]) => (a < b ? -1 : 1))) }] as const)
-        .sort(([a], [b]) => (a < b ? -1 : 1)),
-      found.removed.map(keyId).sort(),
-    ]);
-  return shape(first) === shape(second);
-}
-
 /** @internal The class of search's advisory locks on Postgres ("SRCH" in ASCII), the first `int4` of the two-key form. */
 export const LOCK_CLASS = 0x53524348;
 /** @internal How many lock slots the documents of one index share: the most advisory locks one transaction of search holds per index. */
@@ -425,14 +410,11 @@ export class Search {
         // Read again after the write, and written again while the rows changed, as the job does: a slower write of an older read
         // that lands after this one would otherwise leave the older state in the index.
         await afterCommit(async () => {
-          let found = first;
-          for (let round = 1; ; round++) {
-            await write(driver, info, found);
-            const again = await this.#parts.reader.read(Index, batch);
-            if (sameRead(found, again)) return;
-            if (round === MAX_WRITES) throw new Error(`The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.index() wrote them after the commit; call it again.`);
-            found = again;
-          }
+          await reconcile(first, {
+            write: (found) => write(driver, info, found),
+            read: () => this.#parts.reader.read(Index, batch),
+            exhausted: () => new Error(`The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.index() wrote them after the commit; call it again.`),
+          });
         });
       } else {
         await this.#inTransaction(async () => {

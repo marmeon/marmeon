@@ -185,6 +185,28 @@ describe('the job marmeon.search.sync', () => {
     expect(driver.calls.map((call) => call.method)).toEqual(['upsert']);
   });
 
+  it('measures each round from the end of the one before, so rounds of different lengths add up right', async () => {
+    const { app, connections, driver } = await start();
+    await sql`insert into pages (id, title) values (1, 'Title 0')`.execute(connections.get());
+    const clock = new TestClock();
+    clock.freeze();
+    const store = driver.upsert.bind(driver);
+    const lengths = [10, 24, 1];
+    let writes = 0;
+    driver.upsert = async (index, documents) => {
+      await store(index, documents);
+      clock.travel(lengths[writes]!);
+      await sql`update pages set title = ${`Title ${++writes}`} where id = 1`.execute(connections.get());
+    };
+    app.container.instance(Clock, clock);
+    const job = app.container.make(SyncSearchDocuments);
+    // The second round takes 24 of the 34 seconds so far, and another 24 fits the 60 seconds; counted from the start it would be 34.
+    await expect(job.handle({ index: 'pages', keys: [1] }, context())).rejects.toThrow(
+      'The rows of "pages" changed each of the 3 times this job wrote them; the attempt fails, and the job tries again.',
+    );
+    expect(writes).toBe(3);
+  });
+
   it('removes the document of a row that is gone by the time the job runs', async () => {
     const { app, connections, driver } = await start();
     await sql`insert into pages (id, title) values (1, 'Title')`.execute(connections.get());
