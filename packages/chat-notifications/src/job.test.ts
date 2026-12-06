@@ -75,6 +75,33 @@ describe('SendQueuedChatMessage', () => {
     expect(run.calls).toMatchObject({ released: [], failed: [] });
   });
 
+  it('ignores the json and rendered keys of a payload', async () => {
+    const plain = setup();
+    plain.http.respond(/./, reply(200, 'ok'));
+    await plain.job.handle({ to: { name: 'ops' }, content: content() }, context());
+    const { http, job } = setup();
+    http.respond(/./, reply(200, 'ok'));
+    await job.handle({ to: { name: 'ops' }, content: { ...content(), json: { evil: true }, rendered: { json: { evil: true } } } as never }, context());
+    http.assertSentCount(1);
+    expect(await http.requests[0]!.clone().json()).toEqual(await plain.http.requests[0]!.clone().json());
+    expect(await http.requests[0]!.clone().text()).toContain('Deploy done');
+  });
+
+  it('renders once per attempt and posts what that attempt rendered', async () => {
+    let count = 0;
+    const counting: ChatDriverFactory = () => ({ hosts: ['chat.example.com'], paths: ['/hooks/'], render: () => ({ json: { render: ++count } }) });
+    const { http, job } = setup('counting', { ops: 'https://chat.example.com/hooks/abc123' }, { counting });
+    let answers = 0;
+    http.respond(/./, () => (++answers === 1 ? reply(429, 'rate_limited', { 'retry-after': '7' }) : reply(200, 'ok')));
+    const run = context();
+    await job.handle({ to: { name: 'ops' }, content: content() }, run);
+    expect(count).toBe(1);
+    expect(run.calls.released).toEqual([7]);
+    await job.handle({ to: { name: 'ops' }, content: content() }, run);
+    expect(count).toBe(2);
+    expect(await Promise.all(http.requests.map((request) => request.clone().json()))).toEqual([{ render: 1 }, { render: 2 }]);
+  });
+
   it('posts a recipient address with the driver that formats for it', async () => {
     const { http, job } = setup('slack', {});
     http.respond(/./, reply(204));

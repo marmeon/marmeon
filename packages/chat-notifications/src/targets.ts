@@ -21,6 +21,17 @@ export interface Rendered {
   readonly search: readonly (readonly [string, string])[];
 }
 
+/**
+ * A message checked and rendered for one target: what the poster sends, bound to where it goes. The poster refuses any object `ChatTargets.owns()` does not know, so a hand-built one never reaches the wire.
+ * @internal
+ */
+export interface PreparedChat {
+  readonly target: Target;
+  readonly content: ChatContent;
+  /** `undefined` only for the `log` sink with no driver of its own. */
+  readonly rendered: Rendered | undefined;
+}
+
 /** The strings of a list a driver declared, copied element by element; `undefined` when it is no list, is empty or holds a non-string. */
 function strings(list: unknown): string[] | undefined {
   if (!Array.isArray(list) || list.length === 0) return undefined;
@@ -93,7 +104,7 @@ export function renderFor(driver: ChatDriver, name: string, content: ChatContent
         entries.push([key, value]);
       }
     }
-    return { json: body, search: entries };
+    return Object.freeze({ json: body, search: Object.freeze(entries.map((entry) => Object.freeze(entry))) });
   } catch (error) {
     // a getter or a proxy of the request that throws; its error stays out (it may hold data)
     if (error instanceof ChatError) throw error;
@@ -131,6 +142,7 @@ export interface TargetsOptions {
 export class ChatTargets {
   readonly #options: TargetsOptions;
   readonly #drivers = new Map<string, ChatDriver>(Object.entries(BUILT_IN_DRIVERS));
+  readonly #prepared = new WeakSet<PreparedChat>();
 
   constructor(options: TargetsOptions) {
     this.#options = options;
@@ -206,10 +218,12 @@ export class ChatTargets {
   }
 
   /**
-   * Checks a message where it is written: `raw` names only drivers there are, and the driver of the destination renders the
-   * message (a raw format it refuses, or a request that is not JSON, throws `ChatError` here, not as a failed job).
+   * Checks a message where it is written and again in the worker, and returns what the poster sends: `raw` names only drivers
+   * there are, and the driver of the destination renders the message once (a raw format it refuses, or a request that is not
+   * JSON, throws `ChatError` where you call send() or queue(); the worker fails the job with it). The result binds the rendering
+   * to the target it was made for.
    */
-  validate(to: ChatDestination, content: ChatContent): void {
+  prepare(to: ChatDestination, content: ChatContent): PreparedChat {
     const target = this.resolve(to);
     if (content.raw !== undefined) {
       const names = new Set(this.names());
@@ -219,6 +233,14 @@ export class ChatTargets {
         }
       }
     }
-    if (target.driver !== undefined) renderFor(target.driver, target.driverName, content);
+    const rendered = target.driver === undefined ? undefined : renderFor(target.driver, target.driverName, content);
+    const prepared: PreparedChat = Object.freeze({ target: Object.freeze({ ...target }), content, rendered });
+    this.#prepared.add(prepared);
+    return prepared;
+  }
+
+  /** Whether this instance prepared it: a poster sends nothing another configuration, or a hand-built object, prepared. */
+  owns(prepared: PreparedChat): boolean {
+    return this.#prepared.has(prepared);
   }
 }

@@ -2,8 +2,8 @@ import type { Clock, Logger } from '@marmeon/core';
 import { FetchError, type HttpClient } from '@marmeon/fetch';
 import { checkWebhook, type WebhookHref } from './destination.ts';
 import { ChatDeliveryError, type ChatDeliveryReason, ChatError } from './errors.ts';
-import type { ChatContent, ChatDestination } from './message.ts';
-import { addressProblem, renderFor, type ChatTargets, type Rendered, type Target } from './targets.ts';
+import type { ChatContent } from './message.ts';
+import { addressProblem, type ChatTargets, type PreparedChat, type Rendered, type Target } from './targets.ts';
 
 const MAX_RETRY_AFTER = 3600;
 const HTTP_DATE = /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
@@ -56,8 +56,9 @@ export interface PosterOptions {
 }
 
 /**
- * Posts one chat message. The only caller of `HttpClient.fetch` in this package: it checks the address itself, every time, whoever
- * calls it (the notifier, or the worker with a payload read from the queue), and only the address the guard returned is requested.
+ * Posts one chat message that its own `ChatTargets` prepared: nothing another configuration or a hand-built object carries. It
+ * checks the address itself, every time, whoever calls it (the notifier, or the worker with a payload read from the queue), and
+ * only the address the guard returned is requested. The only caller of `HttpClient.fetch` in this package.
  * @internal
  */
 export class ChatPoster {
@@ -68,18 +69,19 @@ export class ChatPoster {
   }
 
   /**
-   * Posts `content` to `to`, or under `CHAT_DRIVER=log` writes where it would go and sends nothing. Throws `ChatDeliveryError`
-   * (`refused` before any request for an address the driver does not accept) or `ChatError` for a destination or a raw format that
-   * does not hold. No message names a webhook address.
+   * Posts what `prepared` holds to its target, or under `CHAT_DRIVER=log` writes where it would go and sends nothing. Throws
+   * `ChatDeliveryError` (`refused` before any request for an address the driver does not accept) or `ChatError` for a delivery
+   * these targets did not prepare, before any request or log. No message names a webhook address.
    */
-  async deliver(to: ChatDestination, content: ChatContent, signal?: AbortSignal): Promise<void> {
-    const target = this.#options.targets.resolve(to);
+  async deliver(prepared: PreparedChat, signal?: AbortSignal): Promise<void> {
+    if (!this.#options.targets.owns(prepared)) throw new ChatError('The chat message was not prepared by this chat configuration.');
+    const { target, content, rendered } = prepared;
     if (target.sink) return this.#log(target, content);
-    const { driver } = target;
-    if (driver === undefined) throw this.#refused(target, 'it has no driver');
-    const checked = checkWebhook(target.url, driver, target.driverName);
+    // prepare() never makes this state; the branch refuses if that changes
+    if (target.driver === undefined || rendered === undefined) throw this.#refused(target, 'it has no driver');
+    const checked = checkWebhook(target.url, target.driver, target.driverName);
     if (!checked.ok) throw this.#refused(target, checked.problem);
-    return this.#post(checked.href, renderFor(driver, target.driverName, content), target, signal);
+    return this.#post(checked.href, rendered, target, signal);
   }
 
   /** The `log` sink: the address is checked (its driver's rule when it names one, the basic rule otherwise) and never requested. */
