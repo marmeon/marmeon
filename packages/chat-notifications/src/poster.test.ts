@@ -160,7 +160,8 @@ describe('ChatPoster: what a webhook answers', () => {
           sent++;
           const body = new ReadableStream<Uint8Array>({
             pull(controller) {
-              pulls++;
+              // a regression that reads without a limit errors here instead of hanging the run
+              if (++pulls > 100) return controller.error(new Error('read past the limit'));
               controller.enqueue(new Uint8Array(4 * 1024));
             },
           }, { highWaterMark: 0 });
