@@ -102,6 +102,8 @@ export class SchemaMetadata {
   /** Managed: why the last comparison refused, and when — asked again after {@link RECHECK_MS}. */
   #refused: { error: unknown; at: number } | undefined;
   #loaded = false;
+  /** Postgres: the `server_encoding` of the database, once asked; `undefined` until then and when it could not be asked. */
+  #encoding: string | undefined;
   #stale = true;
   #loading: Promise<void> | undefined;
   /** Connections whose open transaction changed the schema: what was loaded may be their own, uncommitted view. */
@@ -122,6 +124,14 @@ export class SchemaMetadata {
   /** The database it describes: `sqlite` or `pgsql`. */
   get driver(): Driver {
     return this.#driver;
+  }
+
+  /**
+   * Postgres: the encoding of the database (`UTF8`, `LATIN1`, …) — what names are cut in at 63 bytes. Learned with the first load, so it is
+   * `undefined` before and when the server did not say; whoever measures a name then assumes the longest letters any encoding has.
+   */
+  get serverEncoding(): string | undefined {
+    return this.#encoding;
   }
 
   /** Whether the schema comes from the migrations; `false`: another tool manages the database and the catalog is read. */
@@ -340,11 +350,24 @@ export class SchemaMetadata {
     // Stale from here on only if a schema change happens while loading.
     this.#stale = false;
     try {
+      if (this.#driver === 'pgsql' && this.#encoding === undefined) await this.#learnEncoding(connection);
       if (this.#managed) await this.#loadMigrated(connection);
       else await this.#loadCatalog(connection, owner);
     } catch (error) {
       this.#stale = true;
       throw error;
+    }
+  }
+
+  /** Asks the server for its encoding, once: it is fixed for a database. An answer that does not come leaves it unknown, which every reader treats as the most careful case. */
+  async #learnEncoding(connection: DatabaseConnection): Promise<void> {
+    try {
+      // Qualified: a `current_setting` in a schema the search_path names before pg_catalog would answer otherwise.
+      const { rows } = await connection.executeQuery<{ e: unknown }>(CompiledQuery.raw("select pg_catalog.current_setting('server_encoding') as e"));
+      const encoding = rows[0]?.e;
+      if (typeof encoding === 'string') this.#encoding = encoding;
+    } catch {
+      // Left unknown: the load goes on, and the schema it reads next fails the way it would have.
     }
   }
 

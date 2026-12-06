@@ -22,6 +22,7 @@ import {
   type OrderByNode,
   OperatorNode,
   QueryNode,
+  RawNode,
   ReferenceNode,
   SelectionNode,
   SelectQueryNode,
@@ -44,8 +45,9 @@ import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'ky
 import type { Relation } from './introspection.ts';
 import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
-import { asked, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
+import { asked, fold, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
+import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
 import { unknownDriver } from './supported-driver.ts';
@@ -116,12 +118,17 @@ export function relationQuery(
     throw new Error(`${label} counts the rows of a list — ${spec.name} is a ${relation.kind} of ${outer.table}, one row or none: ask whereHas('${spec.name}') instead.`);
   }
   const target = relation.table;
-  // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table.
-  const ref = target === outer.ref ? alias(target) : target;
+  // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table. Names that differ only by case are one name on SQLite and MySQL, and the secret-column check refuses such a pair on every driver.
+  const ref = target.toLowerCase() === outer.ref.toLowerCase() || sameName(target, outer.ref, metadata.driver, metadata.serverEncoding) ? alias(target) : target;
+  if (ref !== target && sameName(ref, outer.ref, metadata.driver, metadata.serverEncoding)) {
+    throw new TypeError(`${label} cannot name the related side of ${target} apart from the table it is loaded for (${outer.ref}) — the names are too alike for ${metadata.driver}. Give the outer table a shorter alias.`);
+  }
   let query = marker.arguments[1] as SelectQueryNode;
   if (use !== undefined) refuseShaping(query, use, label);
+  else refuseSetOperations(query, label);
   query = { ...query, from: { ...query.from!, froms: query.from!.froms.map((from) => (isTarget(from) ? (ref === target ? TableNode.create(target) : AliasNode.create(TableNode.create(target), IdentifierNode.create(ref))) : from)) } };
   if (ref !== target) query = new Rename(target, ref).transformNode(query) as SelectQueryNode;
+  refuseShadowing(query, outer, relation, label, metadata.driver, metadata.serverEncoding);
   refuseOuterColumns(query, label, metadata, use === undefined);
 
   if (use === undefined) query = { ...query, selections: selectionsOf(query, target, ref, metadata, label) };
@@ -155,6 +162,98 @@ export function relationQuery(
   // One row: the first the callback's order gives (Postgres' JSON object refuses a subquery of several rows).
   if (one && !query.limit) query = SelectQueryNode.cloneWithLimit(query, LimitNode.create(ValueNode.createImmediate(1)));
   return { query, wrap: (loaded) => FunctionNode.create(one ? ONE : MANY, [loaded, ValueNode.createImmediate(label)]) };
+}
+
+/**
+ * The correlation names the outer source (`users.id`), and SQL resolves a name in the innermost scope that has it: a FROM item or join
+ * of the relation's own select with the outer source's name would take the correlation over. Sources deeper down (a derived table's
+ * own tables, a subquery) are other scopes and do not.
+ *
+ * A name Kysely can read (a table, or an alias that is an identifier) is compared the way the database does: exactly on Postgres, which
+ * quotes it, and without regard to case on SQLite and MySQL (where `lower_case_table_names` decides; a server that tells case apart is
+ * refused more than it needs). A name that is raw SQL is not parsed. The text of a raw table or derived table is read, the body of a builder's subquery is not: whole
+ * words of the raw text, folded, are compared with the outer name, and the escaped identifiers Postgres knows (`U&"…"`) are refused
+ * outright, since the name they spell cannot be told from the text.
+ */
+function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relation, label: string, driver: Driver, encoding: string | undefined): void {
+  const same = (name: string) => sameName(name, outer.ref, driver, encoding);
+  if (relation.pivot && same(relation.pivot)) {
+    throw new TypeError(`${label} joins its pivot table "${relation.pivot}" to the table it is loaded for (${outer.ref}) — the correlation would bind to the pivot. Load it from a table that is not its own pivot.`);
+  }
+  // Postgres keeps 63 bytes of a name, raw ones too: a longer word that starts with them is that name. Cut first, then folded: folding
+  // can change the length in bytes (the Kelvin sign is three bytes, `k` one).
+  const folded = driver === 'pgsql' ? pgNamePrefix(outer.ref, encoding) : outer.ref.toLowerCase();
+  const plain = !/[^\p{L}\p{N}_$]/u.test(folded);
+  const spells = (word: string) => (driver === 'pgsql' ? samePgName(word, outer.ref, encoding, true) : word.toLowerCase() === folded);
+  for (const item of [...(query.from?.froms ?? []), ...(query.joins ?? []).map((join) => join.table)]) {
+    const source = sourceOf(item);
+    if (source && same(source.ref)) {
+      throw new TypeError(
+        `${label} joins "${source.ref}", the name of the table it is loaded for (${outer.ref}) — its correlation would bind to the join, not to the outer row. Give the joined source another alias.`,
+      );
+    }
+    // What is raw SQL: the alias when it is not an identifier, and the aliased text unless it is a table or a builder's subquery (raw
+    // SQL may bring a table of its own into this FROM, `users cross join …`). An unaliased subquery has no name outside of itself.
+    const aliased = AliasNode.is(item);
+    const body = aliased ? item.node : item;
+    // An aliased function (`json_each(…) as t`) has a name of its own to the database: only raw SQL in its arguments can say more.
+    const raw = [
+      ...(aliased && !source ? [textOf(item.alias)] : []),
+      ...(TableNode.is(body) || SelectQueryNode.is(body) ? [] : aliased && !RawNode.is(body) ? rawIn(body) : [textOf(body)]),
+    ];
+    const text = raw.join(' ');
+    if (raw.length > 0 && (text.toLowerCase().includes('u&"') || (plain ? text.split(/[^\p{L}\p{N}_$]+/u).some(spells) : text.toLowerCase().includes(folded)))) {
+      throw new TypeError(
+        `${label} joins raw SQL that may name the table it is loaded for (${outer.ref}) — its correlation could bind to the join, not to the outer row. Give the joined source another alias, and use a query builder subquery instead of raw SQL for a derived table.`,
+      );
+    }
+  }
+}
+
+/**
+ * The name of the related side of a table's relation to itself: `<table>__<n>`. The database must keep the number: Postgres cuts a name
+ * at 63 bytes of its encoding, so the table part is shortened to make room for it (see `pgSelfAlias`).
+ */
+export function selfAlias(table: string, count: number, driver: Driver, encoding?: string): string {
+  const suffix = `__${count}`;
+  return driver === 'pgsql' ? pgSelfAlias(table, suffix, encoding) : table + suffix;
+}
+
+/** Whether two table names are one name for the driver: Postgres compares the names it keeps, in its encoding; SQLite folds ASCII letters only, MySQL may fold every letter. */
+function sameName(a: string, b: string, driver: Driver, encoding: string | undefined): boolean {
+  if (driver === 'pgsql') return samePgName(a, b, encoding);
+  return driver === 'sqlite' ? fold(a) === fold(b) : a.toLowerCase() === b.toLowerCase();
+}
+
+/** The text of each raw SQL node inside a node (not of its other parts), for {@link refuseShadowing}. */
+function rawIn(node: unknown): string[] {
+  if (node === null || typeof node !== 'object') return [];
+  if (Array.isArray(node)) return node.flatMap(rawIn);
+  if ((node as { kind?: string }).kind === 'RawNode') return [textOf(node)];
+  return Object.values(node).flatMap(rawIn);
+}
+
+/** The names a raw node says, joined: its SQL, its identifiers, the values written into the SQL, function names. Bound parameters are data and cannot be names. */
+function textOf(node: unknown): string {
+  if (typeof node === 'string') return node;
+  if (node === null || typeof node !== 'object') return '';
+  if (Array.isArray(node)) return node.map(textOf).join(' ');
+  const { kind } = node as { kind?: string };
+  if (kind === 'PrimitiveValueListNode') return '';
+  if (kind === 'ValueNode') return (node as { immediate?: boolean }).immediate ? String((node as { value: unknown }).value) : '';
+  if (kind === 'IdentifierNode') return String((node as { name: unknown }).name);
+  // Raw SQL as the compiler writes it: the fragments and the parameters in turn, nothing between them (`u${raw('ser')}s` is `users`).
+  if (kind === 'RawNode') {
+    const { sqlFragments, parameters } = node as { sqlFragments: readonly string[]; parameters: readonly unknown[] };
+    return sqlFragments.map((fragment, index) => fragment + (index < parameters.length ? textOf(parameters[index]) : '')).join('');
+  }
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'kind') continue;
+    if (typeof value === 'string') parts.push(value);
+    else if (value !== null && typeof value === 'object') parts.push(textOf(value));
+  }
+  return parts.join(' ');
 }
 
 /**
@@ -323,6 +422,27 @@ function outputsOf(node: OperationNode | undefined): string[] | undefined {
   if (!node || !SelectQueryNode.is(node)) return undefined;
   const names = (node.selections ?? []).map(({ selection }) => outputName(selection));
   return names.every((name) => name !== undefined) ? (names as string[]) : undefined;
+}
+
+/**
+ * The rows of a union's other select are not the relation's: the link and the soft-delete filter go on the first select only, so they
+ * would reach every row, also from inside the operand of an `intersect` or an `except`. An `intersect` or `except` alone only takes rows away from
+ * the linked select, and is allowed.
+ */
+function refuseSetOperations(query: SelectQueryNode, label: string): void {
+  const parts = unionsOf(query).map((operation) => `${operation}()`);
+  if (parts.length > 0) {
+    throw new Error(`${label} loads the related rows its callback's conditions match — ${parts.join(' and ')} in the callback would add rows of other owners: leave ${parts.length > 1 ? 'them' : 'it'} out and filter with where().`);
+  }
+}
+
+/** The unions of a select's chain of set operations, also inside the operand of an intersect or an except: they are written flat, `a intersect b union c`; a raw operand is read for the word. */
+function unionsOf(query: SelectQueryNode): string[] {
+  return (query.setOperations ?? []).flatMap((operation) => [
+    ...(operation.operator === 'union' ? [`union${operation.all ? 'All' : ''}`] : []),
+    // A raw operand is not parsed: the word `union` anywhere in its text is taken for one.
+    ...(SelectQueryNode.is(operation.expression) ? unionsOf(operation.expression) : /\bunion\b/i.test(textOf(operation.expression)) ? ['union'] : []),
+  ]);
 }
 
 /**
