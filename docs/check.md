@@ -335,7 +335,7 @@ that names the method. A comment above a group covers nothing inside it, so each
 What counts as a limit or a sign-in is what a middleware says about itself in `static ensures`, not what it does. `throttle()` says
 `'rate-limited'`; `authenticate()`, `authenticate('api')` and `signed()` say `'authenticated'`. The check does not run the middleware:
 
-- A middleware that declares it counts even if it does nothing, and so does a `throttle()` whose limiter has no limits. A
+- A middleware that declares it counts even if it does nothing, and so does a `throttle()` whose limiter returns `Limit.none()`. A
   `static ensures` that is not an array of those names (`'rate-limited'`, `['trusted']`) counts for nothing.
 - A route whose access check is more than `everyone` is not reported, though the check may let guests through: a policy through
   `can()` or a request's own `authorize`. The check cannot tell. A route that says nothing about who may call it is `route-types`' error, not this finding.

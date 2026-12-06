@@ -1,14 +1,20 @@
 import { createApplication, defineModule } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
+import { protocolHeaders, VALIDATE_HEADER } from '@marmeon/http/internal';
 import { HttpServiceProvider } from '@marmeon/http';
 import { createHttpKernel } from '@marmeon/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreCache } from './cache.ts';
 import { CacheServiceProvider } from './index.ts';
 import { MemoryStore } from './stores/memory.ts';
-import { limitOf } from './internal.ts';
-import { clientKey, Limit, RateLimiter, throttle } from './rate-limiter.ts';
+import { limitsOf } from './internal.ts';
+import { clientKey, Limit, limitOf, RateLimiter, throttle } from './rate-limiter.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
+
+/** What the limiters `bad` and `open` answer next: set by a test before the app boots. */
+let answer: () => unknown = () => Limit.perMinute(3);
+/** How often the handler of a route behind `bad` ran. */
+let ran = 0;
 
 class LoginLimits {
   boot(app: { container: { make(key: typeof RateLimiter): RateLimiter } }) {
@@ -17,7 +23,9 @@ class LoginLimits {
       .for('login', async (ctx) => Limit.perMinute(3).by(`${String((await ctx.input()).email)}|${ctx.ip ?? ''}`))
       .for('client', (ctx) => Limit.perMinute(3).by(clientKey(ctx.ip)))
       .for('api', () => [Limit.perSecond(2), Limit.perMinute(100)])
-      .for('unset', () => Limit.perMinute(Number(undefined)));
+      .for('unset', () => Limit.perMinute(Number(undefined)))
+      .for('bad', () => answer() as Limit)
+      .for('open', () => answer() as Limit);
   }
 }
 
@@ -43,6 +51,8 @@ async function boot({ broken = false } = {}) {
           Route.middleware(throttle('client')).post('/client', () => ({ ok: true }));
           Route.middleware(throttle('api')).get('/items', () => []);
           Route.middleware(throttle('unset')).get('/unset', () => []);
+          Route.middleware(throttle('bad')).get('/bad', () => ((ran += 1), { ok: true }));
+          Route.middleware(throttle('open')).get('/open', () => ({ ok: true }));
           if (broken) Route.middleware(throttle('nope')).get('/broken', () => []);
           // An app's middleware with a `static verify` of its own: the server's start check never calls it.
           Route.middleware(OwnVerify).get('/own', () => []);
@@ -65,6 +75,30 @@ const peer = (remoteAddress: string, headers: Record<string, string> = {}) => ({
 });
 
 describe('Limit', () => {
+  it.each([
+    ['a number', 42, 'a number'],
+    ['undefined', undefined, 'undefined'],
+    ['null', null, 'null'],
+  ])('refuses %s as a key, naming the kind and never the value', (_name, key, kind) => {
+    const attempt = () => Limit.perMinute(5).by(key as never);
+    expect(attempt).toThrow(TypeError);
+    expect(attempt).toThrow(`A limit's key is a string (\`.by(String(ctx.user?.id ?? clientKey(ctx.ip)))\`), not ${kind}.`);
+    expect(attempt).not.toThrow('42');
+  });
+
+  it('takes an empty string as a key', () => {
+    expect(Limit.perMinute(5).by('').key).toBe('');
+  });
+
+  it('takes Infinity only as the limit of none(), with a window of 0', () => {
+    expect(() => Limit.perMinute(Number.POSITIVE_INFINITY)).toThrow(TypeError);
+    expect(() => Limit.perMinute(Number.POSITIVE_INFINITY, 0)).toThrow(TypeError);
+    expect(() => Limit.perSecond(Number.POSITIVE_INFINITY, 0)).toThrow('For no limit, use Limit.none()');
+    expect(() => new Limit(Number.POSITIVE_INFINITY, 60)).toThrow('For no limit, use Limit.none()');
+    expect(Limit.none().by('k').maxAttempts).toBe(Number.POSITIVE_INFINITY);
+    expect(new Limit(Number.POSITIVE_INFINITY, 0).decaySeconds).toBe(0);
+  });
+
   it('refuses a number of attempts that is not positive and finite, so a limit never counts as none', () => {
     expect(() => Limit.perMinute(Number.NaN)).toThrow(TypeError);
     expect(() => Limit.perMinute('5' as never)).toThrow(TypeError);
@@ -239,6 +273,134 @@ describe('throttle()', () => {
 
   it('is named after its limiter (route:list)', () => {
     expect(throttle('login').name).toBe('throttle:login');
+  });
+});
+
+/** The keys a test's app wrote to the counters of `prefix` (`limiter:bad:`) through `increment`, `put` or `add`. */
+function spyOnWrites(prefix: string): () => string[] {
+  const spies = (['increment', 'put', 'add'] as const).map((method) => vi.spyOn(StoreCache.prototype, method));
+  return () => spies.flatMap((spy) => spy.mock.calls.map(([key]) => key)).filter((key) => key.startsWith(prefix));
+}
+
+describe('throttle() with a limiter that answers no valid Limit', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    answer = () => Limit.perMinute(3);
+  });
+
+  it.each([
+    ['an empty list', () => []],
+    ['an empty object', () => ({})],
+    ['undefined', () => undefined],
+    ['a list in a list', () => [[Limit.perMinute(3)]]],
+    ['a plain object with the fields of a Limit', () => ({ maxAttempts: 3, decaySeconds: 60, key: 'k' })],
+    ['a Limit with NaN attempts', () => Object.assign(Limit.perMinute(3), { maxAttempts: Number.NaN })],
+    ['a Limit with a string for attempts', () => Object.assign(Limit.perMinute(3), { maxAttempts: '3' as never })],
+    ['a Limit with 0 attempts', () => Object.assign(Limit.perMinute(3), { maxAttempts: 0 })],
+    ['a Limit with a window of 0 seconds', () => Object.assign(Limit.perMinute(3), { decaySeconds: 0 })],
+    ['a Limit with an object for a key', () => Object.assign(Limit.perMinute(3), { key: {} as never })],
+    ['a Limit changed to Infinity', () => Object.assign(Limit.perMinute(3), { maxAttempts: Number.POSITIVE_INFINITY })],
+  ])('answers 500 and counts nothing for %s', async (_name, give) => {
+    answer = give;
+    ran = 0;
+    const written = spyOnWrites('limiter:bad:');
+    const app = await boot();
+    for (let i = 0; i < 3; i++) expect((await app.request('/api/bad')).status).toBe(500);
+    expect(ran).toBe(0);
+    expect(written()).toEqual([]);
+  });
+
+  it.each([
+    ['an empty object', () => ({})],
+    ['a Limit with a window of 0 seconds', () => Object.assign(Limit.perMinute(3), { decaySeconds: 0 })],
+  ])('answers a live validation of the route with 500 and counts nothing for %s', async (_name, give) => {
+    answer = give;
+    ran = 0;
+    const written = spyOnWrites('limiter:bad:');
+    const app = await boot();
+    const response = await app.request('/api/bad', { headers: { accept: 'application/json', ...protocolHeaders(), [VALIDATE_HEADER]: 'email' } });
+    expect(response.status).toBe(500);
+    expect(ran).toBe(0);
+    expect(written()).toEqual([]);
+  });
+
+  it('throws a TypeError that names the limiter, from the middleware itself', async () => {
+    const limiter = new RateLimiter(new StoreCache({ store: new MemoryStore(), locks: new MemoryStore() }));
+    limiter.for('bad', () => [] as never);
+    const Throttle = throttle('bad') as unknown as new (limiter: RateLimiter, clock: unknown) => { handle(ctx: unknown, next: () => Promise<Response>): Promise<Response> };
+    const middleware = new Throttle(limiter, {});
+    const error = await middleware.handle({ request: new Request('http://localhost/') }, async () => new Response()).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as Error).message).toBe('Rate limiter [bad] needs at least one Limit; for no limit, use Limit.none().');
+  });
+
+  it('answers 500 for by(undefined) instead of one counter for every client', async () => {
+    answer = () => Limit.perMinute(2).by(undefined as never);
+    const written = spyOnWrites('limiter:bad:');
+    ran = 0;
+    const app = await boot();
+    for (let i = 0; i < 3; i++) expect((await app.request('/api/bad')).status).toBe(500);
+    expect(ran).toBe(0);
+    expect(written()).toEqual([]);
+  });
+
+  it('keeps a Limit.none() without a count or headers', async () => {
+    answer = () => Limit.none();
+    const written = spyOnWrites('limiter:open:');
+    const app = await boot();
+    for (let i = 0; i < 5; i++) {
+      const response = await app.request('/api/open');
+      expect(response.status).toBe(200);
+      expect(response.headers.get('x-ratelimit-limit')).toBeNull();
+      expect(response.headers.get('x-ratelimit-remaining')).toBeNull();
+    }
+    expect(written()).toEqual([]);
+  });
+
+  it('counts the finite limit next to a Limit.none() in a list', async () => {
+    answer = () => [Limit.none(), Limit.perMinute(2)];
+    const written = spyOnWrites('limiter:open:');
+    const app = await boot();
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i++) statuses.push((await app.request('/api/open')).status);
+    expect(statuses).toEqual([200, 200, 429]);
+    expect(written().length).toBeGreaterThan(0);
+  });
+});
+
+describe('limitsOf', () => {
+  const refuse = (reason: string) => new TypeError(reason);
+
+  it('returns every limit in order, a Limit.none() included', () => {
+    expect(limitsOf([Limit.perMinute(2).by('a'), Limit.none(), Limit.perHour(5)], refuse)).toEqual([
+      { maxAttempts: 2, decaySeconds: 60, key: 'a' },
+      { maxAttempts: Number.POSITIVE_INFINITY, decaySeconds: 0, key: '' },
+      { maxAttempts: 5, decaySeconds: 3600, key: '' },
+    ]);
+    expect(limitsOf(Limit.perMinute(1), refuse)).toHaveLength(1);
+  });
+
+  it.each([
+    ['an empty list', [], 'needs at least one Limit; for no limit, use Limit.none()'],
+    ['a hole in a list', Object.assign([Limit.perMinute(1)], { length: 2 }), 'not undefined'],
+    ['a list in a list', [[Limit.perMinute(1)]], 'not a list'],
+    ['a plain object', { maxAttempts: 3, decaySeconds: 60, key: 'k' }, 'not an object'],
+    ['null', null, 'not null'],
+    ['a string', 'x', 'not a string'],
+    ['a number', 5, 'not a number'],
+    ['a Limit changed to Infinity', Object.assign(Limit.perMinute(5), { maxAttempts: Number.POSITIVE_INFINITY }), 'whose numbers were changed into ones it could not have been made with'],
+    ['a Limit changed afterwards', Object.assign(Limit.perMinute(1), { decaySeconds: 0 }), 'whose numbers were changed into ones it could not have been made with'],
+  ])('refuses %s with its reason', (_name, given, reason) => {
+    expect(() => limitsOf(given, refuse)).toThrow(reason);
+  });
+
+  it('never puts the value into the reason', () => {
+    expect(() => limitsOf({ email: 'ada@example.com' }, refuse)).toThrow('not an object');
+    try {
+      limitsOf({ email: 'ada@example.com' }, refuse);
+    } catch (error) {
+      expect((error as Error).message).not.toContain('ada@');
+    }
   });
 });
 

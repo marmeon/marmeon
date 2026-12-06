@@ -52,7 +52,7 @@ export class QueueConnections {
   readonly #failures = new Map<string, unknown>();
   /** The limits `limit()` registered: connection, then queue. Checked right away when `preload()` has run (they need `@marmeon/cache`, which is optional), else when a worker runs. */
   readonly #limits = new Map<string, Map<string, { readonly raw: unknown; readonly checked: QueueLimit | undefined }>>();
-  #limitOf: (typeof import('@marmeon/cache/internal'))['limitOf'] | undefined;
+  #readLimit: (typeof import('@marmeon/cache/internal'))['limitsOf'] | undefined;
   #failed: FailedJobStore | undefined;
   #runner: JobRunner | undefined;
 
@@ -205,7 +205,7 @@ export class QueueConnections {
       refuse(`QueueConnections.limit() cannot limit the sync queue connection "${connection}": it runs each job when it is dispatched and has no workers.`);
     }
     // With the cache's reader loaded, a limit is judged now; `Limit.none()` is no limit and registers nothing, so it can come twice or next to a real one.
-    const checked = this.#limitOf ? checkedLimit(this.#limitOf, limit, `QueueConnections.limit('${queue}') of the ${connection} connection`) : undefined;
+    const checked = this.#readLimit ? checkedLimit(this.#readLimit, limit, `QueueConnections.limit('${queue}') of the ${connection} connection`) : undefined;
     if (checked === null) return this;
     const registered = this.#limits.get(connection) ?? new Map<string, { readonly raw: unknown; readonly checked: QueueLimit | undefined }>();
     if (registered.has(queue)) refuse(`The "${queue}" queue of the ${connection} connection has a limit already: QueueConnections.limit() takes one per queue. Register it once, in one provider.`);
@@ -222,7 +222,7 @@ export class QueueConnections {
       if (error instanceof QueueSetupError) return;
       throw error;
     }
-    this.#limitOf = (await import('@marmeon/cache/internal')).limitOf;
+    this.#readLimit = (await import('@marmeon/cache/internal')).limitsOf;
   }
 
   /** The limits of one connection for a worker: what `run()` resolves before its first claim. `undefined` when none was registered. */
@@ -233,10 +233,10 @@ export class QueueConnections {
     const what = 'A queue limit (QueueConnections.limit())';
     return async () => {
       await importCache(what);
-      const { limitOf } = await import('@marmeon/cache/internal');
+      const { limitsOf } = await import('@marmeon/cache/internal');
       const queues = new Map<string, QueueLimit>();
       for (const [queue, { raw, checked }] of snapshot) {
-        const found = checked ?? checkedLimit(limitOf, raw, `QueueConnections.limit('${queue}') of the ${connection} connection`);
+        const found = checked ?? checkedLimit(limitsOf, raw, `QueueConnections.limit('${queue}') of the ${connection} connection`);
         if (found !== null) queues.set(queue, found);
       }
       if (queues.size === 0) return undefined;
@@ -408,9 +408,10 @@ export function queueTransaction(connections: { transaction: (work: () => any, o
 }
 
 /** A limit as the worker counts it, or `null` for `Limit.none()`; anything the queue cannot honour is a `QueueSetupError` (`Q4`). */
-function checkedLimit(limitOf: (value: unknown) => { readonly maxAttempts: number; readonly decaySeconds: number; readonly key: string } | undefined, value: unknown, where: string): QueueLimit | null {
-  const found = limitOf(value);
-  if (!found) throw new QueueSetupError(withCode('Q4', `${where} needs a Limit of @marmeon/cache (\`Limit.perMinute(10)\`), not ${kindOf(value)}.`));
+function checkedLimit(limitsOf: (value: unknown, refuse: (reason: string) => Error, example?: string) => readonly { readonly maxAttempts: number; readonly decaySeconds: number; readonly key: string }[], value: unknown, where: string): QueueLimit | null {
+  // One limit per queue: a list, even of one, is not a limit.
+  if (Array.isArray(value)) throw new QueueSetupError(withCode('Q4', `${where} needs a Limit of @marmeon/cache (\`Limit.perMinute(10)\`), not a list.`));
+  const found = limitsOf(value, (reason) => new QueueSetupError(withCode('Q4', `${where} ${reason}.`)), '`Limit.perMinute(10)`')[0]!;
   if (found.maxAttempts === Number.POSITIVE_INFINITY) return null;
   if (found.key !== '') throw new QueueSetupError(withCode('Q4', `${where} limits a whole queue and takes no key (\`.by('${found.key}')\`). For a limit per key or per group of jobs, use rateLimited() with Limit.by().`));
   // Fewer than one start per window could never be met: the queue would wait for ever.

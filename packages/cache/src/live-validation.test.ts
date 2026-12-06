@@ -5,9 +5,11 @@ import { protocolHeaders, VALIDATE_HEADER } from '@marmeon/http/internal';
 import { UPLOAD_HEADER } from '@marmeon/http/protocol';
 import { createHttpKernel } from '@marmeon/server';
 import * as v from 'valibot';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { StoreCache } from './cache.ts';
+import { MemoryStore } from './stores/memory.ts';
 import { CacheServiceProvider } from './index.ts';
-import { DEFAULT_LIVE_VALIDATION_LIMIT, Limit, RateLimiter, throttle, type LimiterCallback } from './rate-limiter.ts';
+import { DEFAULT_LIVE_VALIDATION_LIMIT, Limit, LimitLiveValidation, RateLimiter, throttle, type LimiterCallback } from './rate-limiter.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
 const LoginRequest = defineRequest({ schema: v.object({ email: v.pipe(v.string(), v.email('Not an e-mail address.')) }) });
@@ -126,5 +128,41 @@ describe('LimitLiveValidation', () => {
     const app = await boot();
     const response = await app.request('/api/nowhere', request('ada@example.com'));
     expect(response.status).toBe(404);
+  });
+});
+
+describe('LimitLiveValidation with a limiter that answers no valid Limit', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['an empty list', () => []],
+    ['a plain object with a fraction of a second', () => ({ maxAttempts: 5, decaySeconds: 1.5, key: 'k' }) as never],
+    ['a Limit with NaN attempts', () => Object.assign(Limit.perMinute(5), { maxAttempts: Number.NaN })],
+  ])('answers a live validation with 500 and counts nothing for %s', async (_name, give) => {
+    const spies = (['increment', 'put', 'add'] as const).map((method) => vi.spyOn(StoreCache.prototype, method));
+    const app = await boot(give);
+    expect((await app.request('/api/subscribe', request('ada@example.com'))).status).toBe(500);
+    const written = spies.flatMap((spy) => spy.mock.calls.map(([key]) => key)).filter((key) => key.startsWith('limiter:live-validation:'));
+    expect(written).toEqual([]);
+    // A request that is no live validation is not looked at by it.
+    expect((await app.request('/api/subscribe', request('ada@example.com', false))).status).toBe(200);
+  });
+
+  it('lets a live validation through for Limit.none() and counts nothing', async () => {
+    const spies = (['increment', 'put', 'add'] as const).map((method) => vi.spyOn(StoreCache.prototype, method));
+    const app = await boot(() => Limit.none());
+    for (let i = 0; i < DEFAULT_LIVE_VALIDATION_LIMIT + 2; i++) expect((await app.request('/api/subscribe', request('ada@example.com'))).status).toBe(204);
+    const written = spies.flatMap((spy) => spy.mock.calls.map(([key]) => key)).filter((key) => key.startsWith('limiter:live-validation:'));
+    expect(written).toEqual([]);
+  });
+
+  it('throws a TypeError that names the live-validation limiter, not the route', async () => {
+    const limiter = new RateLimiter(new StoreCache({ store: new MemoryStore(), locks: new MemoryStore() }));
+    limiter.for('live-validation', () => [] as never);
+    const { headers, ...init } = request('ada@example.com');
+    const ctx = { route: { path: '/subscribe', routeName: 'subscribe' }, request: new Request('http://localhost/api/subscribe', { ...init, headers }), ip: '203.0.113.9' };
+    const error = await new LimitLiveValidation(limiter).handle(ctx as never, async () => new Response()).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(TypeError);
+    expect((error as Error).message).toBe('Rate limiter [live-validation] needs at least one Limit; for no limit, use Limit.none().');
   });
 });

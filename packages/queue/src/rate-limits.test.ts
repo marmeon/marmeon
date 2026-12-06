@@ -885,6 +885,25 @@ describe('rateLimited()', () => {
     await expect(rateLimited((() => answer()) as never).handle(context, async () => {})).rejects.toThrow(QueueError);
   });
 
+  it('names a Limit changed after it was made as that, not as an object, and does not count', async () => {
+    const increment = vi.fn(async () => 1);
+    const context = { payload: {}, job: { name: 'x', [JOB_RELEASE_UNCOUNTED]: () => {} }, cache: async () => ({ increment }) } as never;
+    const changed = Object.assign(Limit.perMinute(1), { decaySeconds: 0 });
+    const error = await rateLimited(changed).handle(context, async () => {}).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(QueueError);
+    expect((error as Error).message).toContain('whose numbers were changed into ones it could not have been made with');
+    expect(increment).not.toHaveBeenCalled();
+  });
+
+  it('fails the attempt for a list in a list, and does not count', async () => {
+    const increment = vi.fn(async () => 1);
+    const context = { payload: {}, job: { name: 'x', [JOB_RELEASE_UNCOUNTED]: () => {} }, cache: async () => ({ increment }) } as never;
+    const error = await rateLimited([[Limit.perMinute(1)]] as never).handle(context, async () => {}).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(QueueError);
+    expect((error as Error).message).toContain('not a list.');
+    expect(increment).not.toHaveBeenCalled();
+  });
+
   it('refuses the way back once the job has started, and for a reason it does not know', async () => {
     const { application, driver, push, run, events } = await rig();
     await using _ = application;
