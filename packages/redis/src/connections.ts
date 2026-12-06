@@ -31,7 +31,7 @@ interface Client {
   connect(): Promise<unknown>;
   sendCommand(args: string[]): Promise<unknown>;
   subscribe(channel: string, listener: (message: string, channel: string) => void): Promise<unknown>;
-  unsubscribe(channel: string): Promise<unknown>;
+  unsubscribe(channel: string, listener?: (message: string, channel: string) => void): Promise<unknown>;
   close(): Promise<unknown>;
   destroy(): unknown;
   on(event: 'error', listener: (error: Error) => void): unknown;
@@ -117,13 +117,49 @@ export class RedisConnection {
   /**
    * Listens on a channel (the name as given — prefix it with {@link key}). The connection becomes a subscriber and
    * runs no other commands: use a {@link duplicate}. Returns a function that stops listening.
+   *
+   * The function removes only this registration: other listeners on the channel, even the same function registered
+   * twice, keep receiving, and the connection leaves the channel with its last listener. A second call waits for the
+   * running stop and does nothing after it succeeded; after a failed stop the next call tries again. After {@link close}
+   * it does nothing. A listener that throws (or returns a rejected promise) is logged; the other listeners still receive
+   * the message.
    */
   async subscribe(channel: string, listener: (message: string) => void): Promise<() => Promise<void>> {
     const client = await this.#connect();
-    await client.subscribe(channel, (message) => listener(message));
-    return async () => {
-      if (!this.#closed) await client.unsubscribe(channel);
+    // Reports a listener's failure; it must not throw itself (an odd error value, a failing logger), or the other listeners lose the message.
+    const failed = (error: unknown) => {
+      try {
+        let text: string;
+        try {
+          text = error instanceof Error ? String(error.message) : String(error);
+        } catch {
+          text = Object.prototype.toString.call(error);
+        }
+        this.#logger.error('A Redis subscription listener failed', { connection: this.name, error: this.#redactor.text(text) });
+      } catch {
+        // Nothing left to report to.
+      }
     };
+    // One function per registration, so a stop finds its own listener even when `listener` is registered twice.
+    const registration = (message: string) => {
+      try {
+        const result: unknown = listener(message);
+        if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
+          (result as PromiseLike<unknown>).then(undefined, failed);
+        }
+      } catch (error) {
+        failed(error);
+      }
+    };
+    await client.subscribe(channel, registration);
+    let stopping: Promise<void> | undefined;
+    return () =>
+      (stopping ??= (async () => {
+        if (!this.#closed) await client.unsubscribe(channel, registration);
+      })().catch((error: unknown) => {
+        stopping = undefined;
+        throw error;
+      }));
   }
 
   /** Closes the socket (waits for replies in flight). Later commands throw. */

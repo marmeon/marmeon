@@ -93,7 +93,7 @@ export type { Argon2Options, HashDriver, HasherOptions, PasswordHash, ScryptOpti
 /** A password sign-in without a rate limiter is a free guessing oracle: with a `UserProvider` bound or a package guard registered, the cache package has to be registered. */
 function requireRateLimiter(container: Container): void {
   if (!authenticationIsSetUp(container) && !hasPackageGuards(container)) return;
-  if (!container.has(RateLimiter)) throw new Error(withCode('A7', 'Signing in needs @marmeon/cache: install it and register its provider (marmeon discover finds it).'));
+  if (!container.has(RateLimiter)) throw new Error(withCode('A7', "Signing in needs @marmeon/cache in the app: marmeon add cache (or add CacheServiceProvider to the app's providers)."));
 }
 
 const whole = (fallback: number, [min, max]: readonly [number, number]) => env.integer().min(min).max(max).default(fallback);

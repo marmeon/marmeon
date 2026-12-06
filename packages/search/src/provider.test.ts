@@ -122,7 +122,7 @@ describe('SearchServiceProvider: the driver contract', () => {
   it('stops for a driver that writes through the queue when the app has no queue', async () => {
     const error = await rejection(selected(() => new MemoryDriver('queue')));
     expect(error).toBeInstanceOf(SearchSetupError);
-    expect(error.message).toMatch(/^\[marmeon:Q9\] The search driver "custom" writes through the queue, which needs @marmeon\/queue/);
+    expect(error.message).toMatch(/^\[marmeon:Q9\] The search driver "custom" writes through the queue, which needs @marmeon\/queue \(add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon\/queue@<version of your app>\)\.$/);
   });
 
   it('starts a queue driver with the queue, and registers marmeon.search.sync as a framework job', async () => {

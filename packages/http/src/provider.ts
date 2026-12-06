@@ -103,8 +103,8 @@ export class HttpServiceProvider implements ServiceProvider {
     // The `web` group encrypts cookies: fail at boot, not with a 500 on the first request.
     if (!app.container.has(Encrypter)) {
       throw new Error(
-        'The web middleware group needs the Encrypter — register EncryptionServiceProvider from @marmeon/encryption ' +
-          '(discovery does this automatically) and set APP_KEY.',
+        "The web middleware group needs the Encrypter — add @marmeon/encryption to the app's dependencies " +
+          '(discovery registers the packages the app lists; with `discover: false`, register EncryptionServiceProvider) and set APP_KEY.',
       );
     }
     const router = app.container.make(Router);

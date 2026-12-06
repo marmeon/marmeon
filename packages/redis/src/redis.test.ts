@@ -1,5 +1,5 @@
-import { createApplication, env, type Logger } from '@marmeon/core';
-import { describe, expect, it, vi } from 'vitest';
+import { createApplication, env, Redactor, type Logger } from '@marmeon/core';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { defineRedisScript, describeRedisUrl, RedisConnection, RedisConnections } from './connections.ts';
 import { defineRedisConnection, RedisConfig, RedisServiceProvider } from './index.ts';
 
@@ -8,8 +8,8 @@ const REDIS_URL = process.env.MARMEON_TEST_REDIS_URL;
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent };
 
-function connections(prefix = `marmeon-test-${crypto.randomUUID().slice(0, 8)}:`, url = REDIS_URL ?? 'redis://127.0.0.1:1') {
-  return new RedisConnections({ connections: { default: { url, prefix } }, logger: silent });
+function connections(prefix = `marmeon-test-${crypto.randomUUID().slice(0, 8)}:`, url = REDIS_URL ?? 'redis://127.0.0.1:1', logger: Logger = silent) {
+  return new RedisConnections({ connections: { default: { url, prefix } }, logger });
 }
 
 describe('describeRedisUrl', () => {
@@ -142,6 +142,38 @@ describe('RedisConnections without a server', () => {
   });
 });
 
+describe('stopping a subscription on a client that refuses', () => {
+  it('lets a second call share the running stop, retries after a failure, and stops calling after success', async () => {
+    const unsubscribe = vi.fn<(channel: string, listener: unknown) => Promise<void>>();
+    unsubscribe.mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined);
+    const client = {
+      connect: async () => undefined,
+      sendCommand: async () => undefined,
+      subscribe: async () => undefined,
+      unsubscribe,
+      close: async () => undefined,
+      destroy: () => undefined,
+      on: () => undefined,
+    };
+    const connection = new RedisConnection('fake', { url: 'redis://127.0.0.1:1', prefix: '' }, {
+      load: async () => ({ createClient: () => client }),
+      logger: silent,
+      redactor: new Redactor(),
+      track: () => () => undefined,
+    });
+    const stop = await connection.subscribe('c', () => undefined);
+    const first = stop();
+    const second = stop();
+    await expect(first).rejects.toThrow('refused');
+    await expect(second).rejects.toThrow('refused');
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    await expect(stop()).resolves.toBeUndefined();
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    await stop();
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
   const blockedFlag = async (redis: RedisConnections, id: number) => (await redis.get().command<string>(['CLIENT', 'LIST', 'ID', id])).match(/flags=(\S*)/)?.[1] ?? '';
 
@@ -219,5 +251,169 @@ describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
     expect(received[0]).toBe('hello');
     await redis.close();
     await expect(subscriber.command(['PING'])).rejects.toThrow(/closed/);
+  });
+
+  describe('stopping a subscription', () => {
+    const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    const subscribers = (connection: RedisConnection, channel: string) =>
+      connection.command<[string, number]>(['PUBSUB', 'NUMSUB', channel]).then((reply) => Number(reply[1]));
+    /** Publishes until `done()` holds, so the test does not depend on when the subscription becomes active. */
+    async function publishUntil(connection: RedisConnection, channel: string, message: string, done: () => boolean) {
+      for (let tries = 0; !done() && tries < 100; tries++) {
+        await connection.command(['PUBLISH', channel, message]);
+        await wait(10);
+      }
+    }
+
+    it('removes only its own listener — the other one on the channel keeps receiving', async () => {
+      const redis = connections();
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('own');
+      const first: string[] = [];
+      const second: string[] = [];
+      const stopFirst = await subscriber.subscribe(channel, (message) => first.push(message));
+      const stopSecond = await subscriber.subscribe(channel, (message) => second.push(message));
+      await publishUntil(publisher, channel, 'before', () => first.length > 0 && second.length > 0);
+      await stopFirst();
+      expect(await subscribers(publisher, channel)).toBe(1);
+      const seen = first.length;
+      await publishUntil(publisher, channel, 'after', () => second.includes('after'));
+      expect(second).toContain('after');
+      expect(first).toHaveLength(seen);
+      await stopSecond();
+      expect(await subscribers(publisher, channel)).toBe(0);
+    });
+
+    it('a second stop while the first is running waits for it — it does not stop a listener registered in between', async () => {
+      const redis = connections();
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('running');
+      const received: string[] = [];
+      const stopFirst = await subscriber.subscribe(channel, () => undefined);
+      const first = stopFirst();
+      const registered = subscriber.subscribe(channel, (message) => received.push(message));
+      // Microtasks only: the SUBSCRIBE is queued behind the first UNSUBSCRIBE, and no reply can arrive in between.
+      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+      const again = stopFirst();
+      const [stopSecond] = await Promise.all([registered, first, again]);
+      expect(await subscribers(publisher, channel)).toBe(1);
+      await publishUntil(publisher, channel, 'still', () => received.length > 0);
+      expect(received).toContain('still');
+      await stopSecond();
+      expect(await subscribers(publisher, channel)).toBe(0);
+    });
+
+    it('a stale second stop after the first finished does not stop a listener registered since', async () => {
+      const redis = connections();
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('stale');
+      const received: string[] = [];
+      const stopFirst = await subscriber.subscribe(channel, () => undefined);
+      await stopFirst();
+      const registered = subscriber.subscribe(channel, (message) => received.push(message));
+      await new Promise((resolve) => setImmediate(resolve));
+      const again = stopFirst();
+      const [stopSecond] = await Promise.all([registered, again]);
+      expect(await subscribers(publisher, channel)).toBe(1);
+      await publishUntil(publisher, channel, 'fresh', () => received.length > 0);
+      expect(received).toContain('fresh');
+      await stopSecond();
+    });
+
+    it('registers the same function twice independently — stopping one registration keeps the other', async () => {
+      const redis = connections();
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('same');
+      const received: string[] = [];
+      const listener = (message: string) => received.push(message);
+      const stopFirst = await subscriber.subscribe(channel, listener);
+      const stopSecond = await subscriber.subscribe(channel, listener);
+      await stopFirst();
+      expect(await subscribers(publisher, channel)).toBe(1);
+      await publishUntil(publisher, channel, 'once', () => received.length > 0);
+      const count = received.length;
+      await publisher.command(['PUBLISH', channel, 'exact']);
+      await publishUntil(publisher, channel, 'control', () => received.includes('control'));
+      expect(received.filter((message) => message === 'exact')).toHaveLength(1);
+      expect(received.length).toBeGreaterThan(count);
+      await stopSecond();
+    });
+
+    it('does not throw when stopped after the connection closed', async () => {
+      const redis = connections();
+      onTestFinished(() => redis.close());
+      const subscriber = redis.get().duplicate();
+      const stop = await subscriber.subscribe(redis.get().key('late'), () => undefined);
+      await redis.close();
+      await redis.close();
+      await expect(stop()).resolves.toBeUndefined();
+    });
+
+    it('keeps the other listeners receiving when one throws or rejects, and logs it without the secrets in it', async () => {
+      const errors: { message: string; context: { error: string } }[] = [];
+      const logger: Logger = { ...silent, error: (message, context) => void errors.push({ message, context: context as { error: string } }), child: () => logger };
+      const redis = connections(undefined, undefined, logger);
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('failing');
+      const received: string[] = [];
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      onTestFinished(() => void process.off('unhandledRejection', onUnhandled));
+      const password = ['s3cr', 'et', 'pw'].join('');
+      await subscriber.subscribe(channel, () => {
+        throw new Error(`cannot reach redis://user:${password}@cache:6379`);
+      });
+      await subscriber.subscribe(channel, async () => {
+        throw new Error('async boom');
+      });
+      await subscriber.subscribe(channel, () => {
+        throw Object.create(null);
+      });
+      await subscriber.subscribe(channel, async () => {
+        throw Object.create(null);
+      });
+      await subscriber.subscribe(channel, (message) => received.push(message));
+      await publishUntil(publisher, channel, 'x', () => received.length > 0 && errors.length >= 4);
+      expect(received).toContain('x');
+      const texts = errors.map((entry) => entry.context.error);
+      expect(errors.every((entry) => entry.message === 'A Redis subscription listener failed')).toBe(true);
+      expect(texts.some((text) => text.includes('redis://user:***@cache:6379'))).toBe(true);
+      expect(texts.join(' ')).not.toContain(password);
+      expect(texts.some((text) => text.includes('async boom'))).toBe(true);
+      expect(texts).toContain('[object Object]');
+      expect(unhandled).toEqual([]);
+    });
+
+    it('survives a logger that throws', async () => {
+      const logger: Logger = { ...silent, error: () => { throw new Error('logger down'); }, child: () => logger };
+      const redis = connections(undefined, undefined, logger);
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('loud');
+      const received: string[] = [];
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      onTestFinished(() => void process.off('unhandledRejection', onUnhandled));
+      await subscriber.subscribe(channel, () => { throw new Error('boom'); });
+      await subscriber.subscribe(channel, async () => { throw new Error('boom'); });
+      await subscriber.subscribe(channel, (message) => received.push(message));
+      await publishUntil(publisher, channel, 'y', () => received.length > 0);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(received).toContain('y');
+      expect(unhandled).toEqual([]);
+    });
   });
 });

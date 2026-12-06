@@ -158,6 +158,15 @@ export class NoteSearch {
 as a parameter and never becomes part of the SQL text. `sql.raw()` is the exception: it puts a string into the SQL as it is, so
 never give it input. `marmeon check` warns about `sql.raw()` and `sql.lit()` with an argument that is not a literal ([raw SQL](check.md#raw-sql)).
 
+The name of a function (`eb.fn()`, `eb.fn.agg()`) and the format of an `explain()` are written into the SQL as they are too. One
+that is no plain identifier (ASCII letters, digits and `_`, with dots between the parts of a qualified function name, as in
+`pg_catalog.lower`) is refused with D10 before anything is sent, on every connection. A minus before an operand that is written with
+a leading minus, such as `eb.neg(eb.lit(-1))`, is written as `- -1`, never as `--`, which would start a comment. An operator that
+contains the start of a comment (`--` or `/*`, and on MySQL `#`) is refused with D10 on every connection; none of the operators the
+builder accepts contains one. So is a JSON operator other than `->` and `->>`, which is written against what follows it. Other text written as it is, is raw SQL like `sql.raw()`: the index type of `using()` in migration code
+(`createIndex().using()`, `createTable().addIndex().using()`, `alterTable().addIndex().using()`), and the text of a node built by hand,
+such as a raw node.
+
 The builder's types are exported under Marmeon's names: `Connection<DB>` is a connection's builder, `Transaction<DB>` the builder inside a
 transaction and `SelectQuery<DB, TB, O>` a select that you go on with. `ColumnReference<DB, TB>` is a column as a query names it
 (`'name'` or `'users.name'`), and `ReferencedType<DB, TB, R>` the type a query reads from it. A table's row is `Row<'notes'>`, `NewRow<'notes'>` and
@@ -167,12 +176,12 @@ instead: `RowOf<NoteTable>`, `NewRowOf<NoteTable>` and `RowUpdateOf<NoteTable>`.
 Kysely's own documentation covers the builder: joins, subqueries, `onConflict`, `returning` and the rest. What Marmeon adds is
 on this page.
 
-MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the builder's `returning()`, `onConflict()` and merge are refused with
+MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the builder's `returning()`, `onConflict()`, merge and the operator `#` are refused with
 [D29](errors.md#server-error-codes) before the statement is sent, see [Writing on MySQL](#writing-on-mysql). Pages by cursor and row locks on MySQL are in [Pages and row locks on MySQL](#pages-and-row-locks-on-mysql).
 
 > [!WARNING]
 > Secret columns, such as the password hash, are left out of every `selectAll()` and `returningAll()` of the query builder, and
-> a query reads one only with `secret()`. For a table the migrations created, those two name the columns the migrations know, so a
+> a select list that names one is refused unless it uses `secret()`; other uses of a secret column are the query's own. For a table the migrations created, those two name the columns the migrations know, so a
 > column that raw SQL or a newer migration added is not in the result until the query names it. Raw SQL is not checked: `` sql`select * from users` `` returns the hash. The
 > [migrations](migrations.md#secret-columns) page explains secret columns.
 
@@ -473,7 +482,8 @@ written. It uses no `INSERT IGNORE`, which would also hide other errors. An `on`
 whole number in every row, since `0` would become a new id on every run: any other value is a `TypeError`. With `managed: false` only the primary key can be `on`, any
 other columns are refused with D29, and every primary key value in `on` must be a positive whole number: Marmeon cannot tell a key column from an auto-increment one there, so any other value is a `TypeError`.
 
-The builder's `returning()`, `onConflict()` and merge are refused with D29 before they are sent.
+The builder's `returning()`, `onConflict()` and merge are refused with D29 before they are sent, and so is the operator `#`, which
+Kysely accepts as Postgres's XOR: on MySQL `#` starts a comment to the end of the line. XOR on MySQL is `^`.
 
 ### Route binding
 
@@ -691,13 +701,13 @@ callback or anywhere else, is your query: soft-deleted rows are not filtered the
 
 ### Relations and secret columns
 
-A secret column never comes back through a relation. It is not among the columns `with()` loads, and naming one inside a relation
-is refused when the query runs: by name, with `secret(eb, …)`, `sql.ref()` or `sql.id()`, under an alias, from a table the
-callback joins, from the outer query or a subquery or common table expression of it, or deeper down. So is a whole row of a source
-that holds one, such as `eb.table('users')` in a function.
+A relation's own columns and its `selectAll()` never include a secret column. Naming one in a relation's select list is
+refused when the query runs, by name, from a table the callback joins and under an alias, and so is reading one with
+`secret(eb, …)`, whatever table it belongs to.
 
-That goes for a subquery in a relation's `where()` too, as in any query, although its value stays in the database. Filter on a key
-instead: `where('user_id', 'in', (eb) => eb.selectFrom('personal_access_tokens').select('user_id').where(…))`, or with a join.
+A subquery in a relation's `where()` that selects one is refused as any select list is, although its value stays in the database.
+Filter on a key instead: `where('user_id', 'in', (eb) => eb.selectFrom('personal_access_tokens').select('user_id').where(…))`, or
+with a join.
 
 ```text
 [marmeon:D9] with('personal_access_tokens') selects personal_access_tokens.token_hash, a secret column — a relation never loads one. Read it where it is needed, in a query of its own with secret(eb, …). See docs/queries.md#relations-and-secret-columns.
@@ -708,6 +718,9 @@ value stays in the database. The answer does not: every row, count or yes the co
 never let a request choose the column or send a `like` pattern for it. A comparison in SQL does not take constant time either,
 so a secret that can be guessed (a PIN, a password, a short code) is never looked up by its value: look the row up by its key and
 compare the secret in code. A keyed MAC of it may be looked up, see [a short code a person types](encryption.md#a-short-code-a-person-types). A token with at least 128 random bits is different, see below.
+
+What a relation reads through raw SQL, an expression or a table of the outer query is not covered: such a query is yours to review,
+as raw SQL is.
 
 ### Finding a row by a hashed secret
 
@@ -738,9 +751,9 @@ is raw SQL of a migration, so a view over a table with secret columns returns wh
 
 ### Rows the database makes up
 
-A list of days, a run of numbers or a calendar has no table. Selecting a column of raw SQL in `FROM` is refused with error D10, because the connection cannot see which columns it
-passes on. A secret column that you pass into it with `sql.ref()`, naming a table or alias of the query, is refused with D9. A set-returning function belongs in the select list of a query of its own, and the query becomes a derived table. That works on
-`Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
+A list of days, a run of numbers or a calendar has no table. A raw `FROM` item under an alias that is a name (`.as('days')`) works,
+and its columns are not checked for secret ones. A set-returning function can also go into the select list of a query of its own, and the query becomes a derived table. That
+works on `Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
 
 ```ts
 import { sql, type Database } from '@marmeon/database';
@@ -824,8 +837,8 @@ const rows = await orders.selectFrom('legacy_orders').innerJoin('users', 'users.
 A name the schema knows cannot be declared this way, neither another module's table that is not exposed nor your own: that would reach
 past the boundary, and `withTables<{ audit_log: … }>()` is a compile error. Like the rest of the boundary it is a type only; at runtime `withTables` returns the
 same connection. Names with a schema (`reporting.orders`) or an alias cannot be declared this way either.
-Marmeon knows no secret column of these tables, so their columns pass the guard unchecked; they have no soft deletes or
-timestamps, and `selectAll()` stays `*`.
+Marmeon knows no secret column of these tables, so neither select-all spelling nor the check for secret columns applies to them;
+they have no soft deletes or timestamps, and `selectAll()` stays `*`.
 
 A [table's base query](tables.md#the-base-query) takes `Database<'module'>` the same way.
 

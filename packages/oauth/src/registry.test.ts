@@ -165,7 +165,7 @@ describe('OAuthServiceProvider: active providers', () => {
     const bring = providerBringing('Idp', { idp: factory() });
     const start = (providers: ServiceProviderClass[], env: Record<string, string>) =>
       createApplication({ root: import.meta.dirname, discover: false, providers }, { env: { LOG_LEVEL: 'silent', ...env } });
-    expect(expectA11(await failure(start([OAuthServiceProvider, bring], activeEnv('idp'))))).toMatch(/"idp" is active, but no HttpClient is bound/);
+    expect(expectA11(await failure(start([OAuthServiceProvider, bring], activeEnv('idp'))))).toMatch(/"idp" is active, but no HttpClient is bound: register FetchServiceProvider from @marmeon\/fetch \(add it to the app: marmeon add fetch\)\./);
     // Inactive, no client is needed; bound, it starts.
     await start([OAuthServiceProvider, bring], {});
     await start([FetchServiceProvider, OAuthServiceProvider, bring], activeEnv('idp'));

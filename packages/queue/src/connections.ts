@@ -320,7 +320,7 @@ export class QueueConnections {
   async cache(what = 'Unique jobs, withoutOverlapping, job.once, rateLimited() and throttleExceptions()', keeps = 'keep their locks and counters'): Promise<Cache> {
     const { Cache } = await importCache(what);
     if (!this.#container.has(Cache)) {
-      throw new QueueSetupError(withCode('Q4', `${what} ${keeps} in the app's cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).`));
+      throw new QueueSetupError(withCode('Q4', `${what} ${keeps} in the app's cache — register the CacheServiceProvider of @marmeon/cache (add it to the app: marmeon add cache).`));
     }
     return this.#container.make(Cache);
   }

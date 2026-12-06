@@ -2,7 +2,7 @@
 
 ## Introduction
 
-A Marmeon app reads its settings from environment variables. The app, each of its modules and each installed package declare
+A Marmeon app reads its settings from environment variables. The app, each of its modules and each package your app lists declare
 the variables they need as a config definition: a schema that checks the variables, and a function that turns them into a typed
 value. The app checks every definition when it starts, so a missing or wrong variable stops the start before anything runs.
 

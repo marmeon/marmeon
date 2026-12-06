@@ -416,15 +416,21 @@ the plan Postgres will run and the plan has been checked. What is refused, as a 
 - relations that hold copies of values or credentials: on Postgres `pg_statistic` (and so `pg_stats`), `pg_authid`,
   `pg_user_mapping`, `pg_subscription`, `pg_largeobject`, `pg_db_role_setting` and `pg_settings`, and the TOAST tables; on SQLite
   `sqlite_stat*`;
-- the secret columns of the migrations ([`secret()`](migrations.md)), however they are reached: named, through `select *`, in a
-  `WHERE` or a function call, through a subquery, a view, an alias that selects the whole row, a generated column or a full-text
-  index over them. The message names the column, as `users.password`. A column stays secret while a pending migration renames or
-  drops it: the database still holds it until `migrate` has run. When the record of migrations cannot say which columns
+- the secret columns of the migrations ([`secret()`](migrations.md#secret-columns)) that the query reads where the check sees them.
+  On Postgres the check reads the plan: a scan of a table with secret columns is refused when the plan names one of them anywhere,
+  or reads the table's whole row. On SQLite the authorizer refuses a read of a secret column and of a full-text index over it. On both
+  drivers a generated column of a table with secret columns counts as secret. The message names the column, as `users.password`. A column stays secret while a pending migration
+  renames or drops it: the database still holds it until `migrate` has run. When the record of migrations cannot say which columns
   are secret — the database has tables and no record, a migration that ran has no file, its file changed, or it has no recorded checksum — the query is refused (exit code 3)
   and the message names what to fix. A column of the database that no migration that ran describes — a table made by raw SQL, or one
   whose migration the record lost — counts as secret too, until `migrate` or a migration describes it.
 
-Which statements, functions and relations are refused may grow in any release: it is a security boundary, and the command's name,
+The check of secret columns is help, not a guarantee. A function of the database, a view that calls one, or a table the check does
+not match can return the value without naming the column where the check looks, and the value then comes back like any other. The limits below
+name the ones that are known. When a person or an agent must not read the secret columns, give the command a database role that
+cannot: see [a role that cannot read secret columns](#a-role-that-cannot-read-secret-columns).
+
+Which statements, functions and relations are refused may grow in any release: gaps are closed as they are found, and the command's name,
 options and document stay as they are.
 
 The answer is limited and masked before it leaves the process:
@@ -450,7 +456,7 @@ The limits that stay open, on purpose:
   name. `marmeon migrate:status` shows such a migration as pending.
 - **Functions and views of the database are trusted.** On Postgres a function that is not volatile, a view, an operator and a cast
   that already exist in the database run as they are: a PL/pgSQL function marked `STABLE` can hide a volatile statement, and a
-  view or function may read what the migrations mark secret on its own. A materialized view over a secret column is refused, but
+  function, or a view that calls one, may read what the migrations mark secret on its own. A materialized view over a secret column is refused, but
   one over a function that reads a secret table is not: `pg_depend` does not know what a function's body reads. A function of the app marked `IMMUTABLE` or
   `STABLE` may already run while `EXPLAIN` plans the query, before the check looks at it.
 - **Virtual tables made by raw SQL are refused whole**, a full-text table among them, like any table no migration describes: what
@@ -466,6 +472,58 @@ The limits that stay open, on purpose:
 - **The connection is the one `.env` names.** When the development `.env` points at a shared or production database, the command
   reads that database, read-only but readable. Rows are personal data: whatever prints them — a terminal, a log, an agent's
   transcript — holds them.
+
+### A role that cannot read secret columns
+
+The check of `db:query` is help. On Postgres the guarantee is a database role without `SELECT` on the secret columns: the database
+refuses every query of that role that reads them, in a select list, a condition, a function call or the whole row. Postgres grants
+`SELECT` on single columns. `.marmeon/schema.json`, which `marmeon schema:project` writes, marks each secret column `"secret": true`.
+
+Grant the role a list of columns on each table it may read, and nothing else. A table you do not grant stays unreadable, and so does
+a column a later migration adds: the list fails closed. The role also needs `SELECT` on `migrations`, which `db:query` reads to learn
+the secret columns, and no right to create objects, since an operator or a function it creates could run with the app's rights.
+Run the block as a superuser connected to the app's database (`psql -d app`): the rights on `public` and the default privileges
+belong to one database, and run from another they change that one without a word.
+
+```sql
+create role app_reader login;
+grant connect on database app to app_reader;
+grant usage on schema public to app_reader;
+grant create on schema public to app;
+revoke create on schema public from public;
+alter default privileges for role app revoke execute on functions from public;
+grant select on migrations to app_reader;
+grant select (id, title, body, created_at, updated_at) on posts to app_reader;
+grant select (id, name, email, email_verified_at, locale, created_at, updated_at) on users to app_reader;
+```
+
+Postgres 15 and newer leave out the right to create in `public` for new databases. A cluster upgraded from an older version keeps it,
+so the `revoke` stays in the recipe. On such a cluster `public` belongs to the superuser and the app's role `app` creates its tables
+through that right of `public`: grant it to `app` before the `revoke`, or `migrate` fails. Postgres lets every role run a new
+function; `alter default privileges` takes that right away for the functions `app` creates from now on, so a function the role
+should call needs its own `grant execute`. Set the role's password with `\password app_reader` in `psql`, so it is in no file. In
+the app's database, `select has_schema_privilege('app_reader', 'public', 'create')` must answer `f`, and `select defaclacl from
+pg_default_acl where defaclrole = 'app'::regrole and defaclobjtype = 'f'` must answer one row, `{app=X/app}`:
+no row means the block did not run in this database, and an entry that starts with `=` means every role still runs new functions.
+
+To run `db:query` as the role, put the role's address into `DB_URL` in the real environment of the command, which wins over `.env`
+([the environment files](configuration.md#the-environment-files)). `DB_URL` is the address of the connection `default`; another
+connection reads its own variables, so `--database` reaches a connection the role does not cover unless you set those too. A missing
+or empty `DB_URL` falls back to `.env` without a message, and the command then runs as the app's role: `select current_user` tells
+which role ran. A query of a secret column as the role fails with the database's `permission denied`. On SQLite there are no roles: the check is all there is.
+
+What the role does not cover:
+
+- **Views and functions run with their owner's rights.** A view or materialized view you grant the role returns what its owner reads,
+  and every role may call a function that existed before the `alter default privileges`, or that another role created, unless you
+  revoke it from `public`. Grant no view or materialized view over a secret column, and revoke `execute` from `public` on a
+  `SECURITY DEFINER` function that reads one.
+- **A grant of a whole table covers every column, also those a later migration adds.** Grant columns, not tables.
+- **A copy is readable.** A value copied into a column the role may read, by the app or by a trigger, comes back.
+- **Access to the app is access to its credentials.** Whoever can read `.env` or run commands in the app has the app's own role.
+
+MySQL grants `SELECT` on single columns the same way, once a connection can use it ([MySQL](#mysql)). A histogram on a column
+(`analyze table … update histogram`) can show its values to a role with a privilege on another column of the table, so create none on a secret column.
 
 ## When a table is missing
 

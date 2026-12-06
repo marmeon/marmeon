@@ -102,7 +102,7 @@ describe('a tinker session (in-process)', () => {
 
   it.each([
     ['repos', "repos needs @marmeon/database in your app's package.json, installed (marmeon add database, or install your dependencies)."],
-    ['t', 't needs @marmeon/i18n (marmeon add i18n; if it is installed already: marmeon discover).'],
+    ['t', "t needs @marmeon/i18n (add it to the app: marmeon add i18n, or add I18nServiceProvider to the app's providers)."],
   ])('names the install of the package the helper %s lacks', async (helper, message) => {
     const context: Record<string, unknown> = {};
     const tinker = new TinkerSession(app);
@@ -197,7 +197,6 @@ describe('the jobs a provider lists in a tinker session', () => {
   type Binder = { instance(key: unknown, value: unknown): Binder; singleton(key: unknown, create: () => unknown): Binder };
   const ownApp = (root: string, bind: (container: Binder) => void = () => {}) => createApplication({ root, discover: false, modules: [] }, { env: {}, override: (container) => bind(container as unknown as Binder) });
   const NEEDS = (helper: string, pkg: string, short: string) => `${helper} needs ${pkg} in your app's package.json, installed (marmeon add ${short}, or install your dependencies).`;
-  const UNREGISTERED = (helper: string, pkg: string) => `${helper} needs ${pkg}: it is installed, but its provider is not registered (marmeon discover).`;
 
   it('never makes a helper available, nor lets the sandbox open, with a job named like their packages\' classes', async () => {
     const providers = [providerOf(['Connections', 'Database', 'Queue', 'Mailer'].map(job))];
@@ -253,12 +252,12 @@ describe('the jobs a provider lists in a tinker session', () => {
     const root = tempDir('marmeon-tinker-own-');
     await installOwnPackage(root, 'database', ['Connections', 'Database']);
     const tinker = new TinkerSession(await ownApp(root), { sandbox: true });
-    await expect(tinker.open()).rejects.toThrow(UNREGISTERED('--sandbox', '@marmeon/database'));
+    await expect(tinker.open()).rejects.toThrow("--sandbox needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).");
     expect(built(root)).toBe(0);
     expect(tinker.database()).toBeUndefined();
     expect(built(root)).toBe(0);
     expect(availability(tinker)).toMatchObject({ db: false, repos: false });
-    expect(() => helperValue(tinker, 'db')).toThrow(UNREGISTERED('db', '@marmeon/database'));
+    expect(() => helperValue(tinker, 'db')).toThrow("db needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).");
   });
 
   it('refuses --sandbox for a same-named Connections bound beside an own package that is not bound', async () => {
@@ -270,7 +269,7 @@ describe('the jobs a provider lists in a tinker session', () => {
       container.instance(token<unknown>('Connections'), { transaction: () => calls.push('token') }).instance(Imposter, { transaction: () => calls.push('class') });
     });
     const tinker = new TinkerSession(app, { sandbox: true });
-    await expect(tinker.open()).rejects.toThrow(UNREGISTERED('--sandbox', '@marmeon/database'));
+    await expect(tinker.open()).rejects.toThrow("--sandbox needs @marmeon/database: it is listed and installed, but its provider is not registered (run marmeon discover; with `discover: false`, add its service provider to the app's providers).");
     expect(calls).toEqual([]);
   });
 

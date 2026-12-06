@@ -57,12 +57,12 @@ prints a fresh key for `APP_KEY`. The files are yours from now on, and `make:doc
 `marmeon build` prepares the app for production. In this order, it:
 
 1. precomputes the injection lists of the app's classes and compiles the app's mail views (the `.tsx` files below `modules/<module>/mail/`) into `.marmeon/mail-views.json` (the build stops if there are any and `oxc-transform` is not installed),
-2. writes the route types, `bootstrap/routes.ts` (and stops if the app cannot be registered, e.g. two commands with one name),
+2. writes the route types, `bootstrap/routes.ts` (and stops if the app cannot be registered, e.g. two commands with one name; a warning about a package with providers the app does not list shows here, once per build: see [discovery](modules.md#discovery)),
 3. writes the schema the migrations describe, `.marmeon/schema.json` (and stops if a migration's plan cannot be projected, e.g. two migrations creating one table),
 4. type-checks the app against them, so a renamed route or a missing view fails the build,
 5. builds the browser's files into `dist/client/` and the server rendering into `dist/server/`,
 6. writes a `.br` and a `.gz` copy next to every script, stylesheet and other text asset that gets smaller by it,
-7. writes the list of installed packages, `.marmeon/manifest.json`.
+7. writes the list of the packages your app lists, `.marmeon/manifest.json`.
 
 `marmeon build` also warns about every import of a framework internal (`@marmeon/*/internal`) in your code, and builds anyway; [`marmeon check`](check.md#imports-of-framework-internals) fails on them.
 

@@ -59,15 +59,15 @@ describe('virtual:marmeon/lang/<namespace>', () => {
   });
 
   it('is an error for a namespace no package declares together with an entry, and for one that is no namespace', () => {
-    expect(() => lang(root, 'virtual:marmeon/lang/nope')).toThrow(/no installed package declares that namespace/);
-    expect(() => lang(root, 'virtual:marmeon/lang/../x')).toThrow(/no installed package declares that namespace/);
+    expect(() => lang(root, 'virtual:marmeon/lang/nope')).toThrow(/no package the app lists declares that namespace/);
+    expect(() => lang(root, 'virtual:marmeon/lang/../x')).toThrow(/no package the app lists declares that namespace/);
     const without = appWith(['text-only'], pkg('text-only', 'plain'));
-    expect(() => lang(without, 'virtual:marmeon/lang/plain')).toThrow(/no installed package declares that namespace/);
+    expect(() => lang(without, 'virtual:marmeon/lang/plain')).toThrow(/no package the app lists declares that namespace/);
   });
 
   it('is an error for a package with an entry and no texts, whose lang/<namespace>/ the server ignores', () => {
     const bare = appWith(['status-board'], { ...pkg('status-board', 'status', { entry: true }), 'node_modules/status-board/package.json': { name: 'status-board', type: 'module', exports: { './client': './dist/client.js', './ssr': './dist/ssr.js', './views/*': './dist/views/*.js' }, marmeon: { namespace: 'status', entry: { client: './client', ssr: './ssr' }, views: './views' } }, 'lang/status/en.ts': 'export default {};\n' });
-    expect(() => lang(bare, 'virtual:marmeon/lang/status')).toThrow(/no installed package declares that namespace/);
+    expect(() => lang(bare, 'virtual:marmeon/lang/status')).toThrow(/no package the app lists declares that namespace/);
   });
 
   it('reads the texts of a package whose client entry, server entry and views each have a target for one side only', () => {

@@ -24,6 +24,8 @@ describe('httpSolutions', () => {
     expect(solution?.title).toBe('Ship the view entries/Edit in the package "status"');
     expect(solution?.docs).toBe('docs/pages.md#pages-of-a-package');
     expect(solution?.text).not.toContain('modules/');
+    expect(solution?.text).toContain('but no package the app lists with the namespace "status" ships a view entries/Edit. ');
+    expect(solution?.text).toContain('and that the package is listed in the package.json of the app and built.');
   });
 
   it('finds routes without a decision by their code H3', async () => {

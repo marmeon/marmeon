@@ -17,7 +17,7 @@ export const coreSolutions = defineSolutions([
       text:
         `Nothing is bound for ${e.key}${e.neededBy ? ` (needed by ${e.neededBy})` : ''}. An interface's token needs a binding: ` +
         `register one in a provider's register() — container.singleton(${e.key}, Implementation). If a package provides it, ` +
-        'install the package and let discovery register its provider.',
+        "add the package to the app's dependencies and discovery registers its provider.",
       command: 'marmeon discover',
       docs: CONTAINER_DOCS,
     }),

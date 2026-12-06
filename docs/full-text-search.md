@@ -87,8 +87,9 @@ Write `fields` and `filters` with `as const`. That keeps the names and the weigh
 and refuse a field or a filter that the class does not declare.
 
 `source()` returns the rows of the index as a select of the [query chain](queries.md#writing-queries). Search reads every row through
-it, so a column that its migration marks [secret](migrations.md#secret-columns) never reaches the index by accident: `selectAll()`
-leaves it out, and a select that names it other than with `secret()` is refused. Index a secret column only when everyone who may search may also read it.
+it, so a column that its migration marks [secret](migrations.md#secret-columns) does not reach the index through `selectAll()`, which
+leaves it out; a select list that names it without `secret()` is refused. An expression or raw SQL over it in `source()` is not
+checked: review it as raw SQL. Index a secret column only when everyone who may search may also read it.
 
 `includes()` decides whether a row belongs in the index, such as only published pages. A row it refuses is removed from the index,
 so a page that you unpublish disappears from search with the same call that indexes a change. Without `includes()`, every row of
@@ -357,8 +358,8 @@ it does for [every package that ships migrations](migrations.md#publishing-the-m
 The migration makes two tables on the default connection. `search_documents` holds one row per document: the name of its index,
 its key, its locale, on Postgres the text search configuration that read it, its filters and the text of its fields in the columns
 `a` to `d`, one column per weight, `highest` in `a` and `low` in `d`. `search_rebuilds` holds the
-state of a running rebuild, on every driver: publish and run the migration for Meilisearch too. The text columns are [secret](migrations.md#secret-columns), so `selectAll()`, `marmeon db:query` and the
-database MCP never show indexed text. What the schema builder cannot write is part of the migration as raw SQL, and `migrate` does
+state of a running rebuild, on every driver: publish and run the migration for Meilisearch too. The text columns are [secret](migrations.md#secret-columns), so `selectAll()` never shows indexed text, and
+`marmeon db:query` and the database MCP refuse it where their check sees it ([a role that cannot read secret columns](database.md#a-role-that-cannot-read-secret-columns)). What the schema builder cannot write is part of the migration as raw SQL, and `migrate` does
 not name those objects as unknown.
 
 The driver writes in your transaction: a document is stored or removed with the statements of your own change, and a rollback

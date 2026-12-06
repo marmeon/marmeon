@@ -199,9 +199,12 @@ describe.runIf(PGSQL_URL !== undefined).each(['LATIN1', 'EUC_JP'] as const)('rel
       await expect(owned(umlauts(21, 'a'), umlauts(21, 'b'))).rejects.toThrow(/the name of the table it is loaded for/);
     });
   } else {
-    // 32 letters and one more are 33 bytes here and 65 in UTF8, which the check for secret columns measures: it refuses, not this check.
-    it('does not refuse names of 33 bytes that differ in the last one — what refuses them is the length the check for secret columns measures', async () => {
-      await expect(owned(umlauts(32, 'a'), umlauts(32, 'b'))).rejects.toThrow(/marmeon:D10/);
+    // 32 letters and one more are 33 bytes here (65 in UTF8): the server keeps both names whole, so they stay two.
+    it('loads the relation when names of 33 bytes differ in the last one', async () => {
+      expect(await owned(umlauts(32, 'a'), umlauts(32, 'b'))).toEqual([
+        { id: 1, owned: [{ id: 10 }] },
+        { id: 2, owned: [] },
+      ]);
     });
   }
 });

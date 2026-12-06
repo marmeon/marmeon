@@ -87,7 +87,7 @@ Ask only for what the error points at.
 
 - What a table holds, to test a hypothesis ("the row is not there", "the status is wrong"): tool `query`, or `marmeon db:query --managed-only` in a terminal (without the flag it reads a connection set to `managed: false`, where no secret column is known: leave that to a person)
   (`docs/mcp.md#query`, `docs/database.md#querying-a-connection`). It runs one read-only statement on the development database: a write is
-  refused, and so is a secret column, so name the columns instead of `SELECT *`. The rows are personal data of that database and
+  refused, and so is a secret column the check sees, so name the columns instead of `SELECT *`. The rows are personal data of that database and
   reach the provider that runs you: ask for the few columns and rows the hypothesis needs, never a whole table, and do not copy them into a test or your answer.
 
 `routes`, `migrations`, `database`, `commands`, `devtools_entries`, `query` and `check` start the app in a fresh process, so its startup code runs; `schema` and `app_overview` only

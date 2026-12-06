@@ -719,8 +719,8 @@ export default defineMigration({
 });
 ```
 
-Your provider stores the key and hands it back as `sessionKey` from `findById()` and `findForSignIn()`. A secret column is read
-only with `secret()`, as the starter kit's `UserRepository` reads the password hash. Its parts that signing in needs, with the
+Your provider stores the key and hands it back as `sessionKey` from `findById()` and `findForSignIn()`. Read a secret column
+with `secret()`, as the starter kit's `UserRepository` reads the password hash: a select list that names it without `secret()` is refused. Its parts that signing in needs, with the
 session key added:
 
 ```ts title="modules/auth/UserRepository.ts"

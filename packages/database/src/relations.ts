@@ -36,6 +36,7 @@ import {
   type QueryResult,
   type ReturningNode,
   type RootOperationNode,
+  type JoinType,
   type SelectQueryBuilder,
   type SetOperationNode,
   type UnknownRow,
@@ -45,12 +46,37 @@ import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'ky
 import type { Relation } from './introspection.ts';
 import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
 import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
-import { asked, fold, guardSecrets, isLateral, outputName, type Spelled } from './secret-guard.ts';
+import { asked, fold, guardSecrets, outputName, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
 import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { mysqlPending } from './mysql-pending.ts';
 import { unknownDriver } from './supported-driver.ts';
+
+/**
+ * Whether each join type lets its table refer to the tables before it. `satisfies` makes a join type Kysely adds a compile error
+ * here, and {@link isLateral} refuses one that still gets through at runtime.
+ */
+const LATERAL = {
+  InnerJoin: false,
+  LeftJoin: false,
+  RightJoin: false,
+  FullJoin: false,
+  CrossJoin: false,
+  Using: false,
+  LateralInnerJoin: true,
+  LateralLeftJoin: true,
+  LateralCrossJoin: true,
+  OuterApply: true,
+  CrossApply: true,
+} as const satisfies Record<JoinType, boolean>;
+
+/** Whether a join of this type may refer to the tables before it; throws for a join type this file does not know. */
+function isLateral(joinType: string): boolean {
+  // `hasOwn`: a type named like an Object method (`constructor`) is no entry.
+  if (!Object.hasOwn(LATERAL, joinType)) throw new Error(`A relation callback joins with the type ${JSON.stringify(joinType)}, which Marmeon does not know, so it cannot tell which tables the joined one sees — the query was not sent. Report it as a bug.`);
+  return LATERAL[joinType as JoinType];
+}
 
 /**
  * What a `with()` or `withRelation()` placeholder holds, besides the callback's query. `use` says what a relation of the chain
@@ -118,7 +144,7 @@ export function relationQuery(
     throw new Error(`${label} counts the rows of a list — ${spec.name} is a ${relation.kind} of ${outer.table}, one row or none: ask whereHas('${spec.name}') instead.`);
   }
   const target = relation.table;
-  // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table. Names that differ only by case are one name on SQLite and MySQL, and the secret-column check refuses such a pair on every driver.
+  // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table. Names that differ only by case are one name on SQLite and MySQL.
   const ref = target.toLowerCase() === outer.ref.toLowerCase() || sameName(target, outer.ref, metadata.driver, metadata.serverEncoding) ? alias(target) : target;
   if (ref !== target && sameName(ref, outer.ref, metadata.driver, metadata.serverEncoding)) {
     throw new TypeError(`${label} cannot name the related side of ${target} apart from the table it is loaded for (${outer.ref}) — the names are too alike for ${metadata.driver}. Give the outer table a shorter alias.`);
@@ -609,7 +635,7 @@ interface Shape {
 }
 
 /**
- * Keeps secret columns out of what a query reads ({@link guardSecrets}) and turns the relations' subqueries into the dialect's
+ * Spells out select-all without secret columns and refuses a select list that names one ({@link guardSecrets}), and turns the relations' subqueries into the dialect's
  * JSON aggregation. Since nested JSON escapes the connection's own normalization, the connection converts nested values to what
  * the table types promise ({@link convert}): booleans (SQLite: 0/1), JSON (SQLite: text), decimals (both: numbers → `'12.50'`),
  * timestamps (Postgres: `+00:00` → `Z`).

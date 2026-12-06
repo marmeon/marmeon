@@ -51,7 +51,7 @@ const env = { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' 
 const databaseMessage = "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
 const realMessage = "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used.";
 const overrideMessage = "app.search has no fake: the test's override binds a SearchDriver of its own.";
-const providerMessage = 'app.search needs the provider of @marmeon/search, which the app does not register: run marmeon discover, or add SearchServiceProvider to its providers.';
+const providerMessage = 'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
 
 /** Keeps the database driver out of a test that only asks which driver the test app chose: `override` runs after the choice. */
 const standIn = (container: Container) => container.instance(SearchDriver, configured);

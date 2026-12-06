@@ -488,15 +488,35 @@ explains the rules.
 
 ## Secret columns and raw SQL
 
-Which columns are secret comes from the migrations ([how the app knows its schema](migrations.md#how-the-app-knows-its-schema)), so the
-guard covers what the blueprint made and nothing else:
+A column a migration marks `.secret()` is handled in three ways: what the marker does, a check that helps, and what is left to you.
+The [secret columns](migrations.md#secret-columns) section explains each part.
 
-- A table that raw SQL, a view or another tool made has no secret columns, soft deletes or timestamps, and `selectAll()` on it is
-  `select *`. Create what holds secrets with `schema.create()` and mark the column `.secret()`.
-- Raw SQL, in a query or in a migration, is not checked: `` sql`select * from users` `` returns the hash.
-- A connection with `managed: false` knows no secret column at all.
-- A process that runs older code against a newer database selects only the columns it knows, so a column a newer migration marks
-  secret is not in its `selectAll()` ([migrating a running app](migrations.md#migrating-a-running-app)).
+What the marker does:
+
+- The type `Row<'users'>` has no field for the column, so code typed with it does not pass it on to a page's props. It is a type,
+  not a check of a value: a row from raw SQL that is typed as `Row<'users'>` still carries the hash.
+- `selectAll()` and `returningAll()` leave it out, also inside a subquery or a common table expression. That holds for a table the
+  query builder names and the migrations created ([how the app knows its schema](migrations.md#how-the-app-knows-its-schema)). A
+  table that raw SQL, a view or another tool made, every table of a connection with `managed: false`, and a query on a connection
+  without Marmeon's plugins (`connections.infrastructure()`, `withoutPlugins()`) keep `select *`. Create what holds secrets with
+  `schema.create()` and mark the column `.secret()`.
+
+Help, not a check: a select list or a `returning` that names a secret column of a table in its own `FROM`, joins or target is refused with error D9,
+and the message points to `secret()`. A relation refuses one by name and with `secret()`.
+
+Your responsibility:
+
+- a condition, a join, a grouping or an order on a secret column;
+- a column of a derived table or a common table expression, and an expression over a secret column;
+- copying a value into another column or table;
+- raw SQL and views: `` sql`select * from users` `` returns the hash;
+- a value you read with `secret()`: it is an ordinary field of its row, so pass it no further than the code that needs it.
+
+When a person or an agent must not read the secret columns with `db:query`, give the command a database role that cannot read them:
+see [a role that cannot read secret columns](database.md#a-role-that-cannot-read-secret-columns).
+
+A process that runs older code against a newer database selects only the columns it knows, so a column a newer migration marks
+secret is not in its `selectAll()` ([migrating a running app](migrations.md#migrating-a-running-app)).
 
 ## Tables and exports
 

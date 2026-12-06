@@ -7,6 +7,7 @@ import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drivers, Faxed, KEY, Members, notificationApp, OrderShipped, ShippedMail, silent, Welcome, type TestApp } from './__fixtures__/app.ts';
 import { Inbox, notificationData } from './inbox.ts';
+import { NotificationChannels } from './channels.ts';
 import { NotificationFake } from './fake.ts';
 import { SendQueuedNotification } from './job.ts';
 import { NotificationDeliverer, Notifications } from './notifications.ts';
@@ -607,5 +608,38 @@ describe('the payload of marmeon.notification as the queue keeps it', () => {
       const result = await SendQueuedNotification.schema['~standard'].validate(JSON.parse(readFileSync(new URL(name, directory), 'utf8')));
       expect(result.issues, name).toBeUndefined();
     }
+  });
+});
+
+describe('what an app without the queue, the database or the mail package is told', () => {
+  const env = { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: KEY };
+  const start = (providers: Parameters<typeof createApplication>[0]['providers'], modules: Parameters<typeof createApplication>[0]['modules'] = []) =>
+    createApplication({ root: tempDir('marmeon-notifications-notifications-'), discover: false, providers, modules }, { env, override: (c) => c.instance(Logger, silent) });
+
+  it('names the provider to add when there is no database', async () => {
+    await expect(start([NotificationServiceProvider])).rejects.toThrow(
+      '[marmeon:Q6] Notifications keep their rows in the database — register the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).',
+    );
+  });
+
+  it('says how to add the queue when send() has none, and the mail package when a channel names mail', async () => {
+    class Mailed {
+      static readonly notification = 'shop.mailed';
+      static readonly schema = Faxed.schema;
+      via() {
+        return ['mail'];
+      }
+    }
+    await using application = await start([DatabaseServiceProvider, NotificationServiceProvider], [{ name: 'a', recipients: { member: Members }, notifications: [Mailed as never] }]);
+    const notifications = application.container.make(Notifications);
+    await expect(notifications.send(ada, Mailed as never, {} as never)).rejects.toThrow(
+      '[marmeon:Q6] notifications.send() queues the delivery and needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or deliver now: notifications.sendNow().',
+    );
+    await expect(notifications.sendNow(ada, Mailed as never, {} as never)).rejects.toThrow(
+      '(the mail channel needs @marmeon/mail in the app: marmeon add mail, or add MailServiceProvider to the app\'s providers)',
+    );
+    expect(() => application.container.make(NotificationChannels).make('mail', application.container)).toThrow(
+      '(the mail channel needs @marmeon/mail in the app: marmeon add mail, or add MailServiceProvider to the app\'s providers)',
+    );
   });
 });

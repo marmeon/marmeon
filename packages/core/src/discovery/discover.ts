@@ -1,18 +1,19 @@
 /**
- * `marmeon discover`: reads the `.d.ts` files of installed packages with a `"marmeon"` field and writes `.marmeon/manifest*.json`
- * — the injection lists of their classes and their providers, dependencies first (docs/modules.md#discovery). One file per set
- * of resolution conditions; module paths are relative to the app, so transitive dependencies resolve. The manifest is read, not
+ * `marmeon discover`: reads the `.d.ts` files of the packages the app lists (under any of the four dependency keys of its package.json)
+ * that have a `"marmeon"` field, and the declarations their constructors point to, and writes `.marmeon/manifest*.json` — the injection lists of their classes and their providers,
+ * dependencies first (docs/modules.md#discovery). One file per set of resolution conditions; module paths are relative to the app, so
+ * packages installed below other packages resolve. The manifest is read, not
  * imported: `node --watch` never sees it, so regenerating it never restarts a dev server.
  */
 import { withoutCode } from '../error-codes.ts';
-import { entryInside } from './contain.ts';
+import { entryInside, isInside } from './contain.ts';
 import { ConfigError } from '../environment.ts';
 import { unreadableGeneratedPath, unsafeGeneratedPath } from '../paths.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DeclarationReader, type Location } from './declarations.ts';
+import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
 import { findLockfile, trustedTop } from './trusted-folders.ts';
@@ -33,8 +34,11 @@ import {
   type PackageInfo,
 } from './resolve.ts';
 
-/** Bump when the manifest format changes, so old manifests are regenerated. */
-const MANIFEST_VERSION = '5';
+/**
+ * Bump when the manifest format changes, so old manifests are regenerated — also when what a manifest may list narrows: an older one
+ * may name modules this core would not import.
+ */
+const MANIFEST_VERSION = '6';
 const UNRESOLVABLE = Symbol.for('marmeon.injection.unresolvable');
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock'] as const;
 
@@ -79,6 +83,7 @@ type ExportRef = readonly [number, string];
 export interface Manifest {
   readonly version: string;
   readonly hash: string;
+  /** The packages the app lists that declare a `marmeon` field, dependencies first. */
   readonly packages: readonly string[];
   /** Module files relative to the app root (`node_modules/.pnpm/…/dist/index.js`); everything else refers to them by index. */
   readonly modules: readonly string[];
@@ -95,11 +100,14 @@ export interface Manifest {
   readonly sources: readonly string[];
   /** Over the bytes of the files in `sources`: differs when one of them changes or is deleted. */
   readonly sourcesHash: string;
-  /** One line per package with a dependency that is installed but out of reach of discovery: the app says it once per process. Paths are relative to the app. */
+  /**
+   * One line per package with a dependency that is installed but out of reach of discovery, and one per package with service providers
+   * that a listed package depends on and the app does not list: the app says them once per process. Paths are relative to the app.
+   */
   readonly dropped?: readonly string[];
 }
 
-/** Builds the manifest data (without writing it). */
+/** Builds the manifest data (without writing it) from the packages the app lists. */
 export function generateManifest({ root, conditions = runtimeConditions() }: DiscoverOptions): {
   manifest: Manifest;
   summary: DiscoverySummary;
@@ -121,6 +129,42 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const reached = new Map<string, FoundPackage>();
   const bound = { app: realRoot(root), limit: workspaceRoot(root) };
   const namespaces: { package: string; dir: string; namespace: string }[] = [];
+
+  const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
+  // Classes of a package the app does not list that an injected class of another package names: they get a list too, or building
+  // them fails with K3. Only these classes, and what they reference in turn; no provider, page or text of their package registers.
+  const worklist: { home: PackageInfo; declared: Location; ref: PublicRef }[] = [];
+  const referenced = new Set<string>();
+  const enqueue = (home: PackageInfo, declared: Location, ref: PublicRef) => {
+    const key = `${declared.file}#${declared.name}`;
+    if (listedDirs.has(home.dir) || referenced.has(key)) return;
+    referenced.add(key);
+    worklist.push({ home, declared, ref });
+  };
+
+  /** Records the injection list of the class `location` of `pkg`, or why it has none. */
+  const derive = (pkg: PackageInfo, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
+    const required = params.slice(0, firstOptional(params));
+    if (required.length === 0) return;
+    // Handed on only when the whole list resolves: a class that cannot be built pulls nothing in.
+    const resolved: Parameters<typeof enqueue>[] = [];
+    const found = (...args: Parameters<typeof enqueue>) => void resolved.push(args);
+    try {
+      const inject = required.map((param): ExportRef => {
+        const where = `${pkg.name}/${relative(pkg.dir, location.file)}:${param.line} — ${location.name}, parameter "${param.text}"`;
+        if (!param.type) {
+          throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
+        }
+        const ref = resolveDependency(param.type, location, pkg, { reached, reader, conditions, where, bound, found });
+        return [moduleIndex(ref.url), ref.exportName];
+      });
+      injections.push({ class: target, inject, package: pkg.name });
+      for (const args of resolved) enqueue(...args);
+    } catch (error) {
+      if (!(error instanceof DiscoveryError)) throw error;
+      injections.push({ class: target, unresolvable: withoutCode(error.message), package: pkg.name });
+    }
+  };
 
   for (const pkg of ordered) {
     const ui = marmeonField(pkg);
@@ -157,24 +201,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
         if (!params || seen.has(key)) continue;
         seen.add(key);
 
-        const required = params.slice(0, firstOptional(params));
-        if (required.length === 0) continue;
-
-        const target: ExportRef = [module(), publicName];
-        try {
-          const inject = required.map((param): ExportRef => {
-            const where = `${pkg.name}/${relative(pkg.dir, location.file)}:${param.line} — ${location.name}, parameter "${param.text}"`;
-            if (!param.type) {
-              throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
-            }
-            const ref = resolveDependency(param.type, location, pkg, { reached, reader, conditions, where, bound });
-            return [moduleIndex(ref.url), ref.exportName];
-          });
-          injections.push({ class: target, inject, package: pkg.name });
-        } catch (error) {
-          if (!(error instanceof DiscoveryError)) throw error;
-          injections.push({ class: target, unresolvable: withoutCode(error.message), package: pkg.name });
-        }
+        derive(pkg, location, params, [module(), publicName]);
       }
     }
 
@@ -186,6 +213,14 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       }
       providers.push([moduleIndex(pathToFileURL(rootEntry).href), provider]);
     }
+  }
+
+  for (let next = worklist.shift(); next; next = worklist.shift()) {
+    const { home, declared, ref } = next;
+    // A workspace package resolved to TypeScript sources gets its lists from the load hook.
+    if (/\.[cm]?tsx?$/.test(fileURLToPath(ref.url))) continue;
+    const params = reader.read(declared.file, home).classes.get(declared.name);
+    if (params) derive(home, declared, params, [moduleIndex(ref.url), ref.exportName]);
   }
 
   checkNamespaces(namespaces);
@@ -304,8 +339,8 @@ function uiField(pkg: PackageInfo, own: (key: string) => unknown): PackageUiFiel
 
 /**
  * Throws when two packages declare one namespace. Packages are told apart by their real directory, so one package reached twice
- * (a workspace link) is one; two copies of a package (two versions) are two. Both are named, the namespace is shown (it passed the
- * namespace check).
+ * (a workspace link) is one; two names the app lists that resolve to two copies are two. Both are named, the namespace is shown
+ * (it passed the namespace check).
  */
 function checkNamespaces(declared: readonly { readonly package: string; readonly dir: string; readonly namespace: string }[]): void {
   const owners = new Map<string, { package: string; dir: string }>();
@@ -313,9 +348,7 @@ function checkNamespaces(declared: readonly { readonly package: string; readonly
     const first = owners.get(namespace);
     if (first !== undefined && first.dir !== dir) {
       throw new DiscoveryError(
-        first.package === name
-          ? `${name} is installed twice, and both copies declare the namespace "${namespace}" in their "marmeon" field — a namespace belongs to one package.`
-          : `${first.package} and ${name} both declare the namespace "${namespace}" in their "marmeon" field — a namespace belongs to one package.`,
+        `${first.package} and ${name} both declare the namespace "${namespace}" in their "marmeon" field — a namespace belongs to one package.`,
       );
     }
     owners.set(namespace, { package: name, dir });
@@ -323,7 +356,7 @@ function checkNamespaces(declared: readonly { readonly package: string; readonly
 }
 
 /**
- * The user interface of every installed package that declares one, resolved under `conditions` and in dependency order: its
+ * The user interface of every package the app lists that declares one, resolved under `conditions` and in dependency order: its
  * namespace, entry, view files and language files. Reads `package.json` files and lists the declared directories; runs no code
  * of a package. Throws `K7` for a field that is wrong, a path that leaves its package and a namespace two packages share.
  */
@@ -341,7 +374,7 @@ export function packageSurfaces({ root, conditions = runtimeConditions() }: Disc
 }
 
 /**
- * The server entry of every installed package that declares a namespace and an entry, by namespace, resolved under `conditions`: one file
+ * The server entry of every package the app lists that declares a namespace and an entry, by namespace, resolved under `conditions`: one file
  * per package, with the checks `packageSurfaces` makes of an entry, and no other part of the field read. Under the server's conditions a
  * package may map its client entry, views or texts to a browser-only target, which `packageSurfaces` would refuse there.
  */
@@ -356,7 +389,7 @@ export function packageServerEntries({ root, conditions = runtimeConditions() }:
 }
 
 /**
- * The language files of every installed package that declares a namespace and `lang`, in dependency order, resolved under `conditions`:
+ * The language files of every package the app lists that declares a namespace and `lang`, in dependency order, resolved under `conditions`:
  * the package, its namespace and its locale → real path map, with the checks `packageSurfaces` makes of `lang`, and no other part of the
  * field resolved. A package whose client entry or views have no target under the server's conditions is no reason to refuse its texts.
  */
@@ -373,15 +406,15 @@ export function packageTexts({ root, conditions = runtimeConditions() }: Discove
   return texts.filter((entry) => Object.keys(entry.lang).length > 0);
 }
 
-/** Post-order walk over installed dependencies: a package's dependencies come before it. */
+/** Post-order walk from the app: the listed packages, each after the packages it depends on. */
 function walkDependencies(root: string): PackageInfo[] {
   return walk(root).ordered;
 }
 
 /**
- * The walk: `ordered` are the packages with a `marmeon` field; `visited` every package it reached, with or without one; `dropped` one line
+ * The walk: `ordered` are the packages the app lists that have a `marmeon` field; `visited` every package it reached, listed or not; `dropped` one line
  * per package with a dependency that is installed but out of reach of the lookup (above the app's workspace, behind a folder it refuses, or
- * beyond the install tree of a package linked from outside it).
+ * beyond the install tree of a package linked from outside it), then one per unlisted package with service providers that a package lists in its `dependencies`.
  */
 function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[]; dropped: string[] } {
   const rootJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -392,6 +425,8 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   const ordered: FoundPackage[] = [];
   const visited: FoundPackage[] = [];
   const dropped: string[] = [];
+  /** The `dependencies` and `optionalDependencies` edges of every package the walk visited, resolved: what the notice about unregistered providers follows. */
+  const edges = new Map<string, { to: FoundPackage; dep: string; spec: unknown }[]>();
 
   /** Looks `dep` up; one that is installed but out of reach is noted under `who` (only the hard `dependencies` of a package are). */
   const find = (dep: string, from: string, who: { name: string; unreached: string[] } | undefined) => {
@@ -416,6 +451,11 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
   // A package's peers are what the package depending on it provides (as a package manager resolves them) — looked up from
   // that dependent's directory, not the package's own: in a workspace a package's own node_modules also links its dev
   // dependencies, and an app with @marmeon/testing would otherwise discover every package testing is tested with.
+  const record = (pkg: FoundPackage, kind: 'dependencies' | 'optionalDependencies', dep: string, to: FoundPackage) => {
+    const list = edges.get(pkg.dir) ?? [];
+    list.push({ to, dep, spec: ownRecord(pkg.json, kind)[dep] });
+    edges.set(pkg.dir, list);
+  };
   const visit = (pkg: FoundPackage, dependentDir: string) => {
     if (seen.has(pkg.dir)) return;
     seen.add(pkg.dir);
@@ -423,10 +463,12 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
     const who = { name: pkg.name, unreached: [] as string[] };
     for (const dep of Object.keys(ownRecord(pkg.json, 'dependencies'))) {
       const found = find(dep, pkg.dir, who);
+      if (found) record(pkg, 'dependencies', dep, found);
       if (found) visit(found, pkg.dir);
     }
     for (const dep of Object.keys(ownRecord(pkg.json, 'optionalDependencies'))) {
       const found = find(dep, pkg.dir, undefined);
+      if (found) record(pkg, 'optionalDependencies', dep, found);
       if (found) visit(found, pkg.dir);
     }
     for (const dep of Object.keys(ownRecord(pkg.json, 'peerDependencies'))) {
@@ -434,18 +476,105 @@ function walk(root: string): { ordered: FoundPackage[]; visited: FoundPackage[];
       if (found) visit(found, dependentDir);
     }
     report(who);
-    if (marmeonField(pkg)) ordered.push(pkg);
+    // Security invariant: a package the app does not list, and a second copy of one it does, is walked for the order only. Its
+    // `marmeon` field is never parsed and its providers, pages and texts never register; a module of it is imported only as the
+    // home of a class or token that an injected class of a listed package names, and only when that owner lists the package in
+    // `dependencies`, `peerDependencies` or `optionalDependencies`, or the package is the owner itself with `exports` (resolveDependency). Keep `listed.has` first.
+    if (listed.has(pkg.dir) && marmeonField(pkg)) ordered.push(pkg);
   };
 
   // The app's dev dependencies count too — they are simply absent in production installs.
   const app = { name: 'the app', unreached: [] as string[] };
   const hard = new Set(Object.keys(ownRecord(rootJson, 'dependencies')));
-  for (const dep of [...dependencyNames(rootJson), ...Object.keys(ownRecord(rootJson, 'devDependencies'))]) {
-    const found = find(dep, root, hard.has(dep) ? app : undefined);
-    if (found) visit(found, root);
-  }
+  const names = [...new Set([...dependencyNames(rootJson), ...Object.keys(ownRecord(rootJson, 'devDependencies'))])];
+  // All names are resolved before any visit: visiting one can reach the directory of a later one through the graph.
+  const direct = names.map((dep) => find(dep, root, hard.has(dep) ? app : undefined));
+  const listed = new Set(direct.flatMap((found) => (found ? [found.dir] : [])));
+  for (const found of direct) if (found) visit(found, root);
   report(app);
+  const listedAs = new Map(names.flatMap((name, index) => (direct[index] ? [[name, direct[index]!.dir] as const] : [])));
+  const devOnly = new Set(Object.keys(ownRecord(rootJson, 'devDependencies')).filter((name) => !dependencyNames(rootJson).includes(name)));
+  const reached = unregisteredProviders({ visited, listed, listedAs, appLists: new Set(dependencyNames(rootJson)), edges });
+  // Looking at `providers` is an existence check; nothing of the field is printed, and only validated lookup names are.
+  for (const pkg of visited) {
+    const reach = reached.get(pkg.dir);
+    if (!reach) continue;
+    if (reach.safe && devOnly.has(pkg.name) && !listedAs.has(pkg.name)) {
+      dropped.push(`${pkg.name} is listed under devDependencies but not installed here; ${reach.from} depends on it, so its providers are not registered — move it to dependencies.`);
+    } else if (reach.safe) {
+      dropped.push(`${reach.from} depends on ${pkg.name}, which has service providers, but the app does not list it, so they are not registered. To register them, add ${pkg.name} to the app's dependencies.`);
+    } else if (devOnly.has(pkg.name) && !listedAs.has(pkg.name)) {
+      dropped.push(`${pkg.name} is listed under devDependencies but not installed here, and comes with ${reach.from}, so its providers are not registered.`);
+    } else {
+      dropped.push(`${pkg.name} has service providers but is not registered: the app does not list it (it comes with ${reach.from}).`);
+    }
+  }
   return { ordered, visited, dropped };
+}
+
+/**
+ * The packages with service providers that a package the app lists brings through `dependencies` or `optionalDependencies`, at any depth, and
+ * the app does not list: the first listed package that depends on each directly with advice, else the first that reaches it, and whether the app can be told to add it — only for a direct edge, under
+ * the package's own name, with a plain registry version, range or tag (no `:`, no `/`, so no protocol, path or user/repo spec; not starting
+ * with `.`; not ending in `.tgz`, `.tar` or `.tar.gz`) and not bundled, in every list that names it, because `pnpm add` would fetch a registry package of that name. Peers are
+ * never followed: the app provides its peers. A copy of a listed name that the app resolves to another directory is no notice.
+ */
+function unregisteredProviders({ visited, listed, listedAs, appLists, edges }: {
+  visited: readonly FoundPackage[];
+  listed: ReadonlySet<string>;
+  listedAs: ReadonlyMap<string, string>;
+  appLists: ReadonlySet<string>;
+  edges: ReadonlyMap<string, readonly { to: FoundPackage; dep: string; spec: unknown }[]>;
+}): Map<string, { from: string; safe: boolean }> {
+  const reached = new Map<string, { from: string; safe: boolean }>();
+  const roots = visited.filter((pkg) => listed.has(pkg.dir));
+  // A name the app lists under `dependencies`, `optionalDependencies` or `peerDependencies` is the app's own business, found or not: only a name listed under `devDependencies` alone gets a notice.
+  const qualifies = (to: FoundPackage) => !listed.has(to.dir) && !appLists.has(to.name) && !(listedAs.has(to.name) && listedAs.get(to.name) !== to.dir) && listsProviders(to.json);
+  const plain = (spec: unknown) => typeof spec === 'string' && REGISTRY_SPEC.test(spec) && !spec.startsWith('.') && !/\.(?:tgz|tar(?:\.gz)?)$/i.test(spec);
+  const bundled = (json: object, name: string) =>
+    ['bundleDependencies', 'bundledDependencies'].some((key) => {
+      if (!Object.hasOwn(json, key)) return false;
+      const value = (json as Record<string, unknown>)[key];
+      return value === true || (Array.isArray(value) && value.includes(name)) || (typeof value === 'object' && value !== null && !Array.isArray(value) && Object.hasOwn(value, name));
+    });
+  for (const root of roots) {
+    // Every edge from the listed package to a folder must pass: a registry spec under `dependencies` does not make safe a `https://…` one under `optionalDependencies`.
+    const verdicts = new Map<string, { to: FoundPackage; safe: boolean }>();
+    for (const { to, dep, spec } of edges.get(root.dir) ?? []) {
+      const passes = Object.hasOwn(to.json, 'name') && to.json.name === dep && plain(spec) && !bundled(root.json, dep);
+      const before = verdicts.get(to.dir);
+      verdicts.set(to.dir, { to, safe: passes && (before?.safe ?? true) });
+    }
+    for (const { to, safe } of verdicts.values()) if (safe && qualifies(to) && !reached.has(to.dir)) reached.set(to.dir, { from: root.name, safe: true });
+  }
+  for (const root of roots) {
+    const seen = new Set<string>([root.dir]);
+    const queue = [root];
+    for (let at = queue.shift(); at; at = queue.shift()) {
+      for (const { to } of edges.get(at.dir) ?? []) {
+        if (listed.has(to.dir) || seen.has(to.dir)) continue;
+        seen.add(to.dir);
+        if (qualifies(to) && !reached.has(to.dir)) reached.set(to.dir, { from: root.name, safe: false });
+        queue.push(to);
+      }
+    }
+  }
+  return reached;
+}
+
+/** A dependency spec that names a registry version, range or tag; every protocol, path and `user/repo` form has a `:` or a `/`. */
+const REGISTRY_SPEC = /^[\w.^~<>=|*+\s-]+$/;
+
+/**
+ * Whether an unlisted package's `marmeon` field has a non-empty `providers` array. Only that existence is looked at: the field is not
+ * parsed and nothing of it is printed.
+ */
+function listsProviders(json: object): boolean {
+  if (!Object.hasOwn(json, 'marmeon')) return false;
+  const field = (json as { marmeon: unknown }).marmeon;
+  if (typeof field !== 'object' || field === null || Array.isArray(field) || !Object.hasOwn(field, 'providers')) return false;
+  const providers = (field as { providers: unknown }).providers;
+  return Array.isArray(providers) && providers.length > 0;
 }
 
 /** A dependency list of a `package.json`, from its own properties only — never one an altered Object.prototype supplies. */
@@ -453,6 +582,11 @@ function ownRecord(json: object, key: string): Record<string, unknown> {
   const list = Object.hasOwn(json, key) ? (json as Record<string, unknown>)[key] : undefined;
   // Only an object counts: the keys of a string are one per character, so a 10 MB `dependencies` would take minutes to look up.
   return typeof list === 'object' && list !== null && !Array.isArray(list) ? (list as Record<string, unknown>) : {};
+}
+
+/** Whether `pkg` lists `name` where it is present at run time: `dependencies`, `optionalDependencies` or `peerDependencies`, never dev. */
+function listsAtRunTime(pkg: PackageInfo, name: string): boolean {
+  return ['dependencies', 'optionalDependencies', 'peerDependencies'].some((key) => Object.hasOwn(ownRecord(pkg.json, key), name));
 }
 
 function dependencyNames(json: PackageInfo['json']): string[] {
@@ -474,6 +608,8 @@ interface ResolveContext {
   readonly reader: DeclarationReader;
   readonly conditions: readonly string[];
   readonly where: string;
+  /** Called with every class resolved into a package, for the injection list of that class. */
+  readonly found: (home: PackageInfo, declared: Location, ref: PublicRef) => void;
   /** The app's workspace: resolution does not look above it. */
   readonly bound: LookupBound;
 }
@@ -511,20 +647,46 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
       declared = target ? reader.read(target, pkg).exports.get(name) : undefined;
     } else {
       const { name: packageName, subpath } = splitSpecifier(imported.from);
-      const { found, stoppedAt, above, outside, installedAt } = lookupPackage(packageName, pkg.dir, context.bound); // from the OWNER's directory
-      if (!found) {
-        const why =
-          stoppedAt !== undefined
-            ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stoppedAt)}, which everyone can write to or another user owns`
-            : above && outside
-              ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
-              : above
-                ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
-              : 'is not installed';
-        throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+      // Node's self-reference: the owner's own name resolves to the owner, and only when it has an `exports` field that is not null.
+      const ownName = Object.hasOwn(pkg.json, 'name') && pkg.json.name === packageName;
+      const self = ownName && Object.hasOwn(pkg.json, 'exports') && pkg.json.exports != null;
+      if (ownName && !self) {
+        throw new DiscoveryError(
+          `Cannot inject ${where}: ${pkg.name} imports its own name "${printable(packageName)}" but has no "exports" (or it is null), so Node does not take it as a self reference and looks it up through node_modules, where it may find another copy — import the file with a relative path, or add "exports".`,
+        );
       }
-      context.reached.set(found.dir, found);
-      home = found;
+      // Security invariant: discovery resolves only what the owner declares: it lists the package in `dependencies`,
+      // `optionalDependencies` or `peerDependencies` (a dev link or a hoisted neighbour is not there in an install), or the package
+      // is the owner itself. A peer of a workspace owner comes from the app, of an installed owner from beside it: a workspace
+      // owner's own node_modules also links its dev copy.
+      if (!self && !listsAtRunTime(pkg, packageName)) {
+        throw new DiscoveryError(
+          `Cannot inject ${where}: ${pkg.name} does not list "${printable(packageName)}" in "dependencies", "peerDependencies" or "optionalDependencies" of its package.json, so discovery does not load it.`,
+        );
+      }
+      const peerOnly = !Object.hasOwn(ownRecord(pkg.json, 'dependencies'), packageName) && !Object.hasOwn(ownRecord(pkg.json, 'optionalDependencies'), packageName);
+      // Installed: a `node_modules` segment in the path inside the workspace, else in the whole path (a store outside it). A
+      // workspace that lies below a folder named node_modules is not installed.
+      const { limit } = context.bound;
+      const owned = pkg.dir === limit || isInside(limit, pkg.dir) ? relative(limit, pkg.dir) : pkg.dir;
+      const installed = owned.split(sep).includes('node_modules');
+      const looked = self ? undefined : lookupPackage(packageName, peerOnly && !installed ? context.bound.app : pkg.dir, context.bound);
+      if (looked) {
+        const { found, stoppedAt, above, outside, installedAt } = looked;
+        if (!found) {
+          const why =
+            stoppedAt !== undefined
+              ? `is not found: the lookup stopped at ${fromApp(context.bound.app, stoppedAt)}, which everyone can write to or another user owns`
+              : above && outside
+                ? `is not installed where ${pkg.name} is installed (${fromApp(context.bound.app, installedAt!)}); a package linked from outside the workspace is looked up only there`
+                : above
+                  ? `is not installed in the app's workspace (${fromApp(context.bound.app, context.bound.limit)})`
+                  : 'is not installed';
+          throw new DiscoveryError(`Cannot inject ${where}: package "${packageName}" ${why}.`);
+        }
+        context.reached.set(found.dir, found);
+        home = found;
+      }
       const js = jsEntryOf(home, subpath, conditions);
       const types = js && typesEntryOf(home, subpath, js);
       declared = types ? reader.read(types, home).exports.get(name) : undefined;
@@ -539,6 +701,7 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
   if (!ref) {
     throw new DiscoveryError(`Cannot inject ${where}: "${type}" is not exported by ${home.name}, so it cannot be imported from outside.`);
   }
+  context.found(home, declared, ref);
   return ref;
 }
 
@@ -885,7 +1048,7 @@ export async function loadDiscoveredPackages(options: DiscoverOptions & { force?
     warned.add(path);
     lines.push(
       `${relative(options.root, path)} is out of date and .marmeon/ cannot be written (${unwritable.code}): the packages were discovered in memory, ` +
-        'on every start. Run `marmeon build` (or `marmeon discover`) where the app can write — in a Docker image, in its build stage.',
+        'on every start and command run. Run `marmeon build` (or `marmeon discover`) where the app can write — in a Docker image, in its build stage.',
     );
   }
   // What the lookup left out: said once per process too, from the manifest, so a fresh one says it at every start.

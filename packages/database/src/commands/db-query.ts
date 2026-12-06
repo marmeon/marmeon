@@ -15,8 +15,9 @@ const USAGE = 'marmeon db:query [<sql>] [--stdin] [--database=<connection>] [--l
 
 /**
  * Answers one read-only query as a table or a `--json` document. The database itself keeps the query read-only, on a connection
- * of its own and never through the app's pool, and the columns the migrations mark `secret()` are refused. Runs only with
- * `NODE_ENV` development or test. See docs/database.md#querying-a-connection.
+ * of its own and never through the app's pool, and the columns the migrations mark `secret()` are refused where its check sees them:
+ * help, not a guarantee (docs/database.md#a-role-that-cannot-read-secret-columns). Runs only with `NODE_ENV` development or test.
+ * See docs/database.md#querying-a-connection.
  */
 export class DbQueryCommand {
   static command = 'db:query';

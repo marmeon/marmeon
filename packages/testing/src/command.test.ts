@@ -125,7 +125,7 @@ describe('app.command()', () => {
 
   it('says what is missing when the app has no CLI provider', async () => {
     const app = await createTestApp({ ...definition, providers: [EncryptionServiceProvider, HttpServiceProvider], modules: [] }, { env });
-    await expect(app.command('echo')).rejects.toThrow(/CliServiceProvider/);
+    await expect(app.command('echo')).rejects.toThrow("app.command() needs the CLI provider in the app: register CliServiceProvider of marmeon (add marmeon to the app's dependencies).");
     await app.close();
   });
 });

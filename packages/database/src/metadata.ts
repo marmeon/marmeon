@@ -49,7 +49,7 @@ function factsFrom(found: Introspected, driver: Driver): Facts {
 
 const projected = new WeakMap<SchemaProjection, Map<Driver, Facts>>();
 
-/** The facts of a projection for a driver — once per projection: the secret guard keeps what it derives from the maps. */
+/** The facts of a projection for a driver — once per projection: the check for secret columns keeps what it derives from the maps. */
 function factsOfProjection(projection: SchemaProjection, driver: Driver): Facts {
   let byDriver = projected.get(projection);
   if (!byDriver) projected.set(projection, (byDriver = new Map()));
