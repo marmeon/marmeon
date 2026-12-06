@@ -94,6 +94,8 @@ export class Connections {
   readonly #listeners = new Set<(query: QueryEvent) => void>();
   /** The schema a migrator of this process handed over: every connection, opened now or later, has it as its schema. */
   #published: SchemaProjection | undefined;
+  /** Runs of a migrator of this process that hold the migration lock now: see {@link whileMigrating}. */
+  #migrating = 0;
   #destroyed = false;
 
   /** @internal — the service provider builds it; an app gets it from the container. */
@@ -195,6 +197,20 @@ export class Connections {
   /** @internal — what a connection knows about its schema (relations, markers, secret columns), as far as it is loaded. */
   metadata(name = 'default'): SchemaMetadata {
     return this.#instance(name).metadata;
+  }
+
+  /**
+   * @internal — runs `work`, a migrator's run under the migration lock, with every statement of every connection marked as touching
+   * secrets. What the connections are handed during a run lags behind the database: the schema of the migrations that ran is
+   * published before the pending ones run, and a migration's tables exist before its record is written and its schema is handed on.
+   */
+  async whileMigrating<R>(work: () => Promise<R>): Promise<R> {
+    this.#migrating++;
+    try {
+      return await work();
+    } finally {
+      this.#migrating--;
+    }
   }
 
   /**
@@ -435,7 +451,7 @@ export class Connections {
         driver: this.#options.get(connection)?.driver ?? 'unknown',
         sql: query.sql,
         parameters: query.parameters,
-        secret: marksSecret(event.query, this.#instances.get(connection)?.metadata),
+        secret: this.#migrating > 0 || marksSecret(event.query, this.#instances.get(connection)?.metadata),
         durationMs: query.durationMs,
         ...(query.error === undefined ? {} : { error: query.error }),
       };
@@ -454,13 +470,12 @@ interface Instance {
 }
 
 /**
- * The `secret` mark of a statement. A managed connection marks every statement while what it knows of its secret tables may be
- * incomplete: before its schema is loaded (a statement on the infrastructure pool can run before any query of the app has loaded
- * it), while it reloads, and while a migration's plan runs on it (a raw or data step can write a secret column of a table the same
- * migration creates, in `up()` and in `down()`).
+ * The `secret` mark of a statement outside a migration run (see `Connections.whileMigrating()`). A managed connection marks every
+ * statement while what it knows of its secret tables may be incomplete: before its schema is loaded (a statement on the infrastructure
+ * pool can run before any query of the app has loaded it) and while it reloads.
  */
 function marksSecret(query: CompiledQuery, metadata: SchemaMetadata | undefined): boolean {
-  if (!metadata || metadata.migrating || (metadata.managed && !metadata.fresh)) return true;
+  if (!metadata || (metadata.managed && !metadata.fresh)) return true;
   return touchesSecrets(query, metadata.secrets);
 }
 

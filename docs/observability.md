@@ -90,16 +90,21 @@ that throws is reported as a process warning, and the operation goes on. A subsc
 ### Queries and secret columns
 
 `secret` is `true` when a statement touches a table with [secret columns](migrations.md#secret-columns). Its parameters may hold a
-password hash or a token, so whatever records queries shows none of them. A statement that runs while the connection does not know all
-its tables with secret columns is marked as well: one before the connection's first query of the app or its readiness check has loaded them, such as a session
-written on the [infrastructure connection](database.md#infrastructure-connections) in a process's first request, and one while a
-migration runs on the connection. The devtools record such a statement without parameters,
-and OpenTelemetry never records parameters at all.
+password hash or a token, so the subscribers of `db.query` that show queries leave them out: the devtools replace each of
+them, `Redactor.query()` masks each of them, and the error page hides them. OpenTelemetry never records parameters at
+all. Two kinds of statement are marked as well, because the process may not know all the tables with secret columns then: one
+before the connection's first query of the app or its readiness check has loaded them, such as a session written on the
+[infrastructure connection](database.md#infrastructure-connections) in a process's first request, and every statement of the
+process while a migration run of it holds the migration lock.
+
+A process of an older release that runs during a deploy knows only the secret columns of its own migrations
+([migrating a running app](migrations.md#migrating-a-running-app)): a statement on a table or column with secret values that a newer
+migration added is marked as not secret until the process restarts.
 
 `Connections` of `@marmeon/database` has a plain listener for code that counts queries itself, such as a test:
 `connections.onQuery(listener)` hears every statement of every connection with its `connection`, `sql`, `parameters`,
-`durationMs` and `error`, and returns the function that stops it. It knows no `secret` flag and passes the parameters as they
-are, so keep it out of anything that records or ships them. The catalog queries a connection runs to learn its schema, its
+`durationMs` and `error`, and returns the function that stops it. It knows no `secret` flag and passes the raw parameters, password hashes and tokens included: what a listener does with them is
+your app's responsibility, so keep it out of anything that records or ships them. The catalog queries a connection runs to learn its schema, its
 relations and secret columns, are not statements of the app: no listener, log or devtools panel sees them.
 
 ### The log channel
