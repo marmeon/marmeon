@@ -151,7 +151,7 @@ describe('ChatPoster: what a webhook answers', () => {
   });
 
   it('keeps the status and Retry-After of a 429 whose body grows past the limit', async () => {
-    // the real client enforces the limit; the fake does not read a body
+    // the 16 KiB limit is the poster's own (`readBoundedText`); the fake does not read a streamed body
     let pulls = 0;
     let sent = 0;
     const client = new HttpClient({
@@ -175,6 +175,126 @@ describe('ChatPoster: what a webhook answers', () => {
     expect(error).not.toHaveProperty('providerCode');
     expect(sent).toBe(1);
     expect(pulls).toBeLessThanOrEqual(8);
+  });
+
+  // The declared length of the answer, as the real client sees it; the fake enforces it too, but not the size of a streamed body.
+  const declaring = (status: number, headers: Record<string, string>, text = 'ok') => {
+    const sent = { count: 0 };
+    const client = new HttpClient({
+      transport: {
+        send: async () => {
+          sent.count++;
+          return { status, headers: new Headers({ 'content-length': '71680', ...headers }), body: new Response(text).body as ReadableStream<Uint8Array> };
+        },
+      },
+    });
+    return { sent, client };
+  };
+
+  it('keeps a 2xx answer that declares 70 KiB: a posted message is not a retry', async () => {
+    for (const [driver, url, status] of [['slack', slackUrl, 200], ['teams', teamsUrl, 202]] as const) {
+      const { sent, client } = declaring(status, {});
+      const { deliver } = setup({ driver, webhooks: { ops: url }, client });
+      await expect(deliver('ops')).resolves.toBeUndefined();
+      expect(sent.count, driver).toBe(1);
+    }
+  });
+
+  it('keeps a 404 that declares 70 KiB gone', async () => {
+    const { sent, client } = declaring(404, {});
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    expect(await failure(deliver('ops'))).toMatchObject({ reason: 'gone', status: 404 });
+    expect(sent.count).toBe(1);
+  });
+
+  it('keeps the reason and Retry-After of a 429 that declares 70 KiB', async () => {
+    const { sent, client } = declaring(429, { 'retry-after': '12' });
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    expect(await failure(deliver('ops'))).toMatchObject({ reason: 'throttled', status: 429, retryAfterSeconds: 12 });
+    expect(sent.count).toBe(1);
+  });
+
+  // A client whose answer arrives in 4 KiB chunks of `text`, then spaces; `sent.pulls` counts what was read.
+  const chunked = (status: number, text: string, bytes: number | 'endless') => {
+    const sent = { count: 0, pulls: 0 };
+    const client = new HttpClient({
+      transport: {
+        send: async () => {
+          sent.count++;
+          let rest = text.padEnd(bytes === 'endless' ? 0 : bytes, ' ');
+          const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              // a regression that reads without a limit errors here instead of hanging the run
+              if (++sent.pulls > 100) return controller.error(new Error('read past the limit'));
+              if (bytes === 'endless') rest = sent.pulls === 1 ? text : ' '.repeat(4 * 1024);
+              if (rest === '') return controller.close();
+              controller.enqueue(new TextEncoder().encode(rest.slice(0, 4 * 1024)));
+              rest = rest.slice(4 * 1024);
+            },
+          }, { highWaterMark: 0 });
+          return { status, headers: new Headers(), body };
+        },
+      },
+    });
+    return { sent, client };
+  };
+
+  it('reads a failed answer of more than 16 KiB as no body: it names no provider code', async () => {
+    const { sent, client } = chunked(400, 'invalid_payload', 16 * 1024 + 1);
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    const error = await failure(deliver('ops'));
+    expect(error).toMatchObject({ reason: 'rejected', status: 400 });
+    expect(error).not.toHaveProperty('providerCode');
+    expect(sent.count).toBe(1);
+  });
+
+  it('reads a failed answer of exactly 16 KiB, and takes the provider code from it', async () => {
+    const { client } = chunked(400, 'invalid_payload', 16 * 1024);
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    expect(await failure(deliver('ops'))).toMatchObject({ reason: 'rejected', status: 400, providerCode: 'invalid_payload' });
+  });
+
+  it('reads a failed answer with an endless body as no body, and stops reading', async () => {
+    const { sent, client } = chunked(400, 'invalid_payload', 'endless');
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    const error = await failure(deliver('ops'));
+    expect(error).toMatchObject({ reason: 'rejected', status: 400 });
+    expect(error).not.toHaveProperty('providerCode');
+    expect(sent.pulls).toBeLessThanOrEqual(6);
+  });
+
+  it('still fails an answer that declares more than 2^53 - 1 bytes as unavailable: the known limit of the client', async () => {
+    const { sent, client } = declaring(200, { 'content-length': '9007199254740993' });
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    expect(await failure(deliver('ops'))).toMatchObject({ reason: 'unavailable' });
+    expect(sent.count).toBe(1);
+  });
+
+  it('resolves for a 2xx answer with an endless body, cancels it and reads little', async () => {
+    let pulls = 0;
+    let cancelled = false;
+    const client = new HttpClient({
+      transport: {
+        send: async () => {
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                // ends the test itself: a read without limit would never stop
+                if (++pulls > 100) controller.error(new Error('read past the limit'));
+                else controller.enqueue(new Uint8Array(4 * 1024));
+              },
+              cancel: () => void (cancelled = true),
+            },
+            { highWaterMark: 0 },
+          );
+          return { status: 200, headers: new Headers(), body };
+        },
+      },
+    });
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    await expect(deliver('ops')).resolves.toBeUndefined();
+    expect(cancelled).toBe(true);
+    expect(pulls).toBeLessThanOrEqual(2);
   });
 
   it('is gone for 404 and 410, and says the webhook is not tried again', async () => {
@@ -504,7 +624,7 @@ describe('ChatPoster: what a driver renders is checked again', () => {
 });
 
 describe('ChatPoster: the limits of a request', () => {
-  it('posts with a time limit, a limit on the answer and no redirects', async () => {
+  it('posts with a time limit, no client limit on the answer and no redirects', async () => {
     const { http, deliver } = setup({ webhooks: { ops: slackUrl } });
     http.respond(/./, reply(200));
     const seen: unknown[] = [];
@@ -512,13 +632,24 @@ describe('ChatPoster: the limits of a request', () => {
     http.fetch = (input, options) => (seen.push(options), fetch(input, options));
     await deliver('ops');
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ method: 'POST', timeout: 10, maxResponseBytes: 16384, redirect: 'error' });
+    expect(seen[0]).toMatchObject({ method: 'POST', timeout: 10, maxResponseBytes: Number.MAX_SAFE_INTEGER, redirect: 'error' });
   });
 
   it('cancels the body of a 2xx answer', async () => {
     const { http, deliver } = setup({ webhooks: { ops: slackUrl } });
     const events: string[] = [];
-    http.respond(/./, () => new Response(new ReadableStream({ pull: (controller) => (events.push('read'), controller.enqueue(new Uint8Array([1]))), cancel: () => void events.push('cancel') }), { status: 200 }));
+    http.respond(/./, () => {
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          events.push('read');
+          // a regression that reads the body errors here instead of hanging the run
+          if (events.length > 50) return controller.error(new Error('read past the limit'));
+          controller.enqueue(new Uint8Array([1]));
+        },
+        cancel: () => void events.push('cancel'),
+      });
+      return new Response(body, { status: 200 });
+    });
     await deliver('ops');
     expect(events).toContain('cancel');
   });
