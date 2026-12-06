@@ -130,7 +130,7 @@ export class CacheServiceProvider implements ServiceProvider {
     } else if (driver === 'redis') {
       const redis = await importRedis();
       if (!app.container.has(redis.RedisConnections)) {
-        throw new CacheSetupError(withCode('S1', 'CACHE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (installed packages register it: marmeon discover).'));
+        throw new CacheSetupError(withCode('S1', 'CACHE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (add it to the app: marmeon add redis).'));
       }
       const connections = app.container.make(redis.RedisConnections);
       connections.options(connection);
@@ -138,7 +138,7 @@ export class CacheServiceProvider implements ServiceProvider {
     } else if (driver === 'database') {
       const database = await importDatabase();
       if (!app.container.has(database.Connections)) {
-        throw new CacheSetupError(withCode('S1', 'CACHE_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (installed packages register it: marmeon discover).'));
+        throw new CacheSetupError(withCode('S1', 'CACHE_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).'));
       }
       // An unknown connection name (D11) or a driver the store has no SQL for (D29) fails the start.
       const { requireDriver } = await import('@marmeon/database/internal');

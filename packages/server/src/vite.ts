@@ -24,7 +24,7 @@ export class ViteSetupError extends Error {
 /** What `marmeon()` from `@marmeon/vite` exposes on its plugin (duck-typed: the server does not depend on that package). */
 interface MarmeonPluginApi {
   entries: { client: string; ssr: string };
-  /** The installed packages that declare a namespace: where each one's client entry is (absolute), if it has one. */
+  /** The packages the app lists that declare a namespace: where each one's client entry is (absolute), if it has one. */
   surfaces?: readonly { namespace: string; entry?: { client: string } }[];
 }
 

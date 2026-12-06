@@ -23,7 +23,7 @@ These are the principles every part of the framework follows, and each links to 
   [container](container.md) and the [request lifecycle](lifecycle.md).
 - **TypeScript runs natively on Node.** There is no transpile step and there are no decorators: constructor injection works from
   generated lists. See [installation](installation.md) and the [container](container.md).
-- **Modules first.** A module brings its routes, providers, migrations, views and tests, and installed packages register
+- **Modules first.** A module brings its routes, providers, migrations, views and tests, and the packages your app lists register
   themselves. See [modules](modules.md).
 - **One endpoint, one class.** Controllers, jobs, listeners, commands, mails and policies are classes with `handle()`. See
   [controllers](controllers.md).

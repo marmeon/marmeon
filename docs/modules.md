@@ -4,7 +4,7 @@
 
 A Marmeon app is one program made of modules. A module is a feature in a folder of its own, `modules/<name>/`, and its
 `index.ts` says what the feature brings: its routes, its service providers, its configuration, its event listeners, its jobs, its
-migrations and its schedule. The installed framework packages join the app on their own, through discovery.
+migrations and its schedule. The framework packages your app lists join it on their own, through discovery.
 
 ```ts title="modules/notes/index.ts"
 import { SignedIn } from '@marmeon/auth';
@@ -45,7 +45,7 @@ The list is the one place that says what the app is made of, and it has three re
 - **The list is a value.** A test composes its own application from it, such as `{ ...application, modules:
   [...application.modules!, fixtures] }` to add a module of fixtures, or a shorter list to boot a part of the app.
 
-The installed packages are different: they are discovered (see [Discovery](#discovery)), because a package opts in with a
+The packages your app lists are different: they are discovered (see [Discovery](#discovery)), because a package opts in with a
 `"marmeon"` field in its `package.json` and its dependencies give it a place in the order. `make:module` keeps the cost of
 the explicit list low: it adds the new module to `bootstrap/app.ts` for you (see [Creating a module](#creating-a-module)).
 
@@ -65,7 +65,7 @@ the explicit list low: it adds the new module to `bootstrap/app.ts` for you (see
 | `providers` | App-level service providers. They boot after the packages' and before the modules'. |
 | `listeners` | App-level event listeners: `listen(Event, Listener)`. |
 | `health` | App-level checks for `/up/ready`. See [health checks](health.md). |
-| `discover` | `false` registers none of the installed packages. Default: `true`. |
+| `discover` | `false` registers none of the packages your app lists. Default: `true`. |
 | `redact` | Key names and value patterns every redactor of the app masks besides the core's lists: `{ keys: ['iban'], patterns: [/\bacme_live_[A-Za-z0-9]{32}\b/] }`. See [patterns of your own](logging.md#patterns-of-your-own). |
 
 The definition is what ships. What only one boot decides is not part of it: `defineApplication({ root, env: {} })` and
@@ -246,7 +246,7 @@ yours. It reads only the fields it prints. A configuration value, a default, a v
 }
 ```
 
-- `packages` are the installed packages whose providers were discovered, in the order they register. Their providers are not
+- `packages` are the packages of the manifest whose providers were discovered, in the order they register. Their providers are not
   listed one by one.
 - `modules` keep the order of `modules: [...]`. Every list is there, empty when the module has nothing. `migrations` is the
   folder relative to the app root, or `null`. With a warning in `warnings`, the folder is elsewhere, in a monorepo for one, and `null` stands for it: `<module>: its migrations
@@ -267,7 +267,8 @@ A listener a provider adds in `boot()` is not in the list, because nothing boots
 ## Discovery
 
 The framework's packages register themselves. A package that opts in with a `"marmeon"` field in its `package.json` has its
-service providers registered by every app that installs it, so an app has no list of packages to maintain. This is the field
+service providers registered by every app that lists it in its `package.json`, under any of `dependencies`, `optionalDependencies`,
+`peerDependencies` and `devDependencies`. An app has no list of providers to maintain. This is the field
 in the `package.json` of `@marmeon/http`:
 
 ```json
@@ -280,13 +281,25 @@ in the `package.json` of `@marmeon/http`:
 }
 ```
 
+A package that is installed only because another package depends on it registers nothing. Discovery only looks whether its `"marmeon"` field lists providers, for the warning below, and reads nothing else of it. Discovery
+imports its code only where a package you list injects one of its classes or tokens and names that package in `dependencies`, `peerDependencies` or `optionalDependencies`. To get its providers, pages and texts, list it in your app, for example with `pnpm marmeon add encryption`. Each listed name means the copy your app
+resolves; a copy of the package below another package is not added.
+
+When a package you list brings a package that has service providers through its `dependencies` or `optionalDependencies`, at any depth, and your app does not list that package, the app says so in a warning when it starts, once per process. Every command that registers the app without booting it, such as `route:types`, `schema:project`, `modules:check`, `modules:list`, `make:command`, `check` and `doctor`, says it too, because without the provider of that package its routes and views are missing; `marmeon build` says it once, in its first step that registers the app. If a provider throws while it registers or boots, the warning is said before the error leaves, on the console. A package gets one line, from the first package you list that depends on it directly with a plain version (failing that, the first that brings it at any depth), in one of three forms:
+
+- `@marmeon/auth depends on @marmeon/session, which has service providers, but the app does not list it, so they are not registered. To register them, add @marmeon/session to the app's dependencies.` This form is for a package your listed package depends on directly, by its own name and with a plain version, range or tag in every list that names it, and does not bundle. Add the package it names.
+- `@acme/shield has service providers but is not registered: the app does not list it (it comes with @acme/kit).` This form is for every other way a package comes along: a `workspace:`, `file:`, `link:`, git or alias spec, a package that is bundled, or one that a package you do not list depends on. It gives no install command, because the registry package of that name may not be the one your listed package uses. Look at the package that brings it and decide.
+- `@acme/extra is listed under devDependencies but not installed here; @acme/kit depends on it, so its providers are not registered — move it to dependencies.` This form is for an install without dev dependencies, when your listed package depends on it directly in the form above; when it comes any other way, the line says `@acme/extra is listed under devDependencies but not installed here, and comes with @acme/kit, so its providers are not registered.` and gives no advice. A name you list under `dependencies`, `optionalDependencies` or `peerDependencies` gets no line at all.
+
+A package that a listed package asks for only as a peer gives no line: providing a peer is your choice. A second copy of a package you list, below another package, gives none either.
+
 `providers` names classes the package's entry exports. They register in the order of the dependencies: a package after the
-packages it depends on. `browser` names the package's files that run only in the browser. The constructor injection leaves them
+packages it depends on, also when a package between them is not one your app lists. `browser` names the package's files that run only in the browser. The constructor injection leaves them
 alone, so no injection code reaches a client bundle.
 
 ### `marmeon discover`
 
-`marmeon discover` walks the app's dependencies and writes what it found to `.marmeon/manifest.json`: the providers of each
+`marmeon discover` reads the packages your app lists, the declarations their constructors point to, and the `package.json` files of their dependencies for the order, and writes what it found to `.marmeon/manifest.json`: the providers of each
 package, and the injection lists of the classes the packages export. You rarely run it yourself. The app writes the file again
 by itself when `package.json`, the lockfile or the resolution conditions change, so `pnpm marmeon add redis`
 (or `pnpm add -E @marmeon/redis@<version of your app>`) needs no extra step. It also does so when the `package.json` of a package in your workspace changes. The app also writes it again when a folder from your app up to your workspace gains or loses a workspace marker or a lockfile, or starts or stops being trusted. An app without a workspace counts the folders above it up to the first untrusted one. Your workspace is the first folder, from your app upwards, that has a `pnpm-workspace.yaml` (or a `package.json` with `workspaces`) or a
@@ -297,9 +310,9 @@ write to or that a user other than you, root or the owner of your app owns; on a
 a folder pass that only a group can write to. Discovery looks for a package in the `node_modules` of the package that needs it and of each
 folder above it, up to your workspace. A package linked from outside your workspace is looked up only in its own install tree and is not
 watched; a name that is not installed there stays absent. A package in a `dependencies` list that is installed but out of that reach is named in a warning when the app starts, once per
-process. The app also writes the file again when a listed package is gone,
+process. The app also writes the file again when a package of the manifest is gone,
 such as after a production install without the dev dependencies.
-It also writes it once more when a listed provider is no longer a class, which can mean the list is out of date; only if the fresh list still names it does the app stop with `K7`.
+It also writes it once more when a provider of the manifest is no longer a class, which can mean the list is out of date; only if the fresh list still names it does the app stop with `K7`.
 `marmeon build` writes the production list.
 
 The file is data and is never imported, so rewriting it restarts no development server. Git ignores `.marmeon/`.
@@ -307,12 +320,12 @@ The file is data and is never imported, so rewriting it restarts no development 
 ### A read-only `.marmeon/`
 
 On a server whose app folder is read-only, the app cannot rewrite an outdated list. It discovers the packages in memory instead,
-logs one warning and starts. Run `marmeon build` or `marmeon discover` where the folder is writable, such as in the build stage
+logs one warning and starts (the commands that register the app without booting it log it too). Run `marmeon build` or `marmeon discover` where the folder is writable, such as in the build stage
 of an image, and the warning goes away.
 
 ### Without discovery
 
-`defineApplication({ discover: false })` registers none of the installed packages. The app then lists every provider it needs
+`defineApplication({ discover: false })` registers none of the packages your app lists. The app then lists every provider it needs
 in `providers`, in the right order. This is for tests and special setups. A normal app keeps discovery on. The
 [package development](package-development.md#the-marmeon-field) page explains how a package of your own opts in.
 

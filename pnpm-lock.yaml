@@ -474,6 +474,9 @@ importers:
       '@marmeon/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@marmeon/encryption':
+        specifier: workspace:*
+        version: link:../../packages/encryption
       '@marmeon/http':
         specifier: workspace:*
         version: link:../../packages/http

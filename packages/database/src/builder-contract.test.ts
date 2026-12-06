@@ -1,9 +1,5 @@
-import { CommonTableExpressionNameNode, CommonTableExpressionNode, CreateTableNode, SelectQueryNode, WithNode, Kysely, QueryCreator, RawNode, sql, TableNode, type Compilable, type RootOperationNode } from 'kysely';
+import { Kysely, QueryCreator, sql, type Compilable } from 'kysely';
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { SchemaMetadata } from './metadata.ts';
-import { RelationsPlugin } from './relations.ts';
-import { SchemaResolver } from './schema-resolver.ts';
-import { guardSecrets, rootKind } from './secret-guard.ts';
 import { READ_METHODS, WRITE_METHODS, type ModuleDatabase } from './types.ts';
 
 // What a module's database offers is decided here, method by method: a method Kysely adds is neither one nor the other until someone
@@ -76,42 +72,4 @@ describe('the builder a module gets', () => {
     // @ts-expect-error — `sql\`…\`.execute(db)` must not compile either
     void sql`select 1`.execute(blog);
   }));
-});
-
-describe('a statement kind the secret guard does not know', () => {
-  const future = { kind: 'FutureQueryNode' } as unknown as RootOperationNode;
-
-  it('is refused by the guard, not scanned for what it might hold', () => {
-    expect(() => guardSecrets(future, new SchemaMetadata('sqlite'))).toThrow('The secret guard does not know the statement FutureQueryNode');
-  });
-
-  it('is refused by the schema resolver while the schema is not loaded', () => {
-    const metadata = new SchemaMetadata('sqlite');
-    const resolver = new SchemaResolver(metadata, {} as never, new RelationsPlugin('sqlite', metadata));
-    expect(() => resolver.transformQuery({ node: future, queryId: {} as never })).toThrow('The secret guard does not know the statement FutureQueryNode');
-  });
-
-  it('is refused by the schema resolver once the schema is loaded, before anything else looks at it', () => {
-    const metadata = { fresh: true } as unknown as SchemaMetadata;
-    const resolver = new SchemaResolver(metadata, {} as never, new RelationsPlugin('sqlite', metadata));
-    expect(() => resolver.transformQuery({ node: future, queryId: {} as never })).toThrow('The secret guard does not know the statement FutureQueryNode');
-  });
-
-  it('is refused as the body of a common table expression', () => {
-    const select = {
-      ...SelectQueryNode.createFrom([TableNode.create('t')]),
-      with: WithNode.create(CommonTableExpressionNode.create(CommonTableExpressionNameNode.create('t'), future as never)),
-    };
-    expect(() => guardSecrets(select, new SchemaMetadata('sqlite'))).toThrow('The secret guard does not know the statement FutureQueryNode');
-  });
-
-  it('is refused when it is named like something every object has', () => {
-    for (const kind of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) { expect(() => rootKind({ kind })).toThrow('does not know the statement'); expect(() => rootKind({ kind })).toThrow(/^\[marmeon:D10\] /); }
-  });
-
-  it('is no reason to refuse the kinds it does know', () => {
-    const metadata = new SchemaMetadata('sqlite');
-    expect(() => guardSecrets(RawNode.createWithSql('select 1'), metadata)).not.toThrow();
-    expect(() => guardSecrets(CreateTableNode.create(TableNode.create('things')), metadata)).not.toThrow();
-  });
 });

@@ -74,7 +74,7 @@ export function packageLangExtension(options: PackageLangOptions): { imports: st
 /**
  * `virtual:marmeon/lang/<namespace>` — the language files of a package with an entry, for `createMessageLoader` (keys as in
  * `virtual:marmeon/lang`), with the app's `lang/<namespace>/<locale>.ts` laid over them key by key. The package's entry imports it. A
- * namespace no installed package declares together with an entry is an error: an empty module would hide a typo.
+ * namespace no package the app lists declares together with an entry is an error: an empty module would hide a typo.
  */
 export function packageLang(options: PackageLangOptions): Plugin {
   // With an entry and texts: the server ignores `lang/<namespace>/` of a package that ships none, so the browser must not serve it either.
@@ -87,14 +87,14 @@ export function packageLang(options: PackageLangOptions): Plugin {
     resolveId(source) {
       if (!source.startsWith(LANG_PREFIX)) return undefined;
       if (!known(source.slice(LANG_PREFIX.length))) {
-        this.error(`${JSON.stringify(source)}: no installed package declares that namespace together with an entry and texts in its "marmeon" field.`);
+        this.error(`${JSON.stringify(source)}: no package the app lists declares that namespace together with an entry and texts in its "marmeon" field.`);
       }
       return `\0${source}`;
     },
     load(id) {
       if (!id.startsWith(`\0${LANG_PREFIX}`)) return undefined;
       const namespace = id.slice(LANG_PREFIX.length + 1);
-      if (!known(namespace)) this.error(`${JSON.stringify(id.slice(1))}: no installed package declares that namespace together with an entry and texts in its "marmeon" field.`);
+      if (!known(namespace)) this.error(`${JSON.stringify(id.slice(1))}: no package the app lists declares that namespace together with an entry and texts in its "marmeon" field.`);
       const lang = textsOf(options.root(), options.conditions()).find((texts) => texts.namespace === namespace)?.lang ?? {};
       return `${COMPOSE}export default ${composed(namespace, lang)};\n`;
     },

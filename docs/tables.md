@@ -140,7 +140,9 @@ says `created_at`.
 
 A hidden column is not selected, not sent and not exported, and in the row's type it is optional. A column that a migration marked
 `.secret()`, such as a password hash, cannot be a column at all: that is a compile error, and a column that names a `secret(eb, …)`
-of the base query is refused when the table runs.
+of the base query is refused when the table runs. A base query that reads a secret with `secret()` inside a derived table and names
+that column in its outer select passes the value into the table's props, as every derived table does: such a column is the query's
+own, like raw SQL (see what [secret columns](migrations.md#secret-columns) do not cover).
 
 A column can also show a value the base query computes under a name: `withCount('profile_links', { as: 'links' })` gives
 `links: column('links')`, typed as a number, sorted by in `ORDER BY` without a join. Its key is that name. It cannot be

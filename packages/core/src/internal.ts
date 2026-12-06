@@ -3,7 +3,7 @@
  * frames and the context of a request, job or task. Not API, can change in any release — an app imports from `@marmeon/core`.
  * @internal
  */
-export { CLUSTER_WORKER, configDefinitions } from './application.ts';
+export { CLUSTER_WORKER, configDefinitions, DISCOVERY_SAID } from './application.ts';
 export { messageBase, publishEnded, trace } from './channels.ts';
 export { CSP_NONCE_PLACEHOLDER } from './csp.ts';
 export { PAGES_GLOB, PAGE_TESTS_GLOB } from './pages.ts';
@@ -24,6 +24,7 @@ export { belongsTo, isInside } from './discovery/contain.ts';
 export { findLockfile } from './discovery/trusted-folders.ts';
 export { findPackage, printable, resolveExports, runtimeConditions } from './discovery/resolve.ts';
 export { canonicalTimeZone, isTimeZone } from './time-zone.ts';
+export { retryAfterSeconds } from './retry-after.ts';
 export { startedByReporter } from './error-reports.ts';
 export { guardedLog } from './log-guard.ts';
 export { isQueuedListener } from './events.ts';

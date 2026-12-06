@@ -91,7 +91,7 @@ export class MailServiceProvider implements ServiceProvider {
     const queue: MailQueue = async (payload, options) => {
       const module = await importQueue();
       if (!module || !container.has(module.Queue)) {
-        throw new MailError('mailer.queue() needs @marmeon/queue (marmeon add queue; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or send the mail now: mailer.send().');
+        throw new MailError('mailer.queue() needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or send the mail now: mailer.send().');
       }
       return container.make(module.Queue).dispatch(SendQueuedMail, payload, options);
     };
@@ -115,7 +115,7 @@ export class MailServiceProvider implements ServiceProvider {
 
   #fetchMissing(driver: string): MailSetupError {
     return new MailSetupError(
-      withCode('Q8', `MAIL_DRIVER=${driver} sends through @marmeon/fetch (marmeon add fetch; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/fetch@<version of your app>).`),
+      withCode('Q8', `MAIL_DRIVER=${driver} sends through @marmeon/fetch (add it to the app: marmeon add fetch; if the app does not boot yet: pnpm add -E @marmeon/fetch@<version of your app>).`),
     );
   }
 
@@ -124,7 +124,7 @@ export class MailServiceProvider implements ServiceProvider {
     const module = await importFetch();
     if (!module) throw this.#fetchMissing(config.driver);
     if (!app.container.has(module.HttpClient)) {
-      throw new MailSetupError(withCode('Q8', `MAIL_DRIVER=${config.driver} sends through the HttpClient of @marmeon/fetch, which this app does not register. Run marmeon discover (or add FetchServiceProvider to the app's providers).`));
+      throw new MailSetupError(withCode('Q8', `MAIL_DRIVER=${config.driver} sends through the HttpClient of @marmeon/fetch, which this app does not register. Add @marmeon/fetch to the app: marmeon add fetch (or add FetchServiceProvider to the app's providers).`));
     }
     const entry = API_MAIL_DRIVERS[config.driver as ApiMailDriver];
     const value = entry.credential(config).trim();

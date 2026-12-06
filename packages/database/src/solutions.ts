@@ -17,8 +17,7 @@ export const databaseSolutions = defineSolutions([
     solve: () => ({
       title: 'Name the columns and read a secret one with secret()',
       text:
-        'A secret column never leaves the database by accident. Select the columns the query needs, and read a secret one with ' +
-        'secret(eb, …) in a query of its own — a relation never loads one.',
+        'Select the columns the query needs, and read a secret one with secret(eb, …) where it is needed. A relation never loads one.',
       docs: 'docs/migrations.md#secret-columns',
     }),
   },
