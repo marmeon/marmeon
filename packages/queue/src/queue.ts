@@ -4,11 +4,12 @@ import { followsTransaction, guardedLog, messageBase, startedByReporter, trace }
 import type { Transaction } from '@marmeon/database';
 import type { BatchSettlement, JobRecord, NewBatch, QueueComposition, QueueDriver, QueuedPush, ResultWrite, Settlement, StoredBatch, UniqueRecord } from './driver.ts';
 import { isCompositionId } from './composition.ts';
+import { addToBatch, compositionReads, type CompositionReads, type CompositionSource } from './composition-access.ts';
 import { noStoreReason, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
-import { batchGateOf, checkBatch, checkFlowTree, childOutcomes, childResultValues, continuationsOf, FlowFailedError, flowGateOf, flowOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareAdded, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, readState, toBatch, type FlowTree } from './batches.ts';
+import { batchGateOf, checkBatch, checkFlowTree, continuationsOf, FlowFailedError, flowGateOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, readState, toBatch, type FlowTree } from './batches.ts';
 import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
 import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, isQueueId, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher, type Prepared as RunnerPrepared, type RunAttempt } from './runner.ts';
@@ -779,7 +780,7 @@ export class QueueManager implements Queue {
   }
 
   /** The end of a job that failed on the `sync` connection: its `failed()`, then `JobFailed`. */
-  async #reportFailed(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, error: unknown, reads: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults'> = {}): Promise<void> {
+  async #reportFailed(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, error: unknown, reads: CompositionReads = {}): Promise<void> {
     const { connection, queue } = where;
     const { record } = ready;
     await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.failed(ready, { ...reads, attempt: 1, queue, connection, signal }, error)).catch((thrown: unknown) => {
@@ -824,7 +825,17 @@ export class QueueManager implements Queue {
     const driver = new MemoryQueueDriver({ clock, retryAfterSeconds: 2_147_483_647 });
     const store = (await driver.composition())!;
     await store.create(batches, pushes);
-    const warn = (message: string) => guardedLog(() => this.#deps.logger.warn(message));
+    const source: CompositionSource = {
+      store: async () => store,
+      // The store is always there on this run, so this text is never read.
+      noStore: async () => 'the sync run keeps its own store.',
+      connection,
+      registry: runner.registry,
+      cipher: runner.cipher,
+      clock: this.#deps.clock,
+      warn: (message) => guardedLog(() => this.#deps.logger.warn(message)),
+      emit: (event) => this.#emit(event),
+    };
     /** The errors of the jobs that failed, by id: what a flow's parent names as its cause. */
     const failures = new Map<string, unknown>();
     let first: { readonly error: unknown } | undefined;
@@ -834,18 +845,9 @@ export class QueueManager implements Queue {
       if (ready.kind !== 'ready') throw new QueueError(ready.reason);
       const { record } = ready;
       const where = { connection, queue: reserved.queue };
-      const reads: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults' | 'addToBatch'> = {
-        readBatch: async (id) => {
-          const found = await store.find(id);
-          return found === undefined ? undefined : toBatch(found);
-        },
-        readCancelled: async (id) => {
-          const state = await readState(store, id);
-          return state === undefined ? undefined : state.cancelledAt !== undefined;
-        },
-        readChildren: async (id) => childOutcomes(await flowOf(store, id)),
-        readChildResults: async (id, job) => childResultValues(store, id, (await flowOf(store, id)).members, job, { cipher: runner.cipher, warn }),
-        addToBatch: (id, jobs, inherit) => this.#addNow(store, runner, connection, reserved.queue, id, jobs, inherit.priority),
+      const reads: CompositionReads & Pick<RunAttempt, 'addToBatch'> = {
+        ...compositionReads(source),
+        addToBatch: (id, jobs, inherit) => addToBatch(source, reserved.queue, id, jobs, inherit.priority),
       };
       const settle = (outcome: BatchSettlement['outcome']): Settlement | undefined => (record.batch === undefined ? undefined : { batch: { id: record.batch.id, member: record.batch.member, outcome, job: record.uuid } });
       // A member that fails ends for its batch in the same step and is logged, as a worker logs it; only the outermost parent of a flow or a continuation is the dispatch's to throw
@@ -862,7 +864,7 @@ export class QueueManager implements Queue {
           guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).error(`Failed ${record.job}: ${this.#redactor.text(text)}`, { queue: reserved.queue }));
         }
         // `failed()` gets no `addToBatch`: a failed job adds nothing, as on a worker.
-        await this.#reportFailed(runner, ready, where, error, { readBatch: reads.readBatch, readCancelled: reads.readCancelled, readChildren: reads.readChildren, readChildResults: reads.readChildResults });
+        await this.#reportFailed(runner, ready, where, error, compositionReads(source));
       };
       const endUnrun = async (settlement: Settlement | undefined): Promise<void> => {
         await driver.ack(reserved, [], settlement);
@@ -909,15 +911,6 @@ export class QueueManager implements Queue {
     }
     if (first !== undefined) throw first.error;
     return store.find(batches[0]!.id);
-  }
-
-  /** `job.batch.add()` on the `sync` connection: the jobs go into the batch's store and run in this same run, with the priority of the job that adds them. */
-  async #addNow(store: QueueComposition, runner: JobRunner, connection: string, queue: string, id: string, jobs: readonly PendingJob[], priority: number | undefined): Promise<string[]> {
-    if (inTransaction()) throw new QueueError('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.');
-    const { pushes, ids, names } = await prepareAdded({ registry: runner.registry, cipher: runner.cipher, clock: this.#deps.clock }, id, jobs, { queue, connection, ...(priority === undefined ? {} : { priority }) });
-    if (!(await store.add(id, pushes))) throw new QueueError(`The batch ${id} takes no more jobs: it is finished, cancelled, a flow or gone.`);
-    for (const [index, push] of pushes.entries()) await this.#emit(new JobQueued({ connection, queue: push.queue, job: names[index]!, jobId: ids[index]!, delaySeconds: 0 }));
-    return ids;
   }
 
   #about(where: { readonly connection: string; readonly queue: string }, record: JobRecord) {
