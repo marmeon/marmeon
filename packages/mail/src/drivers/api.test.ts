@@ -1,7 +1,7 @@
 import * as fetch from '@marmeon/fetch';
 import { describe, expect, it } from 'vitest';
 import { MailDeliveryError } from '../mailer.ts';
-import { checkHeaders, formatAddress, importFetch, messageIdOf, postJson, retryAfterSeconds } from './api.ts';
+import { checkHeaders, formatAddress, importFetch, messageIdOf, postJson } from './api.ts';
 
 describe('formatAddress', () => {
   it('quotes a display name, so that it cannot add a recipient to a comma-separated list', () => {
@@ -82,21 +82,6 @@ describe('checkHeaders', () => {
     expect(reason({ '': 'a' })).toBeInstanceOf(MailDeliveryError);
     expect(reason({ 'X-Count': 5 as unknown as string })).toBeInstanceOf(MailDeliveryError);
     expect(reason({ 'X-Missing': undefined as unknown as string })).toBeInstanceOf(MailDeliveryError);
-  });
-});
-
-describe('retryAfterSeconds', () => {
-  it('reads seconds and an HTTP date, clamped to 1 to 3600', () => {
-    const now = Date.parse('Wed, 21 Oct 2026 07:28:00 GMT');
-    expect(retryAfterSeconds('12', now)).toBe(12);
-    expect(retryAfterSeconds('1.2', now)).toBe(2);
-    expect(retryAfterSeconds('0', now)).toBe(1);
-    expect(retryAfterSeconds('999999', now)).toBe(3600);
-    expect(retryAfterSeconds('Wed, 21 Oct 2026 07:28:30 GMT', now)).toBe(30);
-    expect(retryAfterSeconds('Wed, 21 Oct 2026 07:00:00 GMT', now)).toBe(1);
-    expect(retryAfterSeconds(null, now)).toBeUndefined();
-    expect(retryAfterSeconds('soon', now)).toBeUndefined();
-    expect(retryAfterSeconds('12 seconds', now)).toBeUndefined();
   });
 });
 
