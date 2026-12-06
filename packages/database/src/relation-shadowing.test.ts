@@ -4,6 +4,8 @@ import { appOf, driversWithMysql, freshDatabase, silent } from './__fixtures__/d
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Connections, Migrator } from './index.ts';
+import { RelationsPlugin } from './relations.ts';
+import { SchemaResolver } from './schema-resolver.ts';
 import { expressionBuilder, sql, type Kysely } from 'kysely';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -61,6 +63,26 @@ describe.each(driversWithMysql)('a relation callback that joins the table it is 
   afterAll(async () => {
     await connections.destroy();
     await drop();
+  });
+
+  it('refuses a join type it does not know in a callback built by hand, before the relation is resolved', async () => {
+    await db.selectFrom('users').select('id').execute(); // loads the schema
+    const node = (db.withoutPlugins() as any)
+      .selectFrom('users')
+      .select('name')
+      .with('authored_posts', (q: any) => q.innerJoin('categories', 'categories.id', 'posts.id').select('posts.title'))
+      .toOperationNode();
+    // The same node with a join type Kysely has no name for; the placeholders keep their identity.
+    const retype = (value: any, key?: string): any => {
+      if (key === 'joinType') return 'SideJoin';
+      if (value === null || typeof value !== 'object' || key === 'func' || Object.getPrototypeOf(value) !== (Array.isArray(value) ? Array.prototype : Object.prototype)) return value;
+      if (Array.isArray(value)) return value.map((item) => retype(item));
+      return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, retype(item, name)]));
+    };
+    const metadata = connections.metadata();
+    const resolver = new SchemaResolver(metadata, {} as never, new RelationsPlugin(driver, metadata));
+    expect(() => resolver.transformQuery({ node: retype(node), queryId: {} as never })).toThrow(/^A relation callback joins with the type "SideJoin", which Marmeon does not know/);
+    expect(() => resolver.transformQuery({ node, queryId: {} as never })).not.toThrow();
   });
 
   const refused = /joins "users", the name of the table it is loaded for \(users\)/;

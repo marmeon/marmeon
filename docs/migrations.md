@@ -1243,8 +1243,9 @@ Help, not a guarantee (error D9):
   derived table too: by name, qualified, through a table alias, under any alias of the selection, and in any letter case (`TOKEN` is
   the secret column `token`, as SQLite reads it).
 - A `selectAll()` or `returningAll()` that cannot be spelled out is refused: a `*` next to an item without a name (raw SQL in
-  `FROM`) and a table of the migrations, a `selectAll('t')` whose `t` is no table or alias of its own select written exactly so (`U` for
-  an alias `u` is refused) or one that two of them have in different letter cases, and a table whose columns are all secret.
+  `FROM`) and a table of the migrations, a `selectAll('t')` whose `t` is no table or alias of its own select, that two of them have in
+  different letter cases, or that an outer query's table has exactly while its own has it in another case (`selectAll('A')` over
+  `accounts as a` is spelled out as `a`), and a table whose columns are all secret.
 - A relation refuses a secret column by name and with `secret()`.
 - A retired secret column stays secret.
 

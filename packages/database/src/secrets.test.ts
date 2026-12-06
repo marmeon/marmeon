@@ -505,6 +505,27 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     expect(statements).toBe(0);
   });
 
+  it('spells out a selectAll() that names its own source in another letter case, under the source\'s own name', async () => {
+    const table = counting().selectFrom('accounts as a').selectAll('A' as never);
+    expect(table.compile().sql).toContain('"a"."email"');
+    expect(table.compile().sql).not.toContain('password');
+    const [row] = await table.execute();
+    expect(row).toEqual(expect.objectContaining({ email: 'ada@example.com' }));
+    expect(row).not.toHaveProperty('password');
+    const derived = counting().selectFrom(db.selectFrom('users').select('name').as('d')).selectAll('D' as never);
+    expect(derived.compile().sql).toContain('"d".*');
+    expect(await derived.execute()).toEqual([{ name: 'Ada' }]);
+    // Refused where an outer table has the name exactly: a write's own tables count, with or without a returning.
+    statements = 0;
+    const inWrite = () =>
+      counting()
+        .updateTable('users as U')
+        .set({ name: 'Ada' })
+        .where((eb: any) => eb.exists(eb.selectFrom(eb.selectFrom('accounts').select('accounts.id').as('u')).selectAll('U')));
+    expect((await outcome(inWrite))?.message).toMatch(/^\[marmeon:D9\] This query selects all columns of "U", which names "U" and "u", names that differ only in case/);
+    expect(statements).toBe(0);
+  });
+
   it('walks a node of a kind it has no rule for, and checks the selects inside it', async () => {
     // Kysely compiles no such node, so the check is asked directly.
     const plain = db.withoutPlugins();

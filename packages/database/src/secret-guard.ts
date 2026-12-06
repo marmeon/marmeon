@@ -121,6 +121,8 @@ class Guard {
   readonly spelled = new Map<OperationNode, readonly SelectionNode[]>();
   /** The relation being walked (its label). */
   #relation: string | undefined;
+  /** The names of the sources of the selects and writes around the node being walked, which a correlated subquery sees. */
+  #outer: readonly string[] = [];
 
   constructor(metadata: SchemaMetadata) {
     this.#metadata = metadata;
@@ -141,9 +143,16 @@ class Guard {
       const { func, arguments: args } = node as { func?: unknown; arguments?: readonly unknown[] };
       if ((func === MANY || func === ONE) && Array.isArray(args)) return this.#inRelation(args);
     }
-    if (kind === 'SelectQueryNode') this.#select(node);
-    else if (kind === 'InsertQueryNode' || kind === 'UpdateQueryNode' || kind === 'DeleteQueryNode' || kind === 'MergeQueryNode') this.#write(node, kind);
-    for (const value of Object.values(node)) this.walk(value);
+    let own: readonly Source[] = [];
+    if (kind === 'SelectQueryNode') own = this.#select(node);
+    else if (kind === 'InsertQueryNode' || kind === 'UpdateQueryNode' || kind === 'DeleteQueryNode' || kind === 'MergeQueryNode') own = this.#write(node, kind);
+    const outer = this.#outer;
+    this.#outer = [...outer, ...own.flatMap((source) => (source.ref === undefined ? [] : [source.ref]))];
+    try {
+      for (const value of Object.values(node)) this.walk(value);
+    } finally {
+      this.#outer = outer;
+    }
   }
 
   #inRelation(args: readonly unknown[]): void {
@@ -157,14 +166,15 @@ class Guard {
     this.walk(args.slice(1));
   }
 
-  #select(node: object): void {
+  #select(node: object): readonly Source[] {
     const { from, joins, selections } = node as { from?: { froms?: unknown }; joins?: unknown; selections?: unknown };
-    this.#selections(node as OperationNode, selections, [...listOf(from?.froms), ...joinedBy(joins)].map((item) => this.#source(item)));
+    const sources = [...listOf(from?.froms), ...joinedBy(joins)].map((item) => this.#source(item));
+    this.#selections(node as OperationNode, selections, sources);
+    return sources;
   }
 
-  #write(node: object, kind: string): void {
+  #write(node: object, kind: string): readonly Source[] {
     const { returning } = node as { returning?: { selections?: unknown } };
-    if (kindOf(returning) !== 'ReturningNode') return;
     const n = node as { into?: unknown; table?: unknown; from?: { froms?: unknown }; joins?: unknown; using?: { tables?: unknown; table?: unknown } };
     // MySQL's multi-table update names several tables in a list.
     const tables = kindOf(n.table) === 'ListNode' ? listOf((n.table as { items?: unknown }).items) : [n.table];
@@ -176,7 +186,10 @@ class Guard {
           : kind === 'DeleteQueryNode'
             ? [...listOf(n.from?.froms), ...listOf(n.using?.tables), ...joinedBy(n.joins)]
             : [n.into, n.using?.table];
-    this.#selections(returning as OperationNode, returning!.selections, items.filter((item) => item !== undefined).map((item) => this.#source(item)));
+    const sources = items.filter((item) => item !== undefined).map((item) => this.#source(item));
+    // Its tables are in scope for a subquery inside it, with or without a returning.
+    if (kindOf(returning) === 'ReturningNode') this.#selections(returning as OperationNode, returning!.selections, sources);
+    return sources;
   }
 
   /**
@@ -218,9 +231,14 @@ class Guard {
         continue;
       }
       if (kindOf(selection) === 'ReferenceNode' && kindOf((selection as { column?: unknown }).column) === 'SelectAllNode') {
-        const source = this.#qualified(tableParts((selection as { table?: unknown }).table)?.name, sources);
-        if (source.table === undefined) kept.push(node as SelectionNode);
-        else {
+        const qualifier = tableParts((selection as { table?: unknown }).table)?.name;
+        const source = this.#qualified(qualifier, sources);
+        if (source.table === undefined && source.ref === qualifier) kept.push(node as SelectionNode);
+        else if (source.table === undefined) {
+          // Named in another letter case: spelled with the source's own name, which no outer source can answer to.
+          kept.push(SelectionNode.createSelectAllFromTable(TableNode.create(source.ref!)));
+          changed = true;
+        } else {
           kept.push(...this.#spell([source], [source]));
           changed = true;
         }
@@ -233,14 +251,15 @@ class Guard {
   }
 
   /**
-   * The one source of this select that `selectAll('name')` names, written exactly so. A name that is none of its own (a table of an
-   * outer query, which a correlated or lateral subquery sees) cannot be spelled here. Nor can one that a source has only in other
-   * letter cases, or that several sources have in other cases: Postgres tells `"U"` from `"u"`, so `"U".*` may read an outer `"U"`.
-   * Both are refused, since `name.*` could hand out secret columns.
+   * The one source of this select that `selectAll('name')` names; the caller spells it out under the source's own name. A name that is
+   * none of its own (a table of an outer query, which a correlated or lateral subquery sees) cannot be spelled here, and one that
+   * several sources have in other letter cases cannot be told apart. A name one source has in another case is that source, unless an
+   * outer source has it exactly: Postgres would read `"U".*` as that outer `"U"`. These are refused, since `name.*` could hand out
+   * secret columns.
    */
   #qualified(qualifier: string | undefined, sources: readonly Source[]): Source {
     const found = qualifier === undefined ? [] : sources.filter((source) => source.ref !== undefined && fold(source.ref) === fold(qualifier));
-    if (found.length === 1 && found[0]!.ref === qualifier) return found[0]!;
+    if (found.length === 1 && (found[0]!.ref === qualifier || !this.#outer.includes(qualifier!))) return found[0]!;
     const names = [...new Set([qualifier, ...found.map((source) => source.ref)])].map((name) => `"${name}"`).join(' and ');
     const what = found.length === 0 ? 'which is no table or alias of its own select' : `which names ${names}, names that differ only in case`;
     throw new Error(
