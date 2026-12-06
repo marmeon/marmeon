@@ -294,7 +294,7 @@ table the migrations did not create (`managed: false`) is read from the catalog,
 `find()`, `findOrFail()` and `exists()` read at most two rows. Two rows for one key throw a `TypeError` (the table has no unique key, or the server matched the key
 loosely); a row whose stored key is not the one you passed, such as `café` for `'cafe'` under a collation that ignores accents, is not returned. `update()`, `delete()`,
 `forceDelete()` and `restore()` do the same in their transaction and change the row by the key they read. `findByRouteKey()`, a route binding and `relation()` check the key of the row
-too. A row whose primary key is a secret column is found the same way and comes back without it. `with()` does not run on MySQL yet, so `findOrFail(id, { with })` is refused.
+too. A row whose primary key is a secret column is found the same way and comes back without it.
 
 `findBy()` and `firstWhere()` take each value in the form of its column too: `findBy('id', '5abc')` on an integer column and `findBy('code', 7.5)` on a text column find no row and send no query,
 and `findBy('email', 0)` looks for the text `'0'`. A text column is compared byte for byte, so `'cafe'` never finds `café` and `'a'` never finds `A`, whatever the collation.
@@ -698,6 +698,23 @@ this.query().withTrashed().selectAll().with('attachments', (attachments) => atta
 `withTrashed()` works on the level it is called on: the relations below it still leave deleted rows out unless their callbacks
 call it too. On a plain `db.selectFrom()`, which filters nothing, it has nothing to keep. A table you join yourself, inside a
 callback or anywhere else, is your query: soft-deleted rows are not filtered there.
+
+### Relations on MySQL
+
+MySQL cannot be selected yet (see [MySQL](database.md#mysql)); what follows is what the framework's own tests run against. `with()`, `withCount()` and
+`whereHas()` give the same values as on Postgres, in one statement. MySQL orders the keys inside a relation's JSON objects itself, so the key order of a row can differ from Postgres.
+MySQL's JSON aggregate keeps no order, so a relation that loads a list and has an `orderBy()` carries each row's place in that order under the key `__marmeon_position`;
+Marmeon sorts the list in JavaScript and removes the key before the rows reach you. A `limit()` in the callback cuts the list as it does elsewhere, and under `distinct()` equal rows
+collapse as they do elsewhere. No extra statement runs. What MySQL cannot do is refused before the statement is sent:
+
+- A relation cannot select a column named `__marmeon_position`, whether it loads a list or one row: that is a `TypeError`. Any alias named `__marmeon_position`, in any letter case, is refused on MySQL with [D29](errors.md#server-error-codes): a selection outside a relation, a table alias, or a table a relation's callback joins under that name. The name is reserved.
+- The `orderBy()` of a relation that loads a list may name a selection's alias in any letter case, as MySQL finds it. When two of its aliases differ only in letter case, ordering by that name is a `TypeError`: give them names that differ in more than that.
+- A relation that loads a list, has an order and ends in an `intersect()` or an `except()` is refused with D29. A `union()` is refused earlier, on every driver, by the check of the callback.
+- A relation that loads a list and has an order runs when you select it with `with()` or `withRelation()`, in the query or in the callback of another relation. It is refused with D29 inside a derived table, a common table expression, a subquery, a join (also one in a relation's callback), or a later select of a union. `paginate()` of a `distinct()` query keeps the relations in its counting query, which is such a subquery, so an ordered list relation there is refused too: its rows are distinct by what the relation holds, and Marmeon cannot drop the order without risking a different count. Leave the order out of the relation, or page a query without `distinct()`. Without an order a relation runs there.
+- A relation whose two key columns are not of the same kind (an integer and a text column, a number and a decimal) is refused with D29, and so is one whose kinds Marmeon does not know. A boolean joins an integer. MySQL
+  compares a number with text as numbers (`'5abc' = 5`), so such a join would attach the rows of another owner. Give both columns the same type. A `uuid()` column against a `char(36)` or other string column is refused too: Marmeon counts a uuid and a string as different kinds, so give both sides the same type, `uuid()` on both or `foreignUuid()` for the key that points to it. Text keys are also compared code point for code point, in whatever character set the columns have, so a column with a case-insensitive collation does not attach the rows of `'ada'` to `'Ada'`. Two text keys in different collations of one character set join too (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`, which a plain `=` refuses to compare), and an index on either key column serves the join while that column is in `utf8mb4_0900_bin`, the collation of every table Marmeon creates.
+
+A binary column inside a relation comes as `\x` and hex, the text Postgres writes into JSON, not as bytes.
 
 ### Relations and secret columns
 

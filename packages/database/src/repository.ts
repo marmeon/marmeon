@@ -7,6 +7,7 @@ import type { Connection, NewRowOf, RowOf, RowUpdateOf, SelectQuery, Transaction
 import { Connections } from './connections.ts';
 import { shielded, unshielded } from './driver.ts';
 import { canonicalDecimal, decimalBound } from './mysql-decimal.ts';
+import { keyClassOf, type KeyClass } from './mysql-key-class.ts';
 import { mysqlDuplicateKey, uniqueIndexColumns } from './mysql-duplicates.ts';
 import { checkNames, checkOnIdentity, checkPlainKeyValue, insertAndRead, insertKeyed, keyedRow, readBackKey, readByKey, refuseUnmanagedOn, skipsDuplicate, uniqueIndexNames, type ReadBackKey } from './mysql-returning.ts';
 import { isUniqueViolation, uniqueViolationColumns } from './errors.ts';
@@ -109,13 +110,6 @@ let savepoints = 0;
 /** What a UUID looks like (any version, either case); anything else on a uuid column would make Postgres throw `22P02`. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** How a MySQL key column is compared: by what the driver hands back for it. */
-type KeyClass = 'integer' | 'uuid' | 'boolean' | 'decimal' | 'timestamp' | 'date' | 'text' | 'binary' | 'number' | 'unknown';
-
-const TEXT_TYPE = /^(?:(?:var)?char(?:\(\d+\))?|(?:tiny|medium|long)?text|enum\(.*\)|set\(.*\)|citext)$/;
-const BINARY_TYPE = /^(?:bytea|(?:var)?binary(?:\(\d+\))?|(?:tiny|medium|long)?blob)$/;
-const NUMBER_TYPE = /^(?:double(?: precision)?(?:\(\d+,\s*\d+\))?|float(?:\(\d+(?:,\s*\d+)?\))?|real|year(?:\(\d+\))?)(?: unsigned)?$/;
-const DATE_TYPE = /^date$/;
 const DATE_TEXT = /^\d{4}-\d\d-\d\d$/;
 /** Whether `YYYY-MM-DD` is a day of the calendar: `Date` turns `2026-02-30` into March 2, so the text must survive the round trip. */
 const isCalendarDate = (text: string): boolean => {
@@ -123,18 +117,6 @@ const isCalendarDate = (text: string): boolean => {
   return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === text;
 };
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/;
-
-/** The class of a key column from its kind and type, or `undefined` for a type whose values cannot be compared exactly here (`time`, `json`, `bit`, …). */
-function keyClassOf(kind: ColumnKind | undefined, type: string): KeyClass | undefined {
-  if (kind === undefined) return 'unknown';
-  if (typeof kind === 'object') return 'decimal';
-  if (kind === 'integer' || kind === 'uuid' || kind === 'boolean' || kind === 'timestamp') return kind;
-  if (kind === 'json') return undefined;
-  if (TEXT_TYPE.test(type)) return 'text';
-  if (BINARY_TYPE.test(type)) return 'binary';
-  if (DATE_TYPE.test(type)) return 'date';
-  return NUMBER_TYPE.test(type) ? 'number' : undefined;
-}
 
 /**
  * The value a MySQL key column is compared with, in the column's class, or `undefined` when no row can have it. MySQL compares a
