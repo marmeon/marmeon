@@ -290,17 +290,16 @@ function textOf(node: unknown): string {
 }
 
 /**
- * `left = right`; on MySQL, for text keys, `left` against `right` converted to `utf8mb4` in the binary collation without PAD, and both converted so:
- * the first keeps an index on `left` in that collation (every text column Marmeon creates), and as the explicit collation decides it, it raises no
- * mix of two columns' collations (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`); the second says the code points are the same, which a
- * case-insensitive or PAD SPACE collation (`'Ada' = 'ada'`, `'a' = 'a '`) does not, whatever character set either column has. `left` is the
- * relation's side, the one an index can serve.
+ * `left = right`; on MySQL, for text keys, each column against the other converted to `utf8mb4` in the binary collation without PAD, both ways.
+ * The explicit collation decides each comparison, so it is code point for code point, which a case-insensitive or PAD SPACE collation
+ * (`'Ada' = 'ada'`, `'a' = 'a '`) is not, whatever character set either column has, and it raises no mix of the two columns' collations
+ * (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`). Each column stands bare in one of them, so an index on either serves while that column is
+ * in that collation (every text column Marmeon creates): the pivot's key and the related table's primary key alike.
  */
 function equal(left: ReferenceNode, right: ReferenceNode, exact: boolean): OperationNode {
   if (!exact) return BinaryOperationNode.create(left, OperatorNode.create('='), right);
   const exactly = (column: ReferenceNode) => RawNode.create(['convert(', ' using utf8mb4) collate utf8mb4_0900_bin'], [column]);
-  const indexed = BinaryOperationNode.create(left, OperatorNode.create('='), exactly(right));
-  return ParensNode.create(AndNode.create(indexed, BinaryOperationNode.create(exactly(left), OperatorNode.create('='), exactly(right))));
+  return ParensNode.create(AndNode.create(BinaryOperationNode.create(left, OperatorNode.create('='), exactly(right)), BinaryOperationNode.create(exactly(left), OperatorNode.create('='), right)));
 }
 
 /**

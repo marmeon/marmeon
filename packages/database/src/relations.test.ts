@@ -544,17 +544,66 @@ describe.runIf(driversWithMysql.includes('mysql' as never))('the keys a relation
     expect(await (db.selectFrom('ci_owners').select('ci_owners.name') as any).whereHas('uni_items').execute()).toEqual([{ name: 'Ada' }]);
   });
 
-  it('keeps an index on a key in the binary collation every Marmeon table has', async () => {
+  it('keeps an index on either key in the binary collation every Marmeon table has, the pivot’s and the related table’s', async () => {
     const binary = sql`default character set utf8mb4 collate utf8mb4_0900_bin`;
     await db.schema.createTable('bin_owners').addColumn('name', 'varchar(40)', (c) => c.primaryKey()).modifyEnd(binary).execute();
     await db.schema.createTable('bin_items').addColumn('id', 'bigint', (c) => c.primaryKey().autoIncrement()).addColumn('owner_name', 'varchar(40)').modifyEnd(binary).execute();
     await db.schema.createIndex('bin_items_owner_name').on('bin_items').column('owner_name').execute();
-    const plan = await db
+    await db.schema.createTable('bin_tags').addColumn('id', 'varchar(40)', (c) => c.primaryKey()).modifyEnd(binary).execute();
+    await db.schema
+      .createTable('bin_owner_tag')
+      .addColumn('owner_name', 'varchar(40)', (c) => c.notNull())
+      .addColumn('tag_id', 'varchar(40)', (c) => c.notNull())
+      .addPrimaryKeyConstraint('bin_owner_tag_pkey', ['owner_name', 'tag_id'])
+      .addForeignKeyConstraint('bin_owner_tag_owner_fkey', ['owner_name'], 'bin_owners', ['name'])
+      .addForeignKeyConstraint('bin_owner_tag_tag_fkey', ['tag_id'], 'bin_tags', ['id'])
+      .modifyEnd(binary)
+      .execute();
+    const many = await db
       .selectFrom('bin_owners')
       .select('bin_owners.name')
       .withRelation('items', { table: 'bin_items', foreignKey: 'owner_name', localKey: 'name' }, (q: any) => q.select(['bin_items.id']))
       .explain();
-    expect(plan.find((row: any) => row.table === 'bin_items')).toMatchObject({ type: 'ref', key: 'bin_items_owner_name' });
+    expect(many.find((row: any) => row.table === 'bin_items')).toMatchObject({ type: 'ref', key: 'bin_items_owner_name' });
+    // A belongsToMany: the pivot is found by the owner's key (a prefix of its primary key), the related row by its primary key. With rows
+    // and statistics, so the plan is the one a real table gets (an empty table is read whole, whatever the condition).
+    await db.insertInto('bin_owners').values([{ name: 'Ada' }, { name: 'Grace' }]).execute();
+    await db.insertInto('bin_tags').values(Array.from({ length: 300 }, (_, i) => ({ id: `tag-${i}` }))).execute();
+    await db.insertInto('bin_owner_tag').values([{ owner_name: 'Ada', tag_id: 'tag-1' }, { owner_name: 'Grace', tag_id: 'tag-2' }]).execute();
+    await sql`analyze table bin_owners, bin_tags, bin_owner_tag`.execute(db);
+    const tagged = await (db.selectFrom('bin_owners').select('bin_owners.name') as any).with('bin_tags').explain();
+    expect(tagged.find((row: any) => row.table === 'bin_owner_tag')).toMatchObject({ type: 'ref', key: 'PRIMARY' });
+    expect(tagged.find((row: any) => row.table === 'bin_tags')).toMatchObject({ type: 'eq_ref', key: 'PRIMARY' });
+  });
+
+  it('joins a pivot to the related table across two collations of one character set, attaching only the same text', async () => {
+    await db.schema.createTable('uni_tags').addColumn('id', 'varchar(40)', (c) => c.primaryKey()).modifyEnd(sql`default character set utf8mb4 collate utf8mb4_general_ci`).execute();
+    await db.schema
+      .createTable('uni_owner_tag')
+      .addColumn('owner_name', 'varchar(40)', (c) => c.notNull())
+      .addColumn('tag_id', 'varchar(40)', (c) => c.notNull())
+      .addPrimaryKeyConstraint('uni_owner_tag_pkey', ['owner_name', 'tag_id'])
+      .addForeignKeyConstraint('uni_owner_tag_owner_fkey', ['owner_name'], 'ci_owners', ['name'])
+      .addForeignKeyConstraint('uni_owner_tag_tag_fkey', ['tag_id'], 'uni_tags', ['id'])
+      .modifyEnd(sql`default character set utf8mb4 collate utf8mb4_general_ci`)
+      .execute();
+    await db.insertInto('uni_tags').values([{ id: 'Red' }]).execute();
+    await db.connection().execute(async (connection) => {
+      // The related table's key changed to another collation, as a raw migration may, and a pivot row the foreign key would refuse: 'red' is no tag's id, code point for code point.
+      await sql`set foreign_key_checks = 0`.execute(connection);
+      try {
+        await sql`alter table uni_tags modify id varchar(40) collate utf8mb4_unicode_ci`.execute(connection);
+        await sql`insert into uni_owner_tag (owner_name, tag_id) values ('Ada', 'Red'), ('a', 'red')`.execute(connection);
+      } finally {
+        await sql`set foreign_key_checks = 1`.execute(connection);
+      }
+    });
+    await expect(sql`select count(*) from uni_owner_tag p join uni_tags t on t.id = p.tag_id`.execute(db)).rejects.toThrow(/Illegal mix of collations/);
+    const owners = await (db.selectFrom('ci_owners').select('ci_owners.name') as any).with('uni_tags').withCount('uni_tags', { as: 'count' }).orderBy('ci_owners.name').execute();
+    expect(owners.map((owner: any) => [owner.name, owner.uni_tags.map((tag: any) => tag.id), owner.count])).toEqual([
+      ['a', [], 0],
+      ['Ada', ['Red'], 1],
+    ]);
   });
 
   it('orders by a selection’s alias written in another letter case, as MySQL finds it', async () => {
