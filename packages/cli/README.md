@@ -18,7 +18,7 @@ pnpm marmeon route:list
 pnpm marmeon make:controller ShowNote --module=notes --view
 ```
 
-`marmeon list` prints every command the app has. Every installed package adds its commands, and so does every module that lists
+`marmeon list` prints every command the app has. Every package your app lists adds its commands, and so does every module that lists
 some. With npm, run them as `npx marmeon …`.
 
 Every command runs with `NODE_ENV` `development`, `test` or `production` and stops at any other value; a staging server is

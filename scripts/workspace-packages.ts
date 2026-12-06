@@ -109,6 +109,8 @@ const BUILT_JSON = {
   version: '0.0.0',
   type: 'module',
   exports: { '.': { types: './dist/index.d.ts', default: './dist/index.js' } },
+  // a class may inject only from packages its owner declares at run time
+  peerDependencies: { '@marmeon/core': '*', '@marmeon/http': '*' },
   marmeon: { providers: ['BuiltServiceProvider'] },
 };
 

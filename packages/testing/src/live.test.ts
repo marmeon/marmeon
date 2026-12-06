@@ -1,5 +1,5 @@
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { defineModule, type ApplicationDefinition } from '@marmeon/core';
+import { defineModule, Logger, type ApplicationDefinition } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { Controller, HttpServiceProvider, SharedData, type HttpContext, type Next } from '@marmeon/http';
 import { LIVE_PATH, ServerClosing } from '@marmeon/http/internal';
@@ -241,9 +241,12 @@ describe('live props through the app — the page declares, the stream hints', (
   });
 
   it('a page that follows a channel in an app without @marmeon/live says what to install', async () => {
-    const app = await createTestApp({ ...definition, providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider], middleware: {} }, { env });
+    const errors: string[] = [];
+    const logger: Logger = { debug() {}, info() {}, warn() {}, error: (message: string) => void errors.push(message), child: () => logger };
+    const app = await createTestApp({ ...definition, providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider], middleware: {} }, { env, override: (c) => c.instance(Logger, logger) });
     const answer = await app.withSession({ who: 'ada' }).navigating().get('/boards/7');
     expect(answer.status).toBe(500);
+    expect(errors.join('\n')).toContain("which needs @marmeon/live in the app: marmeon add live (or add LiveServiceProvider to the app's providers; if the app does not boot yet: pnpm add -E @marmeon/live@<version of your app>).");
     expect(() => app.broadcast).toThrow('app.broadcast needs @marmeon/live in the app.');
     expect(LIVE_PATH).toBe('/_marmeon/live');
   });

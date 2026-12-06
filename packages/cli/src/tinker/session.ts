@@ -188,7 +188,7 @@ export class TinkerSession {
         description: 'a text in APP_LOCALE',
         available: translator,
         value: () => {
-          if (!translator) throw new Error('t needs @marmeon/i18n (marmeon add i18n; if it is installed already: marmeon discover).');
+          if (!translator) throw new Error("t needs @marmeon/i18n (add it to the app: marmeon add i18n, or add I18nServiceProvider to the app's providers).");
           const translations = this.scope.make(Translator);
           return (key: string, params?: Record<string, unknown>) => translations.text(key, params);
         },
@@ -436,7 +436,7 @@ export class TinkerSession {
   #problem(key: Own, label: string, pkg: string, name: string): { readonly kind: 'missing' | 'unloadable' | 'unregistered'; readonly message: string } | undefined {
     if (key === 'missing') return { kind: 'missing', message: `${label} needs ${pkg} in your app's package.json, installed (marmeon add ${pkg.replace('@marmeon/', '')}, or install your dependencies).` };
     if (key === 'unloadable') return { kind: 'unloadable', message: `${label} needs ${pkg}: it is installed, but it could not be loaded or lacks ${name} (reinstall it at your app's version).` };
-    if (!this.app.container.has(key)) return { kind: 'unregistered', message: `${label} needs ${pkg}: it is installed, but its provider is not registered (marmeon discover).` };
+    if (!this.app.container.has(key)) return { kind: 'unregistered', message: `${label} needs ${pkg}: it is listed and installed, but its provider is not registered (run marmeon discover; with \`discover: false\`, add its service provider to the app's providers).` };
     return undefined;
   }
 

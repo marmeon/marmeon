@@ -505,7 +505,7 @@ describe('registering a guard', () => {
     const env = { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent', DB_DATABASE: ':memory:' };
     const without = (providers: unknown[]) =>
       createApplication({ root: import.meta.dirname, discover: false, providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, ...providers] as never }, { env });
-    await expect(without([OfficeProvider, AuthServiceProvider])).rejects.toThrow(/\[marmeon:A7\]/);
+    await expect(without([OfficeProvider, AuthServiceProvider])).rejects.toThrow("[marmeon:A7] Signing in needs @marmeon/cache in the app: marmeon add cache (or add CacheServiceProvider to the app's providers).");
     await expect(without([AuthServiceProvider])).resolves.toBeDefined();
     const container = (await without([CacheServiceProvider, OfficeProvider, AuthServiceProvider])).container;
     expect(container.has(RateLimiter)).toBe(true);

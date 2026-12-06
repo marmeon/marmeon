@@ -108,7 +108,7 @@ export type ServerConfig = ConfigOf<typeof ServerConfig>;
 /**
  * Brings the server's configuration — and, in development only, the `Server-Timing` header and the error page's
  * request recorder: both listen to the app's channels until the app shuts down. In production neither is loaded,
- * and no channel gets a subscriber. Found by `marmeon discover` like any installed package.
+ * and no channel gets a subscriber. Found by `marmeon discover` like any package the app lists.
  */
 export class ServerServiceProvider implements ServiceProvider {
   static config = [ServerConfig];

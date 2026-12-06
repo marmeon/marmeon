@@ -359,12 +359,12 @@ describe('the meilisearch driver in an app', () => {
 
   it('stops the start without @marmeon/queue and without the HttpClient of @marmeon/fetch', async () => {
     const noQueue = await rejection(start(FULL, undefined, [DatabaseServiceProvider, FetchServiceProvider, SearchServiceProvider]));
-    expect(noQueue.message).toMatch(/^\[marmeon:Q9\] The search driver "meilisearch" writes through the queue, which needs @marmeon\/queue/);
+    expect(noQueue.message).toMatch(/^\[marmeon:Q9\] The search driver "meilisearch" writes through the queue, which needs @marmeon\/queue \(add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon\/queue@<version of your app>\)\.$/);
     const noFetch = await rejection(
       createApplication({ root: import.meta.dirname, discover: false, providers: [DatabaseServiceProvider, QueueServiceProvider, SearchServiceProvider] }, { env: FULL }).then((app) => {
         running.push(app);
       }),
     );
-    expect(noFetch.message).toMatch(/^\[marmeon:Q9\] SEARCH_DRIVER=meilisearch talks to Meilisearch through the HttpClient of @marmeon\/fetch, which this app does not register/);
+    expect(noFetch.message).toMatch(/^\[marmeon:Q9\] SEARCH_DRIVER=meilisearch talks to Meilisearch through the HttpClient of @marmeon\/fetch, which this app does not register\. Add @marmeon\/fetch to the app: marmeon add fetch \(or add FetchServiceProvider to the app's providers\)\.$/);
   });
 });

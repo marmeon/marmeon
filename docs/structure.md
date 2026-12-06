@@ -76,7 +76,7 @@ The [modules](modules.md#the-application) page lists every option of `defineAppl
 ### `config/`
 
 `config/app.ts` holds the app's own settings: `APP_NAME` and `APP_URL`. Settings that belong to a feature live in its module
-instead, and each installed package brings its own. The [configuration](configuration.md#defining-configuration) page explains
+instead, and each package your app lists brings its own. The [configuration](configuration.md#defining-configuration) page explains
 config definitions.
 
 ### `lang/`
@@ -143,7 +143,7 @@ Three folders appear once you run the app or build it. Git ignores them:
 | Folder | Written by | What it holds |
 | --- | --- | --- |
 | `node_modules/` | the package manager | The dependencies. |
-| `.marmeon/` | `marmeon` itself | The list of installed packages and their providers, the routes the browser may learn, the schema the migrations describe, and after a build the precomputed injection lists. |
+| `.marmeon/` | `marmeon` itself | The list of the packages your app lists and their providers, the routes the browser may learn, the schema the migrations describe, and after a build the precomputed injection lists. |
 | `dist/` | `marmeon build` | The browser's files in `dist/client/` and the server rendering in `dist/server/`. |
 
 `marmeon` does not use `.marmeon/` when it is a link that leads out of the app (a cloned repository can bring one): it neither writes

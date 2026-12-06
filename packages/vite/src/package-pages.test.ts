@@ -187,9 +187,9 @@ describe('virtual:marmeon/pages/<namespace>', () => {
     const root = appWith({ ...statusBoard, 'node_modules/ui-kit/package.json': { name: 'ui-kit', marmeon: { namespace: 'ui-kit' } } }, { 'status-board': '*', 'ui-kit': '*' });
     const plugin = pluginFor(root);
     for (const namespace of ['nope', 'ui-kit', 'x"y', 'App', '']) {
-      expect(() => call(plugin, 'resolveId', `virtual:marmeon/pages/${namespace}`)).toThrow(/no installed package declares that namespace/);
+      expect(() => call(plugin, 'resolveId', `virtual:marmeon/pages/${namespace}`)).toThrow(/no package the app lists declares that namespace/);
     }
-    expect(() => call(plugin, 'load', '\0virtual:marmeon/pages/nope')).toThrow(/no installed package declares that namespace/);
+    expect(() => call(plugin, 'load', '\0virtual:marmeon/pages/nope')).toThrow(/no package the app lists declares that namespace/);
     expect(call(plugin, 'resolveId', 'virtual:marmeon/pages')).toBeUndefined();
     expect(call(plugin, 'load', '\0virtual:marmeon/pages')).toBeUndefined();
   });
@@ -228,7 +228,7 @@ describe('route names in the code of a package', () => {
     expect(transform(join(status, 'dist/views/Page.js'))?.code).toContain('__marmeonReferenceRoutes(["home"])');
   });
 
-  it('are collected from a package that declares only a namespace and is installed below another package', () => {
+  it('are not collected from a package that declares only a namespace and is installed below another package the app lists', () => {
     const nested = appWith({
       'node_modules/host/package.json': { name: 'host', type: 'module', exports: './index.js', dependencies: { 'ui-kit': '*' }, marmeon: { providers: [] } },
       'node_modules/host/index.js': 'export {};\n',
@@ -236,9 +236,20 @@ describe('route names in the code of a package', () => {
       'node_modules/host/node_modules/ui-kit/dist/Page.js': code,
       '.marmeon/routes.json': { version: 1, routes: { home: { method: 'get', path: '/' } }, hidden: {} },
     }, { host: '*' });
-    const directories = uiPackages(nested, ['import']).map((surface) => surface.dir);
-    expect(directories).toEqual([join(nested, 'node_modules/host/node_modules/ui-kit')]);
-    const transform = tracked(nested, directories);
+    expect(uiPackages(nested, ['import'])).toEqual([]);
+  });
+
+  it('are collected from a package the app lists, from the real directory its link points to', () => {
+    const listed = appWith({
+      'store/ui-kit/node_modules/ui-kit/package.json': { name: 'ui-kit', type: 'module', exports: './dist/Page.js', marmeon: { namespace: 'ui-kit' } },
+      'store/ui-kit/node_modules/ui-kit/dist/Page.js': code,
+      '.marmeon/routes.json': { version: 1, routes: { home: { method: 'get', path: '/' } }, hidden: {} },
+    }, { 'ui-kit': '*' });
+    mkdirSync(join(listed, 'node_modules'), { recursive: true });
+    symlinkSync(join(listed, 'store/ui-kit/node_modules/ui-kit'), join(listed, 'node_modules/ui-kit'), 'dir');
+    const directories = uiPackages(listed, ['import']).map((surface) => surface.dir);
+    expect(directories).toEqual([join(listed, 'store/ui-kit/node_modules/ui-kit')]);
+    const transform = tracked(listed, directories);
     expect(transform(join(directories[0]!, 'dist/Page.js'))?.code).toContain('__marmeonReferenceRoutes(["home"])');
   });
 

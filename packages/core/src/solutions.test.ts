@@ -39,6 +39,7 @@ describe('the core solutions', () => {
     const [solution] = await solutions.find(thrown(() => new Container().make(WelcomeService)));
     expect(solution).toMatchObject({ title: 'Bind Mailer in a service provider', command: 'marmeon discover', docs: 'docs/container.md#the-containers-errors' });
     expect(solution?.text).toContain('(needed by WelcomeService)');
+    expect(solution?.text).toContain("If a package provides it, add the package to the app's dependencies and discovery registers its provider.");
   });
 
   it('a scoped service outside a scope, and in a singleton', async () => {

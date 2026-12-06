@@ -345,7 +345,7 @@ The page takes its props from that controller with `PageProps<EditEntryControlle
 pages through the package's own options, not by rendering them from its controllers: there only the name would be checked, not the
 props.
 
-- **Type:** `marmeon route:types` lists every view of every installed package that declares a namespace in `interface Views`, so a
+- **Type:** `marmeon route:types` lists every view of every package your app lists that declares a namespace in `interface Views`, so a
   name with no file behind it is a compile error, as for the app's own pages. The app's `bootstrap/routes.ts` is generated from
   `package.json` files and folders alone; no code of a package runs.
 - **Resolution:** `resolveModulePages()` takes a key of exactly the form `<namespace>::<view>` as the page's name. The keys of the

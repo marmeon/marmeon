@@ -33,6 +33,7 @@
   "dependencies": {
     "@marmeon/cache": "workspace:*",
     "@marmeon/core": "workspace:*",
+    "@marmeon/encryption": "workspace:*",
     "@marmeon/http": "workspace:*",
     "@marmeon/log": "workspace:*",
     "@marmeon/react": "workspace:*",

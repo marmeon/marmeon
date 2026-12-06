@@ -5,8 +5,8 @@ rotation.
 
 ## Installation
 
-Every new Marmeon app has it: it comes as a dependency of `@marmeon/http` and `@marmeon/session`. It needs no third-party
-library. `APP_KEY` is set by `pnpm create marmeon`; `pnpm marmeon key:generate` writes one.
+Every new app lists it in its dependencies, because `@marmeon/http` and `@marmeon/session` need its provider and discovery
+registers only the packages an app lists. It needs no third-party library. `APP_KEY` is set by `pnpm create marmeon`; `pnpm marmeon key:generate` writes one.
 
 ## Encrypting a value
 

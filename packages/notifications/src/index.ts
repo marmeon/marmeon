@@ -118,7 +118,7 @@ export class NotificationServiceProvider implements ServiceProvider {
     const queue: QueueNotification = async (pending, options) => {
       const module = this.#queue;
       if (!module || !container.has(module.Queue)) {
-        throw new NotificationSetupError(withCode('Q6', 'notifications.send() queues the delivery and needs @marmeon/queue (marmeon add queue; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or deliver now: notifications.sendNow().'));
+        throw new NotificationSetupError(withCode('Q6', 'notifications.send() queues the delivery and needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or deliver now: notifications.sendNow().'));
       }
       const { queue: name, connection, delay, tries, backoff } = pending.notification.queue ?? {};
       const when = options.delay ?? delay;
@@ -147,7 +147,7 @@ export class NotificationServiceProvider implements ServiceProvider {
     const registry = container.make(NotificationRegistry);
     container.make(RecipientRegistry);
     if (!container.has(Connections)) {
-      throw new NotificationSetupError(withCode('Q6', 'Notifications keep their rows in the database — register the DatabaseServiceProvider of @marmeon/database (installed packages register it: marmeon discover).'));
+      throw new NotificationSetupError(withCode('Q6', 'Notifications keep their rows in the database — register the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).'));
     }
     // An unknown connection name fails here, with the known ones.
     const connection = container.make(NotificationConfig).connection;

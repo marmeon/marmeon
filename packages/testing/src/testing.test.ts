@@ -203,7 +203,7 @@ describe('the devtools in tests', () => {
   });
 
   it('says when the app does not register the devtools', async () => {
-    await expect(createTestApp(definition, { env, devtools: true })).rejects.toThrow(/does not register @marmeon\/devtools — add it to the app's package\.json/);
+    await expect(createTestApp(definition, { env, devtools: true })).rejects.toThrow(/does not register @marmeon\/devtools — add it to the app so discovery finds its provider: marmeon add devtools/);
   });
 });
 

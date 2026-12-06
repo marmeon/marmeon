@@ -276,7 +276,7 @@ The [service providers](providers.md#testing) page explains when a replacement t
 
 `app.command(name, { args, options })` runs a [console command](console.md) by its name against the test app's own container, config
 and database. The lookup, the flag parsing and the exit codes are those of `marmeon <name>`; nothing is asked, as with `--no-interaction`.
-It needs the `marmeon` package in the app and its `CliServiceProvider` (installed packages register it), and resolves with the exit code and the lines the command printed:
+It needs the `marmeon` package in the app and its `CliServiceProvider` (add `marmeon` to your app's dependencies), and resolves with the exit code and the lines the command printed:
 
 ```ts title="modules/auth/prune.test.ts"
 const run = await app.command('cache:clear');

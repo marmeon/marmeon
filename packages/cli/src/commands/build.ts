@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { Redactor } from '@marmeon/core';
-import { declaredServerModules, runtimeConditions, writeInjectionArtifacts, writeMailViewArtifacts, writeManifest } from '@marmeon/core/internal';
+import { declaredServerModules, DISCOVERY_SAID, runtimeConditions, writeInjectionArtifacts, writeMailViewArtifacts, writeManifest } from '@marmeon/core/internal';
 import { ViteSetupError } from '@marmeon/server';
 import { marmeonEntries, explainConfigError, importVite } from '@marmeon/server/internal';
 import type { CommandInput } from '../command.ts';
@@ -38,19 +38,27 @@ export class BuildCommand {
       const views = writeMailViewArtifacts({ root });
       if (views.views > 0) output.success(`Compiled ${views.views} mail view${views.views === 1 ? '' : 's'} → ${relative(root, views.path)}`);
     }
+    // A value left in the shell would silence the notice of the first step: only this build's own is honoured, and it sets it later.
+    delete process.env[DISCOVERY_SAID];
     if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('route:types')) !== 0) {
       output.error('Not built: marmeon route:types failed — see its error above (it registers the app without booting it, so a broken module or a command name used twice stops it too).');
       return 1;
     }
-    // The schema the migrations describe: a migration that cannot be projected (a table created twice, a change of a table raw SQL made)
-    // stops the build here, not the deploy. A process of its own, like route:types.
-    if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('schema:project')) !== 0) {
-      output.error('Not built: marmeon schema:project failed — see its error above (the migrations describe a schema that cannot be computed).');
-      return 1;
-    }
-    // Only a warning: job classes no module or app provider lists, notification classes no module lists. A process of its own, like route:types, so the app is not booted here.
-    if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('modules:check')) !== 0) {
-      output.warn('marmeon modules:check failed — the build goes on without the check for unlisted jobs and notifications.');
+    // route:types said what discovery reports; the two commands after it, run as processes of their own, do not say it again.
+    process.env[DISCOVERY_SAID] = String(process.pid);
+    try {
+      // The schema the migrations describe: a migration that cannot be projected (a table created twice, a change of a table raw SQL made)
+      // stops the build here, not the deploy. A process of its own, like route:types.
+      if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('schema:project')) !== 0) {
+        output.error('Not built: marmeon schema:project failed — see its error above (the migrations describe a schema that cannot be computed).');
+        return 1;
+      }
+      // Only a warning: job classes no module or app provider lists, notification classes no module lists. A process of its own, like route:types, so the app is not booted here.
+      if (existsSync(join(root, 'bootstrap', 'app.ts')) && (await spawn('modules:check')) !== 0) {
+        output.warn('marmeon modules:check failed — the build goes on without the check for unlisted jobs and notifications.');
+      }
+    } finally {
+      delete process.env[DISCOVERY_SAID];
     }
     // Only a warning here: `marmeon check` is what fails on them.
     try {

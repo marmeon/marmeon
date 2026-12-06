@@ -379,7 +379,7 @@ async function importTexts(path: string): Promise<Tree> {
 type PackageText = ReturnType<typeof packageTexts>[number];
 
 /**
- * The installed packages that declare a namespace and language files, in dependency order. An app without a `package.json` has no
+ * The packages the app lists that declare a namespace and language files, in dependency order. An app without a `package.json` has no
  * packages. Read under the server's conditions, and only `lang`: a package may map its client entry for the browser alone.
  */
 function packagesWithTexts(root: string): readonly PackageText[] {

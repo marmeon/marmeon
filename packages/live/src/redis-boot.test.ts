@@ -15,6 +15,17 @@ class BrokenClient extends RedisConnections {
 }
 
 describe('LIVE_DRIVER=redis', () => {
+  it('stops the start without the Redis provider and says how to add it', async () => {
+    const started = createApplication({
+      root: import.meta.dirname,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, LiveServiceProvider],
+    }, { env: { APP_KEY: generateKey(), LIVE_DRIVER: 'redis', REDIS_URL: 'redis://127.0.0.1:1', APP_NAME: 'Live' } });
+    await expect(started).rejects.toThrow(
+      '[marmeon:H7] LIVE_DRIVER=redis needs @marmeon/redis and its provider (add it to the app: marmeon add redis; if the app does not boot yet: pnpm add -E @marmeon/redis@<version of your app>).',
+    );
+  });
+
   it('loads the Redis client when the app starts — a broken install fails the start, not the first hint', async () => {
     const started = createApplication({
       root: import.meta.dirname,
