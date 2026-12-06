@@ -3,7 +3,9 @@ import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
 import { createHttpKernel } from '@marmeon/server';
 import { describe, expect, it } from 'vitest';
+import { StoreCache } from './cache.ts';
 import { CacheServiceProvider } from './index.ts';
+import { MemoryStore } from './stores/memory.ts';
 import { limitOf } from './internal.ts';
 import { clientKey, Limit, RateLimiter, throttle } from './rate-limiter.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
@@ -237,6 +239,28 @@ describe('throttle()', () => {
 
   it('is named after its limiter (route:list)', () => {
     expect(throttle('login').name).toBe('throttle:login');
+  });
+});
+
+describe('RateLimiter.attempts()', () => {
+  const open = () => {
+    const store = new MemoryStore();
+    const cache = new StoreCache({ store, locks: store });
+    return { cache, limiter: new RateLimiter(cache) };
+  };
+
+  it('reads 0 when the key holds no count, whatever else it holds', async () => {
+    const { cache, limiter } = open();
+    expect(await limiter.attempts('k')).toBe(0);
+    await cache.put('limiter:k', 'abc');
+    expect(await limiter.attempts('k')).toBe(0);
+    expect(await limiter.tooManyAttempts('k', 1)).toBe(false);
+    await cache.put('limiter:k', { n: 5 });
+    expect(await limiter.attempts('k')).toBe(0);
+    await cache.put('limiter:k', 2 ** 53);
+    expect(await limiter.attempts('k')).toBe(0);
+    expect(await limiter.hit('k', 60)).toBe(1);
+    expect(await limiter.attempts('k')).toBe(1);
   });
 });
 

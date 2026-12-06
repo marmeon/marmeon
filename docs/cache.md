@@ -102,7 +102,7 @@ transactions on its own connection, and MySQL reports an upsert that changed not
 the affected rows of an upsert. An `add` and a lock delete the expired row, then insert. A duplicate key on `add` means the key
 is taken. On a lock it means the lock is held: its owner extends it and gets `true`, anyone else gets `false`. When InnoDB picks one
 of several racing callers as a deadlock victim, the cache looks for a live row and tries again a few times before it throws.
-`unlock` and `forceUnlock` run a deadlocked delete again the same way, and throw only if every attempt deadlocks. A counter is one statement, and the count comes back with the statement's own result.
+`unlock` and `forceUnlock` run a deadlocked delete again the same way, and throw only if every attempt deadlocks. A counter is one statement, and so is its refusal at the bound; the count comes back with the statement's own result.
 
 The tables must be exactly what the migration of `marmeon make:cache-table` creates: the same columns and types, text columns that compare
 byte by byte (`profile:aB3` and `profile:Ab3` stay two keys), one unique index on `key`, the same other indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table), and the InnoDB engine. On
@@ -127,14 +127,52 @@ never share a value, a count or a lock.
 | `ttlSeconds(key)` | Seconds until the key expires, or `undefined`. |
 | `flush()` | Removes every entry. Locks stay. |
 
-Values are stored as JSON, so they must survive `JSON.stringify()`: a `Date` comes back as a string. Expiry follows the app's
-clock, so `app.travel()` in a test moves it, except on Redis, whose keys expire by Redis' own clock.
+Expiry follows the app's clock, so `app.travel()` in a test moves it, except on Redis, whose keys expire by Redis' own clock.
+
+### Values
+
+The cache stores `JSON.stringify(value)` and reads it back with `JSON.parse()`. Every driver does the same, so a value reads
+back alike whether you run `memory` in a test and `redis` in production.
+
+The cache refuses a value that has no JSON form with a `TypeError` and error [S11](errors.md#server-error-codes). It checks
+before it writes, so nothing is written and a value already stored under the key stays. Refused are a function, a symbol, a
+`BigInt` (also inside an object or a list), an object that refers to itself, and a value whose own `toJSON()` throws or returns
+nothing. A nested `toJSON()` that returns nothing drops its field, like `undefined`.
+
+Everything else follows the rules of JSON, on every driver:
+
+- `NaN` and `Infinity` come back as `null`, and `-0` as `0`.
+- A `Date` comes back as its ISO string, a `Map` or a `Set` as `{}`, and a class instance as a plain object with its own fields.
+- In an object, a field that is `undefined`, a function or a symbol disappears. In a list, each becomes `null`.
+
+`undefined` is no value. `put(key, undefined)` and `add(key, undefined)` throw S11, because there is nothing to write. To remove a
+key, use `forget()`. `remember()` returns an `undefined` result without storing it, so a miss computes again. To cache a miss,
+return `null` from `compute`.
+
+Entries written before this version read as follows. A `database` or `redis` entry written for `undefined`, a function or a
+symbol reads `null` until it is overwritten or expires. A `file` entry without a value counts as absent.
 
 `add()` and `increment()` are atomic in every store, and across processes in the `file`, `database` and `redis` stores. Of two
 `add()` calls at once, exactly one stores its value. Two processes that count at once never lose a count. A new key of
 `increment()` gets the time to live, and an existing one keeps its expiry, so a window does not start over with every hit.
 
 `remember()` is no lock: when two requests miss at once, both compute the value. When the work must run only once, take a lock.
+
+### Counters
+
+`increment()` counts in whole numbers from -9,007,199,254,740,991 to 9,007,199,254,740,991 (`Number.MAX_SAFE_INTEGER`). A key holds
+a counter when it holds such a number. Anything else starts over at the step, with the new expiry: a missing or expired key, a
+fraction, a string (also the string `"5"`), an object, a boolean, `null`, and a whole number outside the range, such as one you
+stored with `put()`.
+
+A step that would take the count past the range throws a `RangeError` with error [S11](errors.md#server-error-codes). The count and
+its expiry stay as they were, and a smaller step that still fits counts. A step the other way counts too. Every built-in driver
+gives the same answer, and the check is part of the atomic step, so two processes counting at the edge at once get exactly the
+steps that fit.
+
+A whole number stored outside the range reads with `get()` as the nearest double. This includes a `database` or `redis` counter
+of an earlier version that counted past it. `increment()` starts over at the step with the new expiry, and
+`RateLimiter.attempts()` reads 0.
 
 ## Locks
 
@@ -183,7 +221,7 @@ export class ExportNotesController extends Controller {
 - **`forceRelease()`** frees it, whoever holds it. **`owned()`** says whether this object holds it now.
 
 Each lock object has a random owner token. `cache.lock(name, ttl, owner)` makes an object with a known owner, so a job can
-release a lock that a request took, given the lock's `owner`. The time to live must be positive.
+release a lock that a request took, given the lock's `owner`. The time to live must be positive, and `owner` a non-empty string.
 
 ```ts
 const exported = await this.#cache.lock('report', 60).get(() => this.#exports.build(ctx.user.id));

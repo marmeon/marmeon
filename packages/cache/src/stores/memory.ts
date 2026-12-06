@@ -1,5 +1,6 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
+import { decodeValue, encodeValue } from '../values.ts';
 
 /** Every this many writes, `#sweep` looks at `SWEEP_BATCH` entries: more checked than written, so expired ones cannot pile up. */
 const SWEEP_EVERY = 32;
@@ -10,7 +11,7 @@ const SWEEP_BATCH = 128;
  * operation runs synchronously — no `await` between reading and writing a key.
  */
 export class MemoryStore implements CacheStore, LockStore {
-  readonly #entries = new Map<string, { raw: string | undefined; expires: number | null }>();
+  readonly #entries = new Map<string, { raw: string; expires: number | null }>();
   readonly #locks = new Map<string, { owner: string; expires: number }>();
   readonly #clock: Clock;
   #writes = 0;
@@ -26,12 +27,13 @@ export class MemoryStore implements CacheStore, LockStore {
   }
 
   async write(key: string, entry: CacheEntry): Promise<void> {
-    this.#set(key, entry);
+    this.#set(key, encodeValue(entry.value, key), entry.expires);
   }
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
+    const raw = encodeValue(entry.value, key);
     if (this.#alive(key)) return false;
-    this.#set(key, entry);
+    this.#set(key, raw, entry.expires);
     return true;
   }
 
@@ -39,10 +41,11 @@ export class MemoryStore implements CacheStore, LockStore {
     const entry = this.#alive(key);
     if (entry && Number.isSafeInteger(entry.value)) {
       const value = (entry.value as number) + by;
-      this.#set(key, { value, expires: entry.expires });
+      if (!Number.isSafeInteger(value)) return value; // refused: nothing written
+      this.#set(key, JSON.stringify(value), entry.expires);
       return value;
     }
-    this.#set(key, { value: by, expires });
+    this.#set(key, JSON.stringify(by), expires);
     return by;
   }
 
@@ -87,9 +90,9 @@ export class MemoryStore implements CacheStore, LockStore {
   }
 
   /** Serialized, like every real store: a cached object is a copy, never shared with the caller. */
-  #set(key: string, entry: CacheEntry): void {
+  #set(key: string, raw: string, expires: number | null): void {
     this.#sweepOnWrite();
-    this.#entries.set(key, { raw: JSON.stringify(entry.value) as string | undefined, expires: entry.expires });
+    this.#entries.set(key, { raw, expires });
   }
 
   /**
@@ -125,7 +128,7 @@ export class MemoryStore implements CacheStore, LockStore {
       this.#entries.delete(key);
       return undefined;
     }
-    return { value: stored.raw === undefined ? undefined : (JSON.parse(stored.raw) as unknown), expires: stored.expires };
+    return { value: decodeValue(stored.raw), expires: stored.expires };
   }
 
   #lockHeld(name: string): { owner: string; expires: number } | undefined {

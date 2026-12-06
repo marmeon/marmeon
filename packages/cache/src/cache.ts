@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { countRefused, refuseUndefined } from './values.ts';
 import { SystemClock, durationToMilliseconds, durationToSeconds, err, ok, token, type Clock, type Duration, type Resolver, type Result } from '@marmeon/core';
 
 /**
@@ -7,20 +8,32 @@ import { SystemClock, durationToMilliseconds, durationToSeconds, err, ok, token,
  */
 export interface Cache {
   get<T = unknown>(key: string): Promise<T | undefined>;
-  /** Stores a value; without `ttl` (seconds, or `{ minutes: 5 }`) it never expires. */
+  /**
+   * Stores a value; without `ttl` (seconds, or `{ minutes: 5 }`) it never expires. A value without a JSON form is refused
+   * with S11 and an old value stays. `undefined` is refused too; remove a key with `forget()`. See `docs/cache.md#values`.
+   */
   put(key: string, value: unknown, ttl?: Duration): Promise<void>;
-  /** Stores the value only if the key is absent (or expired); returns whether it did. Atomic: of two at once, one wins. */
+  /**
+   * Stores the value only if the key is absent (or expired); returns whether it did. Atomic: of two at once, one wins.
+   * A value without a JSON form, or `undefined`, is refused with S11. See `docs/cache.md#values`.
+   */
   add(key: string, value: unknown, ttl?: Duration): Promise<boolean>;
   has(key: string): Promise<boolean>;
   forget(key: string): Promise<void>;
   /**
-   * Adds `by` (an integer, negative to count down) to the integer at `key` and returns the result — atomically, in one
-   * step of the store: two processes counting at once never lose a count. A missing key (or one holding no integer)
-   * starts at 0 and gets `ttl`; an existing one keeps its expiry — a rate limit window does not restart with
-   * every hit.
+   * Adds `by` (an integer, negative to count down) to the counter at `key` and returns the result — atomically, in one
+   * step of the store: two processes counting at once never lose a count. A counter is a whole number within
+   * ±`Number.MAX_SAFE_INTEGER`; a missing key (or one holding anything else) starts at 0 and gets `ttl`; an existing one
+   * keeps its expiry — a rate limit window does not restart with every hit. `by` defaults to 1; one that is not a safe
+   * integer throws a `TypeError`. A step past the range throws a `RangeError` (S11); a built-in store keeps the count as it
+   * was. See `docs/cache.md#counters`.
    */
   increment(key: string, by?: number, ttl?: Duration): Promise<number>;
-  /** The cached value, or `compute()` stored for `ttl`. Not a lock: two misses at once both compute. */
+  /**
+   * The cached value, or `compute()` stored for `ttl`. Not a lock: two misses at once both compute. A result of `undefined`
+   * is returned but not stored, so the next call computes again; a result without a JSON form is refused with S11 after
+   * `compute` ran. See `docs/cache.md#values`.
+   */
   remember<T>(key: string, ttl: Duration | undefined, compute: () => T | Promise<T>): Promise<T>;
   /** Seconds until the key expires, undefined if absent or without expiry. */
   ttlSeconds(key: string): Promise<number | undefined>;
@@ -32,8 +45,8 @@ export interface Cache {
    */
   prune(): Promise<number | undefined>;
   /**
-   * An atomic lock, held for at most `ttl` (seconds, or `{ seconds: 30 }`; it expires, so a crashed holder cannot block forever). `owner` restores a
-   * lock taken elsewhere (another request, a job) to release it. See `docs/cache.md#locks`.
+   * An atomic lock, held for at most `ttl` (seconds, or `{ seconds: 30 }`; it expires, so a crashed holder cannot block forever). `owner` (a non-empty
+   * string) restores a lock taken elsewhere (another request, a job) to release it. See `docs/cache.md#locks`.
    */
   lock(name: string, ttl: Duration, owner?: string): Lock;
 }
@@ -53,12 +66,18 @@ export interface CacheEntry {
 export interface CacheStore {
   /** The entry, if present and not expired. */
   read(key: string): Promise<CacheEntry | undefined>;
+  /**
+   * Replaces the entry. The value arrives as its JSON form and is never `undefined`: the cache refuses a value without one with
+   * S11 before a store sees it, and `read` gives it back as `JSON.parse(JSON.stringify(value))` does. See `docs/cache.md#values`.
+   */
   write(key: string, entry: CacheEntry): Promise<void>;
-  /** Writes `entry` only if the key is absent or expired — atomically. Whether it wrote. */
+  /** Writes `entry` (a value as for `write`) only if the key is absent or expired — atomically. Whether it wrote. See `docs/cache.md#values`. */
   add(key: string, entry: CacheEntry): Promise<boolean>;
   /**
-   * Adds `by` to the integer at `key` — atomically — and returns the new value. Absent, expired or not an integer: the
-   * key starts over at `by` and expires at `expires`. An existing integer keeps its expiry.
+   * Adds `by` to the counter at `key` — atomically — and returns the new value. A counter is a whole number within
+   * ±`Number.MAX_SAFE_INTEGER`. Absent, expired or no counter: the key starts over at `by` and expires at `expires`. A
+   * counter keeps its expiry. A step past the range writes nothing (value and expiry stay) and returns a number outside the
+   * range — the refused sum, or `±Infinity` — which the cache reports as S11. See `docs/cache.md#counters`.
    */
   increment(key: string, by: number, expires: number | null): Promise<number>;
   delete(key: string): Promise<void>;
@@ -127,6 +146,9 @@ export class Lock {
   constructor(store: LockStore, options: { name: string; key: string; seconds: number; owner?: string; clock: Clock }) {
     if (!(options.seconds > 0) || !Number.isFinite(options.seconds)) {
       throw new TypeError(`A lock needs a positive number of seconds after which it expires (got ${options.seconds} for "${options.name}").`);
+    }
+    if (options.owner !== undefined && (typeof options.owner !== 'string' || options.owner === '')) {
+      throw new TypeError(`A lock owner is a non-empty string (got ${typeof options.owner === 'string' ? 'an empty string' : typeof options.owner} for "${options.name}").`);
     }
     this.#store = store;
     this.name = options.name;
@@ -221,10 +243,12 @@ export class StoreCache implements Cache {
   }
 
   async put(key: string, value: unknown, ttl?: Duration): Promise<void> {
+    if (value === undefined) refuseUndefined(key, 'put');
     await this.#store.write(this.#prefix + key, { value, expires: expiresAt(this.#clock, ttl) });
   }
 
-  add(key: string, value: unknown, ttl?: Duration): Promise<boolean> {
+  async add(key: string, value: unknown, ttl?: Duration): Promise<boolean> {
+    if (value === undefined) refuseUndefined(key, 'add');
     return this.#store.add(this.#prefix + key, { value, expires: expiresAt(this.#clock, ttl) });
   }
 
@@ -238,14 +262,17 @@ export class StoreCache implements Cache {
 
   async increment(key: string, by = 1, ttl?: Duration): Promise<number> {
     if (!Number.isSafeInteger(by)) throw new TypeError(`cache.increment() counts in integers (got ${by} for "${key}").`);
-    return this.#store.increment(this.#prefix + key, by, expiresAt(this.#clock, ttl));
+    const count = await this.#store.increment(this.#prefix + key, by, expiresAt(this.#clock, ttl));
+    // A store that refuses writes nothing and answers a number outside the range (see `CacheStore.increment`).
+    if (!Number.isSafeInteger(count)) throw countRefused(key, by);
+    return count;
   }
 
   async remember<T>(key: string, ttl: Duration | undefined, compute: () => T | Promise<T>): Promise<T> {
     const entry = await this.#store.read(this.#prefix + key);
     if (entry) return entry.value as T;
     const value = await compute();
-    await this.put(key, value, ttl);
+    if (value !== undefined) await this.put(key, value, ttl);
     return value;
   }
 

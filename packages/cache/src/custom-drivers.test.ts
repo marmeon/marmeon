@@ -1,4 +1,4 @@
-import { createApplication, Logger, SystemClock, type Application, type ServiceProviderClass } from '@marmeon/core';
+import { createApplication, errorCodeOf, Logger, SystemClock, type Application, type ServiceProviderClass } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { silent } from './__fixtures__/stores.ts';
 import { Cache, StoreCache, type CacheDriver, type CacheDriverFactory, type CacheEntry, type CacheStore, type LockStore } from './cache.ts';
@@ -14,6 +14,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 class DictStore implements CacheStore {
   readonly entries = new Map<string, CacheEntry>();
   readonly keys: unknown[] = [];
+  readonly deleted: string[] = [];
   pruned = 0;
   prune?: () => Promise<number>;
   readonly #keepsExpired: boolean;
@@ -42,6 +43,7 @@ class DictStore implements CacheStore {
     return value;
   }
   async delete(key: string): Promise<void> {
+    this.deleted.push(key);
     this.entries.delete(key);
   }
   async clear(): Promise<void> {
@@ -166,9 +168,136 @@ describe('a cache driver of a provider', () => {
       expect(locks.calls).toEqual([['lock', '7', expect.any(String)]]);
       locks.calls.length = 0;
       // An owner that is empty would match a lock with no owner: refused before the driver sees it.
-      await expect(cache.lock('report', 5, '').get()).rejects.toThrow(/non-empty string/);
-      await expect(cache.lock('report', 5, '').release()).rejects.toThrow(/non-empty string/);
+      expect(() => cache.lock('report', 5, '')).toThrow(/non-empty string/);
       expect(locks.calls).toEqual([]);
+    });
+
+    it('never lets the driver see a value without a JSON form, and refuses put() of undefined with S11', async () => {
+      const store = new DictStore();
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const cache = app.container.make(Cache);
+      await cache.put('k', 'kept');
+      store.keys.length = 0;
+      store.deleted.length = 0;
+      const put = await cache.put('k', () => 1).catch((caught: unknown) => caught);
+      const add = await cache.add('k', 10n).catch((caught: unknown) => caught);
+      expect(errorCodeOf(put)).toBe('S11');
+      expect(errorCodeOf(add)).toBe('S11');
+      // add() reads the key first, so a driver that saw the call would have recorded it.
+      expect(store.keys).toEqual([]);
+      expect(store.entries.get('k')?.value).toBe('kept');
+      const undef = await cache.put('k', undefined).catch((caught: unknown) => caught);
+      expect(errorCodeOf(undef)).toBe('S11');
+      expect(store.keys).toEqual([]);
+      expect(store.deleted).toEqual([]);
+      expect(store.entries.get('k')?.value).toBe('kept');
+    });
+
+    it('gives the caller a copy of what the driver read: changing a result never changes the cache', async () => {
+      const store = new DictStore();
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const cache = app.container.make(Cache);
+      await cache.put('k', { list: [1] });
+      const first = (await cache.get<{ list: number[] }>('k'))!;
+      first.list.push(2);
+      const second = (await cache.get<{ list: number[] }>('k'))!;
+      expect(second).toEqual({ list: [1] });
+      expect(second).not.toBe(first);
+      const hit = (await cache.remember('k', 60, () => ({ list: [] })))!;
+      (hit as { list: number[] }).list.push(3);
+      expect(await cache.get('k')).toEqual({ list: [1] });
+    });
+
+    it('holds a driver whose read returns a value without a JSON form to the contract', async () => {
+      const store = new DictStore();
+      store.entries.set('k', { value: 10n, expires: null });
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const error = await app.container.make(Cache).get('k').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TypeError);
+      expect(errorCodeOf(error)).toBeUndefined();
+      expect((error as Error).message).toMatch(/read\(\) returned a value/);
+    });
+
+    it('lets a driver\'s own TypeError from read() through the start unchanged', async () => {
+      const failure = new TypeError('fetch failed');
+      // It goes down right after the counter is written, so the failure meets the probe that reads the count back.
+      class Unreachable extends DictStore {
+        #down = false;
+        override async increment(key: string, by: number, expires: number | null): Promise<number> {
+          const count = await super.increment(key, by, expires);
+          this.#down = true;
+          return count;
+        }
+        override async read(key: string): Promise<CacheEntry | undefined> {
+          if (this.#down) throw failure;
+          return super.read(key);
+        }
+      }
+      const error = await boot([pluginProvider('Down', { dict: dict(new Unreachable()) })]).catch((caught: unknown) => caught);
+      expect(error).toBe(failure);
+    });
+
+    it('stops the start with S1 and the contract error as cause for a driver that reads a count as a BigInt', async () => {
+      class BigCounts extends DictStore {
+        override async read(key: string): Promise<CacheEntry | undefined> {
+          const entry = await super.read(key);
+          return entry && typeof entry.value === 'number' ? { ...entry, value: BigInt(entry.value) } : entry;
+        }
+      }
+      const error = await boot([pluginProvider('Big', { dict: dict(new BigCounts()) })]).catch((caught: unknown) => caught);
+      expect(errorCodeOf(error)).toBe('S1');
+      expect((error as Error).cause).toBeInstanceOf(TypeError);
+      expect(errorCodeOf((error as Error).cause)).toBeUndefined();
+    });
+
+    it('gives a read of a value without a JSON form a TypeError without a code, with the stringify error as cause', async () => {
+      const store = new DictStore();
+      store.entries.set('k', { value: 10n, expires: null });
+      const guarded = guardDriver('dict', { store, locks: new DictLocks() }, new SystemClock());
+      const error = await guarded.store.read('k').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TypeError);
+      expect(errorCodeOf(error)).toBeUndefined();
+      expect((error as Error).cause).toBeInstanceOf(TypeError);
+    });
+
+    it.each([
+      ['as text', (value: number) => String(value)],
+      ['as a BigInt', (value: number) => BigInt(value)],
+    ])('stops the start for a driver that reads a count back %s', async (_name, convert) => {
+      class TextCounts extends DictStore {
+        override async read(key: string): Promise<CacheEntry | undefined> {
+          const entry = await super.read(key);
+          return entry && typeof entry.value === 'number' ? { ...entry, value: convert(entry.value) } : entry;
+        }
+      }
+      await expect(boot([pluginProvider('Counts', { dict: dict(new TextCounts()) })])).rejects.toThrow(/read\(\) does not give back the count increment\(\) wrote/);
+    });
+
+    it('hands the driver the JSON form of a value, never the caller\'s object', async () => {
+      const store = new DictStore();
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const cache = app.container.make(Cache);
+      await cache.put('date', new Date(0));
+      expect(await cache.get('date')).toBe('1970-01-01T00:00:00.000Z');
+      expect(store.entries.get('date')?.value).toBe('1970-01-01T00:00:00.000Z');
+      let calls = 0;
+      await cache.put('stateful', { toJSON: () => (++calls === 1 ? 1 : undefined) });
+      expect(store.entries.get('stateful')?.value).toBe(1);
+      expect(await cache.add('stateful2', { toJSON: () => (++calls === 2 ? 2 : undefined) })).toBe(true);
+      expect(store.entries.get('stateful2')?.value).toBe(2);
+      const object = { a: 1 };
+      await cache.put('object', object);
+      object.a = 2;
+      expect(await cache.get('object')).toEqual({ a: 1 });
+    });
+
+    it('counts an entry a driver returns without a value as absent', async () => {
+      const store = new DictStore();
+      store.entries.set('p:k', { value: undefined, expires: null });
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })], { CACHE_PREFIX: 'p:' });
+      const cache = app.container.make(Cache);
+      expect(await cache.has('k')).toBe(false);
+      expect(await cache.get('k')).toBeUndefined();
     });
 
     it('refuses what is no text when it reaches the wrapper', async () => {
@@ -209,9 +338,46 @@ describe('a cache driver of a provider', () => {
 
     it('refuses an increment that does not answer with an integer', async () => {
       const store = new DictStore();
-      store.increment = async () => '5' as unknown as number;
       await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      store.increment = async () => '5' as unknown as number;
       await expect(app.container.make(Cache).increment('hits')).rejects.toThrow(/must return the new integer/);
+    });
+
+    it.each([
+      ['an integer past the range', 2 ** 53],
+      ['a negative integer past the range', -(2 ** 53)],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['1e300', 1e300],
+    ])('reports %s from a driver as a refused count with S11', async (_name, answer) => {
+      const store = new DictStore();
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      store.increment = async () => answer;
+      const error = await app.container.make(Cache).increment('k').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(RangeError);
+      expect(errorCodeOf(error)).toBe('S11');
+    });
+
+    it('passes the error of a driver whose increment throws on, without a code', async () => {
+      const store = new DictStore();
+      const failure = new Error('x');
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      store.increment = async () => {
+        throw failure;
+      };
+      const error = await app.container.make(Cache).increment('k').catch((caught: unknown) => caught);
+      expect(error).toBe(failure);
+      expect(errorCodeOf(error)).toBeUndefined();
+    });
+
+    it.each([['NaN', Number.NaN], ['text', '5'], ['a fraction', 1.5]])('holds a driver that answers %s to the contract, without a code', async (_name, answer) => {
+      const store = new DictStore();
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      store.increment = async () => answer as number;
+      const error = await app.container.make(Cache).increment('k').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as Error).message).toMatch(/must return the new integer/);
+      expect(errorCodeOf(error)).toBeUndefined();
     });
   });
 

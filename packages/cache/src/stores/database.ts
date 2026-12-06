@@ -3,6 +3,7 @@ import { SystemClock, type Clock } from '@marmeon/core';
 import type { MysqlTableShape } from '@marmeon/database/internal';
 import type { Connection } from '@marmeon/database';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
+import { COUNT_LIMIT, decodeValue, encodeValue } from '../values.ts';
 
 /** The tables `marmeon make:cache-table` creates (the app owns the migration; the store types them itself). */
 export const CACHE_TABLE = 'cache';
@@ -77,22 +78,24 @@ export class DatabaseStore implements CacheStore, LockStore {
       await sql`delete from cache where "key" = ${k} and expiration <= ${now}`.execute(db);
       return undefined;
     }
-    return { value: JSON.parse(row.value) as unknown, expires: row.expiration === null ? null : Number(row.expiration) };
+    return { value: decodeValue(row.value), expires: row.expiration === null ? null : Number(row.expiration) };
   }
 
   async write(key: string, entry: CacheEntry): Promise<void> {
+    const text = encodeValue(entry.value, key);
     const { db, sql, driver } = await this.#use();
     const k = storedKey(driver, key);
     if (driver === 'mysql') {
-      await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires}) as new
+      await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires}) as new
         on duplicate key update value = new.value, expiration = new.expiration`.execute(db);
       return;
     }
-    await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires})
+    await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires})
       on conflict ("key") do update set value = excluded.value, expiration = excluded.expiration`.execute(db);
   }
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
+    const text = encodeValue(entry.value, key);
     const { db, sql, driver, isUniqueViolation } = await this.#use();
     const k = storedKey(driver, key);
     const now = this.#clock.now();
@@ -103,7 +106,7 @@ export class DatabaseStore implements CacheStore, LockStore {
       for (let attempt = 1; ; attempt++) {
         try {
           await sql`delete from cache where "key" = ${k} and expiration is not null and expiration <= ${now}`.execute(db);
-          await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires})`.execute(db);
+          await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires})`.execute(db);
           return true;
         } catch (error) {
           if (isUniqueViolation(error)) return false;
@@ -115,7 +118,7 @@ export class DatabaseStore implements CacheStore, LockStore {
       }
     }
     // Inserts a new row, or replaces an expired one; a live row stays and nothing is returned.
-    const { rows } = await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires})
+    const { rows } = await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires})
       on conflict ("key") do update set value = excluded.value, expiration = excluded.expiration
       where cache.expiration is not null and cache.expiration <= ${now}
       returning "key"`.execute(db);
@@ -127,25 +130,34 @@ export class DatabaseStore implements CacheStore, LockStore {
     const k = storedKey(driver, key);
     const now = this.#clock.now();
     if (driver === 'mysql') return this.#incrementMysql(db, sql, k, by, expires, now);
-    // A live integer is counted on (keeping its expiry); anything else starts over at `by` with the new expiry. (SQLite gets
-    // every JavaScript number as a REAL: `by` is cast, or 1 + 1 would be stored as '2.0'.)
+    // A live counter (a canonical integer within ±COUNT_LIMIT) is counted on, keeping its expiry; anything else starts over at `by`
+    // with the new expiry. A step past the range changes nothing: the `where` of the update fails and no row comes back. The cast
+    // of the stored text only ever runs inside a `case` branch that checked its form (Postgres does not promise the order of `and`).
+    // (SQLite gets every JavaScript number as a REAL: numbers are cast, or 1 + 1 would be stored as '2.0'.)
     const byDriver = {
       pgsql: {
-        counting: sql`(cache.expiration is null or cache.expiration > ${now}) and cache.value ~ '^-?[0-9]{1,18}$'`,
-        sum: sql`(cast(cache.value as bigint) + ${by})::text`,
+        counting: sql`((cache.expiration is null or cache.expiration > ${now}) and case when cache.value ~ '^(0|-?[1-9][0-9]{0,15})$' then cast(cache.value as bigint) between cast(${-COUNT_LIMIT} as bigint) and cast(${COUNT_LIMIT} as bigint) else false end)`,
+        sum: sql`(cast(cache.value as bigint) + cast(${by} as bigint))`,
+        within: (total: ReturnType<typeof sql>) => sql`${total} between cast(${-COUNT_LIMIT} as bigint) and cast(${COUNT_LIMIT} as bigint)`,
+        text: (total: ReturnType<typeof sql>) => sql`(${total})::text`,
       },
       sqlite: {
-        counting: sql`(cache.expiration is null or cache.expiration > ${now}) and cast(cast(cache.value as integer) as text) = cache.value`,
-        sum: sql`cast(cast(cache.value as integer) + cast(${by} as integer) as text)`,
+        counting: sql`((cache.expiration is null or cache.expiration > ${now}) and cast(cast(cache.value as integer) as text) = cache.value and cast(cache.value as integer) between cast(${-COUNT_LIMIT} as integer) and cast(${COUNT_LIMIT} as integer))`,
+        sum: sql`(cast(cache.value as integer) + cast(${by} as integer))`,
+        within: (total: ReturnType<typeof sql>) => sql`${total} between cast(${-COUNT_LIMIT} as integer) and cast(${COUNT_LIMIT} as integer)`,
+        text: (total: ReturnType<typeof sql>) => sql`cast(${total} as text)`,
       },
       mysql: undefined,
     } satisfies Record<(typeof DATABASE_STORE_DRIVERS)[number], unknown>;
-    const { counting, sum } = byDriver[driver]!;
+    const { counting, sum, within, text } = byDriver[driver]!;
     const { rows } = await sql<{ value: string }>`insert into cache ("key", value, expiration) values (${k}, ${String(by)}, ${expires})
       on conflict ("key") do update set
-        value = case when ${counting} then ${sum} else excluded.value end,
+        value = case when ${counting} then ${text(sum)} else excluded.value end,
         expiration = case when ${counting} then cache.expiration else excluded.expiration end
+      where case when ${counting} then ${within(sum)} else true end
       returning value`.execute(db);
+    // No row: the step was refused, and it can only be a step in the direction of `by`.
+    if (rows.length === 0) return by > 0 ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
     return Number(rows[0]!.value);
   }
 
@@ -154,20 +166,23 @@ export class DatabaseStore implements CacheStore, LockStore {
    * isolated connection is shared without a lock, and the affected rows of an upsert are not used. It relies on the assignments of
    * `ON DUPLICATE KEY UPDATE` running left to right and on `LAST_INSERT_ID()` seeing what `LAST_INSERT_ID(expr)` set earlier in
    * the same statement: `expiration` is decided first, from the row as it was, and leaves whether the row counted in
-   * `LAST_INSERT_ID()` for `value`. `cache` must never get an AUTO_INCREMENT column: that would own `insertId`.
+   * `LAST_INSERT_ID()` for `value`. A step past ±COUNT_LIMIT keeps `value` (and `expiration`, the counting branch) as it was, and
+   * `LAST_INSERT_ID` carries the refused sum (at most 2^54, it fits 64 bits), which comes back as ±Infinity. The stored text is
+   * cast only where `if()` checked its form: in strict mode a cast of a non-number in a data-change statement is an error.
+   * `cache` must never get an AUTO_INCREMENT column: that would own `insertId`.
    */
   async #incrementMysql(db: Connection<any>, sql: Sql, k: string, by: number, expires: number | null, now: number): Promise<number> {
     const result = await sql`insert into cache ("key", value, expiration)
       values (${k}, cast(cast(last_insert_id(cast(${by} as signed)) as signed) as char), ${expires}) as new
       on duplicate key update
-        expiration = if(last_insert_id((cache.expiration is null or cache.expiration > ${now}) and regexp_like(cache.value, '^-?[0-9]{1,18}$')), cache.expiration, new.expiration),
-        value = cast(cast(last_insert_id(if(last_insert_id(), cast(cache.value as signed) + cast(${by} as signed), cast(${by} as signed))) as signed) as char)`.execute(db);
+        expiration = if(last_insert_id((cache.expiration is null or cache.expiration > ${now}) and if(regexp_like(cache.value, '^(0|-?[1-9][0-9]{0,15})$'), cast(cache.value as signed) between cast(${-COUNT_LIMIT} as signed) and cast(${COUNT_LIMIT} as signed), 0)), cache.expiration, new.expiration),
+        value = if(cast(last_insert_id(if(last_insert_id(), cast(cache.value as signed) + cast(${by} as signed), cast(${by} as signed))) as signed) between cast(${-COUNT_LIMIT} as signed) and cast(${COUNT_LIMIT} as signed), cast(cast(last_insert_id() as signed) as char), cache.value)`.execute(db);
     // A count of 0 has no insert id. Taking it for 0 is right then; a branch that lost its LAST_INSERT_ID would answer 0 for every
     // call too, which a rate limiter reads as "under the limit" — the tests count every branch.
-    const id = result.insertId ?? 0n;
     // The server's LAST_INSERT_ID is unsigned; mysql2 reads the id signed, so a negative count arrives as -n, and asIntN also covers a driver that reports 2^64 - n.
-    // (The stored value is cast back to signed in the statement.)
-    return Number(BigInt.asIntN(64, id));
+    const id = BigInt.asIntN(64, BigInt(result.insertId ?? 0n));
+    if (id > BigInt(COUNT_LIMIT) || id < -BigInt(COUNT_LIMIT)) return id > 0n ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+    return Number(id);
   }
 
   async delete(key: string): Promise<void> {
@@ -318,9 +333,4 @@ export function storedKey(driver: DatabaseStoreConnection['driver'], key: string
   const points = [...key];
   if (points.length <= MYSQL_KEY_LIMIT) return key;
   return `${points.slice(0, MYSQL_KEY_PREFIX).join('')}#${createHash('sha256').update(key).digest('hex')}`;
-}
-
-/** JSON text; `undefined` (which JSON has not) is stored as `null`. */
-function serialize(value: unknown): string {
-  return JSON.stringify(value) ?? 'null';
 }
