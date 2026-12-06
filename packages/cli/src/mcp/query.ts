@@ -24,12 +24,12 @@ const NO_DATABASE = 'This app has no database (@marmeon/database is not installe
 
 /**
  * One read-only query on a connection of the app, through `marmeon db:query`. The database keeps the connection read-only, which is
- * why the tool is announced as read-only; the secret columns of the migrations are refused, and so is a connection with
- * `managed: false`, where none are known. The SQL is the child's standard input and never part of a command line.
+ * why the tool is announced as read-only; a check refuses the secret columns of the migrations where it sees them (help, not a
+ * guarantee: see docs/database.md#a-role-that-cannot-read-secret-columns), and a connection with `managed: false`, where none are known, is refused. The SQL is the child's standard input and never part of a command line.
  */
 export const QUERY_TOOL: McpTool = {
   name: 'query',
-  description: `Run one read-only SQL query on a connection of the app (development and test only) and return its rows. The database itself keeps the query read-only; columns the migrations mark secret are refused (name the other columns instead of using *), connections set to managed: false are refused, and string values are masked. Rows are personal data of the development database and are sent to the agent's provider. Starts the app once. ${DATA_NOTICE}`,
+  description: `Run one read-only SQL query on a connection of the app (development and test only) and return its rows. The database itself keeps the query read-only; a check refuses columns the migrations mark secret where it sees them (name the other columns instead of using *; the check is help, not a guarantee that no secret value is returned), connections set to managed: false are refused, and string values are masked. Rows are personal data of the development database and are sent to the agent's provider. Starts the app once. ${DATA_NOTICE}`,
   inputSchema: {
     type: 'object',
     properties: {

@@ -357,8 +357,8 @@ it does for [every package that ships migrations](migrations.md#publishing-the-m
 The migration makes two tables on the default connection. `search_documents` holds one row per document: the name of its index,
 its key, its locale, on Postgres the text search configuration that read it, its filters and the text of its fields in the columns
 `a` to `d`, one column per weight, `highest` in `a` and `low` in `d`. `search_rebuilds` holds the
-state of a running rebuild, on every driver: publish and run the migration for Meilisearch too. The text columns are [secret](migrations.md#secret-columns), so `selectAll()`, `marmeon db:query` and the
-database MCP never show indexed text. What the schema builder cannot write is part of the migration as raw SQL, and `migrate` does
+state of a running rebuild, on every driver: publish and run the migration for Meilisearch too. The text columns are [secret](migrations.md#secret-columns), so `selectAll()` never shows indexed text, and
+`marmeon db:query` and the database MCP refuse it where their check sees it ([a role that cannot read secret columns](database.md#a-role-that-cannot-read-secret-columns)). What the schema builder cannot write is part of the migration as raw SQL, and `migrate` does
 not name those objects as unknown.
 
 The driver writes in your transaction: a document is stored or removed with the statements of your own change, and a rollback
