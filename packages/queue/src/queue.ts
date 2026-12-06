@@ -308,6 +308,23 @@ interface Prepared {
 /** Why `cancelBatch()` refuses inside a transaction: it acts at once (on `database` as a step of the transaction), so a rollback could undo a `true` it has returned. */
 export const CANCEL_IN_TRANSACTION = 'cancelBatch() cannot run inside a transaction: a rollback would undo a cancel that it reported as done. Call it after connections.transaction() has returned, or from afterCommit() of @marmeon/core.';
 
+/** Why the sync queue refuses a job for a transaction the app began itself: it could not tell when that transaction commits. */
+export const SYNC_DETACHED_JOB = 'The sync queue cannot run a job for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.';
+
+/** Why the sync queue refuses a batch or flow for a transaction the app began itself. */
+export const SYNC_DETACHED_COMPOSITION = 'The sync queue cannot run a batch or flow for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.';
+
+/** Why `queue.using()` refuses a value that is no database transaction. */
+export const USING_NEEDS_TRANSACTION = 'queue.using() takes a database transaction (the trx of db.transaction().execute(async (trx) => …)).';
+
+/** Why a unique job cannot follow a transaction the app began itself: the transaction cannot tell when it rolls back. */
+export const UNIQUE_DETACHED = 'A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.';
+
+/** Why `queue.using(trx)` refuses a connection whose driver (`driver`) cannot write into a database transaction. */
+export function noTransactionWrite(driver: string, name: string): string {
+  return `The ${driver} queue connection "${name}" cannot write into a database transaction.`;
+}
+
 /** Why a connection keeps no batches: the tables a `database` connection lacks (and what to run), or a driver without a store. */
 async function noBatchStore(instance: unknown, driver: string, name: string, what: 'batches' | 'flows' = 'batches'): Promise<string> {
   return driver === 'database' ? `The queue connection "${name}" cannot keep ${what} yet: ${await noStoreReason(instance)}` : `The ${driver} queue connection "${name}" does not keep ${what} (its driver has no store for them).`;
@@ -517,7 +534,7 @@ export class QueueManager implements Queue {
 
   using(transaction: Transaction<any>): Queue {
     if (typeof (transaction as { selectFrom?: unknown } | null)?.selectFrom !== 'function') {
-      throw new QueueError('queue.using() takes a database transaction (the trx of db.transaction().execute(async (trx) => …)).');
+      throw new QueueError(USING_NEEDS_TRANSACTION);
     }
     return new QueueManager(this.#deps, transaction, this.#warnedDelays);
   }
@@ -581,7 +598,7 @@ export class QueueManager implements Queue {
   #driver(name: string): QueueDriver {
     const driver = this.#deps.driver(name);
     if (this.#transaction === undefined) return driver;
-    if (!driver.using) throw new QueueError(`The ${this.#connection(name).driver} queue connection "${name}" cannot write into a database transaction.`);
+    if (!driver.using) throw new QueueError(noTransactionWrite(this.#connection(name).driver, name));
     return driver.using(this.#transaction);
   }
 
@@ -598,7 +615,7 @@ export class QueueManager implements Queue {
   async #pushUnique(prepared: Prepared, unique: UniqueDispatch, options: DispatchOptions | UniqueDispatchOptions): Promise<string | undefined> {
     const { record } = prepared;
     if (this.#detached()) {
-      throw new QueueError('A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.');
+      throw new QueueError(UNIQUE_DETACHED);
     }
     // Where afterRollback() would throw for a finished transaction: before the lock is taken, so a refused dispatch holds nothing.
     inTransaction();
@@ -647,7 +664,7 @@ export class QueueManager implements Queue {
 
     if (connection.driver === 'sync') {
       if (this.#detached()) {
-        throw new QueueError('The sync queue cannot run a job for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
+        throw new QueueError(SYNC_DETACHED_JOB);
       }
       if (delay > 0) {
         // Where afterCommit() would throw for a finished transaction, so a refused dispatch says nothing.
@@ -794,7 +811,7 @@ export class QueueManager implements Queue {
    */
   async #composeNow(connection: string, delay: number, jobs: readonly string[], options: object, batches: readonly NewBatch[], pushes: readonly QueuedPush[], queued: () => Promise<unknown>): Promise<StoredBatch | undefined> {
     if (this.#detached()) {
-      throw new QueueError('The sync queue cannot run a batch or flow for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
+      throw new QueueError(SYNC_DETACHED_COMPOSITION);
     }
     if (delay > 0) {
       // Where afterCommit() would throw for a finished transaction, so a refused dispatch says nothing.

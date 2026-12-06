@@ -13,7 +13,7 @@ import { checkBatch, checkFlowTree, continuationsOf, jobsOfFlow, jobsOfTree, mak
 import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, PendingJob, UniqueDispatchOptions } from './job.ts';
 import { CallQueuedListener, QueuedListeners } from './listeners.ts';
 import { refuseDelayedExpiry, storedUnique, uniqueLock, uniqueRecord, type UniqueDispatch } from './locks.ts';
-import { assertPriority, CANCEL_IN_TRANSACTION, checkCancelOptions, prepareChain, prepareRecord, recordOptionsOf, routeOf, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
+import { assertPriority, CANCEL_IN_TRANSACTION, checkCancelOptions, prepareChain, prepareRecord, recordOptionsOf, noTransactionWrite, routeOf, SYNC_DETACHED_COMPOSITION, SYNC_DETACHED_JOB, UNIQUE_DETACHED, USING_NEEDS_TRANSACTION, withSharedConnection, withStatics, type PendingJobs, type Queue } from './queue.ts';
 import { QueueError, JobRegistry, nameOf } from './registry.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { delaySeconds, isEncryptedJob, JobRunner, priorityOf } from './runner.ts';
@@ -206,6 +206,7 @@ export class QueueFake implements Queue {
   }
 
   using(transaction: Transaction<any>): Queue {
+    if (typeof (transaction as { selectFrom?: unknown } | null)?.selectFrom !== 'function') throw new QueueError(USING_NEEDS_TRANSACTION);
     return new QueueFake(this.#container, this.#owner, transaction);
   }
 
@@ -213,6 +214,11 @@ export class QueueFake implements Queue {
     if (typeof options !== 'object' || options === null) {
       throw new TypeError(`size(${JSON.stringify(queue)}, ${JSON.stringify(options)}) takes the connection in an options object — size(queue, { connection: ${JSON.stringify(options)} }).`);
     }
+    // Like the real queue, a connection must be configured and take `using(trx)`. The fake counts what it recorded, `sync` included.
+    const connections = this.#owner.#container.make(QueueConnections);
+    const name = options.connection ?? connections.default;
+    if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
+    this.#acceptsTransactionWrite(name);
     return this.#owner.#memory().size(queue ?? this.#defaultQueue(options.connection));
   }
 
@@ -232,7 +238,11 @@ export class QueueFake implements Queue {
     const store = (await owner.#memory().composition())!;
     const logger = owner.#container.make(Logger);
     const deps = { cipher: () => connections.cipher(), warn: (message: string) => logger.child({ channel: 'queue', job: job.job }).warn(message) };
-    const found = await pollResult(() => fetchResult(store, job, id, deps), seconds, options.signal);
+    // Inside the look, as the real queue asks its driver there: a wait that is aborted already never asks.
+    const found = await pollResult(async () => {
+      this.#acceptsTransactionWrite(name);
+      return fetchResult(store, job, id, deps);
+    }, seconds, options.signal);
     return found?.value as JobResult<J> | undefined;
   }
 
@@ -285,8 +295,7 @@ export class QueueFake implements Queue {
       owner.#batchConnections.set(dispatched.id, name);
     };
     // Like `#store`: a batch dispatched inside a transaction exists once it commits, never after a rollback.
-    if ((!this.#inTransaction && inTransaction()) || (this.#transaction !== undefined && followsTransaction(this.#transaction))) await afterCommit(record);
-    else await record();
+    await this.#whenCommitted(record);
     return dispatched;
   }
 
@@ -331,8 +340,7 @@ export class QueueFake implements Queue {
       owner.#batchConnections.set(dispatched.id, name);
     };
     // Like `batch()`: a flow dispatched inside a transaction exists once it commits, never after a rollback.
-    if ((!this.#inTransaction && inTransaction()) || (this.#transaction !== undefined && followsTransaction(this.#transaction))) await afterCommit(record);
-    else await record();
+    await this.#whenCommitted(record);
     return dispatched;
   }
 
@@ -347,6 +355,7 @@ export class QueueFake implements Queue {
     const name = options.connection ?? connections.default;
     if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
     if (this.#configured(name)?.driver === 'sync' || !isCompositionId(id)) return undefined;
+    this.#acceptsTransactionWrite(name);
     const found = await (await this.#owner.#memory().composition())!.find(id);
     return found === undefined ? undefined : toBatch(found);
   }
@@ -588,7 +597,7 @@ export class QueueFake implements Queue {
 
   /**
    * The connection as configured in the app's queue config — read, never built: a provider's connection is known only to its driver
-   * factory, which the fake runs only to check a priority (`#acceptsPriority`), so it is `undefined` here.
+   * factory, which the fake runs only to check a priority (`#acceptsPriority`) and for a dispatch or read through `using(trx)` (`#acceptsTransactionWrite`), so it is `undefined` here.
    */
   #configured(name: string) {
     const { connections } = this.#owner.#container.make(QueueConfig);
@@ -653,31 +662,40 @@ export class QueueFake implements Queue {
   }
 
   /**
-   * Like the real queue: the connection must be configured (`QueueError`, as when the real queue resolves it), and a transaction nothing
-   * reports on cannot carry a sync or unique job.
+   * Like the real queue: the connection must be configured (`QueueError`, as when the real queue resolves it), a transaction nothing
+   * reports on cannot carry a sync or unique job, and `using(trx)` needs a driver that can write into a transaction.
    */
   #acceptsConnection(options: DispatchOptions | UniqueDispatchOptions): void {
     const connections = this.#owner.#container.make(QueueConnections);
     const name = options.connection ?? connections.default;
     if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
     if (this.#transaction !== undefined && !followsTransaction(this.#transaction)) {
-      if (this.#configured(name)?.driver === 'sync') {
-        throw new QueueError('The sync queue cannot run a job for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
-      }
-      if (options.unique !== undefined) {
-        throw new QueueError('A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.');
-      }
+      // The real queue asks for the unique lock first, so a unique sync job gets this refusal.
+      if (options.unique !== undefined) throw new QueueError(UNIQUE_DETACHED);
+      if (this.#configured(name)?.driver === 'sync') throw new QueueError(SYNC_DETACHED_JOB);
     }
+    this.#acceptsTransactionWrite(name);
+  }
+
+  /**
+   * Like the real queue's `#driver()`: through `using(trx)` the connection's driver must write into the transaction, for a dispatch and for a read alike.
+   * `sync` never asks, as it keeps nothing. The provider's driver factory runs here, as it runs there.
+   */
+  #acceptsTransactionWrite(name: string): void {
+    if (this.#transaction === undefined || this.#configured(name)?.driver === 'sync') return;
+    const connections = this.#owner.#container.make(QueueConnections);
+    if (!connections.has(name)) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${connections.names().join(', ')}.`);
+    if (!connections.driver(name).using) throw new QueueError(noTransactionWrite(connections.options(name).driver, name));
   }
 
   /** Like the real queue: `sync` takes a batch or flow, but not for a transaction nothing reports on, as it could not tell when to run it. */
   #acceptsSyncComposition(name: string): void {
     if (this.#configured(name)?.driver === 'sync' && this.#transaction !== undefined && !followsTransaction(this.#transaction)) {
-      throw new QueueError('The sync queue cannot run a batch or flow for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.');
+      throw new QueueError(SYNC_DETACHED_COMPOSITION);
     }
   }
 
-  /** Like the real queue: a priority other than 0 needs a connection that orders by it — checked only then, so no driver is built otherwise. */
+  /** Like the real queue: a priority other than 0 needs a connection that orders by it — checked only then. */
   async #acceptsPriority(options: DispatchOptions | UniqueDispatchOptions): Promise<void> {
     const priority = priorityOf(options.priority);
     if (priority === 0) return;
@@ -690,19 +708,26 @@ export class QueueFake implements Queue {
     await assertPriority(priority, kind, name, this.#transaction !== undefined && driver.using ? driver.using(this.#transaction) : driver);
   }
 
+  /**
+   * Runs `record` with the commit of the transaction around this dispatch (ambient, or `using(trx)` of one the hooks follow), else now.
+   * `record` is told whether the dispatch was made inside the ambient `connections.transaction()`.
+   */
+  async #whenCommitted(record: (ambient: boolean) => Promise<void>): Promise<void> {
+    const ambient = !this.#inTransaction && inTransaction();
+    if (ambient || (this.#transaction !== undefined && followsTransaction(this.#transaction))) await afterCommit(() => record(ambient));
+    else await record(ambient);
+  }
+
   async #store(
     entries: readonly { job: JobClass; payload: unknown; prepared: { record: JobRecord; serialized: string }; chain: DispatchedJob['chain']; queue?: string | undefined; unique?: UniqueDispatch }[],
     options: DispatchOptions | UniqueDispatchOptions,
   ): Promise<string[]> {
     const owner = this.#owner;
     const delay = delaySeconds(options.delay);
-    // In the frame of `connections.transaction()`: ambient, or through `using(trx)` of that very transaction.
-    const ambient = !this.#inTransaction && inTransaction();
-    const followed = this.#transaction !== undefined && followsTransaction(this.#transaction);
     // Like the database queue, whose row is inserted at the dispatch: the delay runs from then, not from the commit.
     const clock = this.#container.make(Clock);
     const availableAt = clock.now() + Math.round(delay * 1000);
-    const record = async () => {
+    const record = async (ambient: boolean) => {
       for (const { job, payload, prepared, chain, queue = options.queue, unique: held } of entries) {
         const { record } = prepared;
         const unique = held ? { key: held.key, forSeconds: held.for, until: held.until } : undefined;
@@ -714,8 +739,7 @@ export class QueueFake implements Queue {
     // Like the database queue: a job dispatched inside a transaction exists once it commits, never after a rollback. A
     // transaction nothing reports on (one the app began itself with Kysely, or one of another connection) has no end to wait
     // for, so a dispatch through it is recorded at once.
-    if (ambient || followed) await afterCommit(record);
-    else await record();
+    await this.#whenCommitted(record);
     return entries.map(({ prepared }) => prepared.record.uuid);
   }
 

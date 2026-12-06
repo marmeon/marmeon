@@ -2535,7 +2535,8 @@ describe.each(kinds)('batches on the %s queue', (kind) => {
       );
     });
 
-    it('records through queue.using(trx) of connections.transaction() with the commit, as in-transaction jobs, and none after a rollback', async () => {
+    // Only the database driver writes into a transaction; on the other kinds both sides refuse `using(trx)` (dispatch-parity.test.ts).
+    it.runIf(kind === 'sqlite' || kind === 'pgsql')('records through queue.using(trx) of connections.transaction() with the commit, as in-transaction jobs, and none after a rollback', async () => {
       await using ctx = await setup({ database: true });
       const fake = new QueueFake(ctx.application.container);
       const connections = ctx.application.container.make(Connections);
