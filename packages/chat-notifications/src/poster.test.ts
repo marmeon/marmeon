@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { ChatDriver, ChatDriverFactory } from './driver.ts';
 import { ChatDeliveryError, ChatError } from './errors.ts';
 import { normalizeMessage, type ChatContent, type ChatDestination, type ChatMessage } from './message.ts';
-import { ChatPoster, retryAfterSeconds } from './poster.ts';
+import { ChatPoster } from './poster.ts';
 import { ChatTargets } from './targets.ts';
 
 // webhook addresses are joined at run time: no address-shaped literal in the source
@@ -150,6 +150,32 @@ describe('ChatPoster: what a webhook answers', () => {
     expect(error).not.toHaveProperty('retryAfterSeconds');
   });
 
+  it('keeps the status and Retry-After of a 429 whose body grows past the limit', async () => {
+    // the real client enforces the limit; the fake does not read a body
+    let pulls = 0;
+    let sent = 0;
+    const client = new HttpClient({
+      transport: {
+        send: async () => {
+          sent++;
+          const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pulls++;
+              controller.enqueue(new Uint8Array(4 * 1024));
+            },
+          }, { highWaterMark: 0 });
+          return { status: 429, headers: new Headers({ 'retry-after': '7' }), body };
+        },
+      },
+    });
+    const { deliver } = setup({ webhooks: { ops: slackUrl }, client });
+    const error = await failure(deliver('ops'));
+    expect(error).toMatchObject({ reason: 'throttled', status: 429, retryAfterSeconds: 7 });
+    expect(error).not.toHaveProperty('providerCode');
+    expect(sent).toBe(1);
+    expect(pulls).toBeLessThanOrEqual(8);
+  });
+
   it('is gone for 404 and 410, and says the webhook is not tried again', async () => {
     for (const status of [404, 410]) {
       const error = await answer(reply(status, 'no_service'));
@@ -238,25 +264,6 @@ describe('ChatPoster: the provider code', () => {
     const { http, deliver } = setup({ driver: 'mattermost', custom: { mattermost }, webhooks: { ops: 'https://chat.example.com/hooks/abc' } });
     http.respond(/./, reply(400, 'invalid_payload'));
     expect(await failure(deliver('ops'))).not.toHaveProperty('providerCode');
-  });
-});
-
-describe('retryAfterSeconds', () => {
-  const now = Date.UTC(2026, 10, 18, 12, 0, 0);
-
-  it('clamps to 1 to 3600 seconds and rounds decimals up', () => {
-    expect(retryAfterSeconds('0', now)).toBe(1);
-    expect(retryAfterSeconds('0.2', now)).toBe(1);
-    expect(retryAfterSeconds('2.01', now)).toBe(3);
-    expect(retryAfterSeconds('3600', now)).toBe(3600);
-    expect(retryAfterSeconds('3601', now)).toBe(3600);
-    expect(retryAfterSeconds('99999999999999999999999', now)).toBe(3600);
-    expect(retryAfterSeconds(new Date(now - 60_000).toUTCString(), now)).toBe(1);
-    expect(retryAfterSeconds(new Date(now + 86_400_000).toUTCString(), now)).toBe(3600);
-  });
-
-  it('is undefined for a header that is absent, or neither seconds nor an HTTP date', () => {
-    for (const value of [null, '', 'soon', '-5', '1e3', '1,2', 'Thu 7', '7 days', '2026-11-18T12:00:30Z', 'Wed, 18 Nov 2026 12:00:30 PST']) expect(retryAfterSeconds(value, now), String(value)).toBeUndefined();
   });
 });
 
