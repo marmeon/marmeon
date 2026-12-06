@@ -145,9 +145,9 @@ Everything else follows the rules of JSON, on every driver:
 - A `Date` comes back as its ISO string, a `Map` or a `Set` as `{}`, and a class instance as a plain object with its own fields.
 - In an object, a field that is `undefined`, a function or a symbol disappears. In a list, each becomes `null`.
 
-`undefined` means no value. `put(key, undefined)` removes the key, `remember()` returns an `undefined` result without storing it
-(the next call computes again), and `add(key, undefined)` throws S11, because there is nothing to write when the key is free.
-To cache a miss, return `null` from `compute`.
+`undefined` is no value. `put(key, undefined)` and `add(key, undefined)` throw S11, because there is nothing to write. To remove a
+key, use `forget()`. `remember()` returns an `undefined` result without storing it, so a miss computes again. To cache a miss,
+return `null` from `compute`.
 
 Entries written before this version read as follows. A `database` or `redis` entry written for `undefined`, a function or a
 symbol reads `null` until it is overwritten or expires. A `file` entry without a value counts as absent.

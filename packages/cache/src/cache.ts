@@ -10,7 +10,7 @@ export interface Cache {
   get<T = unknown>(key: string): Promise<T | undefined>;
   /**
    * Stores a value; without `ttl` (seconds, or `{ minutes: 5 }`) it never expires. A value without a JSON form is refused
-   * with S11 and an old value stays; `undefined` removes the key. See `docs/cache.md#values`.
+   * with S11 and an old value stays. `undefined` is refused too; remove a key with `forget()`. See `docs/cache.md#values`.
    */
   put(key: string, value: unknown, ttl?: Duration): Promise<void>;
   /**
@@ -243,12 +243,12 @@ export class StoreCache implements Cache {
   }
 
   async put(key: string, value: unknown, ttl?: Duration): Promise<void> {
-    if (value === undefined) return this.#store.delete(this.#prefix + key);
+    if (value === undefined) refuseUndefined(key, 'put');
     await this.#store.write(this.#prefix + key, { value, expires: expiresAt(this.#clock, ttl) });
   }
 
   async add(key: string, value: unknown, ttl?: Duration): Promise<boolean> {
-    if (value === undefined) refuseUndefined(key);
+    if (value === undefined) refuseUndefined(key, 'add');
     return this.#store.add(this.#prefix + key, { value, expires: expiresAt(this.#clock, ttl) });
   }
 

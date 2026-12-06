@@ -34,7 +34,9 @@ export function encodeValue(value: unknown, key: string): string {
   if (text === undefined) {
     throw new TypeError(withCode('S11', `The cache cannot store the value for ${named(key)}: it is ${describe(value)}, which has no JSON form. See docs/cache.md#values.`));
   }
-  return text;
+  // One text for a top-level number, whatever its source (`JSON.rawJSON('5.0')`, `-0`): the stores hold the same bytes, and the
+  // counter rules read the same number on every store.
+  return /^-?[0-9]/.test(text) ? JSON.stringify(JSON.parse(text)) : text;
 }
 
 /** The value a stored JSON text holds. */
@@ -42,9 +44,9 @@ export function decodeValue(text: string): unknown {
   return JSON.parse(text);
 }
 
-/** `add()` of `undefined` has no meaning: a "write if free" without a value. */
-export function refuseUndefined(key: string): never {
-  throw new TypeError(withCode('S11', `cache.add() needs a value for ${named(key)}, got undefined. To remove a key, use forget(). See docs/cache.md#values.`));
+/** `put()` or `add()` of `undefined` has no meaning: there is no value to write. */
+export function refuseUndefined(key: string, method: 'put' | 'add'): never {
+  throw new TypeError(withCode('S11', `cache.${method}() needs a value for ${named(key)}, got undefined. To remove a key, use forget(). See docs/cache.md#values.`));
 }
 
 /** `increment()` would take the count of `key` past ±{@link COUNT_LIMIT}: refused. */

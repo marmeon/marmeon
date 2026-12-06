@@ -7,6 +7,9 @@ import { COUNT_LIMIT, decodeValue, encodeValue } from './values.ts';
 const STORE_MEMBERS = ['read', 'write', 'add', 'increment', 'delete', 'clear'] as const;
 const LOCK_MEMBERS = ['lock', 'unlock', 'forceUnlock', 'lockOwner'] as const;
 
+/** A driver broke the contract of `read()`: no code, and the one error `verifyDriver` takes for a failed check (any other is the driver's own and goes on). */
+class DriverContractError extends TypeError {}
+
 function keyOf(what: string, value: unknown): string {
   if (typeof value !== 'string') throw new TypeError(`A ${what} is a string (got ${typeof value}).`);
   return value;
@@ -24,7 +27,7 @@ function missingMembers(made: unknown, members: readonly string[]): string[] {
 /**
  * The entries of a driver a provider brought, as the cache gets them: every key is checked here before the driver sees it, the
  * answers are held to the contract (`add` answers `true` only when it said so, `increment` an integer, or a number outside ±`Number.MAX_SAFE_INTEGER` for a refused step) and an entry past its expiry
- * is never served, whatever the driver kept. A value reaches the driver as its JSON form. The driver's store is held privately and each member delegated.
+ * is never served, whatever the driver kept. A value reaches the driver as its JSON form and comes back from it as one. The driver's store is held privately and each member delegated.
  */
 export class GuardedStore implements CacheStore {
   readonly #store: CacheStore;
@@ -49,7 +52,15 @@ export class GuardedStore implements CacheStore {
     if (entry.value === undefined) return undefined;
     // Expiry is the contract's, not the driver's goodwill: an entry past it is gone.
     if (entry.expires !== null && (typeof entry.expires !== 'number' || entry.expires <= this.#clock.now())) return undefined;
-    return entry;
+    // The caller gets a copy: changing what `get()` returned never changes what the driver holds.
+    let value: unknown;
+    try {
+      value = decodeValue(encodeValue(entry.value, key));
+    } catch (error) {
+      // The cause is JSON.stringify()'s own error, not the S11 refusal: a contract breach carries no code.
+      throw new DriverContractError(`The cache driver's read() returned a value for "${key}" that has no JSON form — it must return what JSON.parse(JSON.stringify(value)) gives.`, { cause: error instanceof Error ? error.cause : undefined });
+    }
+    return { value, expires: entry.expires };
   }
 
   async write(key: string, entry: CacheEntry): Promise<void> {
@@ -139,11 +150,12 @@ export function guardDriver(driver: string, made: unknown, clock: Clock): CacheD
 /**
  * Tries a driver once at the start with a lock and a key nobody else uses: the lock excludes a second owner, a foreign `unlock`
  * frees nothing, the owner can free it, and `add` refuses an existing key. A driver that fails these would let
- * `withoutOverlapping`, `onOneServer()` and unique jobs run twice, or one job free another's lock — the start stops instead.
+ * `withoutOverlapping`, `onOneServer()` and unique jobs run twice, or one job free another's lock — the start stops instead. A counter
+ * it writes must read back as the number: a count that comes back as text would never reach a rate limit.
  */
 export async function verifyDriver(driver: string, { store, locks }: CacheDriver, clock: Clock, prefix: string): Promise<void> {
-  const fail = (what: string): never => {
-    throw new CacheSetupError(withCode('S1', `The cache driver "${driver}" breaks its contract: ${what}. See docs/drivers.md#cache-drivers.`));
+  const fail = (what: string, cause?: unknown): never => {
+    throw new CacheSetupError(withCode('S1', `The cache driver "${driver}" breaks its contract: ${what}. See docs/drivers.md#cache-drivers.`), cause === undefined ? undefined : { cause });
   };
   const probe = `${prefix}marmeon-probe:${crypto.randomUUID()}`;
   const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
@@ -158,6 +170,16 @@ export async function verifyDriver(driver: string, { store, locks }: CacheDriver
     if ((await locks.lockOwner(probe)) !== undefined) fail('lockOwner() named an owner after the lock was freed');
     if (!(await store.add(probe, { value: 1, expires: until }))) fail('add() did not write an absent key');
     if (await store.add(probe, { value: 2, expires: until })) fail('add() overwrote an existing key');
+    // A counter must read back as the number increment() wrote: a rate limit that reads its count as text never trips.
+    await store.delete(probe);
+    if ((await store.increment(probe, 1, until)) !== 1) fail('increment() did not start a counter at 1');
+    let refused: unknown;
+    const counted = await store.read(probe).catch((error: unknown) => {
+      if (!(error instanceof DriverContractError)) throw error;
+      refused = error; // kept as the cause, so a driver's own TypeError is not lost behind the contract message
+      return undefined;
+    });
+    if (counted?.value !== 1) fail('read() does not give back the count increment() wrote', refused);
   } finally {
     // Both run, and neither replaces the contract error above.
     await Promise.allSettled([locks.forceUnlock(probe), store.delete(probe)]);

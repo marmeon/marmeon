@@ -316,7 +316,9 @@ What a lock store must guarantee:
 
 The framework hands the driver only text as keys, lock names and owners, answers `true` only when the driver returned exactly
 `true`, and never serves an entry past its expiry. It refuses a value without a JSON form with S11 before the driver sees
-it, and hands the driver the value's JSON form. These are checks on top of the contract, not a replacement for it: whether
+it, hands the driver the value's JSON form, and gives the caller a copy of what the driver read, so changing a value you got
+from `get()` never changes the cache. A driver whose `read` returns a value without a JSON form gets the contract `TypeError`. At
+the start the cache writes a counter and reads it back, and a driver that gives anything but the number back stops the start with S1. These are checks on top of the contract, not a replacement for it: whether
 a lock is atomic across processes is the driver's to guarantee.
 
 `prune` is optional on both halves. `marmeon cache:prune` calls each one that has it and adds up the counts; when neither has

@@ -2,11 +2,20 @@ import { errorCodeOf } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { decodeValue, encodeValue, refuseUndefined } from './values.ts';
 
+/** `JSON.rawJSON` (Node 22+), which the TypeScript library of the repository does not know yet. */
+const rawJSON = (JSON as unknown as { rawJSON?: (text: string) => object }).rawJSON;
+
 describe('encodeValue', () => {
   it('gives the JSON text of a value', () => {
     expect(encodeValue({ a: 1, b: [true, null] }, 'k')).toBe('{"a":1,"b":[true,null]}');
     expect(encodeValue('text', 'k')).toBe('"text"');
     expect(encodeValue(Number.NaN, 'k')).toBe('null');
+    expect(encodeValue(-0, 'k')).toBe('0');
+    if (rawJSON !== undefined) {
+      expect(encodeValue(rawJSON!('5.0'), 'k')).toBe('5');
+      expect(encodeValue(rawJSON!('-0'), 'k')).toBe('0');
+      expect(encodeValue({ n: rawJSON!('5.0') }, 'k')).toBe('{"n":5.0}');
+    }
     expect(encodeValue(new Date(0), 'k')).toBe('"1970-01-01T00:00:00.000Z"');
     expect(decodeValue(encodeValue({ a: [1, 'x'] }, 'k'))).toEqual({ a: [1, 'x'] });
   });
@@ -64,7 +73,7 @@ describe('encodeValue', () => {
 describe('refuseUndefined', () => {
   it('throws S11 naming the key', () => {
     try {
-      refuseUndefined('k');
+      refuseUndefined('k', 'add');
       expect.unreachable();
     } catch (error) {
       expect(error).toBeInstanceOf(TypeError);

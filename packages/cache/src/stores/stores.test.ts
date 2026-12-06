@@ -8,6 +8,9 @@ import { RateLimiter } from '../rate-limiter.ts';
 import { FileStore } from './file.ts';
 import { storeKinds, storeUnderTest, type StoreUnderTest } from '../__fixtures__/stores.ts';
 
+/** `JSON.rawJSON` (Node 22+), which the TypeScript library of the repository does not know yet. */
+const rawJSON = (JSON as unknown as { rawJSON?: (text: string) => object }).rawJSON;
+
 const both = <S extends CacheStore & LockStore>(store: S) => ({ store, locks: store });
 
 // ONE suite for every store: memory, file, database on SQLite — and on Postgres (`pnpm test:pgsql`), MySQL
@@ -313,6 +316,29 @@ describe.each(storeKinds)('the %s store', (kind) => {
       expect(await cache.ttlSeconds('k')).toBeLessThanOrEqual(60);
     });
 
+    describe.skipIf(rawJSON === undefined)('a number written in another notation', () => {
+      it('counts on 5.0 as on 5, keeping the expiry', async () => {
+        const { cache } = await open();
+        await cache.put('k', rawJSON!('5.0'), 100);
+        expect(await cache.increment('k', 1, 5000)).toBe(6);
+        expect(await cache.ttlSeconds('k')).toBeLessThanOrEqual(100);
+      });
+
+      it('reads -0 as a counter at 0', async () => {
+        const { cache } = await open();
+        await cache.put('k', rawJSON!('-0'), 100);
+        expect(await cache.increment('k', 1, 5000)).toBe(1);
+        expect(await cache.ttlSeconds('k')).toBeLessThanOrEqual(100);
+      });
+
+      it('refuses a step past the range on MAX written as 9007199254740991.0', async () => {
+        const { cache } = await open();
+        await cache.put('k', rawJSON!('9007199254740991.0'), 100);
+        await refusal(cache.increment('k', 1));
+        expect(await cache.get('k')).toBe(MAX);
+      });
+    });
+
     it('keeps the expiry of a counter that sits at 0', async () => {
       const { cache } = await open();
       expect(await cache.increment('z', 1, 60)).toBe(1);
@@ -439,15 +465,15 @@ describe.each(storeKinds)('the %s store', (kind) => {
       ['a toJSON() that returns nothing', () => ({ toJSON: () => undefined })],
     ];
 
-    it('treats put() of undefined as removing the key', async () => {
+    it('refuses put() of undefined with S11 and keeps the old value', async () => {
       const { cache } = await open();
-      await cache.put('k', undefined);
-      expect(await cache.get('k')).toBeUndefined();
+      const first = await cache.put('k', undefined).catch((caught: unknown) => caught);
+      expect(errorCodeOf(first)).toBe('S11');
       expect(await cache.has('k')).toBe(false);
       await cache.put('k', 'old');
-      await cache.put('k', undefined);
-      expect(await cache.get('k')).toBeUndefined();
-      expect(await cache.has('k')).toBe(false);
+      const second = await cache.put('k', undefined).catch((caught: unknown) => caught);
+      expect(errorCodeOf(second)).toBe('S11');
+      expect(await cache.get('k')).toBe('old');
     });
 
     it('returns an undefined result of remember() without storing it', async () => {

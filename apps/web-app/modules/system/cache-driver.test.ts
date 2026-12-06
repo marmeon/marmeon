@@ -27,6 +27,19 @@ describe('the app\'s own cache driver', () => {
     await app.close();
   });
 
+  it('gives the caller a copy of a cached value: changing a result never changes the cache', async () => {
+    const app = await createTestApp(application, { env: { CACHE_DRIVER: 'scratch' } });
+    const cache = app.make(Cache);
+    await cache.put('k', { list: [1] });
+    const first = (await cache.get<{ list: number[] }>('k'))!;
+    first.list.push(2);
+    expect(await cache.get('k')).toEqual({ list: [1] });
+    const hit = await cache.remember<{ list: number[] }>('k', 60, () => ({ list: [] }));
+    hit.list.push(3);
+    expect(await cache.get('k')).toEqual({ list: [1] });
+    await app.close();
+  });
+
   it('refuses a step past the range of a counter and keeps the count', async () => {
     const app = await createTestApp(application, { env: { CACHE_DRIVER: 'scratch' } });
     const cache = app.make(Cache);
