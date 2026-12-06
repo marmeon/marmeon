@@ -6,7 +6,7 @@ import { ChatDeliveryError, ChatError } from './errors.ts';
 import { normalizeMessage, type ChatContent, type ChatDestination, type ChatMessage } from './message.ts';
 import { checkQueued, type ChatNotifier, type QueueChatOptions } from './notifier.ts';
 import { importQueue } from './provider.ts';
-import { ChatTargets } from './targets.ts';
+import { addressProblem, ChatTargets } from './targets.ts';
 
 /** One message the fake took: where it went, what was sent after normalization, and how. */
 export interface RecordedChatMessage {
@@ -123,8 +123,8 @@ export class ChatFake implements ChatNotifier {
 
   async send(message: ChatMessage): Promise<void> {
     const { to, content } = normalizeMessage(message);
-    this.#targets.validate(to, content);
-    const problem = this.#targets.problem(to);
+    const prepared = this.#targets.prepare(to, content);
+    const problem = addressProblem(prepared.target);
     if (problem !== undefined) throw new ChatDeliveryError('refused', `The chat message to ${describeDestination(to)} was refused: ${problem}`);
     const failure = this.#failures.shift();
     if (failure !== undefined) throw failure;

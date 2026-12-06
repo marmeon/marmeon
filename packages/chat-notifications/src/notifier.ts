@@ -4,7 +4,7 @@ import { ChatAddressError, ChatDriverError, ChatError } from './errors.ts';
 import type { QueuedChatPayload } from './job.ts';
 import { normalizeDeferred, normalizeMessage, type ChatContent, type ChatDestination, type ChatMessage } from './message.ts';
 import type { ChatPoster } from './poster.ts';
-import { addressProblem, type ChatTargets, type Target } from './targets.ts';
+import { addressProblem, type ChatTargets } from './targets.ts';
 
 /** Where and when a queued chat message goes (`chat.queue(message, options)`). */
 export interface QueueChatOptions {
@@ -68,20 +68,19 @@ export async function checkQueued(targets: ChatTargets, message: ChatMessage, re
   // Every check of the code comes first; only then is an address refused, which is data (`ChatAddressError`): an unknown
   // destination or driver, a raw format the driver refuses or a driver that threw all win over a refused address.
   const refused = (problem: string) => `The chat message to ${describeDestination(to)} is refused: ${problem}`;
-  let target: Target;
   try {
-    target = targets.resolve(to);
+    targets.resolve(to);
   } catch (error) {
     if (!(error instanceof ChatError)) throw error;
     // a driver that threw stays one (its class tells it from a mistake), with what it threw as the cause
     if (error instanceof ChatDriverError) throw new ChatDriverError(refused(error.message), { cause: error.cause });
     throw new ChatError(refused(error.message), error.cause === undefined ? undefined : { cause: error.cause });
   }
-  targets.validate(to, content);
+  const prepared = targets.prepare(to, content);
   // a missing queue is a mistake of the setup: it is told before an address is refused, which a notification skips and so would hide it
   await ready();
   if (addressError !== undefined) throw addressError;
-  const problem = addressProblem(target);
+  const problem = addressProblem(prepared.target);
   if (problem !== undefined) throw new ChatAddressError(refused(problem));
   return { to, content };
 }
@@ -100,8 +99,8 @@ export class WebhookChatNotifier implements ChatNotifier {
 
   async send(message: ChatMessage): Promise<void> {
     const { to, content } = normalizeMessage(message);
-    this.#targets.validate(to, content);
-    await this.#poster.deliver(to, content);
+    const prepared = this.#targets.prepare(to, content);
+    await this.#poster.deliver(prepared);
   }
 
   async queue(message: ChatMessage, options: QueueChatOptions = {}): Promise<void> {
