@@ -319,7 +319,9 @@ controller, the [validation](validation.md#uploads) page the rule, and the [form
 
 - **Once.** `store(disk, directory)` uses the token up and moves the file under a random name with the extension of its real
   type. Of two submits that race, exactly one stores the file, and the other gets a 422 at its field. A submit that fails on
-  another field keeps the token usable.
+  another field keeps the token usable. A `directory` that makes no valid key with the file name throws `InvalidKeyError`
+  before the token is used, so the upload still works. If the disk fails after that, the token stays used; once it is a day
+  old, `uploads:prune` removes what is left of the upload.
 - **An image's size.** `await upload.dimensions()` returns the `{ width, height }` of a PNG, JPEG, GIF, WebP or AVIF as a browser
   shows it, with an EXIF turn or an AVIF rotation applied. It reads only the first 256 KB (a ranged read on S3, pinned by the
   ETag like the type check) and decodes nothing; a file that is no image, or whose header is cut off or damaged, gives

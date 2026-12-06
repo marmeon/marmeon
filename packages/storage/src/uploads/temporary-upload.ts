@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { ValidationError } from '@marmeon/router';
 import type { Disk } from '../disk.ts';
 import { ObjectChangedError, S3Disk } from '../drivers/s3.ts';
-import { normalizeDirectory } from '../keys.ts';
+import { normalizeDirectory, normalizeKey } from '../keys.ts';
 import { DIMENSION_BYTES, imageDimensions, type ImageDimensions } from './dimensions.ts';
 
 /** @internal Why an upload token was refused — the user sees one message per kind, never which check failed in detail. */
@@ -159,9 +159,17 @@ export class TemporaryUpload {
   /**
    * Uses the upload up and stores the file on `disk` in `directory`, under a random name with the extension of its type —
    * returns the key (`avatars/q3k…x7.png`). An upload already used (two submits racing) is a validation error of its field
-   * (422): only one of them stores the file.
+   * (422): only one of them stores the file. `directory` empty means the root of the disk. A `disk` that is no disk is a
+   * `TypeError`, and a directory that makes no valid key with the file name (`../x`, or longer than 1024 bytes with it) is an
+   * `InvalidKeyError` — both thrown before the upload is used up, so it stays usable (`docs/storage.md#uploads`).
    */
   async store(disk: Disk, directory = ''): Promise<string> {
+    // Every check that needs no state runs before the upload is used up: a wrong directory or disk leaves it usable.
+    if (typeof disk !== 'object' || disk === null || typeof disk.put !== 'function') {
+      throw new TypeError("TemporaryUpload.store() needs a disk, such as storage.disk('public').");
+    }
+    const dir = normalizeDirectory(directory);
+    const key = normalizeKey(`${dir === '' ? '' : `${dir}/`}${randomName()}.${this.extension}`);
     this.#stored = true;
     if (!(await this.#source.consume())) {
       throw ValidationError.fromIssues(
@@ -169,8 +177,6 @@ export class TemporaryUpload {
         {},
       );
     }
-    const dir = normalizeDirectory(directory);
-    const key = `${dir === '' ? '' : `${dir}/`}${randomName()}.${this.extension}`;
     const source = this.#source.disk;
     const { etag } = this.#source;
     if (source instanceof S3Disk && etag !== undefined) {
@@ -193,11 +199,13 @@ export class TemporaryUpload {
             {},
           );
         }
+        // The upload stays used: a used token never becomes usable again.
         throw error;
       }
       await source.delete(this.#source.key).catch(() => false);
       return key;
     }
+    // If the move or the put fails, the upload stays used and its row lets `uploads:prune` take the temporary file once it is old enough.
     if (source === disk) {
       await source.move(this.#source.key, key);
     } else {
