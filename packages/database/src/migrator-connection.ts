@@ -1,7 +1,8 @@
 import { withCode } from '@marmeon/core/internal';
-import { createQueryId, type DeleteQueryNode, type InsertQueryNode, type MergeQueryNode, type UpdateQueryNode, PostgresQueryCompiler, type QueryCompiler, OperationNodeTransformer, RawNode, type Kysely, type KyselyPlugin, type OperationNode, type PluginTransformQueryArgs, type PluginTransformResultArgs, type QueryId, type QueryResult, type RootOperationNode, TableNode, type UnknownRow } from 'kysely';
+import { createQueryId, type DeleteQueryNode, type InsertQueryNode, type MergeQueryNode, type UpdateQueryNode, type QueryCompiler, OperationNodeTransformer, RawNode, type Kysely, type KyselyPlugin, type OperationNode, type PluginTransformQueryArgs, type PluginTransformResultArgs, type QueryId, type QueryResult, type RootOperationNode, TableNode, type UnknownRow } from 'kysely';
 import type { Connections } from './connections.ts';
 import { MarmeonMysqlCompiler } from './mysql-compiler.ts';
+import { MarmeonPostgresCompiler } from './postgres.ts';
 import { RowLockFreeCompiler } from './sqlite.ts';
 import { hasExecutableComment, mysqlCommits, mysqlWords } from './schema/mysql-words.ts';
 import { sqlChangesSchema, sqlWords } from './schema/sql-words.ts';
@@ -224,8 +225,7 @@ function compilerOf(driver: Driver): QueryCompiler {
         compiler = new RowLockFreeCompiler();
         break;
       case 'pgsql':
-        // What `PostgresDialect` makes: Marmeon gives Postgres no compiler of its own.
-        compiler = new PostgresQueryCompiler();
+        compiler = new MarmeonPostgresCompiler();
         break;
       case 'mysql':
         compiler = new MarmeonMysqlCompiler();
