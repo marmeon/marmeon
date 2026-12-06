@@ -365,7 +365,7 @@ not name those objects as unknown.
 The driver writes in your transaction: a document is stored or removed with the statements of your own change, and a rollback
 takes it back with them. `/up/ready` stays red until `search_documents` has every column the driver uses and its text columns are
 secret ([package tables](package-tables.md#tables)). An error of the database, such as a table that was not migrated yet, throws from `search.query()` like any
-other query of your app; the `unavailable` failure is for search services outside your database. The driver does not run on MySQL, and MySQL
+other query of your app; the `unavailable` failure is for search services outside your database. The driver does not run on MySQL: a MySQL default connection stops the start with [Q9](errors.md#server-error-codes), and MySQL
 is not a database you can select yet ([MySQL](database.md#mysql)).
 
 ### SQLite
@@ -504,12 +504,13 @@ SEARCH_MEILISEARCH_URL=http://meilisearch.internal:7700
 SEARCH_MEILISEARCH_API_KEY=your-key
 ```
 
-The driver needs Meilisearch 1.34 or later, `@marmeon/fetch` with its `HttpClient` registered, and `@marmeon/queue`. Without them,
-without the address or without the key, the start stops with [Q9](errors.md#server-error-codes). It also needs the table
+The driver needs `@marmeon/fetch` with its `HttpClient` registered and `@marmeon/queue`. Without them, without the address or without
+the key, the start stops with [Q9](errors.md#server-error-codes). The driver also needs the table
 `search_rebuilds` from the [migration of the package](#the-database-driver), which the job reads, and `/up/ready` stays red until it
 exists. The address is `http` or `https` with a host and an
 optional port. A user name, a password, a query, a fragment or a path in it stops the start too. The key is printable ASCII without
-line breaks, and no message names its value.
+line breaks, and no message names its value. The driver needs Meilisearch 1.34 or later too, but the start does not ask the server for
+its version: `marmeon check` reports an older server as an error ([Checking](#checking)).
 
 Give the app a key with only the actions it uses, not the master key. Writes and searches need `search`, `documents.add`,
 `documents.delete`, `indexes.get` and `tasks.get`. `marmeon check` needs `version` and `settings.get` in addition. A rebuild needs `indexes.create`, `settings.update`, `indexes.swap` and

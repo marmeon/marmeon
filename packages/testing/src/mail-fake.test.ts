@@ -1,6 +1,6 @@
-import { defineModule, type ApplicationDefinition } from '@marmeon/core';
+import { defineModule, listen, type ApplicationDefinition } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { fromHtml, html, MailServiceProvider, MailTransport, type Mailable } from '@marmeon/mail';
+import { fromHtml, html, MailSent, Mailer, MailServiceProvider, MailTransport, type Mailable } from '@marmeon/mail';
 import { describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { createTestApp } from './index.ts';
@@ -38,5 +38,27 @@ describe('app.mail', () => {
     const own: MailTransport = { send: async () => ({ messageId: undefined }) };
     await using app = await createTestApp(definition, { env, override: (c) => c.instance(MailTransport, own) });
     expect(app.make(MailTransport)).toBe(own);
+  });
+
+  it('dispatches no MailSent for a sent or a queued mail; the send() of the real mailer does', async () => {
+    const heard: MailSent[] = [];
+    class Hear {
+      handle(event: MailSent): void {
+        heard.push(event);
+      }
+    }
+    const listening: ApplicationDefinition = { ...definition, modules: [defineModule({ name: 'mail-fake', listeners: [listen(MailSent, Hear)] })] };
+
+    await using fake = await createTestApp(listening, { env });
+    await fake.mail.send(new WelcomeMail());
+    await fake.mail.queue(new WelcomeMail());
+    fake.mail.assertSent(WelcomeMail);
+    fake.mail.assertQueued(WelcomeMail);
+    expect(heard).toHaveLength(0);
+
+    // The same listener hears the real mailer: it is registered the way an app registers it.
+    await using real = await createTestApp(listening, { env: { ...env, MAIL_DRIVER: 'array' }, mail: 'real' });
+    await real.make(Mailer).send(new WelcomeMail());
+    expect(heard).toHaveLength(1);
   });
 });
