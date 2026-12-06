@@ -1,14 +1,14 @@
 /**
  * The steps of running one migration that `up` and `down` share: the marker of a migration MySQL cannot roll back,
- * the report of an interrupted one, and the transaction or pinned connection it runs in. They live outside `Migrator` and reach it
+ * the report of an interrupted one, the transaction or pinned connection it runs in, and the run of one migration with its record. They live outside `Migrator` and reach it
  * only through an `ApplyContext`.
  */
-import { INTERRUPTION_TABLE } from '../migration-state.ts';
+import { createMigrationsTable, INTERRUPTION_TABLE, MIGRATIONS_TABLE } from '../migration-state.ts';
 import type { Kysely } from 'kysely';
 import type { Driver } from '../schema/blueprint.ts';
 import type { PlanStep } from '../schema/plan.ts';
 import type { MigrationFile } from './files.ts';
-import type { InterruptedMigration, MigrateOptions } from './migrator.ts';
+import type { InterruptedMigration, MigrateOptions, MigrationRecord } from './migrator.ts';
 
 /** What the helpers below need of the `Migrator` running them. Every member is read at the moment it is called. */
 export interface ApplyContext {
@@ -20,6 +20,8 @@ export interface ApplyContext {
   books(connection: string): Kysely<any>;
   /** The owner a marker is written with, read when the marker is written. */
   owner(): string;
+  /** Throws when the lock is lost; on SQLite it also stamps the lock's row on `on`. Does nothing without a lock. */
+  heartbeat(on?: Kysely<any>): Promise<void>;
 }
 
 /** The marker of one migration: see `markerOf`. */
@@ -95,4 +97,88 @@ export async function applying(context: ApplyContext, connection: string, work: 
   const db = context.db(connection);
   if (context.driver(connection) === 'mysql') await db.connection().execute(work);
   else await db.transaction().execute(work);
+}
+
+/** One migration of a run, as `applyMigration` runs it: what the caller decided, in the direction it decided. */
+export type ScheduledMigration = {
+  readonly file: MigrationFile;
+  readonly connection: string;
+  readonly plan: readonly PlanStep[];
+  readonly batch: number;
+  /** Runs the plan on `on` and checks the database against the schema to be left; `beforeFirst`, when given, is called right before the first statement and writes the marker. */
+  readonly execute: (on: Kysely<any>, beforeFirst?: (on: Kysely<any>) => Promise<void>) => Promise<void>;
+  /** The name and module `onInterrupted` is told. */
+  readonly reported: { readonly name: string; readonly module: string };
+  readonly onInterrupted?: MigrateOptions['onInterrupted'];
+} & (
+  | {
+      readonly direction: 'up';
+      readonly checksum: string;
+      /** Whether the record of migrations is made in the transaction that records this migration (it does not exist yet; never set on MySQL, where it is made before the first migration). */
+      readonly createsRecord: boolean;
+      readonly retrying?: MigrateOptions['retrying'];
+    }
+  | { readonly direction: 'down' }
+);
+
+/**
+ * Runs one scheduled migration and its record, in the order every run keeps:
+ *
+ * 1. The marker comes first (`marker.write`, on MySQL), the marker's deletion last, and the marker is deleted inside the transaction that
+ *    changes the record row, never anywhere else: a migration that stopped halfway is refused afterwards, one that finished leaves no row.
+ * 2. The heartbeat comes right before the record row, and on the two-step path also after the plan, before its transaction commits: a lock
+ *    lost meanwhile rolls the migration back with its transaction (on MySQL, where the schema steps cannot be rolled back, it stops the run
+ *    with them left in place and the marker still there).
+ * 3. The record of migrations is made in the transaction that records the first migration (`createsRecord`; on MySQL it exists already), so a run that fails leaves no empty
+ *    record, which would turn "tables and no record" into "migrations pending".
+ *
+ * One transaction does all of it on `default` where the database rolls DDL back, and on MySQL for a plan of rows alone (the record exists
+ * already, so no DDL ends the transaction; a statement a data step got past the guard that commits on its own commits the marker with
+ * what ran). Otherwise two steps: the plan on its connection, then the record in a transaction of `default` (another connection means two
+ * databases; MySQL commits DDL as it runs). A migration that failed is never recorded. An error goes through unchanged, after
+ * `onInterrupted` was told of a marker left behind.
+ *
+ * It publishes nothing and touches no state of the run: the caller does that after this resolved.
+ */
+export async function applyMigration(context: ApplyContext, migration: ScheduledMigration): Promise<void> {
+  const { file, connection, plan, batch, execute, reported, direction } = migration;
+  if (migration.direction !== 'up' && migration.direction !== 'down') {
+    const unknown: never = migration;
+    throw new Error(`Unknown direction ${String((unknown as { direction: unknown }).direction)}`);
+  }
+  const marker = markerOf(context, file, connection, direction, batch, plan, migration.direction === 'up' ? migration.retrying : undefined);
+  // `Kysely<any>` does not pass as `Kysely<MigrationRecord>` unaided: the cast is what keeps a misspelt column of the record a compile error.
+  const record = async (on: Kysely<any>): Promise<void> => {
+    const trx = on as Kysely<MigrationRecord>;
+    if (migration.direction === 'up') await trx.insertInto(MIGRATIONS_TABLE).values({ name: file.name, module: file.module, batch, checksum: migration.checksum }).execute();
+    else await trx.deleteFrom(MIGRATIONS_TABLE).where('name', '=', file.name).execute();
+  };
+  const makesRecord = migration.direction === 'up' && migration.createsRecord;
+  const driver = context.driver('default');
+  try {
+    if (connection === 'default' && (driver !== 'mysql' || dataOnly(plan))) {
+      await context.db('default').transaction().execute(async (trx) => {
+        await marker.write?.(trx);
+        if (makesRecord) await createMigrationsTable(trx, driver);
+        await execute(trx);
+        await context.heartbeat(trx);
+        await record(trx);
+        await marker.clear(trx);
+      });
+    } else {
+      await applying(context, connection, async (on) => {
+        await execute(on, marker.write);
+        await context.heartbeat(); // with a transaction (not on MySQL) a lock lost here rolls the migration back
+      });
+      await context.db('default').transaction().execute(async (trx) => {
+        if (makesRecord) await createMigrationsTable(trx, driver);
+        await context.heartbeat(trx);
+        await record(trx);
+        await marker.clear(trx);
+      });
+    }
+  } catch (error) {
+    await reportInterrupted(marker, migration.onInterrupted, { name: reported.name, module: reported.module, connection, direction });
+    throw error;
+  }
 }

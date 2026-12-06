@@ -16,7 +16,7 @@ import { loadProjection, readProjection } from '../schema/projection-file.ts';
 import { applyPlan, differingTables, listCheckOf, emptyProjection, projectMigrations, tablesAtOf, type SchemaProjection } from '../schema/projection.ts';
 import { SchemaError } from '../schema/schema.ts';
 import { UnsupportedDriverError } from '../supported-driver.ts';
-import { applying, dataOnly, markerOf, reportInterrupted, type ApplyContext } from './apply.ts';
+import { applyMigration, type ApplyContext } from './apply.ts';
 import { migrationChecksum } from './checksum.ts';
 import { dropAllTables } from './drop-all.ts';
 import { migrationFiles, type MigrationFile } from './files.ts';
@@ -97,7 +97,7 @@ export interface MigrationRun {
   readonly ms: number;
 }
 
-interface MigrationRecord {
+export interface MigrationRecord {
   migrations: { id: Generated<number>; name: string; module: string; batch: number; checksum: string | null };
 }
 
@@ -448,7 +448,6 @@ export class Migrator {
     await this.#carryOver(options);
     // Every connection a migration runs on, not only those with a migration pending.
     for (const connection of await this.connections()) assertManaged(this.#connections, connection);
-    const db = this.#db();
     const rows = await this.#ran();
     const ran = new Set(rows.map((row) => row.name));
     const files = this.files();
@@ -509,52 +508,22 @@ export class Migrator {
         await this.#held?.heartbeat();
         const started = performance.now();
         const after = fold([entry], state);
-        // One transaction per migration: a failing one leaves no half-changed schema (SQLite and Postgres both roll back DDL). On a MySQL
-        // `default` the same for a migration that only changes rows: the record exists already (it is made before the loop), so no DDL
-        // ends the transaction, and the rows commit together with the record or not at all.
-        if (connection === 'default' && (this.#driver() !== 'mysql' || dataOnly(entry.plan))) {
-          // On MySQL its marker is the first statement of the same transaction: a rollback takes it along, while a statement a data step
-          // got past the guard that commits on its own (a prepared `drop`, a procedure that commits) commits the marker with what ran.
-          const marker = markerOf(this.#applyContext(), file, connection, 'up', batch, entry.plan, retrying);
-          try {
-            await db.transaction().execute(async (trx) => {
-              await marker.write?.(trx);
-              // The record is made with the first migration, in its transaction: a run that fails leaves no empty record behind, which
-              // would turn "tables and no record" into "migrations pending".
-              if (!hasRecord) await createMigrationsTable(trx, this.#driver());
-              await this.#execute(trx, entry, state.projection, after);
-              await this.#held?.heartbeat(trx);
-              await trx.insertInto(MIGRATIONS_TABLE).values({ name: file.name, module: file.module, batch, checksum: entry.checksum }).execute();
-              await marker.clear(trx);
-            });
-          } catch (error) {
-            await reportInterrupted(marker, options.onInterrupted, { name: file.name, module: file.module, connection, direction: 'up' });
-            throw error;
-          }
-          hasRecord = true;
-        } else {
-          // Not in one transaction with its record, for one of two reasons. Another connection: two databases, so two transactions (the record
-          // comes last: a migration that failed is not recorded). MySQL: it commits DDL as it runs, so the migration has no transaction to
-          // roll back, and a lock lost meanwhile stops the run with the schema steps that ran left in place. There the marker is committed
-          // first and removed with the record, so what stopped halfway is refused afterwards.
-          const marker = markerOf(this.#applyContext(), file, connection, 'up', batch, entry.plan, retrying);
-          try {
-            await applying(this.#applyContext(), connection, async (trx) => {
-              await this.#execute(trx, entry, state.projection, after, state.projection, marker.write);
-              await this.#held?.heartbeat(); // with a transaction (not on MySQL) a lock lost here rolls the migration back
-            });
-            await db.transaction().execute(async (trx) => {
-              if (!hasRecord) await createMigrationsTable(trx, this.#driver());
-              await this.#held?.heartbeat(trx);
-              await trx.insertInto(MIGRATIONS_TABLE).values({ name: file.name, module: file.module, batch, checksum: entry.checksum }).execute();
-              await marker.clear(trx);
-            });
-          } catch (error) {
-            await reportInterrupted(marker, options.onInterrupted, { name: file.name, module: file.module, connection, direction: 'up' });
-            throw error;
-          }
-          hasRecord = true;
-        }
+        // One transaction per migration where the database rolls DDL back; `applyMigration` has the order and the two paths.
+        await applyMigration(this.#applyContext(), {
+          direction: 'up',
+          file,
+          connection,
+          plan: entry.plan,
+          batch,
+          checksum: entry.checksum,
+          createsRecord: !hasRecord,
+          retrying,
+          reported: file,
+          // The data steps see the schema as the plan has changed it up to them, starting from the one before this migration.
+          execute: (on, first) => this.#execute(on, entry, state.projection, after, state.projection, first),
+          onInterrupted: options.onInterrupted,
+        });
+        hasRecord = true;
         // Committed: from here on the other connections of this process see what the migration made.
         state = after;
         this.#connections.publish(state.projection);
@@ -810,7 +779,6 @@ export class Migrator {
     const remaining = new Set((await this.#ran()).map((row) => row.name));
     const left = () => fold(planned.filter(({ file }) => remaining.has(file.name)));
     this.#connections.publish(left().projection);
-    const db = this.#db();
     // Every `down()` is found, planned and checked for what its plan alone shows the driver cannot do before the first one runs. What depends on the tables on MySQL is held against the database right before each `down()` runs, so a rollback of several migrations can stop between two: the ones rolled back are out of the record, and another call goes on.
     const targets: { row: (typeof rows)[number]; entry: Omit<Planned, 'checksum'> }[] = [];
     for (const row of rows) {
@@ -844,39 +812,18 @@ export class Migrator {
       // What the migrations that remain leave: their plans again, as `down()` is not looked into for the schema (the database is checked against it).
       remaining.delete(row.name);
       const after = left();
-      // As in `#migrate`: one transaction with the record where the database rolls DDL back, and for a `down()` of rows alone on a MySQL `default`.
-      if (connection === 'default' && (this.#driver() !== 'mysql' || dataOnly(entry.plan))) {
-        // The marker of a MySQL `down()` of rows alone is the first statement of this transaction, as in `#migrate`.
-        const marker = markerOf(this.#applyContext(), entry.file, connection, 'down', row.batch, entry.plan);
-        try {
-          await db.transaction().execute(async (trx) => {
-            await marker.write?.(trx);
-            await this.#execute(trx, entry, undefined, after, starting);
-            await this.#held?.heartbeat(trx);
-            await trx.deleteFrom(MIGRATIONS_TABLE).where('name', '=', row.name).execute();
-            await marker.clear(trx);
-          });
-        } catch (error) {
-          await reportInterrupted(marker, options.onInterrupted, { name: row.name, module: row.module, connection, direction: 'down' });
-          throw error;
-        }
-      } else {
-        const marker = markerOf(this.#applyContext(), entry.file, connection, 'down', row.batch, entry.plan);
-        try {
-          await applying(this.#applyContext(), connection, async (trx) => {
-            await this.#execute(trx, entry, undefined, after, starting, marker.write);
-            await this.#held?.heartbeat();
-          });
-          await db.transaction().execute(async (trx) => {
-            await this.#held?.heartbeat(trx);
-            await trx.deleteFrom(MIGRATIONS_TABLE).where('name', '=', row.name).execute();
-            await marker.clear(trx);
-          });
-        } catch (error) {
-          await reportInterrupted(marker, options.onInterrupted, { name: row.name, module: row.module, connection, direction: 'down' });
-          throw error;
-        }
-      }
+      // Unlike `#migrate`, `before` is undefined: the data steps see the schema as it was published before the rollback. The `oneOf()` list
+      // is looked up, as in `#migrate`, in the schema before this migration (`starting`).
+      await applyMigration(this.#applyContext(), {
+        direction: 'down',
+        file: entry.file,
+        connection,
+        plan: entry.plan,
+        batch: row.batch,
+        reported: row,
+        execute: (on, first) => this.#execute(on, entry, undefined, after, starting, first),
+        onInterrupted: options.onInterrupted,
+      });
       this.#connections.publish(after.projection);
       const run = { name: row.name, module: row.module, ms: performance.now() - started };
       runs.push(run);
@@ -1212,6 +1159,7 @@ export class Migrator {
       db: (connection) => this.#db(connection),
       books: (connection) => this.#books(connection),
       owner: () => this.#lockOptions.owner ?? ownerOf(process.pid),
+      heartbeat: async (on) => this.#held?.heartbeat(on),
     };
   }
 
