@@ -165,7 +165,7 @@ describe('the development error page', () => {
       const queries = sectionOf(html, 'queries');
       expect(queries).toContain('select * from users where email = ?');
       expect(queries).toContain('ada@example.com');
-      expect(queries).toContain('secret columns: parameters hidden');
+      expect(queries).toContain('>parameters hidden</span>');
       expect(queries).not.toContain('argon2id');
       const log = sectionOf(html, 'logs');
       expect(log).toContain('Looking at the user');

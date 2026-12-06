@@ -113,9 +113,9 @@ export interface QueryEntryContent {
   readonly connection: string;
   readonly driver: string;
   readonly sql: string;
-  /** The bound values — none of them when the statement touches a table with secret columns (`sensitive`). */
+  /** The bound values — none of them when `sensitive` is set. */
   readonly parameters: readonly unknown[];
-  /** The statement touches a table with secret columns: every parameter is replaced. */
+  /** The statement touches a table with secret columns, or ran before the connection knew them all: every parameter is replaced. */
   readonly sensitive: boolean;
   readonly durationMs: number;
   /** At or over `slowQueryMs`. */

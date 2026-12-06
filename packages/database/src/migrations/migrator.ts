@@ -279,7 +279,8 @@ export class Migrator {
     this.#held = lock;
     let result: R;
     try {
-      result = await callback();
+      // Every statement of the process is marked secret until the run has ended, its last schema handed on or withdrawn.
+      result = await this.#connections.whileMigrating(callback);
     } catch (error) {
       this.#held = undefined;
       // The callback's error is the one to see, not a failure to let go after it.
