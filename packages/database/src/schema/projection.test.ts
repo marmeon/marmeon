@@ -752,6 +752,8 @@ const GROUPS: Record<string, string[]> = {
   elsewhere: ['elsewhere'],
   'lock-lost': ['lock-lost'],
   'lock-lost-elsewhere': ['lock-lost-elsewhere'],
+  'run-elsewhere-down': ['run-elsewhere-down'],
+  'run-elsewhere-rows': ['run-elsewhere-rows'],
   markers: ['auth', 'markers'],
   relations: ['auth', 'relations'],
   'relations-ambiguous': ['auth', 'relations-ambiguous'],

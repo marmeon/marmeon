@@ -1412,7 +1412,15 @@ export default defineMigration({
 - **One order.** The record of every migration stays on `default`, with one batch number for all of them.
 - **Two transactions.** The migration runs in a transaction of its own connection and is recorded afterwards. A migration that
   fails is not recorded. The lock is checked before the first transaction commits, but not atomically with it: if the lock is
-  lost right after that, the migration is applied on its connection and not recorded on `default`, and the next run starts it again.
+  lost right after that, or the record on `default` fails, the migration is applied on its connection and not recorded on `default`.
+  On SQLite and Postgres the next run starts it again. When it creates a table, that run stops with D3 before anything runs, because
+  the table is already there, so undo the migration by hand first; another schema change may fail on what it finds; a migration of
+  rows alone runs a second time without an error. Write its data steps so that running them twice is harmless, as
+  [on MySQL](#mysql). On MySQL the migration stays marked as [stopped halfway](#a-migration-that-stopped-halfway), the next run stops
+  with D32, and `--interrupted` resolves it.
+- **On MySQL, rows alone on another connection have no transaction around them.** A row-only migration on `default` runs in one
+  transaction with its record. On another connection each `schema.data()` step commits on its own, so a failure in the middle leaves
+  the earlier steps and the migration marked as stopped halfway.
 - **Its table's books stay with the table.** Which module owns it, which columns are secret and its marks are kept on the
   connection the table is on, so a `selectAll()` there leaves the secret columns out too.
 - `migrate:fresh` drops the tables of every connection a migration runs on.

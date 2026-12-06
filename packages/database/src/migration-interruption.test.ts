@@ -409,12 +409,13 @@ withMysql('a migration that did not finish, on MySQL', () => {
       await migrateWith([counter]).migrate();
       const left: unknown[] = [];
       const { connections, migrator } = migratorOf([counter, halfway]);
+      migrator.lockWith({ owner: 'build-7:4242' });
       await expect(migrator.migrate({ onInterrupted: (found) => left.push(found) })).rejects.toThrow(/Duplicate column name 'note'/);
       expect(left).toEqual([{ name: '2026_05_02_000000_multiply_then_fail', module: 'halfway', connection: 'default', direction: 'up' }]);
       expect(await counterN(connections)).toEqual([100]);
       expect(await hasColumn(connections, 'counter', 'note')).toBe(true);
       expect(await markers(connections)).toEqual([
-        { name: '2026_05_02_000000_multiply_then_fail', module: 'halfway', connection_name: 'default', direction: 'up', batch: 2, started_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/), owner: expect.stringMatching(/:\d+/) },
+        { name: '2026_05_02_000000_multiply_then_fail', module: 'halfway', connection_name: 'default', direction: 'up', batch: 2, started_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/), owner: 'build-7:4242' },
       ]);
       expect((await recorded(connections)).map((row) => row.name)).toEqual(['2026_05_01_000000_create_counter_table']);
       const again = await failure(() => migrateWith([counter, halfway]).migrate());
