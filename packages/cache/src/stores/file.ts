@@ -64,6 +64,7 @@ export class FileStore implements CacheStore, LockStore {
       const current = await this.#readFile(file);
       const counting = current && this.#isAlive(current) && Number.isSafeInteger(current.value);
       const next = counting ? (current.value as number) + by : by;
+      if (!Number.isSafeInteger(next)) return next; // refused: nothing written
       await this.#writeFile(file, JSON.stringify(next), counting ? current.expires : expires);
       return next;
     });

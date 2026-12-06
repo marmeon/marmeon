@@ -203,8 +203,10 @@ export class RateLimiter {
     return (await this.hit(key, decay)) <= maxAttempts;
   }
 
+  /** The count of the window; 0 when the key holds no count. */
   async attempts(key: string): Promise<number> {
-    return (await this.#cache.get<number>(`limiter:${key}`)) ?? 0;
+    const count = await this.#cache.get(`limiter:${key}`);
+    return Number.isSafeInteger(count) ? (count as number) : 0;
   }
 
   /**

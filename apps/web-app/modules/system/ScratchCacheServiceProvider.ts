@@ -38,6 +38,7 @@ class ScratchStore implements CacheStore {
     const current = this.#live(key);
     const counting = typeof current?.value === 'number' && Number.isSafeInteger(current.value);
     const value = counting ? (current.value as number) + by : by;
+    if (!Number.isSafeInteger(value)) return value; // past the range: refused, nothing written
     this.#entries.set(key, { value, expires: counting ? current!.expires : expires });
     return value;
   }

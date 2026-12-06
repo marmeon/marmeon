@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { refuseUndefined } from './values.ts';
+import { countRefused, refuseUndefined } from './values.ts';
 import { SystemClock, durationToMilliseconds, durationToSeconds, err, ok, token, type Clock, type Duration, type Resolver, type Result } from '@marmeon/core';
 
 /**
@@ -21,10 +21,12 @@ export interface Cache {
   has(key: string): Promise<boolean>;
   forget(key: string): Promise<void>;
   /**
-   * Adds `by` (an integer, negative to count down) to the integer at `key` and returns the result — atomically, in one
-   * step of the store: two processes counting at once never lose a count. A missing key (or one holding no integer)
-   * starts at 0 and gets `ttl`; an existing one keeps its expiry — a rate limit window does not restart with
-   * every hit.
+   * Adds `by` (an integer, negative to count down) to the counter at `key` and returns the result — atomically, in one
+   * step of the store: two processes counting at once never lose a count. A counter is a whole number within
+   * ±`Number.MAX_SAFE_INTEGER`; a missing key (or one holding anything else) starts at 0 and gets `ttl`; an existing one
+   * keeps its expiry — a rate limit window does not restart with every hit. `by` defaults to 1; one that is not a safe
+   * integer throws a `TypeError`. A step past the range throws a `RangeError` (S11); a built-in store keeps the count as it
+   * was. See `docs/cache.md#counters`.
    */
   increment(key: string, by?: number, ttl?: Duration): Promise<number>;
   /**
@@ -72,8 +74,10 @@ export interface CacheStore {
   /** Writes `entry` (a value as for `write`) only if the key is absent or expired — atomically. Whether it wrote. See `docs/cache.md#values`. */
   add(key: string, entry: CacheEntry): Promise<boolean>;
   /**
-   * Adds `by` to the integer at `key` — atomically — and returns the new value. Absent, expired or not an integer: the
-   * key starts over at `by` and expires at `expires`. An existing integer keeps its expiry.
+   * Adds `by` to the counter at `key` — atomically — and returns the new value. A counter is a whole number within
+   * ±`Number.MAX_SAFE_INTEGER`. Absent, expired or no counter: the key starts over at `by` and expires at `expires`. A
+   * counter keeps its expiry. A step past the range writes nothing (value and expiry stay) and returns a number outside the
+   * range — the refused sum, or `±Infinity` — which the cache reports as S11. See `docs/cache.md#counters`.
    */
   increment(key: string, by: number, expires: number | null): Promise<number>;
   delete(key: string): Promise<void>;
@@ -258,7 +262,10 @@ export class StoreCache implements Cache {
 
   async increment(key: string, by = 1, ttl?: Duration): Promise<number> {
     if (!Number.isSafeInteger(by)) throw new TypeError(`cache.increment() counts in integers (got ${by} for "${key}").`);
-    return this.#store.increment(this.#prefix + key, by, expiresAt(this.#clock, ttl));
+    const count = await this.#store.increment(this.#prefix + key, by, expiresAt(this.#clock, ttl));
+    // A store that refuses writes nothing and answers a number outside the range (see `CacheStore.increment`).
+    if (!Number.isSafeInteger(count)) throw countRefused(key, by);
+    return count;
   }
 
   async remember<T>(key: string, ttl: Duration | undefined, compute: () => T | Promise<T>): Promise<T> {

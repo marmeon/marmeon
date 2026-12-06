@@ -261,6 +261,43 @@ describe('a cache driver of a provider', () => {
       await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
       await expect(app.container.make(Cache).increment('hits')).rejects.toThrow(/must return the new integer/);
     });
+
+    it.each([
+      ['an integer past the range', 2 ** 53],
+      ['a negative integer past the range', -(2 ** 53)],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['1e300', 1e300],
+    ])('reports %s from a driver as a refused count with S11', async (_name, answer) => {
+      const store = new DictStore();
+      store.increment = async () => answer;
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const error = await app.container.make(Cache).increment('k').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(RangeError);
+      expect(errorCodeOf(error)).toBe('S11');
+    });
+
+    it('passes the error of a driver whose increment throws on, without a code', async () => {
+      const store = new DictStore();
+      const failure = new Error('x');
+      store.increment = async () => {
+        throw failure;
+      };
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const error = await app.container.make(Cache).increment('k').catch((caught: unknown) => caught);
+      expect(error).toBe(failure);
+      expect(errorCodeOf(error)).toBeUndefined();
+    });
+
+    it.each([['NaN', Number.NaN], ['text', '5'], ['a fraction', 1.5]])('holds a driver that answers %s to the contract, without a code', async (_name, answer) => {
+      const store = new DictStore();
+      store.increment = async () => answer as number;
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const error = await app.container.make(Cache).increment('k').catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as Error).message).toMatch(/must return the new integer/);
+      expect(errorCodeOf(error)).toBeUndefined();
+    });
   });
 
   describe('prune', () => {

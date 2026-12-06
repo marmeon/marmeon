@@ -41,6 +41,7 @@ export class MemoryStore implements CacheStore, LockStore {
     const entry = this.#alive(key);
     if (entry && Number.isSafeInteger(entry.value)) {
       const value = (entry.value as number) + by;
+      if (!Number.isSafeInteger(value)) return value; // refused: nothing written
       this.#set(key, JSON.stringify(value), entry.expires);
       return value;
     }

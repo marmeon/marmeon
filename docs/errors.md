@@ -527,7 +527,7 @@ codes, `C` and `R`, are listed under [Error codes](#error-codes) below.
 | S7 | `i18n` | A package with texts and a module of the app (`modules/<namespace>/lang/`) both have texts under one namespace. [Texts of a package](localization.md#texts-of-a-package) |
 | S9 | `fetch` | Outgoing requests are not set up: an entry of `FETCH_ALLOWED_ADDRESSES` is not an address range, `FETCH_DRIVER` names a transport nobody brought, or a provider's factory returns something without `send()`. [Fetch transports](drivers.md#fetch-transports) |
 | S10 | `chat` | Chat messages are not set up: `CHAT_DRIVER` names a driver nobody brought, an entry of `CHAT_WEBHOOKS` is not `name=address`, repeats a name, or holds an address its driver does not accept, a provider's chat driver breaks its contract, or the `FetchServiceProvider` is missing. [Configuration](chat-notifications.md#configuration), [Chat drivers](drivers.md#chat-drivers) |
-| S11 | `cache` | The cache refuses a value: it has no JSON form (a function, a symbol, a `BigInt`, an object that refers to itself, a `toJSON()` or getter that throws, a top-level `toJSON()` that returns nothing), or `add()` was given `undefined`. Nothing is written. [Values](cache.md#values) |
+| S11 | `cache` | The cache refuses a value: it has no JSON form (a function, a symbol, a `BigInt`, an object that refers to itself, a `toJSON()` or getter that throws, a top-level `toJSON()` that returns nothing), or `add()` was given `undefined`. A refused value is not written. `increment()` throws it too when a step would take a count past ±9,007,199,254,740,991 (`Number.MAX_SAFE_INTEGER`). [Values](cache.md#values), [Counters](cache.md#counters) |
 
 ## Errors in the browser
 

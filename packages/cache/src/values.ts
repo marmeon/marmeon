@@ -1,5 +1,8 @@
 import { withCode } from '@marmeon/core/internal';
 
+/** The range of a counter: its stored value and every result stay within ±this. */
+export const COUNT_LIMIT = Number.MAX_SAFE_INTEGER;
+
 const KEY_SHOWN = 200;
 
 function named(key: string): string {
@@ -42,4 +45,9 @@ export function decodeValue(text: string): unknown {
 /** `add()` of `undefined` has no meaning: a "write if free" without a value. */
 export function refuseUndefined(key: string): never {
   throw new TypeError(withCode('S11', `cache.add() needs a value for ${named(key)}, got undefined. To remove a key, use forget(). See docs/cache.md#values.`));
+}
+
+/** `increment()` would take the count of `key` past ±{@link COUNT_LIMIT}: refused. */
+export function countRefused(key: string, by: number): RangeError {
+  return new RangeError(withCode('S11', `cache.increment() of ${named(key)} by ${by} would take the count past ±${COUNT_LIMIT} (Number.MAX_SAFE_INTEGER): refused. See docs/cache.md#counters.`));
 }

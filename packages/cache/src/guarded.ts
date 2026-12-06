@@ -2,7 +2,7 @@ import type { Clock } from '@marmeon/core';
 import type { CacheDriver, CacheEntry, CacheStore, LockStore } from './cache.ts';
 import { CacheSetupError } from './errors.ts';
 import { withCode } from '@marmeon/core/internal';
-import { decodeValue, encodeValue } from './values.ts';
+import { COUNT_LIMIT, decodeValue, encodeValue } from './values.ts';
 
 const STORE_MEMBERS = ['read', 'write', 'add', 'increment', 'delete', 'clear'] as const;
 const LOCK_MEMBERS = ['lock', 'unlock', 'forceUnlock', 'lockOwner'] as const;
@@ -23,7 +23,7 @@ function missingMembers(made: unknown, members: readonly string[]): string[] {
 
 /**
  * The entries of a driver a provider brought, as the cache gets them: every key is checked here before the driver sees it, the
- * answers are held to the contract (`add` answers `true` only when it said so, `increment` an integer) and an entry past its expiry
+ * answers are held to the contract (`add` answers `true` only when it said so, `increment` an integer, or a number outside ±`Number.MAX_SAFE_INTEGER` for a refused step) and an entry past its expiry
  * is never served, whatever the driver kept. A value reaches the driver as its JSON form. The driver's store is held privately and each member delegated.
  */
 export class GuardedStore implements CacheStore {
@@ -67,7 +67,10 @@ export class GuardedStore implements CacheStore {
 
   async increment(key: string, by: number, expires: number | null): Promise<number> {
     const value = await this.#store.increment(keyOf('cache key', key), by, expires);
-    if (!Number.isSafeInteger(value)) throw new TypeError(`The cache driver's increment() returned ${String(value)} for "${key}" — it must return the new integer.`);
+    // An integer outside the safe range (or ±Infinity) is a refusal at the bound: it goes on to the cache, which answers S11.
+    if (typeof value !== 'number' || Number.isNaN(value) || (Number.isFinite(value) && !Number.isInteger(value))) {
+      throw new TypeError(`The cache driver's increment() returned ${String(value)} for "${key}" — it must return the new integer — or, when it refused a count past ±${COUNT_LIMIT}, a number outside that range.`);
+    }
     return value;
   }
 

@@ -107,6 +107,32 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the database s
       expect((await store.read('parallel'))!.value).toBe(50);
     });
 
+    it('refuses a step past the range without writing, whatever LAST_INSERT_ID the connection holds', async () => {
+      const target = single();
+      const until = target.clock.now() + 60_000;
+      const MAX = Number.MAX_SAFE_INTEGER;
+      await target.store.write('edge', { value: MAX, expires: until });
+      expect(await countAfterStale(target, 'edge', 1, until + 1_000)).toBe(Number.POSITIVE_INFINITY);
+      expect(await target.store.read('edge')).toEqual({ value: MAX, expires: until });
+      await target.store.write('edge', { value: -MAX, expires: until });
+      expect(await countAfterStale(target, 'edge', -1, until + 1_000)).toBe(Number.NEGATIVE_INFINITY);
+      expect(await target.store.read('edge')).toEqual({ value: -MAX, expires: until });
+      await target.store.write('edge', { value: MAX - 1, expires: until });
+      expect(await countAfterStale(target, 'edge', 1, until + 1_000)).toBe(MAX);
+      expect(await target.store.read('edge')).toEqual({ value: MAX, expires: until });
+    });
+
+    it('refuses a negative step whose refused sum has the high bit of its low 32-bit word set', async () => {
+      const target = single();
+      const until = target.clock.now() + 60_000;
+      const MAX = Number.MAX_SAFE_INTEGER;
+      await target.store.write('edge', { value: -MAX, expires: until });
+      expect(await countAfterStale(target, 'edge', -(2 ** 31 + 5), until + 1_000)).toBe(Number.NEGATIVE_INFINITY);
+      expect(await target.store.read('edge')).toEqual({ value: -MAX, expires: until });
+      await target.store.write('edge', { value: MAX, expires: until });
+      expect(await countAfterStale(target, 'edge', 2 ** 31 + 5, until + 1_000)).toBe(Number.POSITIVE_INFINITY);
+    });
+
     it('starts at the first call on a key that is not there', async () => {
       const target = single();
       expect(await countAfterStale(target, 'fresh', 3, null)).toBe(3);

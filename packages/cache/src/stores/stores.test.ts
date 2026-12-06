@@ -288,6 +288,135 @@ describe.each(storeKinds)('the %s store', (kind) => {
     });
   });
 
+  describe('counters', () => {
+    const MAX = Number.MAX_SAFE_INTEGER;
+    const refusal = async (work: Promise<unknown>) => {
+      const error = await work.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(RangeError);
+      expect(errorCodeOf(error)).toBe('S11');
+    };
+
+    it('refuses a step past the top of the range, keeps the count and its expiry, and still counts down', async () => {
+      const { cache } = await open();
+      expect(await cache.increment('k', MAX, 60)).toBe(MAX);
+      await refusal(cache.increment('k', 1, 3600));
+      expect(await cache.get('k')).toBe(MAX);
+      expect(await cache.ttlSeconds('k')).toBeLessThanOrEqual(60);
+      expect(await cache.increment('k', -1)).toBe(MAX - 1);
+    });
+
+    it('refuses a step past the bottom of the range and keeps the count', async () => {
+      const { cache } = await open();
+      expect(await cache.increment('k', -MAX, 60)).toBe(-MAX);
+      await refusal(cache.increment('k', -1, 3600));
+      expect(await cache.get('k')).toBe(-MAX);
+      expect(await cache.ttlSeconds('k')).toBeLessThanOrEqual(60);
+    });
+
+    it('keeps the expiry of a counter that sits at 0', async () => {
+      const { cache } = await open();
+      expect(await cache.increment('z', 1, 60)).toBe(1);
+      expect(await cache.increment('z', -1, 3600)).toBe(0);
+      expect(await cache.increment('z', 1, 3600)).toBe(1);
+      expect(await cache.ttlSeconds('z')).toBeLessThanOrEqual(60);
+    });
+
+    it.each([['top', Number.MAX_SAFE_INTEGER], ['bottom', -Number.MAX_SAFE_INTEGER]])('restarts an expired counter at the %s of the range at the step', async (_name, edge) => {
+      const { cache, pass } = await open();
+      expect(await cache.increment('k', edge, 1)).toBe(edge);
+      await pass(1_100);
+      expect(await cache.increment('k', 5, 60)).toBe(5);
+    });
+
+    it('refuses large steps at the edges, whole or by an odd amount, and keeps the count', async () => {
+      const { cache } = await open();
+      expect(await cache.increment('a', MAX, 60)).toBe(MAX);
+      await refusal(cache.increment('a', MAX));
+      await refusal(cache.increment('a', MAX));
+      expect(await cache.get('a')).toBe(MAX);
+      expect(await cache.increment('b', -MAX, 60)).toBe(-MAX);
+      await refusal(cache.increment('b', -MAX));
+      await refusal(cache.increment('b', -MAX));
+      expect(await cache.get('b')).toBe(-MAX);
+      expect(await cache.increment('b', 1)).toBe(-MAX + 1);
+      await cache.put('c', MAX - 3, 60);
+      await refusal(cache.increment('c', 2 ** 31 + 7));
+      expect(await cache.get('c')).toBe(MAX - 3);
+      expect(await cache.increment('c', 3)).toBe(MAX);
+    });
+
+    it('starts over on an expired text row without ever casting it', async () => {
+      const { cache, pass } = await open();
+      await cache.put('t', 'abc', 1);
+      await pass(1_100);
+      expect(await cache.increment('t', 2, 60)).toBe(2);
+      await cache.put('u', 'abc', 60);
+      expect(await cache.increment('u', 3, 60)).toBe(3);
+    });
+
+    it('counts the last step inside the range', async () => {
+      const { cache } = await open();
+      await cache.put('k', MAX - 1, 60);
+      expect(await cache.increment('k', 1)).toBe(MAX);
+      await cache.put('low', -MAX + 1, 60);
+      expect(await cache.increment('low', -1)).toBe(-MAX);
+    });
+
+    it('lets exactly the steps inside the range through when 100 arrive at the bound at once', async () => {
+      const { cache } = await open();
+      await cache.increment('k', MAX - 50, 60);
+      const results = await Promise.allSettled(Array.from({ length: 100 }, () => cache.increment('k', 1)));
+      const fulfilled = results.filter((result): result is PromiseFulfilledResult<number> => result.status === 'fulfilled');
+      const rejected = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+      expect(fulfilled.map((result) => result.value).sort((a, b) => a - b)).toEqual(Array.from({ length: 50 }, (_, i) => MAX - 49 + i));
+      expect(rejected).toHaveLength(50);
+      for (const result of rejected) expect(errorCodeOf(result.reason)).toBe('S11');
+      expect(await cache.get('k')).toBe(MAX);
+    });
+
+    it.each([
+      ['2 ** 53 (16 digits, out by range)', 2 ** 53],
+      ['1e17 (18 digits, out by form)', 1e17],
+      ['-(2 ** 53)', -(2 ** 53)],
+      ['1e16 (17 digits, out by range)', 1e16],
+      ['-1e16', -1e16],
+      ['9.3e18 (past 64 bits)', 9.3e18],
+      ['1e19', 1e19],
+      ['-1e19', -1e19],
+    ])('starts a counter over when the stored integer is %s, with the new expiry', async (_name, stored) => {
+      const { cache } = await open();
+      await cache.put('k', stored, 60);
+      expect(await cache.increment('k', 2, 3600)).toBe(2);
+      expect(await cache.ttlSeconds('k')).toBeGreaterThan(60);
+    });
+
+    it.each([
+      ['a fraction', 1.5],
+      ['a string', '5'],
+      ['an object', { n: 1 }],
+      ['a boolean', true],
+      ['null', null],
+    ])('starts over when the key holds %s', async (_name, stored) => {
+      const { cache } = await open();
+      await cache.put('k', stored, 60);
+      expect(await cache.increment('k', 4, 60)).toBe(4);
+    });
+
+    it('counts on a stored whole number and keeps the expiry of its put', async () => {
+      const { cache } = await open();
+      await cache.put('k', 5, 60);
+      expect(await cache.increment('k', 1, 3600)).toBe(6);
+      expect(await cache.ttlSeconds('k')).toBeLessThanOrEqual(60);
+    });
+
+    it('refuses a step past the range on a put number at the edge, and keeps it', async () => {
+      const { cache } = await open();
+      await cache.put('k', MAX);
+      await refusal(cache.increment('k', 1));
+      expect(await cache.get('k')).toBe(MAX);
+    });
+  });
+
   describe('values', () => {
     const cyclic = (): unknown => {
       const loop: Record<string, unknown> = {};

@@ -292,8 +292,14 @@ lets two owners in would run a `withoutOverlapping` job twice.
 What a store must guarantee:
 
 - **`add` is atomic.** Of two calls at once for one key, one writes. It writes only when the key is absent or expired.
-- **`increment` is atomic.** Two processes counting at once never lose a count. A missing, expired or non-integer key starts
-  over at `by` with the given expiry; an existing integer keeps its expiry, so a rate limit window does not restart with every hit.
+- **`increment` is atomic.** Two processes counting at once never lose a count. A counter is a whole number from
+  -9,007,199,254,740,991 to 9,007,199,254,740,991. A missing, expired or other key (also a whole number outside that range) starts
+  over at `by` with the given expiry; a counter keeps its expiry, so a rate limit window does not restart with every hit. A step
+  that would take a counter past the range writes nothing, value and expiry stay, and returns a number outside the range (the
+  refused sum, or `Infinity` or `-Infinity`). The framework answers that with a `RangeError` and error S11. It cannot check that a
+  driver wrote nothing on a refusal: a driver that writes the refused sum restarts the count on the next step. A driver that
+  returns `NaN`, a value that is no number or a fraction gets the contract `TypeError`. A driver that throws instead passes
+  its own error on, without a code.
 - **Values have a JSON form.** `write` and `add` get a value that survives `JSON.stringify()` and is never `undefined`. `read`
   returns what `JSON.parse(JSON.stringify(value))` gives, so every store reads a value back alike.
 - **Expiry is the store's.** `read` returns no entry past its `expires`. The framework drops an entry that does come back

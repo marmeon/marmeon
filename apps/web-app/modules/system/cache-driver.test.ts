@@ -1,4 +1,5 @@
 import { Cache } from '@marmeon/cache';
+import { errorCodeOf } from '@marmeon/core';
 import { createTestApp } from '@marmeon/testing';
 import { describe, expect, it } from 'vitest';
 import application from '../../bootstrap/app.ts';
@@ -23,6 +24,19 @@ describe('the app\'s own cache driver', () => {
     const cache = app.make(Cache);
     expect((await Promise.all([cache.add('once', 1), cache.add('once', 2)])).sort()).toEqual([false, true]);
     expect((await Promise.all([cache.increment('n', 1, 60), cache.increment('n', 1, 60)])).sort()).toEqual([1, 2]);
+    await app.close();
+  });
+
+  it('refuses a step past the range of a counter and keeps the count', async () => {
+    const app = await createTestApp(application, { env: { CACHE_DRIVER: 'scratch' } });
+    const cache = app.make(Cache);
+    const max = Number.MAX_SAFE_INTEGER;
+    expect(await cache.increment('k', max, 60)).toBe(max);
+    const error = await cache.increment('k', 1, 3600).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RangeError);
+    expect(errorCodeOf(error)).toBe('S11');
+    expect(await cache.get('k')).toBe(max);
+    expect(await cache.increment('k', -1)).toBe(max - 1);
     await app.close();
   });
 

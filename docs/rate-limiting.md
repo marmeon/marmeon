@@ -222,7 +222,7 @@ at many accounts from one client share no count, and one account guessed from ma
 | --- | --- |
 | `attempt(key, { maxAttempts, decay })` | Counts one attempt and says whether it is within `maxAttempts`, in one atomic step. A refused attempt counts too. A `maxAttempts` that is not a positive finite number, a missing `decay`, or the numbers passed one after the other (`attempt(key, 5, 60)`) throw a `TypeError` before anything is counted. |
 | `hit(key, decay)` | Counts one attempt and returns the count of the window, this one included. |
-| `attempts(key)` | The count of the window. |
+| `attempts(key)` | The count of the window. 0 when the key holds no count, or a whole number outside ±9,007,199,254,740,991 (the next `hit` starts over at 1). |
 | `tooManyAttempts(key, max)` | Whether `max` is used up. For showing a state, never for letting an attempt through. |
 | `availableInSeconds(key)` | Seconds until the window ends. |
 | `clear(key)` | Forgets the count. |

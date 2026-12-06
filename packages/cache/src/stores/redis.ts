@@ -2,19 +2,30 @@ import { createHash } from 'node:crypto';
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
-import { decodeValue, encodeValue } from '../values.ts';
+import { COUNT_LIMIT, decodeValue, encodeValue } from '../values.ts';
 
 /** A named Lua script (the shape of `defineRedisScript` — built here, as @marmeon/redis is an optional peer). */
 function script(name: string, lua: string): RedisScript {
   return Object.freeze({ name, lua, sha: createHash('sha1').update(lua).digest('hex') });
 }
 
-/** KEYS[1] counter, ARGV[1] by, ARGV[2] ms until a new counter expires ('' = never). A live integer keeps its TTL. */
+/**
+ * KEYS[1] counter, ARGV[1] by, ARGV[2] ms until a new counter expires ('' = never), ARGV[3] the limit. A counter — `0` or a
+ * canonical integer of at most 16 digits, within ±limit — keeps its TTL. A sum past ±limit is returned and nothing is written
+ * (an integer reply). Doubles are exact only up to 2^53, but rounding is monotone: a true sum of 2^53 or more stays at 2^53 or more
+ * (and one of -2^53 or less stays at -2^53 or less), so a refusal is never missed. Anything else starts over at `by`.
+ */
 const INCREMENT = script(
   'cache.increment',
-  `local current = redis.call('get', KEYS[1])
-if current and string.match(current, '^%-?%d+$') then
-  return redis.call('incrby', KEYS[1], ARGV[1])
+  `local limit = tonumber(ARGV[3])
+local current = redis.call('get', KEYS[1])
+if current and (current == '0' or (string.match(current, '^%-?[1-9]%d*$') and #current <= 17)) then
+  local n = tonumber(current)
+  if n >= -limit and n <= limit then
+    local sum = n + tonumber(ARGV[1])
+    if sum > limit or sum < -limit then return sum end
+    return redis.call('incrby', KEYS[1], ARGV[1])
+  end
 end
 if ARGV[2] == '' then redis.call('set', KEYS[1], ARGV[1]) else redis.call('set', KEYS[1], ARGV[1], 'px', ARGV[2]) end
 return tonumber(ARGV[1])`,
@@ -84,7 +95,7 @@ export class RedisStore implements CacheStore, LockStore {
   async increment(key: string, by: number, expires: number | null): Promise<number> {
     const redis = await this.#connection();
     const ms = this.#remaining(expires);
-    return Number(await redis.run(INCREMENT, [redis.key(`cache:${key}`)], [by, ms === undefined ? '' : Math.max(1, ms)]));
+    return Number(await redis.run(INCREMENT, [redis.key(`cache:${key}`)], [by, ms === undefined ? '' : Math.max(1, ms), COUNT_LIMIT]));
   }
 
   async delete(key: string): Promise<void> {

@@ -102,7 +102,7 @@ transactions on its own connection, and MySQL reports an upsert that changed not
 the affected rows of an upsert. An `add` and a lock delete the expired row, then insert. A duplicate key on `add` means the key
 is taken. On a lock it means the lock is held: its owner extends it and gets `true`, anyone else gets `false`. When InnoDB picks one
 of several racing callers as a deadlock victim, the cache looks for a live row and tries again a few times before it throws.
-`unlock` and `forceUnlock` run a deadlocked delete again the same way, and throw only if every attempt deadlocks. A counter is one statement, and the count comes back with the statement's own result.
+`unlock` and `forceUnlock` run a deadlocked delete again the same way, and throw only if every attempt deadlocks. A counter is one statement, and so is its refusal at the bound; the count comes back with the statement's own result.
 
 The tables must be exactly what the migration of `marmeon make:cache-table` creates: the same columns and types, text columns that compare
 byte by byte (`profile:aB3` and `profile:Ab3` stay two keys), one unique index on `key`, the same other indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table), and the InnoDB engine. On
@@ -157,6 +157,22 @@ symbol reads `null` until it is overwritten or expires. A `file` entry without a
 `increment()` gets the time to live, and an existing one keeps its expiry, so a window does not start over with every hit.
 
 `remember()` is no lock: when two requests miss at once, both compute the value. When the work must run only once, take a lock.
+
+### Counters
+
+`increment()` counts in whole numbers from -9,007,199,254,740,991 to 9,007,199,254,740,991 (`Number.MAX_SAFE_INTEGER`). A key holds
+a counter when it holds such a number. Anything else starts over at the step, with the new expiry: a missing or expired key, a
+fraction, a string (also the string `"5"`), an object, a boolean, `null`, and a whole number outside the range, such as one you
+stored with `put()`.
+
+A step that would take the count past the range throws a `RangeError` with error [S11](errors.md#server-error-codes). The count and
+its expiry stay as they were, and a smaller step that still fits counts. A step the other way counts too. Every built-in driver
+gives the same answer, and the check is part of the atomic step, so two processes counting at the edge at once get exactly the
+steps that fit.
+
+A whole number stored outside the range reads with `get()` as the nearest double. This includes a `database` or `redis` counter
+of an earlier version that counted past it. `increment()` starts over at the step with the new expiry, and
+`RateLimiter.attempts()` reads 0.
 
 ## Locks
 
