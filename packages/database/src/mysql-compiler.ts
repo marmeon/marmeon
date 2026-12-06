@@ -1,5 +1,6 @@
 import { withCode } from '@marmeon/core/internal';
-import { MysqlQueryCompiler, type AliasNode, type SetOperationNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode, type FunctionNode, type RawNode, type ValuesNode } from 'kysely';
+import { MysqlQueryCompiler, type AggregateFunctionNode, type ExplainNode, type UnaryOperationNode, type AliasNode, type SetOperationNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode, type FunctionNode, type RawNode, type ValuesNode } from 'kysely';
+import { minusBeforeMinus, refuseExplainFormat, refuseFunctionName } from './compiler-text.ts';
 import { hasExecutableComment, mysqlCode } from './schema/mysql-words.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
 
@@ -34,6 +35,28 @@ export class MarmeonMysqlCompiler extends MysqlQueryCompiler {
 
   protected override visitMergeQuery(): never {
     throw new UnsupportedDriverError(withCode('D29', 'MySQL has no MERGE, so this statement was not sent: write the rows with insert() and update(). See docs/queries.md#writing-on-mysql.'));
+  }
+
+  protected override visitFunction(node: FunctionNode): void {
+    refuseFunctionName(node.func);
+    super.visitFunction(node);
+  }
+
+  protected override visitAggregateFunction(node: AggregateFunctionNode): void {
+    refuseFunctionName(node.func);
+    super.visitAggregateFunction(node);
+  }
+
+  protected override visitExplain(node: ExplainNode): void {
+    if (node.format !== undefined) refuseExplainFormat(node.format);
+    super.visitExplain(node);
+  }
+
+  protected override visitUnaryOperation(node: UnaryOperationNode): void {
+    if (!minusBeforeMinus(node)) return super.visitUnaryOperation(node);
+    this.visitNode(node.operator);
+    this.append(' ');
+    this.visitNode(node.operand);
   }
 
   /** The SQL a node compiles to, as it would be sent (a bound value is its `?`): compiled apart, so nothing of it is written twice. */

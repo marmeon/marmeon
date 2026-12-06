@@ -1,5 +1,17 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
-import { SqliteDialect, SqliteQueryCompiler, type QueryCompiler, type SelectQueryNode, type SqliteDatabase, type SqliteStatement } from 'kysely';
+import {
+  SqliteDialect,
+  SqliteQueryCompiler,
+  type AggregateFunctionNode,
+  type ExplainNode,
+  type FunctionNode,
+  type QueryCompiler,
+  type SelectQueryNode,
+  type SqliteDatabase,
+  type SqliteStatement,
+  type UnaryOperationNode,
+} from 'kysely';
+import { minusBeforeMinus, refuseExplainFormat, refuseFunctionName } from './compiler-text.ts';
 
 type Bindable = null | number | bigint | string | Uint8Array;
 type Row = Record<string, unknown>;
@@ -29,10 +41,33 @@ export function createSqliteDialect(path: string): SqliteDialect {
 
 const ROW_LOCKS = new Set(['ForUpdate', 'ForNoKeyUpdate', 'ForShare', 'ForKeyShare', 'NoWait', 'SkipLocked']);
 
+/** Kysely's SQLite compiler without row locks, and with the text Kysely writes as it is checked (`compiler-text.ts`). */
 export class RowLockFreeCompiler extends SqliteQueryCompiler {
   protected override visitSelectQuery(node: SelectQueryNode): void {
     const modifiers = node.endModifiers?.filter((modifier) => modifier.modifier === undefined || !ROW_LOCKS.has(modifier.modifier));
     super.visitSelectQuery(modifiers?.length === node.endModifiers?.length ? node : { ...node, endModifiers: modifiers });
+  }
+
+  protected override visitFunction(node: FunctionNode): void {
+    refuseFunctionName(node.func);
+    super.visitFunction(node);
+  }
+
+  protected override visitAggregateFunction(node: AggregateFunctionNode): void {
+    refuseFunctionName(node.func);
+    super.visitAggregateFunction(node);
+  }
+
+  protected override visitExplain(node: ExplainNode): void {
+    if (node.format !== undefined) refuseExplainFormat(node.format);
+    super.visitExplain(node);
+  }
+
+  protected override visitUnaryOperation(node: UnaryOperationNode): void {
+    if (!minusBeforeMinus(node)) return super.visitUnaryOperation(node);
+    this.visitNode(node.operator);
+    this.append(' ');
+    this.visitNode(node.operand);
   }
 }
 

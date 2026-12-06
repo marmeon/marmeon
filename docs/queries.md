@@ -158,6 +158,12 @@ export class NoteSearch {
 as a parameter and never becomes part of the SQL text. `sql.raw()` is the exception: it puts a string into the SQL as it is, so
 never give it input. `marmeon check` warns about `sql.raw()` and `sql.lit()` with an argument that is not a literal ([raw SQL](check.md#raw-sql)).
 
+The name of a function (`eb.fn()`, `eb.fn.agg()`) and the format of an `explain()` are written into the SQL as they are too. One
+that is no plain identifier (ASCII letters, digits and `_`, with dots between the parts of a qualified function name, as in
+`pg_catalog.lower`) is refused with D10 before anything is sent, on every connection. A minus before an operand that is written with
+a leading minus, such as `eb.neg(eb.lit(-1))`, is written as `- -1`, never as `--`, which would start a comment. Other text in a node
+built by hand, such as a raw node or an operator, is raw SQL like `sql.raw()`.
+
 The builder's types are exported under Marmeon's names: `Connection<DB>` is a connection's builder, `Transaction<DB>` the builder inside a
 transaction and `SelectQuery<DB, TB, O>` a select that you go on with. `ColumnReference<DB, TB>` is a column as a query names it
 (`'name'` or `'users.name'`), and `ReferencedType<DB, TB, R>` the type a query reads from it. A table's row is `Row<'notes'>`, `NewRow<'notes'>` and

@@ -1,4 +1,13 @@
-import { PostgresDialect } from 'kysely';
+import {
+  PostgresDialect,
+  PostgresQueryCompiler,
+  type AggregateFunctionNode,
+  type ExplainNode,
+  type FunctionNode,
+  type QueryCompiler,
+  type UnaryOperationNode,
+} from 'kysely';
+import { minusBeforeMinus, refuseExplainFormat, refuseFunctionName } from './compiler-text.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 
 export interface PostgresOptions {
@@ -68,7 +77,11 @@ const TIMESTAMPTZ = 1184;
  * The session runs in UTC, so timestamps without a time zone are read and written as UTC too.
  */
 export function createPostgresDialect(options: PostgresOptions): PostgresDialect {
-  return new PostgresDialect({
+  return new (class extends PostgresDialect {
+    override createQueryCompiler(): QueryCompiler {
+      return new MarmeonPostgresCompiler();
+    }
+  })({
     pool: async () => {
       const pg = await importPg(undefined, options.name);
       const types = {
@@ -89,6 +102,31 @@ export function createPostgresDialect(options: PostgresOptions): PostgresDialect
       return pool;
     },
   });
+}
+
+/** Kysely's Postgres compiler, with the text Kysely writes as it is checked (`compiler-text.ts`). */
+export class MarmeonPostgresCompiler extends PostgresQueryCompiler {
+  protected override visitFunction(node: FunctionNode): void {
+    refuseFunctionName(node.func);
+    super.visitFunction(node);
+  }
+
+  protected override visitAggregateFunction(node: AggregateFunctionNode): void {
+    refuseFunctionName(node.func);
+    super.visitAggregateFunction(node);
+  }
+
+  protected override visitExplain(node: ExplainNode): void {
+    if (node.format !== undefined) refuseExplainFormat(node.format);
+    super.visitExplain(node);
+  }
+
+  protected override visitUnaryOperation(node: UnaryOperationNode): void {
+    if (!minusBeforeMinus(node)) return super.visitUnaryOperation(node);
+    this.visitNode(node.operator);
+    this.append(' ');
+    this.visitNode(node.operand);
+  }
 }
 
 /** What to install for Postgres — an optional peer (SQLite needs nothing, `pg` is one of the drivers), with the tested major. */

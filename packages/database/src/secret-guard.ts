@@ -32,6 +32,7 @@ import {
   type SetOperationNode,
   type UpdateQueryNode,
 } from 'kysely';
+import { FUNCTION_NAME } from './compiler-text.ts';
 import type { SchemaMetadata } from './metadata.ts';
 import { childrenOf, EXPECTED_KINDS, STATEMENT_SHAPES, type Mode } from './secret-guard-nodes.ts';
 import { MANY, ONE, SECRET } from './placeholders.ts';
@@ -254,8 +255,6 @@ interface Source {
 
 /** The schemas of the database's own catalog: no table of the migrations is in one, whatever its name. */
 const CATALOG_SCHEMAS: ReadonlySet<string> = new Set(['pg_catalog', 'information_schema']);
-
-const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 
 /** How the guard treats a statement kind: `reads` is checked as a select, `writes` as a write, the rest only for the selects inside. */
 type RootKind = 'reads' | 'writes' | 'schema' | 'raw';
