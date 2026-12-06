@@ -66,8 +66,8 @@ export class SendQueuedChatMessage {
     try {
       const to = 'name' in payload.to ? payload.to.name : { url: payload.to.url, ...(payload.to.driver === undefined ? {} : { driver: payload.to.driver }) };
       const message = normalizeMessage({ ...payload.content, to });
-      this.#targets.validate(message.to, message.content);
-      await this.#poster.deliver(message.to, message.content, job.signal);
+      const prepared = this.#targets.prepare(message.to, message.content);
+      await this.#poster.deliver(prepared, job.signal);
     } catch (error) {
       if (error instanceof ChatDeliveryError) {
         // The last attempt fails with the delivery error: a release there would become a bare "released on its last attempt" failure.

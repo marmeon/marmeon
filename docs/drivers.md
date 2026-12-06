@@ -458,6 +458,10 @@ class instances, with at most 20 000 values, 128 KB as JSON and 64 levels of nes
 at `queue()`. `search`
 adds query parameters to the address.
 
+`render` runs once for a message you send now, and the framework posts exactly what that call returned. A queued message is
+rendered once where you queue it, to check it, and once by the worker on each attempt, which posts what that attempt rendered.
+Under `CHAT_DRIVER=log` the framework logs the message instead of posting it.
+
 A message can carry a format of its own for your driver. Declare it as a type alias of JSON values (an interface does not
 compile) and merge it into `ChatRawFormats`:
 

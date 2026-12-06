@@ -25,6 +25,8 @@ interface Entry {
   context: unknown;
 }
 
+const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silentLogger };
+
 function logger(entries: Entry[]): Logger {
   const log = (level: string) => (message: string, context?: unknown) => void entries.push({ level, message, context });
   const instance: Logger = { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error'), child: () => instance };
@@ -51,9 +53,9 @@ function setup(options: Options = {}) {
     context: (name) => ({ name, container: undefined as never, logger: logger(entries) }),
   });
   const poster = new ChatPoster({ targets, http: () => options.client ?? http, logger: logger(entries), clock: { now: () => options.now ?? 0 }, protected: options.protected ?? false });
-  const deliver = (to: ChatDestination, message: Partial<ChatMessage> = {}, signal?: AbortSignal): Promise<void> => {
+  const deliver = async (to: ChatDestination, message: Partial<ChatMessage> = {}, signal?: AbortSignal): Promise<void> => {
     const { content } = normalizeMessage({ text: 'Deploy done', ...message, to });
-    return poster.deliver(to, content, signal);
+    return poster.deliver(targets.prepare(to, content), signal);
   };
   return { http, entries, targets, poster, deliver };
 }
@@ -302,6 +304,41 @@ describe('ChatPoster: the guard runs in the poster, every time', () => {
   it('refuses an address that belongs to another driver than the one that formats for it', async () => {
     expect(await refused({ url: discordUrl, driver: 'slack' })).toMatchObject({ reason: 'refused' });
     expect(await refused({ url: slackUrl, driver: 'teams' })).toMatchObject({ reason: 'refused' });
+  });
+
+  it('refuses a delivery its own targets did not prepare, before any request or log entry', async () => {
+    for (const driver of ['slack', 'log']) {
+      const { http, entries, targets, poster } = setup({ driver, webhooks: { ops: slackUrl } });
+      http.respond(/./, reply(200));
+      const { content } = normalizeMessage({ to: 'ops', text: 'Deploy done' });
+      const other = new ChatTargets({ driver: 'discord', webhooks: new Map([['ops', discordUrl]]), custom: () => new Map(), context: (name) => ({ name, container: undefined as never, logger: silentLogger }) });
+      const handBuilt = { target: targets.resolve('ops'), content, rendered: { json: { evil: true }, search: [] } };
+      for (const prepared of [handBuilt, other.prepare('ops', content), { ...targets.prepare('ops', content) }]) {
+        const error = await poster.deliver(prepared as never).then(() => undefined, (caught: unknown) => caught);
+        expect(error, driver).toBeInstanceOf(ChatError);
+        expect(error, driver).not.toBeInstanceOf(ChatDeliveryError);
+        expect((error as Error).message).toBe('The chat message was not prepared by this chat configuration.');
+      }
+      http.assertNothingSent();
+      expect(entries, driver).toEqual([]);
+    }
+  });
+
+  it('a prepared delivery cannot be changed after the check', () => {
+    const { targets } = setup({ webhooks: { ops: slackUrl } });
+    const { content } = normalizeMessage({ to: 'ops', text: 'Deploy done' });
+    const prepared = targets.prepare('ops', content);
+    expect(Object.isFrozen(prepared)).toBe(true);
+    expect(Object.isFrozen(prepared.target)).toBe(true);
+    expect(Object.isFrozen(prepared.rendered)).toBe(true);
+    expect(Object.isFrozen(prepared.rendered!.search)).toBe(true);
+    expect(Object.isFrozen(prepared.rendered!.json)).toBe(true);
+    expect(() => {
+      (prepared.rendered!.json as Record<string, unknown>).text = 'x';
+    }).toThrow(TypeError);
+    expect(() => {
+      (prepared.rendered!.json as { blocks: { text: Record<string, unknown> }[] }).blocks[0]!.text.text = 'x';
+    }).toThrow(TypeError);
   });
 
   it('names the host in a refusal and never the secret of the address', async () => {

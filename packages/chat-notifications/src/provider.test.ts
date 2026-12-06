@@ -447,10 +447,26 @@ describe('ChatServiceProvider: the queue', () => {
     await chat.send({ to: 'ops', text: 'x', raw: raw as never });
     await chat.queue({ to: 'ops', text: 'x', raw: raw as never });
     expect(await queue.work()).toMatchObject({ processed: 1, failed: 0 });
-    // send(): the dry render and the post; queue(): the dry render; the worker: the dry render and the post
-    expect(seen).toHaveLength(5);
+    // send(): one render; queue(): one render to check it; the worker: one render
+    expect(seen).toHaveLength(3);
     for (const each of seen) expect(each).toEqual(seen[0]);
     expect(Object.keys((seen.at(-1) as { nested: object }).nested).sort()).toEqual(['__proto__', 'constructor', 'prototype']);
+  });
+
+  it('renders once per stage and posts what it rendered: send() and the queued job', async () => {
+    let count = 0;
+    const counting: ChatDriverFactory = () => ({ hosts: ['chat.example.com'], paths: ['/hooks/'], render: () => ({ json: { render: ++count } }) });
+    const { queue, chat, http } = await queued({ CHAT_DRIVER: 'counting', CHAT_WEBHOOKS: `ops=${mattermostUrl}` }, undefined, [plugin('CountingProvider', { counting })]);
+    http.respond(/./, new Response('ok'));
+    await chat.send({ to: 'ops', text: 'x' });
+    expect(count).toBe(1);
+    expect(await http.requests[0]!.clone().json()).toEqual({ render: 1 });
+    await chat.queue({ to: 'ops', text: 'x' });
+    // the producer renders once, only to check the message
+    expect(count).toBe(2);
+    expect(await queue.work()).toMatchObject({ processed: 1, failed: 0 });
+    expect(count).toBe(3);
+    expect(await http.requests[1]!.clone().json()).toEqual({ render: 3 });
   });
 
   it('passes queue, connection and delay on to the dispatch', async () => {

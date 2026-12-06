@@ -450,4 +450,21 @@ describe('ChatFake: the same checks in the same order as the real notifier', () 
     expect(await outcome(real.queue(message))).toBe('ok');
     chat.assertQueuedCount(1);
   });
+
+  it('renders once per call, as the real notifier: send() and queue() once each', async () => {
+    let count = 0;
+    const counting = (): { hosts: string[]; paths: string[]; render: () => { json: { render: number } } } => ({ hosts: ['chat.example.com'], paths: ['/hooks/'], render: () => ({ json: { render: ++count } }) });
+    const provider = class { static chatDrivers = { counting } as never; };
+    const { chat, real } = await boot({ extra: [provider as ServiceProviderClass] });
+    const message = { to: { url: 'https://chat.example.com/hooks/abc', driver: 'counting' }, text: 'x' };
+    await chat.send(message);
+    expect(count).toBe(1);
+    await chat.queue(message);
+    expect(count).toBe(2);
+    await real.send(message);
+    expect(count).toBe(3);
+    // the real notifier renders to check the message and, on the sync queue, once more in the job it runs at once
+    await real.queue(message);
+    expect(count).toBe(5);
+  });
 });
