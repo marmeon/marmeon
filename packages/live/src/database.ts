@@ -41,6 +41,12 @@ const MAX_DELIVERED = 10_000;
 const MAX_CHANNELS = 10_000;
 /** How long the end rows, and the refresh rows a newer one of their channel replaced, are kept (ms): far beyond the poll interval and the wait for a late id. */
 const SUPERSEDED_MS = 5 * 60_000;
+/**
+ * How long a pause of the loop may be before every stream is told to connect anew (ms). Shorter than `SUPERSEDED_MS`, because rows carry
+ * the clock of the writer (an insert can land after its `created_at`), are deleted by the clock of the pruner, and the pause is measured by the
+ * reader's. `widen` stays at `SUPERSEDED_MS`: a reconnect loads everything that moved, so it needs no margin.
+ */
+const LOST_AFTER_MS = SUPERSEDED_MS - 60_000;
 /** How long any row is kept (ms) — as Redis keeps a channel's sequence. */
 const KEEP_MS = 86_400_000;
 /** Rows one rule of a prune deletes at most. */
@@ -109,7 +115,7 @@ export class DatabaseLiveBackend implements LiveBackend {
   readonly #connection: () => Promise<DatabaseLiveConnection>;
   readonly #options: DatabaseLiveOptions;
   readonly #clock: Clock;
-  readonly #listeners = new Set<(message: LiveMessage) => void>();
+  readonly #listeners = new Map<(message: LiveMessage) => void, (() => void) | undefined>();
   #sql: Promise<Sql> | undefined;
   /** The check of the table's shape on MySQL: made once, and again after a failure. */
   #shapeChecked: Promise<void> | undefined;
@@ -132,6 +138,8 @@ export class DatabaseLiveBackend implements LiveBackend {
   readonly #pending = new Map<number, number>();
   /** Whether a loop error (a failed poll or prune) was logged since the last poll that went through; a streak's recovery is announced only then. */
   #streakLogged = false;
+  /** When the last successful read began (by the clock); undefined while the loop does not run. A longer gap to the next one means rows may be gone unread. */
+  #lastRead: number | undefined;
   /** When the streak of failed polls began (by the clock). */
   #failingSince: number | undefined;
   /** Whether the log line about an unreadable id counter was written (once per process). */
@@ -171,8 +179,8 @@ export class DatabaseLiveBackend implements LiveBackend {
     return channels.map((channel) => Math.max(seqs.get(channel) ?? 0, this.#channelSeqs.get(channel) ?? 0));
   }
 
-  async listen(listener: (message: LiveMessage) => void): Promise<() => Promise<void>> {
-    this.#listeners.add(listener);
+  async listen(listener: (message: LiveMessage) => void, onLost?: () => void): Promise<() => Promise<void>> {
+    this.#listeners.set(listener, onLost);
     this.#stopped = false;
     this.#start ??= atBoot(() => this.#begin()).catch((error: unknown) => {
       this.#start = undefined;
@@ -196,6 +204,7 @@ export class DatabaseLiveBackend implements LiveBackend {
     await this.#round;
     this.#start = undefined;
     this.#cursor = undefined;
+    this.#lastRead = undefined;
     this.#forgetDelivered();
     this.#nextPrune = 0;
   }
@@ -254,8 +263,11 @@ export class DatabaseLiveBackend implements LiveBackend {
   /** Reads where the table stands (rows from before are not delivered) and starts the loop. */
   async #begin(): Promise<void> {
     const { db, sql } = await this.#use();
+    // Read before the select: a hang in it counts as a pause.
+    const startedAt = this.#clock.now();
     const { rows } = await sql<{ id: number | string | null }>`select max(id) as id from live_hints`.execute(db);
     this.#cursor = Number(rows[0]?.id ?? 0);
+    this.#lastRead = startedAt;
     this.#schedule(this.#options.pollMs);
   }
 
@@ -364,17 +376,26 @@ export class DatabaseLiveBackend implements LiveBackend {
   async #read(): Promise<boolean> {
     const { db, sql } = await this.#use();
     const cursor = this.#cursor!;
+    const startedAt = this.#clock.now();
     const { rows } = await sql<Row>`select id, channel, message from live_hints where id > ${cursor} order by id limit ${BATCH}`.execute(db);
     const late =
       this.#pending.size === 0 ? [] : (await sql<Row>`select id, channel, message from live_hints where id in (${sql.join([...this.#pending.keys()])}) order by id`.execute(db)).rows;
     if (this.#stopped) return false;
+    // Read after both selects and before any `onLost`, so a hang in a query counts as a pause, like failed polls and a frozen process.
     const now = this.#clock.now();
+    const gap = this.#lastRead !== undefined && now - this.#lastRead >= LOST_AFTER_MS;
     if (rows.length === 0 && late.length === 0 && (await this.#restarted())) {
       this.#cursor = 0;
+      // A reconnect at `now` covers everything up to `now`; without a gap, the start of this read is the safe lower bound.
+      this.#lastRead = gap ? now : startedAt;
       this.#forgetDelivered();
       this.#options.logger.info('The live_hints table started again; polling it from its first row');
+      this.#lostRows();
       return true;
     }
+    this.#lastRead = gap ? now : startedAt;
+    // Before the round's messages, so a stream reconnects before it hears anything from after the gap.
+    if (gap) this.#lostRows();
     // After polls failed for longer than rows are kept, the surviving newest row of a channel may name fewer props than the ones pruned.
     const widen = this.#widen || (this.#failingSince !== undefined && now - this.#failingSince >= SUPERSEDED_MS);
     let unseen = false;
@@ -404,7 +425,8 @@ export class DatabaseLiveBackend implements LiveBackend {
       unseen = true;
     }
     // Best effort: an id that never showed up (or was too far off to wait for) was often a rolled-back insert, but may have been a hint, so
-    // the next refresh reloads every prop. After an outage this holds while the backlog still comes in full batches.
+    // the next refresh reloads every prop; after an outage this holds while the backlog still comes in full batches.
+    // Such an id tells no listener to reconnect: most are rollbacks, and a reconnect of every stream for each would cost more than it saves.
     this.#widen = unseen || (widen && (!sent || rows.length === BATCH));
     return rows.length === BATCH;
   }
@@ -446,8 +468,20 @@ export class DatabaseLiveBackend implements LiveBackend {
     this.#send(message);
   }
 
+  /** Tells every listener that rows may be gone unread; what a callback throws is logged and does not stop the loop. */
+  #lostRows(): void {
+    for (const onLost of [...this.#listeners.values()]) {
+      if (!onLost) continue;
+      try {
+        onLost();
+      } catch (error) {
+        this.#options.logger.error('A listener of the live backend failed to catch up', { exception: this.#options.redactor.text(String(error)) });
+      }
+    }
+  }
+
   #send(message: LiveMessage): void {
-    for (const listener of [...this.#listeners]) {
+    for (const listener of [...this.#listeners.keys()]) {
       try {
         listener(message);
       } catch (error) {

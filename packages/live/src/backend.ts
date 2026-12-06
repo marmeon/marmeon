@@ -36,6 +36,7 @@ export interface LiveBackend {
    * that cannot miss a message — the memory one — never calls it and may leave the parameter out. A listener that stops,
    * or whose start failed, is never called again, and neither is its `onLost`.
    * The backend catches and logs what `onLost` throws; it never reaches the connection's events or the poll loop.
+   * `onLost` is called synchronously; a promise it returns is neither awaited nor caught.
    */
   listen(listener: (message: LiveMessage) => void, onLost?: () => void): Promise<() => Promise<void>>;
   close(): Promise<void>;

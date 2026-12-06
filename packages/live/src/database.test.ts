@@ -535,12 +535,13 @@ for (const { name, run, fresh } of targets) {
           const backendB = openBackend(connectionsB, target.driver, { clock });
           cleanups.push(drop, () => connectionsA.destroy(), () => connectionsB.destroy(), () => backendA.close(), () => backendB.close());
           const heard: LiveMessage[] = [];
-          await backendA.listen((message) => heard.push(message));
+          const onLost = vi.fn();
+          await backendA.listen((message) => heard.push(message), onLost);
           const fail = async (on: boolean) => {
             failing = on;
             await new Promise((resolve) => setTimeout(resolve, 80));
           };
-          return { clock, connectionsB, backendB, heard, fail };
+          return { clock, connectionsB, backendB, heard, fail, onLost };
         }
         const only = (message: LiveMessage | undefined) => (message as { only: unknown }).only;
 
@@ -581,7 +582,7 @@ for (const { name, run, fresh } of targets) {
         });
 
         it('after an id never showed up, the next hint tells every prop to reload', async () => {
-          const { clock, connectionsB, backendB, heard, fail } = await stalled();
+          const { clock, connectionsB, backendB, heard, fail, onLost } = await stalled();
           await fail(true);
           const first = await backendB.refresh('orders.1', ['a'], undefined);
           const gone = await backendB.refresh('orders.1', ['b'], undefined);
@@ -597,6 +598,8 @@ for (const { name, run, fresh } of targets) {
           await backendB.refresh('orders.1', ['d'], undefined);
           await vi.waitFor(() => expect(heard).toHaveLength(3));
           expect(only(heard[2])).toBeNull();
+          // Most such ids are rollbacks: widening is all it does.
+          expect(onLost).not.toHaveBeenCalled();
         });
       });
 
@@ -632,8 +635,9 @@ for (const { name, run, fresh } of targets) {
       });
 
       it('logs a failing poll once, says when it works again, and delivers afterwards without a restart', async () => {
-        const { connectionsB, backendB, heard, logsA, listenA, target } = await two();
-        await listenA();
+        const { connectionsB, backendB, heard, logsA, backendA, target } = await two();
+        const onLost = vi.fn();
+        await backendA.listen((message) => heard.push(message), onLost);
         // One whole round (read and the prune of the first one) finishes before the table goes, so the failure is the poll's.
         await backendB.refresh('orders.7', null, undefined);
         await backendB.refresh('orders.7', null, undefined);
@@ -655,6 +659,8 @@ for (const { name, run, fresh } of targets) {
         await vi.waitFor(() => expect(logsA.filter((log) => log.level === 'info')).toHaveLength(target.driver === 'mysql' ? 2 : 1), { timeout: 10_000 });
         const id = await backendB.refresh('orders.7', null, undefined);
         await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.7', only: null, seq: id }]), { timeout: 10_000 });
+        // The table made anew has lost the rows a stream may wait for: told once, whichever driver notices it first.
+        expect(onLost).toHaveBeenCalledTimes(1);
       }, 30_000);
 
       it('logs a poll failure that came right behind a logged prune failure, and announces its recovery', async () => {
@@ -684,6 +690,296 @@ for (const { name, run, fresh } of targets) {
         failing = false;
         await vi.waitFor(() => expect(logs.map((log) => log.level)).toEqual(['error', 'error', 'info']), { timeout: 10_000 });
       }, 30_000);
+
+      describe('rows lost to a gap', () => {
+        /** The gap that tells listeners (`LOST_AFTER_MS` of the backend): a minute less than rows are kept. */
+        const LOST_AFTER_MS = 4 * MINUTE;
+        const POLL = 'from live_hints where id >';
+        const BEGIN = 'select max(id) as id from live_hints';
+        /** A reads through a connection that can fail or hang (as a whole, or in one query); B writes; both share one clock that travels. */
+        async function watched() {
+          const { target, drop } = await fresh();
+          const clock = { time: 1_700_000_000_000, now() { return this.time; } };
+          const connectionsA = connectionsAt(target);
+          const connectionsB = connectionsAt(target);
+          const { logger, logs } = recorder();
+          const gate = { failing: false, calls: 0, hold: undefined as Promise<void> | undefined, failStarts: 0 };
+          const hangs: { match: string; reached: number; open: Promise<void> }[] = [];
+          const slow = (real: any) =>
+            new Proxy(real, {
+              get: (kysely, key) => {
+                if (key !== 'getExecutor') return typeof kysely[key] === 'function' ? kysely[key].bind(kysely) : kysely[key];
+                const executor = kysely.getExecutor();
+                return () =>
+                  new Proxy(executor, {
+                    get: (inner, member) =>
+                      member === 'executeQuery'
+                        ? async (query: { sql: string }, ...rest: unknown[]) => {
+                            for (const hang of hangs) {
+                              if (!query.sql.includes(hang.match)) continue;
+                              hang.reached++;
+                              await hang.open;
+                            }
+                            return inner.executeQuery(query, ...rest);
+                          }
+                        : typeof inner[member] === 'function' ? inner[member].bind(inner) : inner[member],
+                  }) as never;
+              },
+            });
+          const backendA = new DatabaseLiveBackend(async () => {
+            gate.calls++;
+            if (gate.failStarts > 0) {
+              gate.failStarts--;
+              throw new Error('database down');
+            }
+            await gate.hold;
+            if (gate.failing) throw new Error('database down');
+            return { db: slow(connectionsA.infrastructure('default')), driver: target.driver };
+          }, { pollMs: 5, logger, redactor: new Redactor(), clock });
+          const backendB = openBackend(connectionsB, target.driver, { clock });
+          cleanups.push(drop, () => connectionsA.destroy(), () => connectionsB.destroy(), () => backendA.close(), () => backendB.close());
+          /** Waits for a few more rounds of the loop (counted, not timed). */
+          const rounds = async (more: number) => {
+            const until = gate.calls + more;
+            await vi.waitFor(() => expect(gate.calls).toBeGreaterThanOrEqual(until), { timeout: 10_000 });
+          };
+          /** Holds the whole connection (a hang before any query). */
+          const hold = () => {
+            let release!: () => void;
+            gate.hold = new Promise<void>((resolve) => (release = resolve));
+            return () => {
+              gate.hold = undefined;
+              release();
+            };
+          };
+          /** Holds every query that contains `match` until released; `reached()` says whether one waits. */
+          const hang = (match: string) => {
+            let release!: () => void;
+            const entry = { match, reached: 0, open: new Promise<void>((resolve) => (release = resolve)) };
+            hangs.push(entry);
+            return { reached: () => vi.waitFor(() => expect(entry.reached).toBeGreaterThan(0), { timeout: 10_000 }), release };
+          };
+          const levels = (level: string) => logs.filter((log) => log.level === level);
+          return { clock, backendA, backendB, connectionsB, gate, logs, levels, rounds, hold, hang };
+        }
+
+        it('a pause of the connection between two good polls tells the listener that rows may be gone, once, before the next message', async () => {
+          const { clock, backendA, backendB, rounds, hold } = await watched();
+          const events: string[] = [];
+          await backendA.listen(() => events.push('message'), () => events.push('lost'));
+          await rounds(2);
+          const release = hold();
+          await rounds(1);
+          await backendB.refresh('orders.1', null, undefined);
+          clock.time += LOST_AFTER_MS;
+          release();
+          await vi.waitFor(() => expect(events).toEqual(['lost', 'message']), { timeout: 10_000 });
+          await rounds(5);
+          expect(events).toEqual(['lost', 'message']);
+        });
+
+        it('a query that hangs for the gap tells the listener once, before the message it then reads', async () => {
+          const { clock, backendA, backendB, rounds, hang } = await watched();
+          const events: string[] = [];
+          await backendA.listen(() => events.push('message'), () => events.push('lost'));
+          await rounds(2);
+          const poll = hang(POLL);
+          await poll.reached();
+          // While the poll hangs, a hint lands and another process prunes: the poll reads the table as it is after the hang.
+          await backendB.refresh('orders.1', null, undefined);
+          await backendB.prune();
+          clock.time += LOST_AFTER_MS;
+          poll.release();
+          await vi.waitFor(() => expect(events).toEqual(['lost', 'message']), { timeout: 10_000 });
+          await rounds(5);
+          expect(events).toEqual(['lost', 'message']);
+        });
+
+        it('a query that hangs for less than the gap tells nothing', async () => {
+          const { clock, backendA, backendB, rounds, hang } = await watched();
+          const onLost = vi.fn();
+          const heard: LiveMessage[] = [];
+          await backendA.listen((message) => heard.push(message), onLost);
+          await rounds(2);
+          const poll = hang(POLL);
+          await poll.reached();
+          await backendB.refresh('orders.1', null, undefined);
+          clock.time += LOST_AFTER_MS - 1;
+          poll.release();
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+          await rounds(5);
+          expect(onLost).not.toHaveBeenCalled();
+        });
+
+        it('a hang below the threshold still counts toward the next gap', async () => {
+          const { clock, backendA, rounds, hang, hold } = await watched();
+          const onLost = vi.fn();
+          await backendA.listen(() => {}, onLost);
+          await rounds(2);
+          const poll = hang(POLL);
+          await poll.reached();
+          clock.time += LOST_AFTER_MS - MINUTE;
+          // The next poll waits at the connection, so the gap runs on from the last read that began before the hang.
+          const release = hold();
+          poll.release();
+          await rounds(1);
+          expect(onLost).not.toHaveBeenCalled();
+          clock.time += 2 * MINUTE;
+          release();
+          await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          await rounds(5);
+          expect(onLost).toHaveBeenCalledTimes(1);
+        });
+
+        it('a start whose first query hangs counts as the start of the gap', async () => {
+          const { clock, backendA, rounds, hang } = await watched();
+          const onLost = vi.fn();
+          const begin = hang(BEGIN);
+          const starting = backendA.listen(() => {}, onLost);
+          await begin.reached();
+          clock.time += MINUTE;
+          // The first poll is held too, so the clock moves on before any poll can read it.
+          const poll = hang(POLL);
+          begin.release();
+          await starting;
+          await poll.reached();
+          clock.time += LOST_AFTER_MS - MINUTE / 2;
+          poll.release();
+          await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          await rounds(5);
+          expect(onLost).toHaveBeenCalledTimes(1);
+        });
+
+        it('a run of failed polls of the gap tells the listener that rows may be gone, once', async () => {
+          const { clock, backendA, gate, levels, rounds } = await watched();
+          const onLost = vi.fn();
+          await backendA.listen(() => {}, onLost);
+          await rounds(2);
+          gate.failing = true;
+          await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
+          clock.time += LOST_AFTER_MS;
+          gate.failing = false;
+          await vi.waitFor(() => expect(levels('info')).toHaveLength(1), { timeout: 10_000 });
+          expect(onLost).toHaveBeenCalledTimes(1);
+          await rounds(5);
+          expect(onLost).toHaveBeenCalledTimes(1);
+        });
+
+        it('a shorter outage tells nothing', async () => {
+          const { clock, backendA, gate, levels, rounds } = await watched();
+          const onLost = vi.fn();
+          await backendA.listen(() => {}, onLost);
+          await rounds(2);
+          gate.failing = true;
+          await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
+          clock.time += LOST_AFTER_MS - 1;
+          gate.failing = false;
+          await vi.waitFor(() => expect(levels('info')).toHaveLength(1), { timeout: 10_000 });
+          await rounds(5);
+          expect(onLost).not.toHaveBeenCalled();
+        });
+
+        it('a backlog of more than one batch after a gap tells once, before the first message', async () => {
+          const { clock, backendA, connectionsB, rounds, hang } = await watched();
+          const events: string[] = [];
+          await backendA.listen(() => events.push('message'), () => events.push('lost'));
+          await rounds(2);
+          const poll = hang(POLL);
+          await poll.reached();
+          await insertRows(
+            connectionsB,
+            Array.from({ length: 1500 }, (_, i) => ({ channel: `orders.${i + 1}`, message: `{"v":1,"kind":"refresh","channel":"orders.${i + 1}","only":["status"]}`, createdAt: clock.time })),
+          );
+          clock.time += LOST_AFTER_MS;
+          poll.release();
+          await vi.waitFor(() => expect(events).toHaveLength(1501), { timeout: 10_000 });
+          // The poll that follows a full batch comes at once: it must not tell again.
+          await rounds(5);
+          expect(events[0]).toBe('lost');
+          expect(events.filter((event) => event === 'lost')).toHaveLength(1);
+          expect(events).toHaveLength(1501);
+        });
+
+        it('a listener without onLost does not stop the one with it', async () => {
+          const { clock, backendA, levels, rounds } = await watched();
+          const kept = vi.fn();
+          await backendA.listen(() => {});
+          await backendA.listen(() => {}, kept);
+          await rounds(2);
+          clock.time += LOST_AFTER_MS;
+          await vi.waitFor(() => expect(kept).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          await rounds(3);
+          expect(kept).toHaveBeenCalledTimes(1);
+          expect(levels('error')).toEqual([]);
+        });
+
+        it('a removed listener and a closed backend hear nothing of a gap', async () => {
+          const { clock, backendA, rounds, hold } = await watched();
+          const stopped = vi.fn();
+          const kept = vi.fn();
+          const stop = await backendA.listen(() => {}, stopped);
+          await backendA.listen(() => {}, kept);
+          await stop();
+          await rounds(2);
+          const release = hold();
+          await rounds(1);
+          clock.time += LOST_AFTER_MS;
+          release();
+          await vi.waitFor(() => expect(kept).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          expect(stopped).not.toHaveBeenCalled();
+          const release2 = hold();
+          await rounds(1);
+          clock.time += LOST_AFTER_MS;
+          const closing = backendA.close();
+          release2();
+          await closing;
+          expect(kept).toHaveBeenCalledTimes(1);
+          expect(stopped).not.toHaveBeenCalled();
+        });
+
+        it('a listener of a closed backend hears nothing of a gap after the backend started again', async () => {
+          const { clock, backendA, rounds } = await watched();
+          const before = vi.fn();
+          const after = vi.fn();
+          await backendA.listen(() => {}, before);
+          await backendA.close();
+          await backendA.listen(() => {}, after);
+          await rounds(2);
+          clock.time += LOST_AFTER_MS;
+          await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          expect(before).not.toHaveBeenCalled();
+        });
+
+        it('a listener whose start failed hears nothing of a gap', async () => {
+          const { clock, backendA, gate, rounds } = await watched();
+          const failed = vi.fn();
+          const kept = vi.fn();
+          gate.failStarts = 1;
+          await expect(backendA.listen(() => {}, failed)).rejects.toThrow('database down');
+          await backendA.listen(() => {}, kept);
+          await rounds(2);
+          clock.time += LOST_AFTER_MS;
+          await vi.waitFor(() => expect(kept).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          await rounds(3);
+          expect(failed).not.toHaveBeenCalled();
+        });
+
+        it('an onLost that throws is logged and neither stops the loop nor the other listeners', async () => {
+          const { clock, backendA, backendB, levels, rounds } = await watched();
+          const heard: LiveMessage[] = [];
+          const other = vi.fn();
+          await backendA.listen(() => {}, () => {
+            throw new Error('logger broke');
+          });
+          await backendA.listen((message) => heard.push(message), other);
+          await rounds(2);
+          clock.time += LOST_AFTER_MS;
+          await vi.waitFor(() => expect(other).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          expect(levels('error')).toHaveLength(1);
+          const id = await backendB.refresh('orders.1', null, undefined);
+          await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: id }]), { timeout: 10_000 });
+        });
+      });
 
       it('runs its queries outside the context of the request that started it', async () => {
         const { connectionsA, backendB, heard, listenA } = await two();

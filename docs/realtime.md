@@ -344,10 +344,11 @@ a row when it sends a hint, and polls the table every `LIVE_POLL_MILLISECONDS` f
 - Each polling process deletes the rows nobody needs: those of ended sessions after five minutes, rows a newer hint of their
   channel replaced after five minutes, everything after a day. There is no command to run.
 
-While polls fail, such as when the database is down, the streams stay open, the failure is logged, and the process catches up when
-polling works again. The end of a session (signed out) or of an account's sign-ins, announced meanwhile, reaches the
-streams of a process whose polls failed for more than five minutes only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`)
-runs out and its browser is checked again, the same as during a Redis outage.
+While polls fail, such as when the database is down, the streams stay open, the failure is logged, and the process catches up when polling works again. Until it does, the streams of that process hear nothing of the other processes.
+
+A row that is deleted can no longer be read. A process deletes the rows of ended sessions, and the hints a newer one of their channel replaced, once they are five minutes old. So a process whose polls pause for four minutes or more may find rows gone that it never read. The pause can come from failed polls, a query that hangs, or a frozen process. A table made anew (`migrate:fresh`) loses its rows the same way. Once polling works again, the process tells every open stream to connect anew. The browser checks each stream and loads what has moved. A session that ended meanwhile is noticed at that check, not only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`) runs out.
+
+Two cases give no such signal. An id that never shows up (often a rolled-back insert) is waited for ten seconds and then given up. The next hint tells every prop to reload, but no stream connects anew, so a hint or an `end` behind that id may go unheard. A process also finds a table made anew only through the table's id counter. A role that cannot read the counter (on Postgres, one without `SELECT` on the id sequence) notices nothing, as [MySQL](#mysql) describes for that database. Your app must not depend on every `end` arriving: the stream's maximum time bounds one that went missing.
 
 ### MySQL
 
