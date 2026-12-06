@@ -132,7 +132,7 @@ export class MarmeonMysqlCompiler extends MysqlQueryCompiler {
       }
       return rawMayLock(this.#sentText(query));
     };
-    // An entry that is no set operation is read as its text; its shape is the secret guard's to refuse (D10), after this compile.
+    // An entry that is no set operation is read as its text.
     const branch = (operation: OperationNode) => (operation.kind === 'SetOperationNode' ? unwrapParens((operation as SetOperationNode).expression) : operation);
     if (locked(node) || operations.some((operation) => locked(branch(operation)))) {
       throw new UnsupportedDriverError(

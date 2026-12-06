@@ -207,7 +207,7 @@ function sameMysqlKey(kind: KeyClass, requested: unknown, stored: unknown): bool
 /** The name the key of a row is read under on MySQL, next to the row, for the comparison in JavaScript. */
 const KEY_ALIAS = '__marmeon_key';
 
-/** The key column to read under {@link KEY_ALIAS}: through the secret guard's mark, so a key that is a secret column can be compared too. */
+/** The key column to read under {@link KEY_ALIAS}: through the mark of `secret()`, so a key that is a secret column can be compared too. */
 const keyRead = (column: string, alias: string = KEY_ALIAS) => (eb: ExpressionBuilder<any, any>) => readAs(eb, column, alias);
 
 /** The key column of a lookup and the value to compare it with; on MySQL also whether a stored key is the requested one. */

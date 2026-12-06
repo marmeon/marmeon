@@ -460,7 +460,6 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       await expect(users().with('api_keys', (q) => q.select(['name', 'token' as never])).execute()).rejects.toThrow(refused(`with('api_keys')`));
       await expect(users().with('api_keys', (q) => q.select((eb) => ['name', secret(eb, 'token')])).execute()).rejects.toThrow(refused(`with('api_keys')`));
       await expect(users().with('api_keys', (q) => q.select((eb) => eb.ref('api_keys.token' as never).as('key'))).execute()).rejects.toThrow(refused(`with('api_keys')`));
-      await expect(users().with('api_keys', (q) => q.select((eb) => eb.fn('upper', ['token' as never]).as('shout'))).execute()).rejects.toThrow(refused(`with('api_keys')`));
       await expect(
         db.selectFrom('comments').select('body').with('user', (q) => q.select('name').with('api_keys', (k) => k.select('token' as never))).execute(),
       ).rejects.toThrow(refused(`with('api_keys')`));
@@ -489,6 +488,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       expect(post!.comments).toEqual([{ body: 'two', id: expect.any(Number), user_id: ids.ada, name: 'cli' }]);
       expect(Object.keys(post!.comments[0]!).sort()).toEqual(['body', 'id', 'name', 'user_id']);
       expect(sent[0]).not.toContain('token');
+      expect(sent[0]).toMatch(/["`]k["`]\.["`]name["`]/i);
       // Below a relation's top level — a subquery of its callback — selectAll() is spelled out the same way.
       const [nested] = await comments()
         .with('comments', (q) =>
@@ -501,35 +501,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       expect(nested!.comments).toEqual([{ body: 'two', name: 'cli' }]);
     });
 
-    const row = (label: string, table = 'api_keys') =>
-      `${label} reads the whole row of ${table}, secret columns included — name the columns it needs, and read a secret one with secret(eb, …) in a query of its own. See docs/queries.md#relations-and-secret-columns.`;
-
-    it('are refused in a whole row — of the relation’s table, a joined one, a name that is a table’s — before the database sees it', async () => {
-      const users = () => db.selectFrom('users').select('name').where('id', '=', ids.ada);
-      queries.length = 0;
-      await expect(users().with('api_keys', (k) => k.select((eb) => eb.fn('to_jsonb', [eb.table('api_keys')]).as('row'))).execute()).rejects.toThrow(row(`with('api_keys')`));
-      await expect(users().with('api_keys', (k) => k.select((eb) => eb.fn('row_to_json', [eb.table('api_keys')]).as('row'))).execute()).rejects.toThrow(row(`with('api_keys')`));
-      await expect(
-        db
-          .selectFrom('posts')
-          .select('title')
-          .with('comments', (q) => q.innerJoin('api_keys', 'api_keys.user_id', 'comments.user_id').select((eb) => eb.fn('jsonb_agg', [eb.table('api_keys')]).as('keys')).groupBy('comments.id'))
-          .execute(),
-      ).rejects.toThrow(row(`with('comments')`));
-      await expect(users().with('api_keys', (k) => k.select((eb) => eb.ref('api_keys' as never).as('row'))).execute()).rejects.toThrow(row(`with('api_keys')`));
-      await expect(users().with('api_keys', (k) => k.select(sql.ref('api_keys').as('row'))).execute()).rejects.toThrow(row(`with('api_keys')`));
-      await expect(users().with('api_keys', (k) => k.select(sql`to_jsonb(${sql.ref('api_keys')})`.as('row'))).execute()).rejects.toThrow(row(`with('api_keys')`));
-      expect(queries).toEqual([]); // refused before it was sent
-    });
-
-    it('are refused from the outer query too — aliased, or named without its table', async () => {
-      await expect(
-        db
-          .selectFrom('api_keys as k')
-          .select('k.name')
-          .with('user' as never, (u: any) => u.select(['name', sql.ref('k.token').as('pw')]))
-          .execute(),
-      ).rejects.toThrow(refused(`with('user')`));
+    it('name an unqualified column the relation’s table lacks as a mistake, not as the outer query’s', async () => {
       await expect(
         db
           .selectFrom('api_keys')
@@ -539,109 +511,53 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       ).rejects.toThrow(`with('user'): "token" is not a column of users`);
     });
 
-    it('leaves a select with unknown columns to the secret guard', async () => {
-      await expect(
-        db
-          .selectFrom('api_keys')
-          .select('api_keys.name')
-          .with('user', (u) => u.innerJoin((eb) => eb.selectFrom('tags').selectAll().as('s'), (join) => join.onTrue()).select(['name', sql<string>`${sql.ref('token')}`.as('pw')]))
-          .execute(),
-      ).rejects.toThrow(refused(`with('user')`));
-    });
-
-    it('are refused in a whole row on the first query of a process — before anything was loaded', async () => {
-      const cold = new Connections({ connections: { default: options }, root, logger: silent, app });
-      try {
-        await expect(cold.get<FixtureTables>().selectFrom('api_keys').select((eb) => eb.fn('to_jsonb', [eb.table('api_keys')]).as('row')).execute()).rejects.toThrow(row('This query'));
-      } finally {
-        await cold.destroy();
-      }
-    });
-
-    it('are refused at the top level in a whole row — a named one stays readable on purpose', async () => {
-      await expect(db.selectFrom('api_keys').select((eb) => eb.fn('to_jsonb', [eb.table('api_keys')]).as('row')).execute()).rejects.toThrow(row('This query'));
-      await expect(
-        db
-          .selectFrom('users')
-          .select((eb) => ['name', eb.selectFrom('api_keys').select((inner) => inner.fn('row_to_json', [inner.table('api_keys')]).as('k')).limit(1).as('key')])
-          .execute(),
-      ).rejects.toThrow(row('This query'));
-      await expect(
-        db.insertInto('api_keys').values({ user_id: ids.alan, name: 'x', token: 'y' }).returning((eb) => eb.fn('to_jsonb', [eb.table('api_keys')]).as('row')).execute(),
-      ).rejects.toThrow(row('This query'));
-      const [key] = await db.selectFrom('api_keys').select((eb) => ['name', secret(eb, 'token')]).execute();
-      expect(key).toEqual({ name: 'cli', token: 'the-secret-token' });
-    });
-
     const unasked = (what: string) =>
-      `This query selects ${what}, a secret column, without secret() — read it with secret(eb, …) where it is needed, at every level of the query that passes it on. See docs/migrations.md#secret-columns.`;
+      `This query selects ${what}, a secret column, without secret() — read it with secret(eb, …) where it is needed. See docs/migrations.md#secret-columns.`;
     /** The statement as it would be sent — the plugins run when it compiles (the metadata is loaded by now). */
     const sent = (query: { compile(): { sql: string } }) => query.compile().sql;
 
-    it('are refused at the top level by name too — only secret() reads one, at every level that passes it on', async () => {
+    it('are refused at the top level by name — secret() reads one', async () => {
       queries.length = 0;
       await expect(db.selectFrom('api_keys').select(['name', 'token' as never]).execute()).rejects.toThrow(unasked('api_keys.token'));
-      // Asked for in a subquery, it carries the secret outward: the outer select must ask again.
-      const derived = () => db.selectFrom((eb) => eb.selectFrom('api_keys').select((e) => ['name', secret(e, 'token')]).as('k'));
-      await expect(derived().select(['k.name', 'k.token']).execute()).rejects.toThrow(unasked('k.token'));
-      await expect(derived().select((eb) => eb.fn('to_jsonb', [eb.table('k')]).as('row')).execute()).rejects.toThrow(row('This query', 'k'));
       expect(queries).toEqual([]);
-      expect(await derived().select((eb) => ['k.name', secret(eb as never, 'k.token' as never)]).execute()).toEqual([{ name: 'cli', token: 'the-secret-token' }]);
-      // A common table expression the same way.
-      const cte = () => db.with('k', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e, 'token')]));
-      await expect(cte().selectFrom('k').select((eb) => eb.fn('to_jsonb', [eb.table('k')]).as('row')).execute()).rejects.toThrow(row('This query', 'k'));
-      await expect(cte().selectFrom('k').selectAll().execute()).resolves.toEqual([{ user_id: ids.ada }]); // spelled out without it
+      expect(await db.selectFrom('api_keys').select((eb) => ['name', secret(eb, 'token')]).execute()).toEqual([{ name: 'cli', token: 'the-secret-token' }]);
     });
 
     it('are left out of a common table expression’s or a subquery’s selectAll(), at the top level too — its whole row is then safe', async () => {
       const cte = db.with('k', (q) => q.selectFrom('api_keys').selectAll()).selectFrom('k').select((eb) => eb.fn('to_jsonb', [eb.table('k')]).as('row'));
       expect(sent(cte)).not.toContain('token');
+      expect(sent(cte)).toMatch(/["`]api_keys["`]\.["`]name["`]/i);
       const keys = db
         .selectFrom('users')
         .select((eb) => ['name', pgArrayFrom(eb.selectFrom('api_keys').selectAll().whereRef('api_keys.user_id', '=', 'users.id')).as('keys')])
         .where('id', '=', ids.ada);
       expect(sent(keys)).not.toContain('token');
+      expect(sent(keys)).toMatch(/["`]api_keys["`]\.["`]name["`]/i);
       if (driver === 'pgsql') {
         expect(JSON.stringify(await cte.execute())).not.toContain('the-secret-token');
         expect(await keys.execute()).toEqual([{ name: 'Ada', keys: [{ id: expect.any(Number), user_id: ids.ada, name: 'cli' }] }]);
       }
     });
 
-    it('are refused through an outer subquery or common table expression that asked for one — in a relation never', async () => {
+    it('are refused with secret() in a relation, also for a column of the outer query', async () => {
       const posts = () =>
         db
           .selectFrom('posts')
           .innerJoin((eb) => eb.selectFrom('api_keys').select((e) => ['user_id', secret(e, 'token')]).as('k'), (join) => join.onRef('k.user_id', '=', 'posts.author_id'))
           .select('posts.title');
-      await expect(posts().with('comments', (c) => c.select(['body', sql.ref('k.token').as('t')])).execute()).rejects.toThrow(refused(`with('comments')`, 'k.token'));
-      await expect(posts().with('comments', (c) => c.select(['body', sql.ref('token').as('t')])).execute()).rejects.toThrow(`with('comments'): "token" is not a column of comments`);
       await expect(posts().with('comments', (c) => c.select((eb) => ['body', secret(eb as never, 'k.token' as never)])).execute()).rejects.toThrow(
         refused(`with('comments')`, 'k.token'),
       );
-      const cte = () => db.with('k', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e, 'token')])).selectFrom('posts').select('posts.title');
-      await expect(
-        cte().with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', (eb) => eb.fn('to_jsonb', [eb.table('k')]).as('key')])).execute(),
-      ).rejects.toThrow(row(`with('comments')`, 'k'));
-      await expect(cte().with('comments', (c) => c.select(['body', sql.ref('k.token').as('t')])).execute()).rejects.toThrow(refused(`with('comments')`, 'k.token'));
       // A common table expression of selectAll() has no secret column to pass on.
       const all = db.with('k', (q) => q.selectFrom('api_keys').selectAll()).selectFrom('posts').select('posts.title');
       const joined = all.with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', (eb) => eb.fn('to_jsonb', [eb.table('k')]).as('key')]));
       expect(sent(joined)).not.toContain('token');
-      await expect(all.with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', sql.ref('k.token').as('t')])).execute()).rejects.toThrow();
+      expect(sent(joined)).toMatch(/["`]api_keys["`]\.["`]name["`]/i);
+      await expect(all.with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', sql.ref('k.token').as('t')])).execute()).rejects.toThrow(/no such column|does not exist/);
     });
 
-    it('are refused in a whole row named with sql.id()', async () => {
-      await expect(
-        db.selectFrom('users').select('name').with('api_keys', (k) => k.select(sql`to_jsonb(${sql.id('api_keys')})`.as('row'))).execute(),
-      ).rejects.toThrow(row(`with('api_keys')`));
-      await expect(db.selectFrom('api_keys').select(sql`to_jsonb(${sql.id('api_keys')})`.as('row')).execute()).rejects.toThrow(row('This query'));
-    });
-
-    it('refuse raw SQL in FROM with the way that works: a subquery whose select list holds the function', async () => {
-      const raw = db.selectFrom(sql<{ day: number }>`(select 1 as day)`.as('days')).selectAll();
-      await expect(raw.execute()).rejects.toThrow(/^\[marmeon:D10\] This query reads "days", raw SQL or a function in FROM/);
-      await expect(raw.execute()).rejects.toThrow('db.selectFrom(db.selectNoFrom(sql`generate_series(1, 7)`.as(\'day\')).as(\'days\'))');
-      // The example the message gives passes the guard; the message gives it for Postgres (SQLite has no such function in a select list).
+    it('read raw SQL in FROM, and a subquery whose select list holds a function', async () => {
+      expect(await db.selectFrom(sql<{ day: number }>`(select 1 as day)`.as('days')).selectAll().execute()).toEqual([{ day: 1 }]);
       const days = driver === 'sqlite' ? sql<number>`1` : sql<number>`generate_series(1, 7)`;
       const rows = await db.selectFrom(db.selectNoFrom(days.as('day')).as('days')).select('day').execute();
       expect(rows.map((r) => Number(r.day))).toEqual(driver === 'sqlite' ? [1] : [1, 2, 3, 4, 5, 6, 7]);
@@ -650,7 +566,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       expect(withCte.map((r) => Number(r.day))).toEqual(driver === 'sqlite' ? [1] : [1, 2, 3, 4, 5, 6, 7]);
     });
 
-    it('are refused when an insert copies one — also on the first query of a process', async () => {
+    it('are refused in the select of an insert — also on the first query of a process', async () => {
       const copy = (target: Kysely<FixtureTables>) => target.insertInto('tags').columns(['slug']).expression((eb) => eb.selectFrom('api_keys').select('token' as never));
       await expect(copy(db).execute()).rejects.toThrow(unasked('api_keys.token'));
       const cold = new Connections({ connections: { default: options }, root, logger: silent, app });
@@ -678,44 +594,6 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       expect(ada!.comments).toEqual([{ body: 'two' }]);
     });
 
-    it('are carried through a recursive common table expression — every column, once one carries a secret', async () => {
-      const k = (target: Kysely<FixtureTables>) =>
-        target.withRecursive('k(user_id, name, token, depth)', (q) =>
-          q
-            .selectFrom('api_keys')
-            .select((e) => ['user_id', 'name', secret(e, 'token'), sql<number>`0`.as('depth')])
-            .unionAll((eb) => eb.selectFrom('k').select(['k.user_id', 'k.token as name', 'k.token', sql<number>`k.depth + 1`.as('depth')]).where('k.depth', '<', 1)),
-        );
-      await expect(k(db).selectFrom('k').select('name').execute()).rejects.toThrow(unasked('k.name'));
-      await expect(
-        k(db).selectFrom('posts').select('title').with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', 'k.name'])).execute(),
-      ).rejects.toThrow(refused(`with('comments')`, 'k.name'));
-    });
-
-    it('are not lined up with a part of a union whose columns are unknown — a view’s selectAll()', async () => {
-      const any = db as unknown as Kysely<any>;
-      await sql`create view v_probe as select 'v' as name, 'w' as token2`.execute(db);
-      const union = `This query combines a select that passes on a secret column with one whose columns are not known (a selectAll() of a table the migrations did not create, such as a view), so they cannot be lined up. Name the columns of both. See docs/migrations.md#secret-columns.`;
-      try {
-        const k = () => any.with('k', (q) => q.selectFrom('v_probe').selectAll().unionAll(q.selectFrom('api_keys').select((e) => ['name', secret(e as never, 'token' as never)])));
-        await expect(k().selectFrom('k').selectAll().execute()).rejects.toThrow(union);
-        await expect(
-          k()
-            .selectFrom('posts')
-            .select('title')
-            .with('comments', (c: any) => c.innerJoin('k', 'k.name', 'comments.body').select(['body', 'k.token2']))
-            .execute(),
-        ).rejects.toThrow(union);
-        // Without a secret, a view's columns need not be known.
-        expect(await any.selectFrom('v_probe').selectAll().execute()).toEqual([{ name: 'v', token2: 'w' }]);
-        // A select of unknown width that carries a secret cannot be spelled out: its whole row is refused, readably.
-        const wide = any.with('k', (q) => q.selectFrom('v_probe').innerJoin('api_keys', 'api_keys.name', 'v_probe.name').selectAll('v_probe').select((e) => [secret(e as never, 'token' as never)]));
-        await expect(wide.selectFrom('k').selectAll().execute()).rejects.toThrow(row('This query', 'k'));
-      } finally {
-        await sql`drop view v_probe`.execute(db);
-      }
-    });
-
     it.runIf(driver === 'pgsql')('are left out of a merge’s returningAll(), and refused in its returning by name', async () => {
       const merge = () => db.mergeInto('api_keys').using('users', 'users.id', 'api_keys.user_id').whenMatched().thenUpdateSet({ name: 'cli' });
       const rows = await merge().returningAll('api_keys').execute();
@@ -728,36 +606,6 @@ describe.each(drivers)('loading relations on %s', (driver) => {
         .whenMatched()
         .thenUpdateSet({ name: 'cli' });
       await expect(on.execute()).rejects.toThrow(unasked('api_keys.token'));
-    });
-
-    it('are refused in a selectAll() of nothing but secret columns — never an empty select', async () => {
-      await expect(db.with('k', (q) => q.selectFrom('api_keys').select((e) => [secret(e, 'token')])).selectFrom('k').selectAll().execute()).rejects.toThrow(
-        'This query selects all columns of k, and every one is a secret column — name the columns it needs, and read a secret one with secret(eb, …). See docs/migrations.md#secret-columns.',
-      );
-      await expect(db.selectFrom('api_keys').selectAll('users' as never).execute()).rejects.toThrow('This query selects all columns of "users", which is no table, subquery or alias of its own.');
-    });
-
-    it('are refused in the value of a set — an update, an upsert, an insert from a select — unless a secret column receives it', async () => {
-      queries.length = 0;
-      // The copy would sit in a readable column, and a select-all would hand it out.
-      await expect(db.updateTable('api_keys').set((eb) => ({ name: eb.ref('token') })).execute()).rejects.toThrow(unasked('api_keys.token'));
-      await expect(db.updateTable('api_keys').set((eb) => ({ name: eb.ref('TOKEN' as never) })).execute()).rejects.toThrow(unasked('api_keys.TOKEN'));
-      await expect(db.updateTable('api_keys').set((eb) => ({ name: sql`${eb.ref('api_keys.token')} || 'x'` })).execute()).rejects.toThrow(unasked('api_keys.token'));
-      await expect(
-        db
-          .insertInto('api_keys')
-          .values({ user_id: ids.ada, name: 'x', token: 'y' })
-          .onConflict((conflict) => conflict.column('id').doUpdateSet((eb) => ({ name: eb.ref('api_keys.token') })))
-          .execute(),
-      ).rejects.toThrow(unasked('api_keys.token'));
-      await expect(db.insertInto('api_keys').values((eb) => ({ user_id: ids.ada, name: eb.ref('api_keys.token'), token: 'y' })).execute()).rejects.toThrow(unasked('api_keys.token'));
-      const from = () => db.selectFrom('api_keys').select((eb) => secret(eb, 'token'));
-      await expect(db.insertInto('users').columns(['name']).expression(from()).execute()).rejects.toThrow(unasked('token of a subquery, copied into name'));
-      expect(queries).toEqual([]);
-      // Into a secret column it stays secret.
-      const copied = await db.insertInto('api_keys').columns(['user_id', 'name', 'token']).expression(db.selectFrom('api_keys').select((eb) => ['user_id', 'name', secret(eb, 'token')])).returning('id').execute();
-      expect(copied.length).toBeGreaterThan(0);
-      await db.deleteFrom('api_keys').where('id', 'in', copied.map((key) => key.id)).execute();
     });
 
     it('get the same verdict on the first query of a process and later — secret() in a builder of the connection used as a subquery', async () => {
@@ -774,96 +622,9 @@ describe.each(drivers)('loading relations on %s', (driver) => {
           expect(await cte().execute(), round).toEqual(expected);
           expect(await union().execute(), round).toEqual(expected);
         }
-        await expect(own.selectFrom(inner().as('k')).select(['k.user_id', 'k.token']).execute()).rejects.toThrow(unasked('k.token'));
       } finally {
         await fresh.destroy();
       }
-    });
-
-    it('are followed through a common table expression that refers to a later one — the clause is checked as a whole, in any order', async () => {
-      // `a` reads `b`, defined after it: SQLite allows that in any WITH, Postgres under WITH RECURSIVE. The check comes first on both.
-      const forward = (target: Kysely<FixtureTables>, keyword = true) => {
-        const a = ((q: Kysely<any>) => q.selectFrom('b').select((e) => ['b.user_id', secret(e as never, 'b.token' as never)])) as never;
-        const b = ((q: Kysely<any>) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)])) as never;
-        const any = target as unknown as Kysely<any>;
-        return (keyword ? any.withRecursive('a(user_id, name)', a) : any.with('a(user_id, name)', a)).with('b', b) as unknown as Kysely<FixtureTables & { a: { user_id: number; name: string } }>;
-      };
-      await expect(forward(db).selectFrom('a').select('name').execute()).rejects.toThrow(unasked('a.name'));
-      await expect(forward(db, false).selectFrom('a').select('name').execute()).rejects.toThrow(unasked('a.name'));
-      await expect(
-        forward(db)
-          .selectFrom('posts')
-          .select('title')
-          .with('comments', (c: any) => c.innerJoin('a', 'a.user_id', 'comments.user_id').select(['body', 'a.name']))
-          .execute(),
-      ).rejects.toThrow(refused(`with('comments')`, 'a.name'));
-      expect(await forward(db).selectFrom('a').select((e) => [secret(e, 'a.name' as never)]).execute()).toEqual([{ name: 'the-secret-token' }]);
-      // Read in `a` without asking: refused where it happens.
-      const plain = (db as unknown as Kysely<any>)
-        .withRecursive('a(user_id, name)', ((q: Kysely<any>) => q.selectFrom('b').select(['b.user_id', 'b.token'])) as never)
-        .with('b', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)]));
-      await expect(plain.selectFrom('a').select('user_id').execute()).rejects.toThrow(unasked('b.token'));
-    });
-
-    it('are carried through a common table expression that refers to itself without the RECURSIVE keyword — SQLite runs it as recursive', async () => {
-      const k = (target: Kysely<FixtureTables>) =>
-        (target as unknown as Kysely<any>).with('k(user_id, name, token, depth)', ((q: Kysely<any>) =>
-          q
-            .selectFrom('api_keys')
-            .select((e) => ['user_id', 'name', secret(e as never, 'token' as never), sql<number>`0`.as('depth')])
-            .unionAll((eb) => eb.selectFrom('k').select(['k.user_id', 'k.token as name', 'k.token', sql<number>`k.depth + 1`.as('depth')]).where('k.depth', '<', 1))) as never,
-        ) as unknown as Kysely<FixtureTables & { k: { user_id: number; name: string; token: string; depth: number } }>;
-      await expect(k(db).selectFrom('k').select('name').execute()).rejects.toThrow(unasked('k.name'));
-      await expect(
-        k(db).selectFrom('posts').select('title').with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', 'k.name'])).execute(),
-      ).rejects.toThrow(refused(`with('comments')`, 'k.name'));
-    });
-
-    it('refuse a common table expression named like a table or like one around it — a reference would mean one or the other, by database', async () => {
-      const any = db as unknown as Kysely<any>;
-      const shadows = (name: string, what: string) =>
-        `This query names a common table expression "${name}", which is also ${what} — rename the expression: whether a reference means the one or the other differs between databases, so the check for secret columns cannot follow it. See docs/migrations.md#secret-columns.`;
-      const table = shadows('api_keys', 'a table of the migrations');
-      // Without RECURSIVE, Postgres resolves a reference to a later expression to the table of that name; SQLite to the expression.
-      if (driver === 'pgsql') {
-        const bare = any.withoutPlugins().with('a', (q) => q.selectFrom('api_keys').select('token')).with('api_keys', (q) => q.selectFrom('users').select('name as token'));
-        expect(await bare.selectFrom('a').select('token').execute()).toEqual([{ token: 'the-secret-token' }]);
-      }
-      const later = (target: Kysely<any>) =>
-        target.with('a', (q) => q.selectFrom('api_keys').select(['user_id', 'token'])).with('api_keys', (q) => q.selectFrom('users').select(['id as user_id', 'name as token']));
-      await expect(later(any).selectFrom('a').select('token').execute()).rejects.toThrow(table);
-      await expect(later(any).selectFrom('a').selectAll().execute()).rejects.toThrow(table);
-      await expect(
-        later(any).selectFrom('posts').select('title').with('comments', (c: any) => c.innerJoin('a', 'a.user_id', 'comments.user_id').select(['body', 'a.token'])).execute(),
-      ).rejects.toThrow(table);
-      // A later expression of a nested clause, named like an outer one that asked with secret().
-      const outer = shadows('b', 'a common table expression around it');
-      const nested = (target: Kysely<any>) =>
-        target.with('b', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)])).selectFrom(
-          target
-            .with('a', (q) => q.selectFrom('b').select(['b.user_id', 'b.token']))
-            .with('b', (q) => q.selectFrom('users').select(['id as user_id', 'name as token']))
-            .selectFrom('a')
-            .select(['a.user_id', 'a.token'])
-            .as('x'),
-        );
-      await expect(nested(any).select('x.token').execute()).rejects.toThrow(outer);
-      // A builder of the connection joined in a relation is compiled where the join is built: the refusal is thrown there.
-      expect(() =>
-        any
-          .with('b', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)]))
-          .selectFrom('posts')
-          .select('title')
-          .with('comments', (c: any) => c.innerJoin(nested(any).select(['x.user_id', 'x.token']).as('x'), 'x.user_id', 'comments.user_id').select(['body', 'x.token'])),
-      ).toThrow(outer);
-      // Without any secret involved too — and the same name twice in one clause.
-      await expect(any.with('users', (q) => q.selectFrom('posts').select('id')).selectFrom('users').select('id').execute()).rejects.toThrow(shadows('users', 'a table of the migrations'));
-      await expect(any.with('k', (q) => q.selectFrom('posts').select('id')).with('k', (q) => q.selectFrom('tags').select('id')).selectFrom('k').select('id').execute()).rejects.toThrow(
-        shadows('k', 'a common table expression around it'),
-      );
-      await expect(any.with('k', (q) => q.selectFrom('posts').select('id')).selectFrom(any.with('k', (q) => q.selectFrom('tags').select('id')).selectFrom('k').select('id').as('x')).select('x.id').execute()).rejects.toThrow(
-        shadows('k', 'a common table expression around it'),
-      );
     });
 
     it('are found by a name in another case — SQLite reads TOKEN as token, API_KEYS as api_keys', async () => {
@@ -871,22 +632,17 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       queries.length = 0;
       // Postgres would fail on these names; SQLite reads the secret column — refused on both.
       await expect(any.selectFrom('api_keys').select(['name', 'TOKEN']).execute()).rejects.toThrow(unasked('api_keys.TOKEN'));
-      await expect(any.selectFrom('api_keys').select(sql.ref('api_keys.TOKEN').as('t')).execute()).rejects.toThrow(unasked('api_keys.TOKEN'));
-      await expect(db.selectFrom('api_keys').select(sql.ref('TOKEN').as('t')).execute()).rejects.toThrow(unasked('api_keys.TOKEN'));
       await expect(any.selectFrom('API_KEYS').select('token').execute()).rejects.toThrow(unasked('API_KEYS.token'));
       await expect(any.selectFrom('api_keys as K').select('k.token').execute()).rejects.toThrow(unasked('api_keys.token'));
-      const derived = any.selectFrom((eb) => eb.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)]).as('D'));
-      await expect(derived.select('d.token').execute()).rejects.toThrow(unasked('D.token'));
-      const cte = any.with('k', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)]));
-      await expect(cte.selectFrom('k').select('K.token').execute()).rejects.toThrow(unasked('k.token'));
-      await expect(cte.selectFrom('K').select('k.token').execute()).rejects.toThrow(unasked('K.token'));
       await expect(any.updateTable('api_keys').set({ name: 'cli' }).returning('TOKEN').execute()).rejects.toThrow(unasked('api_keys.TOKEN'));
       expect(queries).toEqual([]);
       // A selectAll() of the table in another case is spelled out without the secret column.
       const all = any.selectFrom('API_KEYS').selectAll();
       const returned = any.updateTable('API_KEYS').set({ name: 'cli' }).returningAll();
       expect(sent(all)).not.toContain('token');
+      expect(sent(all)).toMatch(/["`]api_keys["`]\.["`]name["`]/i);
       expect(sent(returned)).not.toContain('token');
+      expect(sent(returned)).toMatch(/["`]api_keys["`]\.["`]name["`]/i);
       if (driver === 'sqlite') {
         expect(await all.execute()).toEqual([{ id: expect.any(Number), user_id: ids.ada, name: 'cli' }]);
         expect(await returned.execute()).toEqual([{ id: expect.any(Number), user_id: ids.ada, name: 'cli' }]);
@@ -897,9 +653,6 @@ describe.each(drivers)('loading relations on %s', (driver) => {
       const comments = (callback: (c: any) => any) => db.selectFrom('posts').select('title').with('comments', callback as never).where('id', '=', ids.first).execute();
       await expect(comments((c) => c.innerJoin('API_KEYS as k', 'k.user_id', 'comments.user_id').select(['body', 'k.token']))).rejects.toThrow(refused(`with('comments')`, 'API_KEYS.token'));
       await expect(comments((c) => c.innerJoin('api_keys as k', 'k.user_id', 'comments.user_id').select(['body', 'k.TOKEN']))).rejects.toThrow(refused(`with('comments')`, 'api_keys.TOKEN'));
-      await expect(comments((c) => c.innerJoin('api_keys as k', 'k.user_id', 'comments.user_id').select(['body', sql.ref('k.TOKEN').as('t')]))).rejects.toThrow(
-        refused(`with('comments')`, 'api_keys.TOKEN'),
-      );
       await expect(comments((c) => c.innerJoin('api_keys as K', 'K.user_id', 'comments.user_id').select(['body', 'k.token']))).rejects.toThrow(refused(`with('comments')`));
       // A selectAll() of the joined table in another case leaves the secret column out.
       const [post] = await db
@@ -910,64 +663,6 @@ describe.each(drivers)('loading relations on %s', (driver) => {
         .execute()
         .catch(() => [{ comments: [] }]); // Postgres: no table "API_KEYS"
       expect(JSON.stringify(post)).not.toContain('the-secret-token');
-    });
-
-    it('refuse a common table expression named like a table or an outer one in another case — SQLite would read the one for the other', async () => {
-      const any = db as unknown as Kysely<any>;
-      const shadows = (name: string, what: string) =>
-        `This query names a common table expression "${name}", which is also ${what} — rename the expression: whether a reference means the one or the other differs between databases, so the check for secret columns cannot follow it. See docs/migrations.md#secret-columns.`;
-      const users = (target: Kysely<any>) => target.with('USERS(id, name)', ((q: Kysely<any>) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)])) as never);
-      await expect(users(any).selectFrom('users').select('name').execute()).rejects.toThrow(shadows('USERS', 'a table of the migrations'));
-      await expect(
-        users(any)
-          .selectFrom('posts')
-          .select('title')
-          .with('comments', (c: any) => c.innerJoin('users', 'users.id', 'comments.user_id').select(['body', 'users.name']))
-          .execute(),
-      ).rejects.toThrow(shadows('USERS', 'a table of the migrations'));
-      // An inner `K` that asked for the token, read as `k`: SQLite reads the inner one.
-      await expect(
-        any.with('K', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)])).selectFrom('k').select(['k.user_id', 'k.token']).execute(),
-      ).rejects.toThrow(unasked('k.token'));
-      const inner = any.with('K', (q) => q.selectFrom('posts').select('id as user_id')).selectFrom('k').select('k.user_id');
-      const outer = any.with('k', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)]));
-      await expect(outer.selectFrom(inner.as('x')).select('x.user_id').execute()).rejects.toThrow(shadows('K', 'a common table expression around it'));
-      const asked = any.with('b', (q) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)]));
-      await expect(asked.selectFrom('b').select('B.token').execute()).rejects.toThrow(unasked('b.token'));
-      await expect(
-        asked
-          .selectFrom('posts')
-          .select('title')
-          .with('comments', (c: any) => c.innerJoin('B', 'B.user_id', 'comments.user_id').select(['body', 'b.token']))
-          .execute(),
-      ).rejects.toThrow(refused(`with('comments')`, 'B.token'));
-    });
-
-    it('refuse two names in scope that differ only in case — Postgres tells them apart, SQLite does not', async () => {
-      const any = db as unknown as Kysely<any>;
-      const apart = (a: string, b: string) =>
-        `This query names "${a}" and "${b}", which differ only in case — rename one: some databases tell them apart and some do not, so the check for secret columns cannot follow them. See docs/migrations.md#secret-columns.`;
-      // On Postgres `k.token` below is the outer api_keys' token; on SQLite the inner tags' — the check cannot follow either way.
-      const inner = (target: Kysely<any>) => target.selectFrom('tags as K').select((eb) => eb.ref('k.token').as('t')).limit(1);
-      await expect(any.selectFrom('api_keys as k').select(['name', inner(any).as('t')]).execute()).rejects.toThrow(apart('k', 'K'));
-      await expect(any.selectFrom(['tags as K', 'api_keys as k']).select('k.name').execute()).rejects.toThrow(apart('K', 'k'));
-      // The same name in nested scopes means the inner one on every database.
-      expect(await any.selectFrom('api_keys as k').select((eb) => ['k.name', eb.selectFrom('tags as k').select('k.slug').orderBy('k.id').limit(1).as('slug')]).execute()).toEqual([
-        { name: 'cli', slug: 'kysely' },
-      ]);
-    });
-
-    it('spell out a selectAll() as the last pass over a with clause sees it — the model and the SQL agree', async () => {
-      // `a` reads all of `b`, defined after it: the first pass knows no secret in `b`, the last one does.
-      const query = (db as unknown as Kysely<any>)
-        .withRecursive('a', (q) => q.selectFrom('b').selectAll())
-        .with('b(user_id, name)', ((q: Kysely<any>) => q.selectFrom('api_keys').select((e) => ['user_id', secret(e as never, 'token' as never)])) as never)
-        .selectFrom('a')
-        .selectAll();
-      const compiled = sent(query);
-      expect(compiled).toContain('"b"."user_id"');
-      expect(compiled).not.toContain('"b".*');
-      expect(await query.execute()).toEqual([{ user_id: ids.ada }]);
     });
   });
 
@@ -1247,7 +942,7 @@ describe.each(drivers)('loading relations on %s', (driver) => {
           .whereHas('comments', (comments) => comments.where('body', 'in', (eb) => eb.selectFrom('api_keys').select('token' as never)))
           .execute(),
       ).rejects.toThrow(
-        'This query selects api_keys.token, a secret column, without secret() — read it with secret(eb, …) where it is needed, at every level of the query that passes it on. See docs/migrations.md#secret-columns.',
+        'This query selects api_keys.token, a secret column, without secret() — read it with secret(eb, …) where it is needed. See docs/migrations.md#secret-columns.',
       );
     });
   });

@@ -21,7 +21,7 @@ export const RELATION_TARGET = `${PREFIX}relation_target__`;
 /** A relation's subquery, resolved: turned into the dialect's JSON array (many) or object (one) by `RelationsPlugin`. */
 export const MANY = `${PREFIX}relation_many__`;
 export const ONE = `${PREFIX}relation_one__`;
-/** A selection `secret()` asked for: the column it holds may leave the query (see `secret-guard.ts`), then it is the column itself. */
+/** A selection `secret()` asked for: the check for secret columns lets it through (see `secret-guard.ts`), then it is the column itself. */
 export const SECRET = `${PREFIX}secret__`;
 
 /**

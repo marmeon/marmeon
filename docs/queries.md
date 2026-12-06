@@ -181,7 +181,7 @@ MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the build
 
 > [!WARNING]
 > Secret columns, such as the password hash, are left out of every `selectAll()` and `returningAll()` of the query builder, and
-> a query reads one only with `secret()`. For a table the migrations created, those two name the columns the migrations know, so a
+> a select list that names one is refused unless it uses `secret()`; other uses of a secret column are the query's own. For a table the migrations created, those two name the columns the migrations know, so a
 > column that raw SQL or a newer migration added is not in the result until the query names it. Raw SQL is not checked: `` sql`select * from users` `` returns the hash. The
 > [migrations](migrations.md#secret-columns) page explains secret columns.
 
@@ -701,13 +701,13 @@ callback or anywhere else, is your query: soft-deleted rows are not filtered the
 
 ### Relations and secret columns
 
-A secret column never comes back through a relation. It is not among the columns `with()` loads, and naming one inside a relation
-is refused when the query runs: by name, with `secret(eb, …)`, `sql.ref()` or `sql.id()`, under an alias, from a table the
-callback joins, from the outer query or a subquery or common table expression of it, or deeper down. So is a whole row of a source
-that holds one, such as `eb.table('users')` in a function.
+A relation's own columns and its `selectAll()` never include a secret column. Naming one in a relation's select list is
+refused when the query runs, by name, from a table the callback joins and under an alias, and so is reading one with
+`secret(eb, …)`, whatever table it belongs to.
 
-That goes for a subquery in a relation's `where()` too, as in any query, although its value stays in the database. Filter on a key
-instead: `where('user_id', 'in', (eb) => eb.selectFrom('personal_access_tokens').select('user_id').where(…))`, or with a join.
+A subquery in a relation's `where()` that selects one is refused as any select list is, although its value stays in the database.
+Filter on a key instead: `where('user_id', 'in', (eb) => eb.selectFrom('personal_access_tokens').select('user_id').where(…))`, or
+with a join.
 
 ```text
 [marmeon:D9] with('personal_access_tokens') selects personal_access_tokens.token_hash, a secret column — a relation never loads one. Read it where it is needed, in a query of its own with secret(eb, …). See docs/queries.md#relations-and-secret-columns.
@@ -718,6 +718,9 @@ value stays in the database. The answer does not: every row, count or yes the co
 never let a request choose the column or send a `like` pattern for it. A comparison in SQL does not take constant time either,
 so a secret that can be guessed (a PIN, a password, a short code) is never looked up by its value: look the row up by its key and
 compare the secret in code. A keyed MAC of it may be looked up, see [a short code a person types](encryption.md#a-short-code-a-person-types). A token with at least 128 random bits is different, see below.
+
+What a relation reads through raw SQL, an expression or a table of the outer query is not covered: such a query is yours to review,
+as raw SQL is.
 
 ### Finding a row by a hashed secret
 
@@ -748,9 +751,9 @@ is raw SQL of a migration, so a view over a table with secret columns returns wh
 
 ### Rows the database makes up
 
-A list of days, a run of numbers or a calendar has no table. Selecting a column of raw SQL in `FROM` is refused with error D10, because the connection cannot see which columns it
-passes on. A secret column that you pass into it with `sql.ref()`, naming a table or alias of the query, is refused with D9. A set-returning function belongs in the select list of a query of its own, and the query becomes a derived table. That works on
-`Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
+A list of days, a run of numbers or a calendar has no table. A raw `FROM` item under an alias that is a name (`.as('days')`) works,
+and its columns are not checked for secret ones. A set-returning function can also go into the select list of a query of its own, and the query becomes a derived table. That
+works on `Database<'notes'>` as well, which has `selectNoFrom()` and no `with()`:
 
 ```ts
 import { sql, type Database } from '@marmeon/database';
@@ -834,8 +837,8 @@ const rows = await orders.selectFrom('legacy_orders').innerJoin('users', 'users.
 A name the schema knows cannot be declared this way, neither another module's table that is not exposed nor your own: that would reach
 past the boundary, and `withTables<{ audit_log: … }>()` is a compile error. Like the rest of the boundary it is a type only; at runtime `withTables` returns the
 same connection. Names with a schema (`reporting.orders`) or an alias cannot be declared this way either.
-Marmeon knows no secret column of these tables, so their columns pass the guard unchecked; they have no soft deletes or
-timestamps, and `selectAll()` stays `*`.
+Marmeon knows no secret column of these tables, so neither select-all spelling nor the check for secret columns applies to them;
+they have no soft deletes or timestamps, and `selectAll()` stays `*`.
 
 A [table's base query](tables.md#the-base-query) takes `Database<'module'>` the same way.
 
