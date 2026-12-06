@@ -208,7 +208,7 @@ export function resolveProvider(container: Container, entry: { readonly name: st
   const { appUrl } = container.make(OAuthConfig);
   const { clientId, clientSecret } = credentials;
   if (!container.has(HttpClient)) {
-    refuse(`The OAuth provider "${entry.name}" is active, but no HttpClient is bound: register FetchServiceProvider from @marmeon/fetch (a new app has it).`);
+    refuse(`The OAuth provider "${entry.name}" is active, but no HttpClient is bound: register FetchServiceProvider from @marmeon/fetch (add it to the app: marmeon add fetch).`);
   }
   // The callback address comes from configuration only, never from the request's host: an override, else APP_URL.
   const variables = variablePrefix(entry.name);

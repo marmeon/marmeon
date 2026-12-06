@@ -2,8 +2,8 @@
 
 ## Introduction
 
-A package brings services, configuration, commands, middleware and routes into every app that installs it, and the app lists
-nothing. The framework's own packages work this way, and a package of yours does the same. It opts in with a `"marmeon"` field
+A package brings services, configuration, commands, middleware and routes into every app that lists it, and the app registers
+nothing by hand. The framework's own packages work this way, and a package of yours does the same. It opts in with a `"marmeon"` field
 in its `package.json` that names its service provider:
 
 ```json title="package.json"
@@ -78,9 +78,10 @@ The tables below list every part.
 | `lang` | The subpath of the package's texts, such as `"./lang"`, with the pattern `"./lang/*"` in `exports`. |
 | `serverModules` | Only in the app's own package.json: globs of server code beyond the conventions. Ignored in a dependency. See [Server folders of your own](vite.md#server-folders-of-your-own). |
 
-The field is an object with these keys and no others. The app finds it when it walks its dependencies, the dev dependencies
-included, and the dependencies of those, and a field that does not hold to this stops the app, because the package's `package.json`
-is someone else's file and a key that is silently skipped hides a mistake:
+The field is an object with these keys and no others. The app reads the field of the packages it lists, the dev dependencies
+included. A field that does not hold to this stops the app, because the package's `package.json`
+is someone else's file and a key that is silently skipped hides a mistake. A bad field of a package the app does not list stops nothing.
+A field of a package the app lists stops the app when it breaks one of these rules:
 
 - A key that is not listed, such as `provider` for `providers`, ends discovery with `K7`: `@acme/marmeon-request-log has an unknown key
   "provider" in its "marmeon" field (known: providers, browser, experimental, serverModules, namespace, entry, views, lang) — a misspelt key would leave its providers out.`
@@ -93,7 +94,7 @@ is someone else's file and a key that is silently skipped hides a mistake:
   without `views` or the reverse, or two packages with one namespace also end discovery with `K7`, naming both packages in the last case.
 
 A package's providers register after the providers of the packages it depends on, so list the framework packages you build on as
-dependencies. A name in `providers` that the entry does not export stops the app with
+dependencies. A package you depend on registers only when the app lists it too, so tell the developers of the app to add it, for example in your README. A name in `providers` that the entry does not export stops the app with
 `@acme/marmeon-request-log lists provider "RequestLogServiceProvider" in package.json, but its entry does not export it.`
 A listed name that is exported but is no class at run time (for example a type-only export), or that a package resolved to its TypeScript sources lists without a matching export, stops the app with `K7`, naming the file and the export.
 
@@ -228,7 +229,12 @@ from the first of them in the order of `exports`, so list `"."` first when a sub
 An import that the entry or a subpath exports again is followed when it is relative and inside the package. An import from another package, or
 from a file without a declaration file, is not followed, so that class gets no injection list (`K3` when the class is first built). A
 relative import that leads out of the package stops the start with `K7`. Every parameter
-must be a class or a token, as the [service container](container.md#constructor-injection) page explains. A class in a `browser`
+must be a class or a token, as the [service container](container.md#constructor-injection) page explains.
+When the app derives the lists from the `.d.ts` files at start, a class or token from another package resolves only when your package
+lists that package in `dependencies`, `peerDependencies` or `optionalDependencies`; a peer is the copy the app provides when your package is linked from a workspace, and the copy installed beside it otherwise. An import of your
+package's own name, for a package with an `exports` field, resolves to the package itself. From a package your package does not list, the
+class gets no injection list; building it fails with `K3` naming the reason. A class of another package that yours injects gets its list the same way, judged by what its own package lists, though the app does not list that package and none of its providers register. A list that `marmeon package:build` embeds names the
+module's own imports, which Node resolves like any import. A class in a `browser`
 glob gets no list, so no injection code reaches a client bundle. `marmeon package:build` also marks a controller that answers with an
 [island](deferred-props.md#the-islands-route); a package built before that mark existed answers an island's request with a 404 until
 it is built again, because the app's loader leaves `node_modules` alone.

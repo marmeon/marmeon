@@ -276,7 +276,7 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
       }
       // The database driver searches the test database, which the test has already; every other driver would reach a service.
       if (search && !container.has(search.SearchDriver)) {
-        searchAbsent = 'app.search needs the provider of @marmeon/search, which the app does not register: run marmeon discover, or add SearchServiceProvider to its providers.';
+        searchAbsent = 'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
       } else if (search && (options.search === 'fake' || container.make(search.SearchConfig).driver !== 'database')) {
         searchFake = new search.SearchFake();
         container.instance(search.SearchDriver, searchFake);
@@ -310,7 +310,7 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
 
   if (devtools && !application.container.has(devtools.Recorder)) {
     return failWith(
-      new Error("createTestApp(…, { devtools: true }): the app does not register @marmeon/devtools — add it to the app's package.json so discovery finds its provider (marmeon add devtools; if it is installed already: marmeon discover)."),
+      new Error("createTestApp(…, { devtools: true }): the app does not register @marmeon/devtools — add it to the app so discovery finds its provider: marmeon add devtools."),
       () => application.shutdown(),
     );
   }
@@ -1005,7 +1005,7 @@ export class TestApp {
     });
     const container = this.application.container;
     if (!container.has(cli.CommandRegistry)) {
-      throw new Error('app.command() needs the CLI provider in the app: register CliServiceProvider of marmeon (installed packages register it: marmeon discover).');
+      throw new Error("app.command() needs the CLI provider in the app: register CliServiceProvider of marmeon (add marmeon to the app's dependencies).");
     }
     const registry = container.make(cli.CommandRegistry);
     const Command = registry.get(name);

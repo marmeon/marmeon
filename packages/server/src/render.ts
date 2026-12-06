@@ -290,7 +290,7 @@ function pageVary(headers: Readonly<Record<string, string>> | undefined): string
 async function liveSubscriptions(declarations: readonly LiveDeclaration[], scope: Container | undefined, component: string): Promise<{ live?: PageObject['live'] }> {
   const live = await signedLive(declarations, () => {
     if (!scope?.has(LiveSigner)) {
-      throw new Error(`[${component}] follows a live channel (.live() or shared.live()), which needs @marmeon/live in the app: marmeon add live (if it is installed already, marmeon discover registers it; if the app does not boot yet: pnpm add -E @marmeon/live@<version of your app>).`);
+      throw new Error(`[${component}] follows a live channel (.live() or shared.live()), which needs @marmeon/live in the app: marmeon add live (or add LiveServiceProvider to the app's providers; if the app does not boot yet: pnpm add -E @marmeon/live@<version of your app>).`);
     }
     return scope.make(LiveSigner);
   });

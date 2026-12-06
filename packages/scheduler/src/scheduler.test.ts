@@ -1261,6 +1261,24 @@ describe('a schedule set up wrongly', () => {
     await app.shutdown();
   });
 
+  it('says how to add the cache or the queue when the scheduler starts without one', async () => {
+    const noCache = await createApplication({
+      root: import.meta.dirname,
+      discover: false,
+      providers: [CliServiceProvider, SchedulerServiceProvider],
+      modules: [defineModule({ name: 'fixture', schedule: defineSchedule((s) => void s.call(CountRun).everyMinute()) })],
+    }, { env: { NODE_ENV: 'test' } });
+    await expect(noCache.container.make(Scheduler).checkProcess()).rejects.toThrow(
+      "[marmeon:Q5] The scheduler keeps its locks and its last tick in the app's cache — register the CacheServiceProvider of @marmeon/cache (add it to the app: marmeon add cache).",
+    );
+    await noCache.shutdown();
+    const { scheduler, app } = await boot(defineSchedule((s) => void s.job(StatsJob, { scope: 'x' }).everyMinute()));
+    await expect(scheduler.checkProcess()).rejects.toThrow(
+      '[marmeon:Q5] s.job() queues jobs — register the QueueServiceProvider of @marmeon/queue (add it to the app: marmeon add queue).',
+    );
+    await app.shutdown();
+  });
+
   it('does not ask for a command limited to other environments — its package may be a dev dependency (devtools:prune)', async () => {
     const elsewhere = await boot(defineSchedule((s) => void s.command('devtools:prune').hourly().environments('local')), { env: { NODE_ENV: 'production' } });
     await expect(elsewhere.scheduler.checkProcess()).resolves.toBeUndefined();

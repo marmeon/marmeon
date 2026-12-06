@@ -98,7 +98,7 @@ export class ChatServiceProvider implements ServiceProvider {
     const available = async (): Promise<QueueModule> => {
       const module = await importQueue();
       if (!module || !container.has(module.Queue)) {
-        throw new ChatError('chat.queue() needs @marmeon/queue (marmeon add queue; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or post now: chat.send().');
+        throw new ChatError('chat.queue() needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>) — or post now: chat.send().');
       }
       return module;
     };
@@ -124,7 +124,7 @@ export class ChatServiceProvider implements ServiceProvider {
     const { container } = app;
     const config = container.make(ChatConfig);
     if (!container.has(HttpClient)) {
-      throw setup('Chat messages need the FetchServiceProvider of @marmeon/fetch (installed with this package: marmeon discover).');
+      throw setup('Chat messages need the FetchServiceProvider of @marmeon/fetch (add it to the app: marmeon add fetch).');
     }
     const custom = this.#factories(container);
     const builtIn = BUILT_IN_CHAT_DRIVERS as readonly string[];

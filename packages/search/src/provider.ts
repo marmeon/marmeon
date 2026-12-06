@@ -139,7 +139,7 @@ export class SearchServiceProvider implements ServiceProvider {
     const dispatch = async (payload: SyncPayload): Promise<unknown> => {
       const module = this.#queue;
       // boot() loads the queue for a queue driver or stops the start; unset means something dispatched before it.
-      if (module === undefined) throw setup('The search driver writes through the queue, but @marmeon/queue is not set up (marmeon add queue; if it is installed already: marmeon discover).');
+      if (module === undefined) throw setup('The search driver writes through the queue, but @marmeon/queue is not set up (add it to the app: marmeon add queue).');
       return container.make(module.Queue).dispatch(SyncSearchDocuments, payload);
     };
     container.singleton(Search, (c) => new Search({ indexes: c.make(SearchIndexes), reader: c.make(IndexReader), driver: () => c.make(SearchDriver), connections: () => c.make(Connections), dispatch }));
@@ -164,7 +164,7 @@ export class SearchServiceProvider implements ServiceProvider {
       this.#queue = queue;
       app.container.make(queue.JobRegistry).add([SyncSearchDocuments], '@marmeon/search', { framework: true });
     } else if (driver.writes === 'queue') {
-      throw setup(`The search driver "${config.driver}" writes through the queue, which needs @marmeon/queue (marmeon add queue; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>).`);
+      throw setup(`The search driver "${config.driver}" writes through the queue, which needs @marmeon/queue (add it to the app: marmeon add queue; if the app does not boot yet: pnpm add -E @marmeon/queue@<version of your app>).`);
     }
     // A driver with swap() writes through the queued job, which looks up a rebuild target in search_rebuilds for every change:
     // without the table no change reaches the index, so /up/ready stays red until it is migrated.

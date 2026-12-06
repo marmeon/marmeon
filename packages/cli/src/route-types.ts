@@ -167,11 +167,11 @@ export class RouteTypes {
   }
 
   /**
-   * Every view of an installed package that declares a namespace, as `<namespace>::<view>` — with or without an entry of its own.
+   * Every view of a package the app lists that declares a namespace, as `<namespace>::<view>` — with or without an entry of its own.
    * Read from the packages' `package.json` and the folders they name; nothing of a package runs (docs/pages.md#pages-of-a-package).
    */
   #packageViews(): string[] {
-    // An app without a `package.json` has no installed packages.
+    // An app without a `package.json` lists no packages.
     if (!existsSync(join(this.#app.root, 'package.json'))) return [];
     return packageSurfaces({ root: this.#app.root }).flatMap(viewsOf);
   }

@@ -93,14 +93,14 @@ describe('the queue provider', () => {
 
   it('fails the start with what is missing: the database package for QUEUE_DRIVER=database, the Encrypter for encrypted jobs', async () => {
     await expect(app({ providers: 'no-database' })).rejects.toThrow(
-      'The database queue needs the DatabaseServiceProvider of @marmeon/database (installed packages register it: marmeon discover).',
+      'The database queue needs the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).',
     );
     await using sync = await app({ providers: 'no-database', env: { QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'null' } });
     expect(sync.container.make(Queue)).toBeDefined();
     await expect(app({ providers: 'no-encryption', jobs: [SecretJob] })).rejects.toThrow('An encrypted job (static encrypted) needs the EncryptionServiceProvider');
     await expect(app({ env: { QUEUE_DATABASE_CONNECTION: 'reporting' } })).rejects.toThrow(/Database connection "reporting" is not configured/);
     await expect(app({ env: { QUEUE_DRIVER: 'redis' } })).rejects.toThrow(
-      'QUEUE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (installed packages register it: marmeon discover).',
+      'QUEUE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (add it to the app: marmeon add redis).',
     );
   });
 });
@@ -157,7 +157,7 @@ describe('the queue commands', () => {
     await using application = await app();
     const { input: run, lines } = input(tempDir('marmeon-queue-commands-'));
     expect(await application.container.make(QueueRestartCommand).handle(run)).toBe(1);
-    expect(lines).toEqual(['✗ [marmeon:Q4] queue:restart keeps its signal in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).']);
+    expect(lines).toEqual(['✗ [marmeon:Q4] queue:restart keeps its signal in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (add it to the app: marmeon add cache).']);
   });
 
   it('queue:pause writes the sorted list of paused queues to the cache without an expiry, queue:resume takes queues out of it', async () => {
@@ -224,7 +224,7 @@ describe('the queue commands', () => {
     await using application = await app();
     const missing = input(tempDir('marmeon-queue-commands-'), ['mail']);
     expect(await application.container.make(QueuePauseCommand).handle(missing.input)).toBe(1);
-    expect(missing.lines).toEqual(['✗ [marmeon:Q4] queue:pause keeps its state in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (installed packages register it: marmeon discover).']);
+    expect(missing.lines).toEqual(['✗ [marmeon:Q4] queue:pause keeps its state in the app\'s cache — register the CacheServiceProvider of @marmeon/cache (add it to the app: marmeon add cache).']);
 
     const root = tempDir('marmeon-queue-pause-');
     await using cached = await app({ cache: { root }, env: { QUEUE_DRIVER: 'sync' } });

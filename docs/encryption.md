@@ -129,7 +129,7 @@ takes the resolved `EncryptionConfig`.
 
 Each purpose that signs gets a key of its own, derived from `APP_KEY` with HKDF-SHA-256. A signature is never also a cookie key.
 
-An app whose `web` group has no `Encrypter` does not start: the error says to register `EncryptionServiceProvider` and set
+An app whose `web` group has no `Encrypter` does not start: the error says to add `@marmeon/encryption` to the app's dependencies (or, with `discover: false`, to register `EncryptionServiceProvider`) and set
 `APP_KEY`. The queue and the live updates check the same when they need it.
 
 ## Rotating the key

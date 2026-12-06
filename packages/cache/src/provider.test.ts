@@ -90,7 +90,7 @@ describe('CACHE_DRIVER', () => {
 
   it('database: names what is missing at startup', async () => {
     await expect(boot({ CACHE_DRIVER: 'database' }, [])).rejects.toThrow(
-      'CACHE_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (installed packages register it: marmeon discover).',
+      'CACHE_DRIVER=database needs the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).',
     );
     await expect(boot({ CACHE_DRIVER: 'database', CACHE_CONNECTION: 'reporting', DB_MANAGED: 'false', DB_DATABASE: ':memory:' }, [DatabaseServiceProvider])).rejects.toThrow(
       /Database connection "reporting" is not configured/,
@@ -160,7 +160,7 @@ describe('CACHE_DRIVER', () => {
 
   it('redis: names what is missing at startup', async () => {
     await expect(boot({ CACHE_DRIVER: 'redis' }, [])).rejects.toThrow(
-      'CACHE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (installed packages register it: marmeon discover).',
+      'CACHE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (add it to the app: marmeon add redis).',
     );
   });
 

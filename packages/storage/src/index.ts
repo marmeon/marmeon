@@ -156,7 +156,7 @@ export class StorageServiceProvider implements ServiceProvider {
     // Temporary uploads: built on first use — the disk looked up per use (the test fake replaces `Storage`).
     container.singleton(TemporaryUploads, (c) => {
       if (!this.#uploads) {
-        throw new StorageSetupError(withCode('S2', 'Uploads need @marmeon/http, @marmeon/database and @marmeon/encryption in the app (and their providers: marmeon discover).'));
+        throw new StorageSetupError(withCode('S2', "Uploads need @marmeon/http, @marmeon/database and @marmeon/encryption in the app (add them: marmeon add http database encryption, or add HttpServiceProvider, DatabaseServiceProvider and EncryptionServiceProvider to the app's providers)."));
       }
       const config = c.make(UploadsConfig);
       return new TemporaryUploads({

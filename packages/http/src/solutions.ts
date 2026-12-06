@@ -50,8 +50,8 @@ export const httpSolutions = defineSolutions([
         return {
           title: `Ship the view ${view} in the package "${namespace}"`,
           text:
-            `The controller renders the page [${name}], but no installed package with the namespace "${namespace}" ships a view ${view}. ` +
-            'The package lists its views under "views" in the "marmeon" field of its package.json; check the spelling in this.view(…) and that the package is installed and built.',
+            `The controller renders the page [${name}], but no package the app lists with the namespace "${namespace}" ships a view ${view}. ` +
+            'The package lists its views under "views" in the "marmeon" field of its package.json; check the spelling in this.view(…) and that the package is listed in the package.json of the app and built.',
           command: 'marmeon route:types',
           docs: 'docs/pages.md#pages-of-a-package',
         };

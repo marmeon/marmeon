@@ -153,7 +153,7 @@ describe('marmeon doctor', { timeout: 120_000 }, () => {
   it('skips the checks of the database package, with the reason, in an app without it', () => {
     const { code, stdout } = doctor(bare(), ['--only=package-migrations,db-types', '--json']);
     expect(code).toBe(0);
-    for (const name of ['package-migrations', 'db-types']) expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped', reason: '@marmeon/database is not installed' });
+    for (const name of ['package-migrations', 'db-types']) expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped', reason: "@marmeon/database is not in the app's package.json" });
   });
 
   it('is an error, not a skip, when @marmeon/database is installed and its provider is not registered', () => {
@@ -266,7 +266,7 @@ class Own { register(container: { instance(token: unknown, value: unknown): void
   it('skips the database checks when @marmeon/database lies only in a node_modules above the app, which does not depend on it', () => {
     const { code, stdout } = doctor(bare({ hoisted: ['@marmeon/database'] }), ['--only=package-migrations,db-types', '--json']);
     expect(code).toBe(0);
-    for (const name of ['package-migrations', 'db-types']) expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped', reason: '@marmeon/database is not installed' });
+    for (const name of ['package-migrations', 'db-types']) expect(reportOf(stdout, name)).toMatchObject({ status: 'skipped', reason: "@marmeon/database is not in the app's package.json" });
   });
 
   it('loads the app only for the checks that need it', () => {
@@ -314,13 +314,13 @@ class Own { register(container: { instance(token: unknown, value: unknown): void
   it('skips migrations, with the reason, in an app without @marmeon/database', () => {
     const { code, stdout } = doctor(bare(), ['--only=migrations', '--json']);
     expect(code).toBe(0);
-    expect(reportOf(stdout, 'migrations')).toMatchObject({ status: 'skipped', reason: '@marmeon/database is not installed' });
+    expect(reportOf(stdout, 'migrations')).toMatchObject({ status: 'skipped', reason: "@marmeon/database is not in the app's package.json" });
   });
 
   it('skips migrations when @marmeon/database lies only in a node_modules above the app, which does not depend on it', () => {
     const { code, stdout } = doctor(bare({ hoisted: ['@marmeon/database'] }), ['--only=migrations', '--json']);
     expect(code).toBe(0);
-    expect(reportOf(stdout, 'migrations')).toMatchObject({ status: 'skipped', reason: '@marmeon/database is not installed' });
+    expect(reportOf(stdout, 'migrations')).toMatchObject({ status: 'skipped', reason: "@marmeon/database is not in the app's package.json" });
   });
 
   it('is an error for migrations, not a skip, when @marmeon/database is a dependency and its provider is not registered', () => {

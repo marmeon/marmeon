@@ -58,6 +58,7 @@ describe('LIVE_DRIVER=database: what the start and readiness say', () => {
     const error = await boot(envOf(target), [EncryptionServiceProvider, HttpServiceProvider, LiveServiceProvider]).catch((caught: unknown) => caught as Error);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/^\[marmeon:H7\] LIVE_DRIVER=database needs @marmeon\/database and its provider/);
+    expect((error as Error).message).toContain('(add it to the app: marmeon add database)');
     expect((error as Error).message).toContain('marmeon make:live-table && marmeon migrate');
   });
 

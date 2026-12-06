@@ -68,7 +68,7 @@ export async function migrationsCheck(root: string, { status, boot }: Migrations
     } catch (error) {
       return unrun('error', `the packages of the app could not be discovered: ${describeFailure(error, redactor, root)}`);
     }
-    if (!packages.includes('@marmeon/database')) return unrun('skipped', '@marmeon/database is not installed');
+    if (!packages.includes('@marmeon/database')) return unrun('skipped', "@marmeon/database is not in the app's package.json");
     return unrun('error', "the command migrate:status is not registered: add `DatabaseServiceProvider` of @marmeon/database to the app's providers");
   }
   // The child dispatches by name after the providers booted, and a `boot()` can bind another registry: the registry of the booted app must hold the database's command too.

@@ -209,7 +209,7 @@ export class QueueServiceProvider implements ServiceProvider {
     if (databases.length > 0) {
       const database = await importDatabase(used.driver === 'database' ? 'QUEUE_DRIVER=database' : 'QUEUE_FAILED_DRIVER=database (set it to null without a database)');
       if (!app.container.has(database.Connections)) {
-        throw new QueueSetupError(withCode('Q4', 'The database queue needs the DatabaseServiceProvider of @marmeon/database (installed packages register it: marmeon discover).'));
+        throw new QueueSetupError(withCode('Q4', 'The database queue needs the DatabaseServiceProvider of @marmeon/database (add it to the app: marmeon add database).'));
       }
       // An unknown database connection name fails here, with the known ones; so does a driver the stores have no SQL for (D29),
       // for the connections a store will really use (the failed-job store of a `sync` queue is judged on first use).
@@ -233,7 +233,7 @@ export class QueueServiceProvider implements ServiceProvider {
       if (problem !== undefined) throw new QueueSetupError(withCode('Q4', `${problem} Set QUEUE_REDIS_QUEUE to another name.`));
       const redis = await importRedis();
       if (!app.container.has(redis.RedisConnections)) {
-        throw new QueueSetupError(withCode('Q4', 'QUEUE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (installed packages register it: marmeon discover).'));
+        throw new QueueSetupError(withCode('Q4', 'QUEUE_DRIVER=redis needs the RedisServiceProvider of @marmeon/redis (add it to the app: marmeon add redis).'));
       }
       // An unknown Redis connection name fails here, with the known ones; a missing client with what to install.
       const redisConnections = app.container.make(redis.RedisConnections);

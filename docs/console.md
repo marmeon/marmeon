@@ -12,7 +12,7 @@ pnpm marmeon make:controller ShowNote --module=notes --view
 ```
 
 `marmeon list`, or `marmeon` alone, prints every command the app has, grouped by the part before the colon. The list grows with
-the app: every installed package adds its commands, and so does every module that lists some. With npm, run the commands as
+the app: every package your app lists adds its commands, and so does every module that lists some. With npm, run the commands as
 `npx marmeon …`.
 
 ## Running commands
@@ -37,7 +37,7 @@ The `make:*` generators of the framework itself (`make:module`, `make:controller
 `make:lint-config` and `make:docker` work without booting, so they run before the app has a valid `.env`. `add` installs without booting,
 but for a package with migrations it runs `publish`, which boots the app: that needs a valid `.env`. The generators of
 packages (`make:auth`, `publish`, `make:*-table`) boot the app. `route:types` and `make:command` register the app's providers without booting them, as the
-build does, and need no secret either.
+build does, and need no secret either. Like every command that registers the app without booting it, they print the warnings of [discovery](modules.md#discovery), such as a package with providers that the app does not list.
 
 A command's options are checked before it runs. An unknown option, an option without its value or a value an option does not take (`--force=x`) is an error that prints
 the command's usage line and exits with 2.
@@ -167,9 +167,9 @@ start`, and `marmeon dev` refuses it.
 | `serve [--workers=N]` | The command behind `dev` and `start`; hidden from `marmeon list`, but its name and options are API. Run `marmeon start` rather than it. |
 | `start [--workers=N]` | Starts the production server on the build. It refuses to run when `NODE_ENV=development` or `test` comes from `.env` alone: use `marmeon dev`, set `NODE_ENV=production` to try the build, or set `NODE_ENV=development` in the shell to start the development stack on purpose. |
 | `route:list [--json]` | Every route with its method, path, name, group, middleware, who may call it (`ACCESS`) and action, with `(island)` after an island's controller. See [listing routes](routing.md#listing-routes). |
-| `route:types [--check]` | Writes `bootstrap/routes.ts`. `--check` fails when it is out of date, for CI. It also exits with 1 and lists every route that does not say who may call it, so `marmeon build` stops on one. See [typed route names](routing.md#typed-route-names) and [every route decides](authorization.md#every-route-decides). |
+| `route:types [--check]` | Writes `bootstrap/routes.ts`. `--check` fails when it is out of date, for CI. It also exits with 1 and lists every route that does not say who may call it, so `marmeon build` stops on one. It also prints a [discovery](modules.md#discovery) warning about a package with providers that the app does not list, whose routes and views the types would miss. See [typed route names](routing.md#typed-route-names) and [every route decides](authorization.md#every-route-decides). |
 | `modules:list [--json]` | The packages, the modules with their providers, commands, jobs, notifications and seeders, the jobs of providers, and the listeners of each event, without booting the app. See [listing the modules](modules.md#listing-the-modules). |
-| `discover` | Finds the installed packages and their providers. See [discovery](modules.md#marmeon-discover). |
+| `discover` | Finds the packages your app lists and their providers. See [discovery](modules.md#marmeon-discover). |
 | `add <package>... [--dry-run]` | Installs framework packages at exactly the version of your app, runs `discover` and copies the migrations of a package that has some (`publish` boots the app, so that part needs a valid `.env`). `--dry-run` prints the commands and changes nothing. See [packages you add](packages.md#packages-you-add). |
 | `key:generate [--show] [--force]` | Sets `APP_KEY` in `.env`. |
 | `agents:sync [--check]` | Writes `AGENTS.md` and `CLAUDE.md`, or brings the block of marmeon in `AGENTS.md` up to the installed version. `--check` writes nothing and fails when the block is missing or out of date, for CI. See [coding agents](agents.md). |
@@ -248,7 +248,7 @@ Several modules at once: run `make:module <name> --no-register` for each, list t
 
 ### Commands of the packages
 
-The installed packages add their commands when the app boots:
+The packages your app lists add their commands when the app boots:
 
 | Package | Commands |
 | --- | --- |
@@ -304,7 +304,7 @@ export class PruneArchivedNotesCommand {
 ```
 
 `marmeon make:command PruneArchivedNotes --module=notes` writes the class with the name `notes:prune-archived-notes` and lists it in
-the module. The generator refuses, and writes nothing, when the name is taken — by a built-in, an installed package or a module. It loads the app the way `marmeon build` does, every provider registered and none booted, so an app that cannot be loaded stops it with that error. A module lists its commands, and they appear in `marmeon list`:
+the module. The generator refuses, and writes nothing, when the name is taken — by a built-in, a package your app lists or a module. It loads the app the way `marmeon build` does, every provider registered and none booted, so an app that cannot be loaded stops it with that error. A module lists its commands, and they appear in `marmeon list`:
 
 ```ts title="modules/notes/index.ts"
 import { defineModule } from '@marmeon/core';
@@ -411,7 +411,7 @@ A result that is a promise is awaited. Tab completes the helpers, the names, `re
 as your app's `package.json` lists them, and only when your app's container binds what the package provides. A class or token of
 the same name from anywhere else never stands in for them, and neither does a copy of the package that only another package
 depends on. A helper without its package says what to install. One whose package is installed but cannot be loaded says to
-reinstall it, and one whose provider is not registered says to run `marmeon discover`.
+reinstall it, and one whose provider is listed and installed but not registered says to run `marmeon discover`, or, with `discover: false`, to add its service provider to the app's providers.
 
 Tinker also knows the jobs of every provider by class name. Such a name never takes the place of another name or of a helper. A repository takes its name back once the repositories are loaded, and an input that writes the name out loads them.
 

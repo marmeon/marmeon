@@ -287,7 +287,7 @@ after the framework's:
 | `app` | 1000 | Your own, from `defineApplication()` | any |
 | `limitLiveValidation` | 1100 | `LimitLiveValidation` | global |
 
-Each package adds its part only when the app has it installed. The [request lifecycle](lifecycle.md#the-web-group) page explains
+Each package adds its part only when the app lists it. The [request lifecycle](lifecycle.md#the-web-group) page explains
 what each of them does. `pnpm marmeon route:list` shows the middleware every route really runs, in order.
 
 The route's own steps come after all middleware, in this order: the bindings, the registrar's `authorize` checks, the request's

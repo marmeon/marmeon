@@ -54,7 +54,7 @@ describe('MAIL_DRIVER=postmark', () => {
       { root: import.meta.dirname, discover: false, providers: [MailServiceProvider] },
       { env: { LOG_LEVEL: 'silent', MAIL_DRIVER: 'postmark', MAIL_POSTMARK_TOKEN: TOKEN } },
     ).catch((caught: unknown) => caught);
-    expect(String(app)).toContain('[marmeon:Q8] MAIL_DRIVER=postmark sends through the HttpClient of @marmeon/fetch, which this app does not register. Run marmeon discover');
+    expect(String(app)).toContain('[marmeon:Q8] MAIL_DRIVER=postmark sends through the HttpClient of @marmeon/fetch, which this app does not register. Add @marmeon/fetch to the app: marmeon add fetch');
     expect(String(app)).not.toContain(TOKEN);
   });
 
@@ -144,7 +144,7 @@ describe('MAIL_DRIVER=resend', () => {
       { root: import.meta.dirname, discover: false, providers: [MailServiceProvider] },
       { env: { LOG_LEVEL: 'silent', MAIL_DRIVER: 'resend', MAIL_RESEND_API_KEY: KEY } },
     ).catch((caught: unknown) => caught);
-    expect(String(app)).toContain('[marmeon:Q8] MAIL_DRIVER=resend sends through the HttpClient of @marmeon/fetch, which this app does not register. Run marmeon discover');
+    expect(String(app)).toContain('[marmeon:Q8] MAIL_DRIVER=resend sends through the HttpClient of @marmeon/fetch, which this app does not register. Add @marmeon/fetch to the app: marmeon add fetch');
     expect(String(app)).not.toContain(KEY);
   });
 

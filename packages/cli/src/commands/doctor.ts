@@ -147,7 +147,7 @@ export class DoctorCommand {
           if (CHECKS[name].kind === 'database' && hasRegistry) {
             if (discovered === undefined) discovered = await loadDiscoveredPackages({ root }).then((found) => found.packages, (error: unknown) => (error instanceof Error ? error : new Error(String(error))));
             if (discovered instanceof Error) appReports.set(name, unrunReport(name, 'error', `the packages of the app could not be discovered: ${describeFailure(discovered, await appRedactor(root), root)}`, 0));
-            else if (!discovered.includes('@marmeon/database')) appReports.set(name, unrunReport(name, 'skipped', '@marmeon/database is not installed', 0));
+            else if (!discovered.includes('@marmeon/database')) appReports.set(name, unrunReport(name, 'skipped', "@marmeon/database is not in the app's package.json", 0));
             else appReports.set(name, unrunReport(name, 'error', `the check ${name} is not registered: add \`DatabaseServiceProvider\` of @marmeon/database to the app's providers`, 0));
           } else {
             appReports.set(name, unrunReport(name, 'error', `the check ${name} is not registered: add \`CliServiceProvider\` of marmeon to the app's providers`, 0));
