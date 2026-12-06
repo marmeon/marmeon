@@ -1225,7 +1225,8 @@ What the marker does:
   row from raw SQL that you type as `Row<'users'>` still carries the hash.
 - Every `selectAll()` and `returningAll()` of a table the migrations created names the columns the migrations know, without the
   secret ones: the connection sends `select "users"."id", "users"."name", … from "users"` instead of `select *`. That holds in any
-  select or `returning` of the query builder, a subquery and a common table expression included, and the columns a
+  select or `returning` of the query builder, a subquery and a common table expression included, also for a table that `FROM` or a
+  join names through `eb.ref()`, `sql.table()` or `sql.id()`, and the columns a
   [relation](queries.md#relations-and-secret-columns) loads by default include none. It holds for every table the migrations created, not only for
   tables with a secret column: a column the database has and the migrations do not describe, such as one a migration of a newer
   release added while an older process still runs, or one raw SQL or another tool added, is not selected, so it can never be a secret

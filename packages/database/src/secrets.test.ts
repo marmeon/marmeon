@@ -536,6 +536,47 @@ describe.each(drivers)('the check for secret columns on %s', (driver) => {
     expect(guardSecrets(future(plain.selectFrom('accounts').select('email').toOperationNode()), metadata).size).toBe(0);
   });
 
+  it('spells out a column reference that a join writes into FROM as a table: the database reads it as one', async () => {
+    const joined = () => counting().selectFrom('users').innerJoin((eb: any) => eb.ref('accounts').as('a'), (join: any) => join.onTrue());
+    for (const query of [joined().selectAll(), joined().selectAll('a' as never)]) {
+      const sent = query.compile().sql;
+      expect(sent).toContain('"a"."email"');
+      expect(sent).not.toContain('"a".*');
+      const rows = await query.execute();
+      expect(rows).toEqual([expect.objectContaining({ email: 'ada@example.com' })]);
+      expect(JSON.stringify(rows)).not.toContain(HASH);
+    }
+    // On Postgres a qualified reference reads as a schema and a table.
+    if (driver === 'pgsql') {
+      const qualified = counting().selectFrom('users').innerJoin((eb: any) => eb.ref('public.accounts').as('a'), (join: any) => join.onTrue()).selectAll();
+      expect(qualified.compile().sql).toContain('"a"."email"');
+      expect(JSON.stringify(await qualified.execute())).not.toContain(HASH);
+    }
+  });
+
+  it('spells out a table that sql.table() or sql.id() names in FROM', async () => {
+    const items = [sql.table('accounts').as('a'), sql.id('accounts').as('a'), sql`${sql.table('accounts')}`.as('a')];
+    if (driver === 'pgsql') items.push(sql.id('public', 'accounts').as('a'));
+    for (const item of items) {
+      for (const query of [counting().selectFrom(item as never).selectAll(), (counting().selectFrom('users') as any).innerJoin(item, (join: any) => join.onTrue()).selectAll('a')]) {
+        expect(query.compile().sql).toContain('"a"."email"');
+        expect(JSON.stringify(await query.execute())).not.toContain(HASH);
+      }
+    }
+  });
+
+  it('reads a table through brackets and an alias in either order', async () => {
+    const plain = db.withoutPlugins();
+    await db.selectFrom('accounts').select('id').execute(); // loads the schema
+    const metadata = connections.metadata();
+    const select = plain.selectFrom('accounts as u').selectAll().toOperationNode() as SelectQueryNode;
+    const node = { ...select, from: { ...select.from!, froms: [ParensNode.create(select.from!.froms[0]!)] } } as SelectQueryNode;
+    const [spelled] = [...guardSecrets(node, metadata).values()];
+    const columns = JSON.stringify(spelled);
+    expect(columns).toContain('"email"');
+    expect(columns).not.toContain('password');
+  });
+
   it('does not read a value: an object shaped like a node is data', () => {
     const shaped = { kind: 'SelectQueryNode', selections: [{ kind: 'SelectionNode', selection: { kind: 'ColumnNode', column: { kind: 'IdentifierNode', name: 'password' } } }], from: { kind: 'FromNode', froms: [{ kind: 'TableNode', table: { kind: 'SchemableIdentifierNode', identifier: { kind: 'IdentifierNode', name: 'accounts' } } }] } };
     expect(() => db.updateTable('users').set({ settings: JSON.stringify(shaped) }).where('name', '=', shaped as never).compile()).not.toThrow();

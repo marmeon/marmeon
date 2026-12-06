@@ -68,6 +68,47 @@ function tableParts(node: unknown): { readonly schema: string | undefined; reado
 }
 
 /**
+ * A column reference in `FROM` (`eb.ref('accounts').as('a')` in a join callback): Kysely writes it as a bare name, which the database
+ * reads as a table, and a qualified one (`t.col`) as a schema and a table.
+ */
+function referenceParts(node: unknown): { readonly schema: string | undefined; readonly name: string } | undefined {
+  let column = node;
+  let schema: string | undefined;
+  if (kindOf(node) === 'ReferenceNode') {
+    const { table } = node as { table?: unknown; column?: unknown };
+    column = (node as { column?: unknown }).column;
+    if (table !== undefined) {
+      // `db.schema.table` reads as that schema's table, as `schema.table` does.
+      const parts = tableParts(table);
+      if (parts === undefined) return undefined;
+      schema = parts.name;
+    }
+  }
+  if (kindOf(column) !== 'ColumnNode') return undefined;
+  const name = identifierName((column as { column?: unknown }).column);
+  return name === undefined ? undefined : { schema, name };
+}
+
+/** The one node a raw node holds with no text around it (`sql.table('accounts')`, `sql\`${…}\``), else `undefined`. */
+function rawChild(node: unknown): unknown {
+  if (kindOf(node) !== 'RawNode') return undefined;
+  const { sqlFragments, parameters } = node as { sqlFragments?: readonly unknown[]; parameters?: readonly unknown[] };
+  if (!Array.isArray(parameters) || parameters.length !== 1 || !Array.isArray(sqlFragments) || sqlFragments.length !== 2 || sqlFragments.some((fragment) => fragment !== '')) return undefined;
+  return kindOf(parameters[0]) === 'IdentifierNode' ? undefined : parameters[0];
+}
+
+/** The table `sql.id('accounts')` or `sql.id('public', 'accounts')` names in `FROM`: identifiers joined by dots and nothing else. */
+function idParts(node: unknown): { readonly schema: string | undefined; readonly name: string } | undefined {
+  if (kindOf(node) !== 'RawNode') return undefined;
+  const { sqlFragments, parameters } = node as { sqlFragments?: readonly unknown[]; parameters?: readonly unknown[] };
+  if (!Array.isArray(parameters) || !Array.isArray(sqlFragments) || parameters.length < 1 || parameters.length > 3 || sqlFragments.length !== parameters.length + 1) return undefined;
+  if (!sqlFragments.every((fragment, at) => fragment === (at === 0 || at === parameters.length ? '' : '.'))) return undefined;
+  const names = parameters.map((parameter) => (kindOf(parameter) === 'IdentifierNode' ? identifierName(parameter) : undefined));
+  if (names.some((name) => name === undefined)) return undefined;
+  return { schema: names.length > 1 ? names.at(-2) : undefined, name: names.at(-1)! };
+}
+
+/**
  * The name an alias gives: an identifier, or the text `sql.id('x')` makes (a raw node with nothing around one identifier).
  * `undefined` for any other node, an alias of several names (`sql.id('a', 'b')`) included.
  */
@@ -200,12 +241,16 @@ class Guard {
   #source(item: unknown): Source {
     let node = item;
     let alias: string | undefined;
-    if (kindOf(node) === 'AliasNode') {
-      alias = aliasName((node as { alias?: unknown }).alias);
-      node = (node as { node?: unknown }).node;
+    // Brackets and aliases in either order: `("users" as "u")` is the table as much as `("users") as "u"`.
+    for (;;) {
+      if (kindOf(node) === 'ParensNode') node = (node as { node?: unknown }).node;
+      else if (rawChild(node) !== undefined) node = rawChild(node);
+      else if (kindOf(node) === 'AliasNode') {
+        alias ??= aliasName((node as { alias?: unknown }).alias);
+        node = (node as { node?: unknown }).node;
+      } else break;
     }
-    while (kindOf(node) === 'ParensNode') node = (node as { node?: unknown }).node;
-    const parts = tableParts(node);
+    const parts = tableParts(node) ?? referenceParts(node) ?? idParts(node);
     if (parts === undefined) return { ref: alias, secret: NONE };
     const table = parts.schema !== undefined && CATALOG_SCHEMAS.has(fold(parts.schema)) ? undefined : this.#tables.get(fold(parts.name));
     if (table === undefined) return { ref: alias ?? parts.name, secret: NONE };
