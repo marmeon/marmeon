@@ -570,17 +570,18 @@ describe.each(driversWithMysql)('loading relations on %s', (driver) => {
       const joined = all.with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', (eb) => eb.fn('to_jsonb', [eb.table('k')]).as('key')]));
       expect(sent(joined)).not.toContain('token');
       expect(sent(joined)).toMatch(/["`]api_keys["`]\.["`]name["`]/i);
-      await expect(all.with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', sql.ref('k.token').as('t')])).execute()).rejects.toThrow(/no such column|does not exist/);
+      await expect(all.with('comments', (c) => c.innerJoin('k', 'k.user_id', 'comments.user_id').select(['body', sql.ref('k.token').as('t')])).execute()).rejects.toThrow(/no such column|does not exist|Unknown column/);
     });
 
     it('read raw SQL in FROM, and a subquery whose select list holds a function', async () => {
       expect(await db.selectFrom(sql<{ day: number }>`(select 1 as day)`.as('days')).selectAll().execute()).toEqual([{ day: 1 }]);
-      const days = driver === 'sqlite' ? sql<number>`1` : sql<number>`generate_series(1, 7)`;
+      // SQLite and MySQL have no generate_series: one row is what they get.
+      const days = driver !== 'pgsql' ? sql<number>`1` : sql<number>`generate_series(1, 7)`;
       const rows = await db.selectFrom(db.selectNoFrom(days.as('day')).as('days')).select('day').execute();
-      expect(rows.map((r) => Number(r.day))).toEqual(driver === 'sqlite' ? [1] : [1, 2, 3, 4, 5, 6, 7]);
+      expect(rows.map((r) => Number(r.day))).toEqual(driver !== 'pgsql' ? [1] : [1, 2, 3, 4, 5, 6, 7]);
       // The same on the app's Database as a common table expression, the variant docs/queries.md shows.
       const withCte = await db.with('days', (q) => q.selectNoFrom(days.as('day'))).selectFrom('days').select('day').execute();
-      expect(withCte.map((r) => Number(r.day))).toEqual(driver === 'sqlite' ? [1] : [1, 2, 3, 4, 5, 6, 7]);
+      expect(withCte.map((r) => Number(r.day))).toEqual(driver !== 'pgsql' ? [1] : [1, 2, 3, 4, 5, 6, 7]);
     });
 
     it('are refused in the select of an insert — also on the first query of a process', async () => {

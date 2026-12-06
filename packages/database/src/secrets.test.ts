@@ -3,7 +3,7 @@ import { AliasNode, CamelCasePlugin, ColumnNode, FunctionNode, IdentifierNode, P
 import { MANY } from './placeholders.ts';
 import { guardSecrets, outputName } from './secret-guard.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
-import { drivers, freshConnections, unfresh } from './__fixtures__/databases.ts';
+import { drivers, driversWithMysql, freshConnections, unfresh } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, Repository, secret, secretEquals, sql, type Connections, type Generated, type Secret, type RowOf, type Timestamp } from './index.ts';
 import { projectMigrations } from './schema/projection.ts';
@@ -853,11 +853,16 @@ describe.each(driversWithMysql)('secret columns in a relation on %s', (driver) =
     });
   });
 
-  it('refuses a secret column that a relation names, by its own name, through an alias or with secret()', async () => {
-    await expect(relation((q) => q.select(['accounts.password'])).execute()).rejects.toThrow(/password/);
-    await expect(relation((q) => q.select(['accounts.password as pw'])).execute()).rejects.toThrow(/password/);
-    await expect(relation((q) => q.select((eb: any) => [secret(eb as never, 'accounts.password' as never)])).execute()).rejects.toThrow(/password/);
-    await expect(relation((q) => q.select(['accounts.id']).orderBy('accounts.id').select((eb: any) => eb.ref('accounts.totp_secret').as('t'))).execute()).rejects.toThrow(/totp_secret/);
+  it.each(['warm', 'cold'] as const)('refuses a secret column that a relation names, by its own name, through an alias or with secret() (%s)', async (temperature) => {
+    const fresh = temperature === 'cold' ? unfresh(connections) : undefined;
+    try {
+      await expect(relation((q) => q.select(['accounts.password'])).execute()).rejects.toThrow(/password/);
+      await expect(relation((q) => q.select(['accounts.password as pw'])).execute()).rejects.toThrow(/password/);
+      await expect(relation((q) => q.select((eb: any) => [secret(eb as never, 'accounts.password' as never)])).execute()).rejects.toThrow(/password/);
+      await expect(relation((q) => q.select(['accounts.id']).orderBy('accounts.id').select((eb: any) => eb.ref('accounts.totp_secret').as('t'))).execute()).rejects.toThrow(/totp_secret/);
+    } finally {
+      fresh?.();
+    }
   });
 });
 

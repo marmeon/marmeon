@@ -758,14 +758,9 @@ export class RelationsPlugin implements KyselyPlugin {
       return node;
     }
     if (this.#driver === 'mysql') this.#refusePositions(node, queryId, rechecking);
-    // The guard reads a selection's window as a selection: the positions of this plugin's own relations (the only ones left after the refusal above)
-    // are put aside while it looks, and back in the result. Their order items stay checked as the ORDER BY of the select they are made from.
-    const kept: AliasNode[] = [];
-    const work = this.#driver === 'mysql' && rechecking && scanPositions(node).relations > 0 ? (new SetAsidePositions(kept).transformNode(node) as RootOperationNode) : node;
-    const spelled = guardSecrets(work, this.#metadata);
-    const relations = hasPlaceholder(work, RELATIONS);
-    let transformed = relations || spelled.size > 0 || hasPlaceholder(work, SECRET) ? new RelationTransformer(this.#driver, spelled, relations && SelectQueryNode.is(work) ? shapedRelations(work) : new Set()).transformNode(work, queryId) : work;
-    if (kept.length > 0) transformed = transformed === work ? node : (new PutBackPositions(kept).transformNode(transformed) as RootOperationNode);
+    const spelled = guardSecrets(node, this.#metadata);
+    const relations = hasPlaceholder(node, RELATIONS);
+    const transformed = relations || spelled.size > 0 || hasPlaceholder(node, SECRET) ? new RelationTransformer(this.#driver, spelled, relations && SelectQueryNode.is(node) ? shapedRelations(node) : new Set()).transformNode(node, queryId) : node;
     this.#done.add(transformed);
     if (this.#driver === 'mysql') this.#positions.set(transformed, scanPositions(transformed).relations);
     // Only the keys of the query's own rows (a nested relation's shape is reached through its parent's) — for every compile, an
@@ -901,36 +896,6 @@ function scanPositions(node: unknown, found = { relations: 0, names: 0 }): { rel
   }
   for (const value of Object.values(node)) scanPositions(value, found);
   return found;
-}
-
-const isOwnPosition = (node: unknown): node is AliasNode =>
-  isPositionAlias(node) && AggregateFunctionNode.is(node.node) && (node.node.func === 'row_number' || node.node.func === 'dense_rank') && node.node.over !== undefined;
-
-/** Replaces the positions this plugin made (exactly: the window function under the alias) with a number, remembering them. */
-class SetAsidePositions extends OperationNodeTransformer {
-  readonly #kept: AliasNode[];
-  constructor(kept: AliasNode[]) {
-    super();
-    this.#kept = kept;
-  }
-  protected override transformAlias(node: AliasNode, queryId?: QueryId): AliasNode {
-    if (!isOwnPosition(node)) return super.transformAlias(node, queryId);
-    this.#kept.push(node);
-    return AliasNode.create(ValueNode.createImmediate(this.#kept.length - 1), node.alias);
-  }
-}
-
-/** The inverse of {@link SetAsidePositions}: the number under the alias is the place of the position it replaced. */
-class PutBackPositions extends OperationNodeTransformer {
-  readonly #kept: readonly AliasNode[];
-  constructor(kept: readonly AliasNode[]) {
-    super();
-    this.#kept = kept;
-  }
-  protected override transformAlias(node: AliasNode, queryId?: QueryId): AliasNode {
-    if (isPositionAlias(node) && ValueNode.is(node.node) && typeof node.node.value === 'number') return this.#kept[node.node.value] ?? super.transformAlias(node, queryId);
-    return super.transformAlias(node, queryId);
-  }
 }
 
 /** The relations of a select that {@link shapeOf} records, nested ones included: its own selections named by an alias, and theirs. */
