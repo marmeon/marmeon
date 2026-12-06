@@ -289,15 +289,17 @@ function textOf(node: unknown): string {
 }
 
 /**
- * `left = right`; on MySQL, for text keys, also the same compared as `utf8mb4` in the binary collation without PAD: the plain `=` stays for the index,
- * and the second says the code points are the same, which a case-insensitive or PAD SPACE collation (`'Ada' = 'ada'`, `'a' = 'a '`) does not,
- * whatever character set either column has.
+ * `left = right`; on MySQL, for text keys, `left` against `right` converted to `utf8mb4` in the binary collation without PAD, and both converted so:
+ * the first keeps an index on `left` in that collation (every text column Marmeon creates), and as the explicit collation decides it, it raises no
+ * mix of two columns' collations (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`); the second says the code points are the same, which a
+ * case-insensitive or PAD SPACE collation (`'Ada' = 'ada'`, `'a' = 'a '`) does not, whatever character set either column has. `left` is the
+ * relation's side, the one an index can serve.
  */
 function equal(left: ReferenceNode, right: ReferenceNode, exact: boolean): OperationNode {
-  const same = BinaryOperationNode.create(left, OperatorNode.create('='), right);
-  if (!exact) return same;
+  if (!exact) return BinaryOperationNode.create(left, OperatorNode.create('='), right);
   const exactly = (column: ReferenceNode) => RawNode.create(['convert(', ' using utf8mb4) collate utf8mb4_0900_bin'], [column]);
-  return ParensNode.create(AndNode.create(same, BinaryOperationNode.create(exactly(left), OperatorNode.create('='), exactly(right))));
+  const indexed = BinaryOperationNode.create(left, OperatorNode.create('='), exactly(right));
+  return ParensNode.create(AndNode.create(indexed, BinaryOperationNode.create(exactly(left), OperatorNode.create('='), exactly(right))));
 }
 
 /**

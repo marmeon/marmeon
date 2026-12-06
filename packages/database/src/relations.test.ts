@@ -503,6 +503,60 @@ describe.runIf(driversWithMysql.includes('mysql' as never))('the keys a relation
     expect(owner!.items).toHaveLength(1);
   });
 
+  it('joins text keys of two collations of one character set, which a plain = refuses to compare, and still attaches only the same text', async () => {
+    // A foreign key needs one collation on both sides: it is made in the owners' one, and the column then changed, as a raw migration may.
+    await db.schema
+      .createTable('uni_items')
+      .addColumn('id', 'bigint', (c) => c.primaryKey().autoIncrement())
+      .addColumn('owner_name', 'varchar(40)')
+      .addForeignKeyConstraint('uni_items_owner_name_fkey', ['owner_name'], 'ci_owners', ['name'])
+      .modifyEnd(sql`default character set utf8mb4 collate utf8mb4_general_ci`)
+      .execute();
+    await db.connection().execute(async (connection) => {
+      await sql`set foreign_key_checks = 0`.execute(connection);
+      try {
+        await sql`alter table uni_items modify owner_name varchar(40) collate utf8mb4_unicode_ci`.execute(connection);
+      } finally {
+        await sql`set foreign_key_checks = 1`.execute(connection);
+      }
+    });
+    await db.insertInto('uni_items').values([{ owner_name: 'Ada' }]).execute();
+    await db.connection().execute(async (connection) => {
+      // Rows the foreign key would refuse: 'ada' and 'a ' are no owner's name, code point for code point.
+      await sql`set foreign_key_checks = 0`.execute(connection);
+      try {
+        await sql`insert into uni_items (owner_name) values ('ada'), ('a ')`.execute(connection);
+      } finally {
+        await sql`set foreign_key_checks = 1`.execute(connection);
+      }
+    });
+    // MySQL itself refuses the plain comparison of the two columns.
+    await expect(sql`select count(*) from ci_owners o join uni_items i on i.owner_name = o.name`.execute(db)).rejects.toThrow(/Illegal mix of collations/);
+    const owners = await (db.selectFrom('ci_owners').select('ci_owners.name') as any)
+      .withRelation('items', { table: 'uni_items', foreignKey: 'owner_name', localKey: 'name' }, (q: any) => q.select(['uni_items.owner_name']))
+      .withCount('uni_items', { as: 'count' })
+      .orderBy('ci_owners.name')
+      .execute();
+    expect(owners).toEqual([
+      { name: 'a', items: [], count: 0 },
+      { name: 'Ada', items: [{ owner_name: 'Ada' }], count: 1 },
+    ]);
+    expect(await (db.selectFrom('ci_owners').select('ci_owners.name') as any).whereHas('uni_items').execute()).toEqual([{ name: 'Ada' }]);
+  });
+
+  it('keeps an index on a key in the binary collation every Marmeon table has', async () => {
+    const binary = sql`default character set utf8mb4 collate utf8mb4_0900_bin`;
+    await db.schema.createTable('bin_owners').addColumn('name', 'varchar(40)', (c) => c.primaryKey()).modifyEnd(binary).execute();
+    await db.schema.createTable('bin_items').addColumn('id', 'bigint', (c) => c.primaryKey().autoIncrement()).addColumn('owner_name', 'varchar(40)').modifyEnd(binary).execute();
+    await db.schema.createIndex('bin_items_owner_name').on('bin_items').column('owner_name').execute();
+    const plan = await db
+      .selectFrom('bin_owners')
+      .select('bin_owners.name')
+      .withRelation('items', { table: 'bin_items', foreignKey: 'owner_name', localKey: 'name' }, (q: any) => q.select(['bin_items.id']))
+      .explain();
+    expect(plan.find((row: any) => row.table === 'bin_items')).toMatchObject({ type: 'ref', key: 'bin_items_owner_name' });
+  });
+
   it('refuses a key that is a JSON column, whose class Marmeon cannot tell', async () => {
     queries.length = 0;
     await expect(
