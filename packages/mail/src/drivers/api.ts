@@ -1,5 +1,5 @@
 import type { Clock } from '@marmeon/core';
-import { retryAfterSeconds } from '@marmeon/core/internal';
+import { readBoundedText, retryAfterSeconds } from '@marmeon/core/internal';
 import type { HttpClient } from '@marmeon/fetch';
 import { MailDeliveryError } from '../mailer.ts';
 import type { MailMessage } from '../message.ts';
@@ -152,7 +152,8 @@ export async function postJson(options: PostJsonOptions): Promise<unknown> {
       redirect: 'error',
       timeout: 15,
       // The client throws before the status is known when the answer declares more than this, which would turn an accepted mail into a
-      // retry: so the client's limit is out of the way, and the body is read bounded below.
+      // retry: so the client's limit is out of the way (only a declared length above 2^53 - 1 still exceeds it and is then a retry), and the body is read
+      // bounded below.
       maxResponseBytes: Number.MAX_SAFE_INTEGER,
       headers: { accept: 'application/json', ...options.headers },
       ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -160,7 +161,7 @@ export async function postJson(options: PostJsonOptions): Promise<unknown> {
   } catch (error) {
     throw failed(options.fetch, driver, error);
   }
-  const text = await readBounded(response);
+  const text = await readBoundedText(response, MAX_BODY_BYTES);
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -178,30 +179,8 @@ export async function postJson(options: PostJsonOptions): Promise<unknown> {
   throw answered(options, response.status, code, response.headers.get('retry-after'));
 }
 
+/** The most of an answer's body that is read. */
 const MAX_BODY_BYTES = 64 * 1024;
-
-/** The answer's text up to 64 KiB; a longer body, or one that cannot be read, is no text — the status of the answer still counts. */
-async function readBounded(response: Response): Promise<string> {
-  const reader = response.body?.getReader();
-  if (!reader) return '';
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      total += next.value.byteLength;
-      if (total > MAX_BODY_BYTES) {
-        void reader.cancel().catch(() => {});
-        return '';
-      }
-      chunks.push(next.value);
-    }
-  } catch {
-    return '';
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
 
 function answered(options: PostJsonOptions, status: number, code: string | undefined, retryAfter: string | null): MailDeliveryError {
   let reason: 'unauthorized' | 'throttled' | 'unavailable' | 'rejected';

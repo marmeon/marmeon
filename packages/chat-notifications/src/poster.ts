@@ -1,5 +1,5 @@
 import type { Clock, Logger } from '@marmeon/core';
-import { retryAfterSeconds } from '@marmeon/core/internal';
+import { readBoundedText, retryAfterSeconds } from '@marmeon/core/internal';
 import { FetchError, type HttpClient } from '@marmeon/fetch';
 import { checkWebhook, type WebhookHref } from './destination.ts';
 import { ChatDeliveryError, type ChatDeliveryReason, ChatError } from './errors.ts';
@@ -26,6 +26,9 @@ function providerCode(driver: string, text: string): string | undefined {
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
   return typeof code === 'string' && /^[A-Za-z0-9_.]{1,64}$/.test(code) ? code : undefined;
 }
+
+/** The most of a failed answer's body that is read, to find the provider's code. */
+const MAX_ANSWER_BYTES = 16 * 1024;
 
 export interface PosterOptions {
   readonly targets: ChatTargets;
@@ -92,7 +95,12 @@ export class ChatPoster {
         json: request.json,
         redirect: 'error',
         timeout: 10,
-        maxResponseBytes: 16 * 1024,
+        // The client throws before the status is known when the answer declares more than this, which would turn a posted message
+        // into a retry (a second post) and a 404 or 429 into `unavailable`: so the client's limit is out of the way. A declared length
+        // above 2^53 - 1 still exceeds it (`too-large`, before the status). No path reads the body unbounded: a 2xx answer is
+        // discarded, anything else is read through `readBoundedText`. Keep it so: `text()` or `json()` on this response would read
+        // without a limit.
+        maxResponseBytes: Number.MAX_SAFE_INTEGER,
         headers: { accept: 'application/json, text/plain' },
         ...(signal === undefined ? {} : { signal }),
       });
@@ -103,12 +111,8 @@ export class ChatPoster {
       await response.body?.cancel().catch(() => undefined);
       return;
     }
-    let text = '';
-    try {
-      text = await response.text();
-    } catch {
-      // an answer that cannot be read still has its status
-    }
+    // an answer that cannot be read, or is longer than the limit, is no text: it still has its status
+    const text = await readBoundedText(response, MAX_ANSWER_BYTES);
     throw this.#answered(target, response.status, providerCode(target.driverName, text), response.headers.get('retry-after'));
   }
 
