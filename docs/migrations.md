@@ -645,8 +645,8 @@ A query of an old process that names a column a migration dropped fails at the d
 no longer uses the column itself: the old process fails rather than answering with a different set of columns. See
 [deploying new migrations](#deploying-new-migrations) for what to do.
 
-Reading the whole row of a table as one value (`to_jsonb(users)`, `eb.table('users')` in a function) is refused for the same reason:
-the row may hold a column this release does not know. Name the columns.
+Reading the whole row of a table as one value (`to_jsonb(users)`, `eb.table('users')` in a function) is not spelled out: the row holds
+every column the database has, a column this release does not know and the secret ones included. Name the columns.
 
 > [!WARNING]
 > `migrate:fresh` drops **every** table of the database, also tables that no migration created, and every table of the other
@@ -721,7 +721,7 @@ export default defineMigration({
 made, but the check after each migration still expects it in the database until `dropColumn()`, so do not drop it with raw SQL. The release that follows drops it with `table.dropColumn('legacy_slug')`, which runs the
 `ALTER TABLE`.
 
-- **A retired secret column stays secret** until it is dropped: a query that names it is still refused (error D9).
+- **A retired secret column stays secret** until it is dropped: a select list or `returning` that names it is still refused (error D9).
 - **A retired column cannot be changed.** `renameColumn()`, `notNull()`, `nullable()` and an index on it stop with error D19; only
   `dropColumn()` works. Nor can a primary key, the column of `timestamps()` or `softDeletes()`, or a column another table's foreign
   key references be retired. A foreign key on a retired column and the relation it gave are no longer known; the constraint stays in
@@ -1216,54 +1216,52 @@ export default defineMigration({
 });
 ```
 
-A secret column is written like any other, but:
+A secret column is written like any other. What the marker does with it comes in three parts: what holds for the standard queries
+of the query builder, a check that helps against a mistake, and what stays the query's own.
 
-- `Row<'users'>` leaves it out, so it cannot reach a page's props by accident;
-- the connection leaves it out of every `selectAll()` and `returningAll()`, also inside a subquery or a common table expression;
-- those two name the columns the migrations know, for every table they created, not only for tables with a secret column: the
-  connection sends `select "users"."id", "users"."name", … from "users"` instead of `select *`. A column the database has and the
-  migrations do not describe, such as one a migration of a newer release added while an older process still runs, or one raw SQL or
-  another tool added, is not selected, so it can never be a secret column that went unnoticed. Name it in the query to read it. A
-  table no migration created (one raw SQL or another tool made) keeps `select *`, and so does every table of a connection with
-  `managed: false`;
-- a query reads it only with `secret(eb, 'password')`, in the one place that needs it. A query that names it otherwise, or reads the
-  table's whole row as one value (`eb.table('users')` in a function), is refused before it is sent;
-- a subquery or a common table expression that reads it with `secret()` passes it on as a secret column: the query around it asks
-  with `secret()` again. That holds through a union, which lines its parts up by position, and a common table expression that
-  refers to itself (with or without `RECURSIVE`), whose every column then counts as secret — the expressions of one `with` clause
-  are checked as a whole, whatever their order, and one named like a table or like an expression around it is refused (rename
-  it: which of the two a reference means differs between databases). A [relation](queries.md#relations-and-secret-columns)
-  never loads one;
-- names count without regard to case, as SQLite reads them: `TOKEN` is the secret column `token`. Two names of a query that
-  differ only in case — an alias `K` inside a query on `k`, a common table expression `USERS` — are refused, since Postgres tells
-  them apart;
-- the value of a `set()` (an update's, an upsert's `doUpdateSet`, a merge's) and the values of an insert are read like a selection,
-  so `set((eb) => ({ name: eb.ref('password') }))` is refused: the copy would sit in a readable column. A value may carry a secret
-  when a secret column receives it, even one read from another table. `excluded` in an upsert is the row that was to be inserted and
-  carries the table's secret columns, so `doUpdateSet({ email: eb.ref('excluded.password') })` is refused too. Rows an insert copies from a
-  select may carry a column read with `secret()` only into a secret column. Statements on a table with secret columns are marked
-  for observability whatever the case of its name, since SQLite reads `Users` as `users`;
-- a function or table function in `FROM` that is given one is refused, as a selection of it is: its rows hold the value. A function
-  call such as `eb.fn('json_each', …)` sees the items written before it, in a comma list and in any join, and a column it names is
-  read like a selected one. On SQLite a table function sees the items written after it too, and it takes the values of its hidden columns from the conditions of the statement, wherever they stand: SQLite flattens a derived table or a common table expression into the select around it, and moves a `having` term. So when a table the migrations do not list (`json_each` is one, and so is a virtual table of an extension) occurs anywhere in a statement, at any depth, every `where`, `join … on` and `having` of the whole statement is read like a selection. A condition on a secret column in such a statement is therefore refused, also next to a view made by raw SQL; only a comparison of a column with a bound value, which is what `secretEquals()` makes, is allowed, since the value is what you gave and the column is not handed to a function; a plain `where(column, '=', value)` on a secret column is refused there too. A function call or raw text in `FROM` counts as such a table on SQLite, and so does a common table expression whose body is raw text or a write with `returning`. Raw SQL and parentheses in `FROM`, such as ``sql`json_each(json_array(${sql.ref('a.password')}))` ``, are read
-  both ways, as one that sees the items before it and as one that does not, and a refusal of either stands — unless it is the table
-  of a lateral join, which is read only as one that sees the items before it. A table passed straight into the text of a raw item (`sql.table('users')`) is taken as a name, not as the row of the table. The key of a `set()` is a name when it is a column, `sql.ref()`, `sql.id()` or a qualified column of the statement. An alias is a name when it is a plain name or `sql.id('x')`. Raw text in either is read like a value, an alias of several names is refused, and so is a table or subquery under an alias that is raw text. The text of a ``sql`…` `` template is not read. A column you
-  pass into it with `sql.ref()` is checked only as far as the query builder places it, so the text can bind it somewhere else: read a
-  secret column with the query builder or `secret()`. The text of a raw statement you run on its own is not read, and neither is a column
-  reference you pass into it; its selects, writes and function names are. An update, delete, insert or merge inside raw SQL is checked as a
-  write, and a list with an expression in it, such as `eb(eb.val(''), 'in', [eb.ref('password')])`, is read too. So is the expression of a
-  generated column (`generatedAlwaysAs(sql.ref('password'))`) in `db.schema.createTable()` or `db.schema.alterTable()`; a generated
-  column in `schema.raw()` is raw SQL and is not read, and a column definition with a generated expression passed into raw SQL is refused
-  (D10), since the check cannot tell which table it reads;
-- `db.schema.createTable().as(select)` and `db.schema.createView().as(select)` refuse a select that outputs a secret column, whatever the table: the new table is readable;
-- a subquery that selects it in a `where()` is refused too, although its value stays in the database. Filter on a key instead:
-  `where('id', 'in', (eb) => eb.selectFrom('accounts').select('id').where(…))`;
-- an operand of a set operation or an insert's select written in parentheses (`eb.parens(…)`) is checked like one without them; the
-  modifiers, limit and offset of a select are read or scanned like the rest of it; and on Postgres 18 `old` and `new` in a `returning`
-  carry the secret columns of the table written, like `excluded` does in an upsert;
-- a statement of a kind the check does not know, a clause of a statement or a node of a kind it has no rule for, or a join in a select of a type it does not know, is refused, never let through unchecked, and so is a name of more than 63 bytes on Postgres (which cuts it), and so is a function whose name is not a
-  plain identifier (`fn('…')` and `fn.agg('…')` send the name as written): a quoted name (`fn('"MyFunc"')`) is refused, a
-  schema-qualified one (`pg_catalog.lower`) still works.
+What the marker does:
+
+- `Row<'users'>` leaves it out, so code typed with it does not pass it on to a page's props. It is a type, not a check of a value: a
+  row from raw SQL that you type as `Row<'users'>` still carries the hash.
+- Every `selectAll()` and `returningAll()` of a table the migrations created names the columns the migrations know, without the
+  secret ones: the connection sends `select "users"."id", "users"."name", … from "users"` instead of `select *`. That holds in any
+  select or `returning` of the query builder, a subquery and a common table expression included, also for a table that `FROM` or a
+  join names through `eb.ref()`, `sql.table()` or `sql.id()`, and the columns a
+  [relation](queries.md#relations-and-secret-columns) loads by default include none. It holds for every table the migrations created, not only for
+  tables with a secret column: a column the database has and the migrations do not describe, such as one a migration of a newer
+  release added while an older process still runs, or one raw SQL or another tool added, is not selected, so it can never be a secret
+  column that went unnoticed. Name it in the query to read it.
+- A table no migration created (one raw SQL or another tool made) keeps `select *`, and so does every table of a connection with
+  `managed: false`. A connection without Marmeon's plugins, `connections.infrastructure()` or a connection after Kysely's
+  `withoutPlugins()`, keeps `select *` for every table and returns the secret columns with it.
+- `secret(eb, 'password')` reads it, in the one place that needs it. The value is an ordinary field of the row: pass it no further
+  than the code that needs it.
+
+Help, not a guarantee (error D9):
+
+- A select list or a `returning` that names a secret column of a table in its own `FROM`, joins or target is refused before the
+  query is sent, unless `secret()` reads it. That holds anywhere in the statement, in a subquery, a common table expression and a
+  derived table too: by name, qualified, through a table alias, under any alias of the selection, and in any letter case (`TOKEN` is
+  the secret column `token`, as SQLite reads it).
+- A `selectAll()` or `returningAll()` that cannot be spelled out is refused: a `*` next to an item without a name (raw SQL in
+  `FROM`) and a table of the migrations, a `selectAll('t')` whose `t` is no table or alias of its own select, that two of them have in
+  different letter cases, or that an outer query's table has exactly while its own has it in another case (`selectAll('A')` over
+  `accounts as a` is spelled out as `a`), and a table whose columns are all secret.
+- A relation refuses a secret column by name and with `secret()`.
+- A retired secret column stays secret.
+
+Not covered, like raw SQL:
+
+- a condition, a join, a grouping or an order on a secret column, and the answer it gives;
+- a column of a derived table or a common table expression, also one its select read with `secret()`;
+- an expression or a function over it, and a whole row as one value (`eb.table('users')`);
+- a reference to a column of a table of an outer query (a `selectAll()` of one is refused);
+- the values of a `set()` and of an insert that copy it into another column;
+- raw SQL, `sql.ref()`, `sql.id()` and `sql.raw()` included, and views;
+- a node built by hand, or a value cast past the types of the query builder;
+- a query on a connection without Marmeon's plugins.
+
+A query that uses a secret column in one of these ways is yours to review, as raw SQL is.
 
 The starter kit's `UserRepository` is that place. It checks a password at sign-in, and the hash travels next to the user, never
 inside it:

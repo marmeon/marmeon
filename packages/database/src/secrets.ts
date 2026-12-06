@@ -3,10 +3,10 @@ import { SECRET } from './placeholders.ts';
 import type { AliasedExpression, ColumnType, Expression, ExpressionBuilder, SqlBool, UpdateType } from 'kysely';
 
 /**
- * A column its migration marked `.secret()` (a password hash, a 2FA secret): written like any
- * column, but never read by accident. Kysely's `Selectable` — and so `Row<'users'>` — leaves it out,
- * and at runtime the connection spells `selectAll()` and `returningAll()` out without it and refuses
- * any other read of it unless {@link secret} asks. Reading it takes {@link secret}.
+ * A column its migration marked `.secret()` (a password hash, a 2FA secret): written like any column.
+ * Kysely's `Selectable` — and so `Row<'users'>` — leaves it out, and at runtime the connection spells
+ * `selectAll()` and `returningAll()` out without it and refuses a select list or `returning` that names it,
+ * unless {@link secret} asks — a help check, see docs/migrations.md#secret-columns.
  */
 export type Secret<T> = ColumnType<never, T, T>;
 
@@ -34,7 +34,7 @@ export function secret<DB, TB extends keyof DB, R extends SecretReference<DB, TB
   column: R,
 ): AliasedExpression<SecretValue<DB, TB, R>, SecretName<R>> {
   const name = column.slice(column.lastIndexOf('.') + 1);
-  // Marked as asked for: the connection lets this selection — and only it — read the secret column.
+  // Marked as asked for: the check for secret columns lets this selection through.
   const marked = FunctionNode.create(SECRET, [eb.ref(column as never).toOperationNode()]);
   return { expression: eb.ref(column as never), alias: name, toOperationNode: () => AliasNode.create(marked, IdentifierNode.create(name)) } as never;
 }
@@ -64,7 +64,7 @@ export function secretEquals<DB, TB extends keyof DB, R extends SecretReference<
 }
 
 /**
- * A read of `column` under `alias` that the secret guard lets through, secret or not: what a repository compares the key it found with.
+ * A read of `column` under `alias` that the check for secret columns lets through, secret or not: what a repository compares the key it found with.
  * Internal: an app reads a secret with {@link secret}.
  */
 export function readAs(eb: ExpressionBuilder<any, any>, column: string, alias: string): AliasedExpression<unknown, string> {

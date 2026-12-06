@@ -83,8 +83,7 @@ export function pgNamePrefix(name: string, encoding: string | undefined): string
 /**
  * The name of the related side of a table's relation to itself: `<table>__<n>`, which the server keeps whole and tells from every
  * other name of the query. The table part is shortened to leave room for the number in the encoding of the database (or for the longest
- * letters any encoding has, where it is not known), and in UTF-8 too: the check for secret columns refuses a name of more than 63 bytes
- * as it writes them, whatever the encoding.
+ * letters any encoding has, where it is not known), and to 63 bytes in UTF-8 as well.
  */
 export function pgSelfAlias(table: string, suffix: string, encoding: string | undefined): string {
   const cut = cutOf(encoding);

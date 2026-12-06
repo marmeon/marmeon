@@ -97,6 +97,10 @@ before the connection's first query of the app or its readiness check has loaded
 [infrastructure connection](database.md#infrastructure-connections) in a process's first request, and every statement of the
 process while a migration run of it holds the migration lock.
 
+The flag goes by the table's name: a table the query builder names, or, in raw SQL, the table's name as a word of the text. A
+statement that reads a value through a view, or reads or writes a copy in another table, is not marked, and a value written into the
+SQL text itself is part of the text.
+
 A process of an older release that runs during a deploy knows only the secret columns of its own migrations
 ([migrating a running app](migrations.md#migrating-a-running-app)): a statement on a table or column with secret values that a newer
 migration added is marked as not secret until the process restarts.
