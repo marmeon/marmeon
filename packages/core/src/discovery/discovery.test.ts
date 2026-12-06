@@ -1835,6 +1835,114 @@ describe("what a package's class may inject", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  describe('a class of a package the app does not list that a listed package injects', () => {
+    /** The app lists `@acme/a`, whose `Svc` injects the `Service` of `@acme/b`; `Service` takes `from`'s `Dep` (`@acme/c`). */
+    function chain(bLists: boolean, cLists: boolean = false) {
+      const root = realpathSync(tempDir('marmeon-inject-'));
+      const marker = join(root, 'c-ran');
+      write(root, { name: 'app', type: 'module', dependencies: { '@acme/a': '1.0.0' } });
+      const base = { version: '1.0.0', type: 'module', main: 'index.js', types: 'index.d.ts' };
+      write(join(root, 'node_modules/@acme/a'), { name: '@acme/a', ...base, dependencies: { '@acme/b': '1.0.0' }, marmeon: {} }, {
+        'index.js': 'export class Svc {}\n',
+        'index.d.ts': "import { Service } from '@acme/b';\nexport declare class Svc {\n    constructor(s: Service);\n}\n",
+      });
+      write(join(root, 'node_modules/@acme/b'), { name: '@acme/b', ...base, ...(bLists ? { dependencies: { '@acme/c': '1.0.0' } } : {}), marmeon: { providers: ['BProvider'] } }, {
+        'index.js': 'export class Service {}\nexport class BProvider {}\n',
+        'index.d.ts': "import { Dep } from '@acme/c';\nexport declare class Service {\n    constructor(d: Dep);\n}\nexport declare class BProvider {}\n",
+      });
+      if (cLists) {
+        write(join(root, 'node_modules/@acme/c'), { name: '@acme/c', ...base, dependencies: { '@acme/b': '1.0.0' } }, {
+          'index.js': `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport class Dep {}\n`,
+          'index.d.ts': "import { Service } from '@acme/b';\nexport declare class Dep {\n    constructor(s: Service);\n}\n",
+        });
+      } else {
+        dependency(join(root, 'node_modules/@acme/c'), '@acme/c', marker);
+      }
+      return { root, marker };
+    }
+    const entry = (root: string, name: string) => generateManifest({ root, conditions: PROD }).manifest.injections.find((item) => item.class[1] === name);
+
+    it('gets an injection list from what its own package declares, though the app lists only the injecting package', async () => {
+      const { root, marker } = chain(true);
+      const { manifest } = generateManifest({ root, conditions: PROD });
+      const service = manifest.injections.find((item) => item.class[1] === 'Service');
+      expect(service && 'inject' in service ? service.inject.map(([module, name]) => `${manifest.modules[module]}#${name}`) : service).toEqual([
+        'node_modules/@acme/c/index.js#Dep',
+      ]);
+      const loaded = await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(loaded.packages).toEqual(['@acme/a']);
+      expect(existsSync(marker)).toBe(true);
+      const module = (await import(pathToFileURL(join(root, 'node_modules/@acme/b/index.js')).href)) as { Service: object };
+      expect(Object.hasOwn(module.Service, 'inject')).toBe(true);
+    });
+
+    it('registers no provider of that package', async () => {
+      const { root } = chain(true);
+      expect(generateManifest({ root, conditions: PROD }).manifest.providers).toEqual([]);
+      expect((await loadDiscoveredPackages({ root, conditions: PROD })).providers).toEqual([]);
+    });
+
+    it('is unresolvable, and the package it names not imported, when its package does not declare that package', async () => {
+      const { root, marker } = chain(false);
+      expect(entry(root, 'Service')).toMatchObject({ unresolvable: expect.stringMatching(/@acme\/b does not list "@acme\/c"/) });
+      expect(generateManifest({ root, conditions: PROD }).manifest.modules.some((path) => path.includes('@acme/c'))).toBe(false);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('pulls in nothing when the injecting class has another parameter that cannot resolve', async () => {
+      const { root, marker } = chain(true);
+      writeFileSync(
+        join(root, 'node_modules/@acme/a/index.d.ts'),
+        "import { Service } from '@acme/b';\nimport { Missing } from '@acme/missing';\nexport declare class Svc {\n    constructor(s: Service, m: Missing);\n}\n",
+      );
+      const { manifest } = generateManifest({ root, conditions: PROD });
+      expect(entry(root, 'Svc')).toMatchObject({ unresolvable: expect.stringMatching(/@acme\/a does not list "@acme\/missing"/) });
+      expect(entry(root, 'Service')).toBeUndefined();
+      expect(manifest.modules.some((path) => path.includes('@acme/c'))).toBe(false);
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('does not take the permission of the package that injects it: its own package must declare what it names', async () => {
+      const { root, marker } = chain(false);
+      const json = JSON.parse(readFileSync(join(root, 'node_modules/@acme/a/package.json'), 'utf8'));
+      writeFileSync(join(root, 'node_modules/@acme/a/package.json'), JSON.stringify({ ...json, dependencies: { '@acme/b': '1.0.0', '@acme/c': '1.0.0' } }));
+      expect(entry(root, 'Service')).toMatchObject({ unresolvable: expect.stringMatching(/@acme\/b does not list "@acme\/c"/) });
+      await loadDiscoveredPackages({ root, conditions: PROD });
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it('gets one entry when the app lists its package too', () => {
+      const { root } = chain(true);
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', type: 'module', dependencies: { '@acme/a': '1.0.0', '@acme/b': '1.0.0' } }));
+      const { manifest } = generateManifest({ root, conditions: PROD });
+      expect(manifest.injections.filter((item) => item.class[1] === 'Service')).toHaveLength(1);
+    });
+
+    it('gets no entry when its module resolves to TypeScript sources, whose list the load hook derives', () => {
+      const { root } = chain(true);
+      const dir = join(root, 'node_modules/@acme/b');
+      const json = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ ...json, main: undefined, types: undefined, exports: { '.': { '@marmeon/source': './index.ts', types: './index.d.ts', default: './index.js' } } }),
+      );
+      writeFileSync(join(dir, 'index.ts'), "import { Dep } from '@acme/c';\nexport class Service {\n  constructor(readonly d: Dep) {}\n}\n");
+      const { manifest } = generateManifest({ root, conditions: DEV });
+      expect(manifest.injections.filter((item) => item.class[1] === 'Service')).toEqual([]);
+      expect(manifest.modules.some((path) => path.endsWith('b/index.ts'))).toBe(true);
+    });
+
+    it('ends when two such classes inject each other', () => {
+      const { root } = chain(true, true);
+      const { manifest } = generateManifest({ root, conditions: PROD });
+      expect(manifest.injections.filter((item) => item.class[1] === 'Service')).toHaveLength(1);
+      expect(manifest.injections.filter((item) => item.class[1] === 'Dep')).toHaveLength(1);
+      expect(entry(root, 'Dep')).toHaveProperty('inject');
+    });
+  });
+
   describe('a name the owner lists only as a peer', () => {
     /** `svc` lives in the workspace (peer of `@acme/dep` plus a dev link to a copy with a marker); the app is `apps/app`. */
     function workspace(appProvides: boolean, below = '') {

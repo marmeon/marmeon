@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DeclarationReader, type Location } from './declarations.ts';
+import { DeclarationReader, type Location, type ParamInfo } from './declarations.ts';
 import { DiscoveryError } from './error.ts';
 import { importModule } from './import-package.ts';
 import { findLockfile, trustedTop } from './trusted-folders.ts';
@@ -130,6 +130,42 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
   const bound = { app: realRoot(root), limit: workspaceRoot(root) };
   const namespaces: { package: string; dir: string; namespace: string }[] = [];
 
+  const listedDirs = new Set(ordered.map((pkg) => pkg.dir));
+  // Classes of a package the app does not list that an injected class of another package names: they get a list too, or building
+  // them fails with K3. Only these classes, and what they reference in turn; no provider, page or text of their package registers.
+  const worklist: { home: PackageInfo; declared: Location; ref: PublicRef }[] = [];
+  const referenced = new Set<string>();
+  const enqueue = (home: PackageInfo, declared: Location, ref: PublicRef) => {
+    const key = `${declared.file}#${declared.name}`;
+    if (listedDirs.has(home.dir) || referenced.has(key)) return;
+    referenced.add(key);
+    worklist.push({ home, declared, ref });
+  };
+
+  /** Records the injection list of the class `location` of `pkg`, or why it has none. */
+  const derive = (pkg: PackageInfo, location: Location, params: readonly ParamInfo[], target: ExportRef) => {
+    const required = params.slice(0, firstOptional(params));
+    if (required.length === 0) return;
+    // Handed on only when the whole list resolves: a class that cannot be built pulls nothing in.
+    const resolved: Parameters<typeof enqueue>[] = [];
+    const found = (...args: Parameters<typeof enqueue>) => void resolved.push(args);
+    try {
+      const inject = required.map((param): ExportRef => {
+        const where = `${pkg.name}/${relative(pkg.dir, location.file)}:${param.line} — ${location.name}, parameter "${param.text}"`;
+        if (!param.type) {
+          throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
+        }
+        const ref = resolveDependency(param.type, location, pkg, { reached, reader, conditions, where, bound, found });
+        return [moduleIndex(ref.url), ref.exportName];
+      });
+      injections.push({ class: target, inject, package: pkg.name });
+      for (const args of resolved) enqueue(...args);
+    } catch (error) {
+      if (!(error instanceof DiscoveryError)) throw error;
+      injections.push({ class: target, unresolvable: withoutCode(error.message), package: pkg.name });
+    }
+  };
+
   for (const pkg of ordered) {
     const ui = marmeonField(pkg);
     if (ui?.namespace !== undefined) {
@@ -165,24 +201,7 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
         if (!params || seen.has(key)) continue;
         seen.add(key);
 
-        const required = params.slice(0, firstOptional(params));
-        if (required.length === 0) continue;
-
-        const target: ExportRef = [module(), publicName];
-        try {
-          const inject = required.map((param): ExportRef => {
-            const where = `${pkg.name}/${relative(pkg.dir, location.file)}:${param.line} — ${location.name}, parameter "${param.text}"`;
-            if (!param.type) {
-              throw new DiscoveryError(`Cannot inject ${where}: only classes and tokens can be injected.`);
-            }
-            const ref = resolveDependency(param.type, location, pkg, { reached, reader, conditions, where, bound });
-            return [moduleIndex(ref.url), ref.exportName];
-          });
-          injections.push({ class: target, inject, package: pkg.name });
-        } catch (error) {
-          if (!(error instanceof DiscoveryError)) throw error;
-          injections.push({ class: target, unresolvable: withoutCode(error.message), package: pkg.name });
-        }
+        derive(pkg, location, params, [module(), publicName]);
       }
     }
 
@@ -194,6 +213,14 @@ export function generateManifest({ root, conditions = runtimeConditions() }: Dis
       }
       providers.push([moduleIndex(pathToFileURL(rootEntry).href), provider]);
     }
+  }
+
+  for (let next = worklist.shift(); next; next = worklist.shift()) {
+    const { home, declared, ref } = next;
+    // A workspace package resolved to TypeScript sources gets its lists from the load hook.
+    if (/\.[cm]?tsx?$/.test(fileURLToPath(ref.url))) continue;
+    const params = reader.read(declared.file, home).classes.get(declared.name);
+    if (params) derive(home, declared, params, [moduleIndex(ref.url), ref.exportName]);
   }
 
   checkNamespaces(namespaces);
@@ -581,6 +608,8 @@ interface ResolveContext {
   readonly reader: DeclarationReader;
   readonly conditions: readonly string[];
   readonly where: string;
+  /** Called with every class resolved into a package, for the injection list of that class. */
+  readonly found: (home: PackageInfo, declared: Location, ref: PublicRef) => void;
   /** The app's workspace: resolution does not look above it. */
   readonly bound: LookupBound;
 }
@@ -672,6 +701,7 @@ function resolveDependency(type: string, location: Location, pkg: PackageInfo, c
   if (!ref) {
     throw new DiscoveryError(`Cannot inject ${where}: "${type}" is not exported by ${home.name}, so it cannot be imported from outside.`);
   }
+  context.found(home, declared, ref);
   return ref;
 }
 

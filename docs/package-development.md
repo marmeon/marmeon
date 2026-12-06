@@ -233,7 +233,7 @@ must be a class or a token, as the [service container](container.md#constructor-
 When the app derives the lists from the `.d.ts` files at start, a class or token from another package resolves only when your package
 lists that package in `dependencies`, `peerDependencies` or `optionalDependencies`; a peer is the copy the app provides when your package is linked from a workspace, and the copy installed beside it otherwise. An import of your
 package's own name, for a package with an `exports` field, resolves to the package itself. From a package your package does not list, the
-class gets no injection list; building it fails with `K3` naming the reason. A list that `marmeon package:build` embeds names the
+class gets no injection list; building it fails with `K3` naming the reason. A class of another package that yours injects gets its list the same way, judged by what its own package lists, though the app does not list that package and none of its providers register. A list that `marmeon package:build` embeds names the
 module's own imports, which Node resolves like any import. A class in a `browser`
 glob gets no list, so no injection code reaches a client bundle. `marmeon package:build` also marks a controller that answers with an
 [island](deferred-props.md#the-islands-route); a package built before that mark existed answers an island's request with a 404 until
