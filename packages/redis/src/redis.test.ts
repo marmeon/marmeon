@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { createServer, type Server, type Socket } from 'node:net';
 import { createApplication, env, Redactor, type Logger } from '@marmeon/core';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { defineRedisScript, describeRedisUrl, RedisConnection, RedisConnections } from './connections.ts';
@@ -174,6 +176,342 @@ describe('stopping a subscription on a client that refuses', () => {
   });
 });
 
+/** The part of node-redis a subscription meets, in the order its events come: a drop is `error`, `reconnecting`; a new socket is `connect`, then the handshake, then `ready`. */
+function fakeRedis(logger: Logger = silent) {
+  const emitter = new EventEmitter();
+  const channels = new Map<string, ((message: string, channel: string) => void)[]>();
+  let down = false;
+  let failUnsubscribe = false;
+  let options: Record<string, unknown> = {};
+  const client = {
+    connect: async () => void emitter.emit('ready'),
+    sendCommand: async () => undefined,
+    // `disableOfflineQueue`: a command while the connection is down fails at once.
+    subscribe: vi.fn(async (channel: string, listener: (message: string, channel: string) => void) => {
+      if (down) throw new Error('The client is closed');
+      channels.set(channel, [...(channels.get(channel) ?? []), listener]);
+    }),
+    unsubscribe: vi.fn(async (channel: string, listener?: (message: string, channel: string) => void) => {
+      if (down || failUnsubscribe) throw new Error('refused');
+      channels.set(channel, (channels.get(channel) ?? []).filter((entry) => entry !== listener));
+    }),
+    close: async () => undefined,
+    destroy: () => undefined,
+    on: (event: string, listener: (error: Error) => void) => emitter.on(event, listener),
+  };
+  const connection = new RedisConnection('t', { url: 'redis://fake', prefix: 'p:' }, {
+    load: async () => ({ createClient: (given: Record<string, unknown>) => ((options = given), client) }),
+    logger,
+    redactor: new Redactor(),
+    track: () => () => undefined,
+  });
+  return {
+    client,
+    connection,
+    options: () => options,
+    drop() {
+      down = true;
+      emitter.emit('error', new Error('socket closed'));
+      emitter.emit('reconnecting');
+    },
+    retryFailed() {
+      emitter.emit('error', new Error('refused'));
+      emitter.emit('reconnecting');
+    },
+    /** The new socket is connected; the driver subscribes again and says `ready` later. */
+    connectSocket() {
+      emitter.emit('connect');
+      down = false;
+    },
+    ready: () => void emitter.emit('ready'),
+    deliver(channel: string, message: string) {
+      for (const listener of channels.get(channel) ?? []) listener(message, channel);
+    },
+    failStop: (fail: boolean) => void (failUnsubscribe = fail),
+    listeners: (channel: string) => (channels.get(channel) ?? []).length,
+  };
+}
+
+describe('telling a subscriber about its connection, without a server', () => {
+  const recorder = () => {
+    const warnings: { message: string; error: string }[] = [];
+    const logger: Logger = { ...silent, warn: (message, context) => void warnings.push({ message, error: String((context as { error?: unknown } | undefined)?.error) }), child: () => logger };
+    return { logger, failed: () => warnings.filter((entry) => entry.message.includes('callback failed')) };
+  };
+  const flush = async () => {
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+  };
+
+  it('calls onInterrupt once and onResume once for a drop, however often the driver retries and says ready', async () => {
+    const fake = fakeRedis();
+    const events: string[] = [];
+    await fake.connection.subscribe('c', () => undefined, { onInterrupt: () => events.push('interrupt'), onResume: () => events.push('resume') });
+    fake.drop();
+    fake.retryFailed();
+    fake.retryFailed();
+    fake.connectSocket();
+    // The socket is up, but the channel is not subscribed yet: not resumed.
+    expect(events).toEqual(['interrupt']);
+    fake.ready();
+    fake.ready();
+    expect(events).toEqual(['interrupt', 'resume']);
+    fake.drop();
+    fake.connectSocket();
+    fake.ready();
+    expect(events).toEqual(['interrupt', 'resume', 'interrupt', 'resume']);
+  });
+
+  it('tells nothing when ready comes without a drop, before or after subscribing', async () => {
+    const fake = fakeRedis();
+    const onInterrupt = vi.fn();
+    const onResume = vi.fn();
+    fake.ready();
+    await fake.connection.subscribe('c', () => undefined, { onInterrupt, onResume });
+    fake.ready();
+    fake.ready();
+    expect(onInterrupt).not.toHaveBeenCalled();
+    expect(onResume).not.toHaveBeenCalled();
+  });
+
+  it('turns the maintenance notifications of the client off', async () => {
+    const fake = fakeRedis();
+    await fake.connection.command(['PING']);
+    expect(fake.options().maintNotifications).toBe('disabled');
+  });
+
+  it('counts the same options object passed twice as two subscriptions, and stopping one leaves the other', async () => {
+    const fake = fakeRedis();
+    const onInterrupt = vi.fn();
+    const options = { onInterrupt };
+    const stopFirst = await fake.connection.subscribe('c', () => undefined, options);
+    await fake.connection.subscribe('c', () => undefined, options);
+    fake.drop();
+    expect(onInterrupt).toHaveBeenCalledTimes(2);
+    fake.connectSocket();
+    fake.ready();
+    await stopFirst();
+    fake.drop();
+    expect(onInterrupt).toHaveBeenCalledTimes(3);
+  });
+
+  it('tells every subscription once, whether it passed options or not', async () => {
+    const fake = fakeRedis();
+    const first = vi.fn();
+    const second = vi.fn();
+    await fake.connection.subscribe('a', () => undefined, { onInterrupt: first });
+    await fake.connection.subscribe('b', () => undefined);
+    await fake.connection.subscribe('c', () => undefined, {});
+    await fake.connection.subscribe('d', () => undefined, { onInterrupt: second });
+    fake.drop();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a callback that throws a non-error, rejects, or meets a logger that throws — and the next subscription still hears', async () => {
+    const { logger, failed } = recorder();
+    const fake = fakeRedis(logger);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    onTestFinished(() => void process.off('unhandledRejection', onUnhandled));
+    const last = vi.fn();
+    await fake.connection.subscribe('a', () => undefined, {
+      onInterrupt: () => {
+        throw Object.create(null);
+      },
+    });
+    await fake.connection.subscribe('b', () => undefined, { onInterrupt: async () => { throw new Error('async boom'); } });
+    await fake.connection.subscribe('c', () => undefined, { onInterrupt: last });
+    fake.drop();
+    await flush();
+    expect(failed().map((entry) => entry.error).sort()).toEqual(['[object Object]', 'async boom']);
+    expect(last).toHaveBeenCalledTimes(1);
+    expect(unhandled).toEqual([]);
+
+    const loud: Logger = { ...silent, warn: (message) => { if (message.includes('callback failed')) throw new Error('logger down'); }, child: () => loud };
+    const other = fakeRedis(loud);
+    const heard = vi.fn();
+    await other.connection.subscribe('a', () => undefined, { onInterrupt: () => { throw new Error('boom'); } });
+    await other.connection.subscribe('b', () => undefined, { onInterrupt: async () => { throw new Error('boom'); } });
+    await other.connection.subscribe('c', () => undefined, { onInterrupt: heard });
+    other.drop();
+    await flush();
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('calls the callbacks of a class instance with its own this', async () => {
+    const fake = fakeRedis();
+    class Watcher {
+      seen: string[] = [];
+      onInterrupt() {
+        this.seen.push('interrupt');
+      }
+      onResume() {
+        this.seen.push('resume');
+      }
+    }
+    const watcher = new Watcher();
+    await fake.connection.subscribe('c', () => undefined, watcher);
+    fake.drop();
+    fake.connectSocket();
+    fake.ready();
+    expect(watcher.seen).toEqual(['interrupt', 'resume']);
+  });
+
+  it('refuses options that are no object with function callbacks, before it connects or subscribes', async () => {
+    const fake = fakeRedis();
+    const bad = [null, { onResume: 'x' }, { onInterrupt: 1 }] as unknown as Parameters<RedisConnection['subscribe']>[2][];
+    for (const options of bad) await expect(fake.connection.subscribe('c', () => undefined, options)).rejects.toThrow(TypeError);
+    expect(fake.client.subscribe).not.toHaveBeenCalled();
+    // Nothing connected either: the first `ready` of a later connect tells nobody.
+    expect(fake.options()).toEqual({});
+  });
+
+  it('tells a subscription that stopped during the same round nothing more', async () => {
+    const fake = fakeRedis();
+    const second = vi.fn();
+    let stopSecond: (() => Promise<void>) | undefined;
+    await fake.connection.subscribe('a', () => undefined, { onInterrupt: () => void stopSecond?.() });
+    stopSecond = await fake.connection.subscribe('b', () => undefined, { onInterrupt: second });
+    // A closed connection stops at once, in the middle of the round.
+    await fake.connection.close();
+    fake.drop();
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('keeps telling a subscription whose stop failed, and stops after the stop that worked', async () => {
+    const fake = fakeRedis();
+    const onInterrupt = vi.fn();
+    const stop = await fake.connection.subscribe('c', () => undefined, { onInterrupt });
+    fake.failStop(true);
+    await expect(stop()).rejects.toThrow('refused');
+    fake.drop();
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+    fake.connectSocket();
+    fake.ready();
+    fake.failStop(false);
+    await stop();
+    fake.drop();
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stop after the connection closed ends the callbacks too', async () => {
+    const fake = fakeRedis();
+    const onInterrupt = vi.fn();
+    const stop = await fake.connection.subscribe('c', () => undefined, { onInterrupt });
+    await fake.connection.close();
+    await stop();
+    fake.drop();
+    expect(onInterrupt).not.toHaveBeenCalled();
+  });
+
+  it('says resume before a message that arrives ahead of ready, and only once', async () => {
+    const fake = fakeRedis();
+    const events: string[] = [];
+    await fake.connection.subscribe('c', (message) => events.push(`message ${message}`), { onInterrupt: () => events.push('interrupt'), onResume: () => events.push('resume') });
+    fake.deliver('c', 'before');
+    fake.drop();
+    fake.connectSocket();
+    fake.deliver('c', 'first');
+    fake.ready();
+    fake.deliver('c', 'second');
+    expect(events).toEqual(['message before', 'interrupt', 'resume', 'message first', 'message second']);
+  });
+});
+
+/** A RESP3 server of just enough Redis for one client: `HELLO`, `SUBSCRIBE`, and an answer to the rest. */
+async function fakeResp3Server(onSubscribe: (socket: Socket, channels: string[], reply: string) => void) {
+  const sockets = new Set<Socket>();
+  const commands: string[][] = [];
+  const bulk = (value: string) => `$${Buffer.byteLength(value)}\r\n${value}\r\n`;
+  const server: Server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => undefined);
+    let pending = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      pending = Buffer.concat([pending, Buffer.from(chunk)]);
+      for (;;) {
+        const text = pending.toString('latin1');
+        const header = /^\*(\d+)\r\n/.exec(text);
+        if (!header) return;
+        let offset = header[0].length;
+        const parts: string[] = [];
+        for (let index = 0; index < Number(header[1]); index++) {
+          const length = /^\$(\d+)\r\n/.exec(text.slice(offset));
+          if (!length) return;
+          const start = offset + length[0].length;
+          if (text.length < start + Number(length[1]) + 2) return;
+          parts.push(text.slice(start, start + Number(length[1])));
+          offset = start + Number(length[1]) + 2;
+        }
+        pending = pending.subarray(offset);
+        commands.push(parts);
+        const name = (parts[0] ?? '').toUpperCase();
+        if (name === 'HELLO') socket.write(`%1\r\n${bulk('server')}${bulk('redis')}`);
+        else if (name === 'SUBSCRIBE') {
+          const channels = parts.slice(1);
+          onSubscribe(socket, channels, channels.map((channel, index) => `>3\r\n${bulk('subscribe')}${bulk(channel)}:${index + 1}\r\n`).join(''));
+        } else if (name === 'UNSUBSCRIBE') socket.write(parts.slice(1).map((channel) => `>3\r\n${bulk('unsubscribe')}${bulk(channel)}:0\r\n`).join(''));
+        else socket.write('+OK\r\n');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    url: `redis://127.0.0.1:${port}`,
+    commands,
+    push: (socket: Socket, channel: string, message: string) => socket.write(`>3\r\n${bulk('message')}${bulk(channel)}${bulk(message)}`),
+    moving: (socket: Socket) => socket.write(`>4\r\n${bulk('MOVING')}:1\r\n:15\r\n${bulk('127.0.0.1')}`),
+    sockets: () => [...sockets],
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+describe('telling a subscriber about its connection, against a RESP3 server', () => {
+  it('says resume before a message that comes in the same write as the confirmation of the new subscription', async () => {
+    let subscribes = 0;
+    const server = await fakeResp3Server((socket, channels, reply) => {
+      subscribes++;
+      socket.write(subscribes === 1 ? reply : `${reply}>3\r\n$7\r\nmessage\r\n$${channels[0]?.length}\r\n${channels[0]}\r\n$6\r\nbefore\r\n`);
+    });
+    onTestFinished(() => server.close());
+    const redis = connections('p:', server.url);
+    onTestFinished(() => redis.close());
+    const events: string[] = [];
+    const subscriber = redis.get().duplicate();
+    await subscriber.subscribe('news', (message) => events.push(`message ${message}`), { onInterrupt: () => events.push('interrupt'), onResume: () => events.push('resume') });
+    server.sockets()[0]?.destroy();
+    await vi.waitFor(() => expect(events).toEqual(['interrupt', 'resume', 'message before']), { timeout: 5_000 });
+  }, 10_000);
+
+  it('keeps listening after a maintenance push, sends no maintenance command, and still hears of a later drop', async () => {
+    const server = await fakeResp3Server((socket, _channels, reply) => void socket.write(reply));
+    onTestFinished(() => server.close());
+    const redis = connections('p:', server.url);
+    onTestFinished(() => redis.close());
+    const events: string[] = [];
+    const subscriber = redis.get().duplicate();
+    await subscriber.subscribe('news', (message) => events.push(`message ${message}`), { onInterrupt: () => events.push('interrupt'), onResume: () => events.push('resume') });
+    const [socket] = server.sockets();
+    expect(server.commands.some((command) => command.join(' ').toUpperCase().includes('MAINT_NOTIFICATIONS'))).toBe(false);
+    server.moving(socket!);
+    server.push(socket!, 'news', 'after the move');
+    await vi.waitFor(() => expect(events).toEqual(['message after the move']), { timeout: 5_000 });
+    socket!.destroy();
+    await vi.waitFor(() => expect(events).toEqual(['message after the move', 'interrupt', 'resume']), { timeout: 5_000 });
+    const [again] = server.sockets();
+    server.push(again!, 'news', 'later');
+    await vi.waitFor(() => expect(events.at(-1)).toBe('message later'), { timeout: 5_000 });
+  }, 10_000);
+});
+
 describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
   const blockedFlag = async (redis: RedisConnections, id: number) => (await redis.get().command<string>(['CLIENT', 'LIST', 'ID', id])).match(/flags=(\S*)/)?.[1] ?? '';
 
@@ -251,6 +589,84 @@ describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
     expect(received[0]).toBe('hello');
     await redis.close();
     await expect(subscriber.command(['PING'])).rejects.toThrow(/closed/);
+  });
+
+  describe('telling a subscriber about its connection', () => {
+    const wait = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+    /** Cuts only this connection (by its own id): the Redis is shared with other tests. */
+    const kill = async (redis: RedisConnections, id: number) => void (await redis.get().command(['CLIENT', 'KILL', 'ID', id]));
+    async function publishUntil(connection: RedisConnection, channel: string, message: string, done: () => boolean) {
+      for (let tries = 0; !done() && tries < 200; tries++) {
+        await connection.command(['PUBLISH', channel, message]);
+        await wait(10);
+      }
+    }
+
+    it('tells a subscriber that its connection dropped and that it listens again — and a message after that arrives', async () => {
+      const redis = connections();
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('drop');
+      const id = Number(await subscriber.command(['CLIENT', 'ID']));
+      const events: string[] = [];
+      const received: string[] = [];
+      await subscriber.subscribe(channel, (message) => received.push(message), { onInterrupt: () => events.push('interrupt'), onResume: () => events.push('resume') });
+      await kill(redis, id);
+      await vi.waitFor(() => expect(events).toEqual(['interrupt', 'resume']), { timeout: 5_000 });
+      // `resume` means the channel is subscribed again: one publish, no retry, reaches it.
+      expect(await publisher.command(['PUBLISH', channel, 'after'])).toBe(1);
+      await vi.waitFor(() => expect(received).toEqual(['after']));
+      expect(events).toEqual(['interrupt', 'resume']);
+    }, 10_000);
+
+    it('a stopped subscription hears of no later drop', async () => {
+      const redis = connections();
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const id = Number(await subscriber.command(['CLIENT', 'ID']));
+      const onInterrupt = vi.fn();
+      const onResume = vi.fn();
+      const stop = await subscriber.subscribe(publisher.key('stopped'), () => undefined, { onInterrupt, onResume });
+      await stop();
+      const events: string[] = [];
+      const other = await subscriber.subscribe(publisher.key('other'), () => undefined, { onInterrupt: () => events.push('interrupt'), onResume: () => events.push('resume') });
+      await kill(redis, id);
+      // The other subscription on the same connection hears the drop: the socket is back when it has.
+      await vi.waitFor(() => expect(events).toEqual(['interrupt', 'resume']), { timeout: 5_000 });
+      await other();
+      expect(onInterrupt).not.toHaveBeenCalled();
+      expect(onResume).not.toHaveBeenCalled();
+    }, 10_000);
+
+    it('a callback that throws is logged and the subscription still resumes', async () => {
+      const warnings: { message: string; context: { error: string } }[] = [];
+      const logger: Logger = { ...silent, warn: (message, context) => void warnings.push({ message, context: context as { error: string } }), child: () => logger };
+      const redis = connections(undefined, undefined, logger);
+      onTestFinished(() => redis.close());
+      const publisher = redis.get();
+      const subscriber = publisher.duplicate();
+      const channel = publisher.key('throws');
+      const id = Number(await subscriber.command(['CLIENT', 'ID']));
+      const password = ['s3cr', 'et', 'pw'].join('');
+      const onResume = vi.fn();
+      const received: string[] = [];
+      await subscriber.subscribe(channel, (message) => received.push(message), {
+        onInterrupt: () => {
+          throw new Error(`cannot reach redis://user:${password}@cache:6379`);
+        },
+        onResume,
+      });
+      await kill(redis, id);
+      await vi.waitFor(() => expect(onResume).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+      const failures = warnings.filter((entry) => entry.message.includes('onInterrupt'));
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.context.error).toContain('redis://user:***@cache:6379');
+      expect(JSON.stringify(warnings)).not.toContain(password);
+      await publishUntil(publisher, channel, 'after', () => received.includes('after'));
+      expect(received).toContain('after');
+    }, 10_000);
   });
 
   describe('stopping a subscription', () => {

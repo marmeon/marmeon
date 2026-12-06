@@ -26,8 +26,20 @@ export interface LiveBackend {
   end(scope: string): Promise<void>;
   /** The current sequence of each channel (0: no hint yet, or forgotten). */
   seqs(channels: readonly string[]): Promise<number[]>;
-  /** Hears every message — the first call starts listening (Redis: a connection of its own). Returns the function that stops. */
-  listen(listener: (message: LiveMessage) => void): Promise<() => Promise<void>>;
+  /**
+   * Hears every message — the first call starts listening (Redis: a connection of its own). Returns the function that stops.
+   * A start that fails rejects and keeps no listener; the next call tries again.
+   *
+   * `onLost` is called when the backend hears again after a gap in which it may have missed messages — never at the drop,
+   * never for a start that failed — and before it delivers a message heard after the gap. Messages before the call may
+   * have been missed; every message heard after it is delivered. The hub then sends every stream to reconnect. A backend
+   * that cannot miss a message — the memory one — never calls it and may leave the parameter out. A listener that stops,
+   * or whose start failed, is never called again, and neither is its `onLost`.
+   * The backend catches and logs what `onLost` throws; it never reaches the connection's events or the poll loop.
+   * `onLost` is called synchronously; a promise it returns is neither awaited nor caught.
+   * A backend that takes `onLost` replaces it when `listen` is called again with the same listener — with none if that call gives none; either call's stop ends that listener.
+   */
+  listen(listener: (message: LiveMessage) => void, onLost?: () => void): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
 
@@ -119,7 +131,10 @@ export class MemoryLiveBackend implements LiveBackend {
 
   #send(message: LiveMessage): void {
     if (this.#listeners.size === 0) this.#onUnheard?.();
-    for (const listener of [...this.#listeners]) listener(message);
+    for (const listener of [...this.#listeners]) {
+      // A listener that an earlier one stopped hears nothing more.
+      if (this.#listeners.has(listener)) listener(message);
+    }
   }
 }
 

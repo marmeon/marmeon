@@ -10,6 +10,20 @@ export interface RedisConnectionOptions {
 }
 
 /**
+ * What a subscription tells its caller about the connection under it. Redis keeps nothing for a subscriber that is not
+ * connected: a message published in between is gone for good. Both callbacks are optional and run once per drop for the
+ * connection, not for one channel. A callback that throws or returns a rejected promise is logged and ignored. They are not
+ * awaited: a message can arrive while an async `onResume` still runs, so drop what you read twice.
+ * See `docs/redis.md#when-redis-is-down`.
+ */
+export interface RedisSubscribeOptions {
+  /** The connection is lost and reconnecting. What is published until {@link onResume} is lost; the loss can begin shortly before this call, so read from a point before it. */
+  readonly onInterrupt?: (() => void) | undefined;
+  /** The connection is back and the channel is subscribed again. It runs before the first message after the gap; messages published since the loss are gone. */
+  readonly onResume?: (() => void) | undefined;
+}
+
+/**
  * A Lua script, run atomically by Redis. Defined once at module scope and run by its hash (`EVALSHA`); the script itself
  * is sent only when this Redis does not know it yet (after a restart or `SCRIPT FLUSH`). See `docs/redis.md#using-redis-yourself`.
  */
@@ -35,6 +49,7 @@ interface Client {
   close(): Promise<unknown>;
   destroy(): unknown;
   on(event: 'error', listener: (error: Error) => void): unknown;
+  on(event: 'reconnecting' | 'ready', listener: () => void): unknown;
 }
 interface ClientModule {
   createClient(options: Record<string, unknown>): Client;
@@ -66,6 +81,9 @@ export class RedisConnection {
   #untrack: (() => void) | undefined;
   #client: Promise<Client> | undefined;
   #closed = false;
+  /** The subscriptions to tell when the socket drops and comes back: one entry per `subscribe` call, with its own bound callbacks. */
+  readonly #watchers = new Set<{ readonly onInterrupt: (() => unknown) | undefined; readonly onResume: (() => unknown) | undefined }>();
+  #down = false;
 
   /** @internal Built by `RedisConnections`. */
   constructor(
@@ -123,8 +141,18 @@ export class RedisConnection {
    * running stop and does nothing after it succeeded; after a failed stop the next call tries again. After {@link close}
    * it does nothing. A listener that throws (or returns a rejected promise) is logged; the other listeners still receive
    * the message.
+   *
+   * Redis keeps nothing for a subscription whose connection is lost: what is published until it is back is gone. The
+   * connection reconnects and subscribes again by itself; `onInterrupt` and `onResume` of `options` tell you when that gap
+   * begins and ends, and the stop function ends them once it has resolved. A callback that is not a function throws a
+   * `TypeError` before anything connects. A `subscribe` that fails leaves the connection open: close your {@link duplicate}.
    */
-  async subscribe(channel: string, listener: (message: string) => void): Promise<() => Promise<void>> {
+  async subscribe(channel: string, listener: (message: string) => void, options: RedisSubscribeOptions = {}): Promise<() => Promise<void>> {
+    if (options === null || typeof options !== 'object' || (options.onInterrupt !== undefined && typeof options.onInterrupt !== 'function') || (options.onResume !== undefined && typeof options.onResume !== 'function')) {
+      throw new TypeError('The options of subscribe() must be an object with function callbacks.');
+    }
+    // Bound copies: the callbacks of a class instance keep their `this`, and a later change of `options` does not reach this call.
+    const watcher = { onInterrupt: options.onInterrupt?.bind(options), onResume: options.onResume?.bind(options) };
     const client = await this.#connect();
     // Reports a listener's failure; it must not throw itself (an odd error value, a failing logger), or the other listeners lose the message.
     const failed = (error: unknown) => {
@@ -142,6 +170,12 @@ export class RedisConnection {
     };
     // One function per registration, so a stop finds its own listener even when `listener` is registered twice.
     const registration = (message: string) => {
+      // A message in the same chunk as the resubscribe confirmation arrives before `ready`: the gap is over, so say so first.
+      // It holds for every channel because node-redis subscribes them again with one `SUBSCRIBE a b c`; a pattern or sharded subscription would be a command of its own.
+      if (this.#down) {
+        this.#down = false;
+        this.#tell('onResume');
+      }
       try {
         const result: unknown = listener(message);
         if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
@@ -152,10 +186,13 @@ export class RedisConnection {
       }
     };
     await client.subscribe(channel, registration);
+    this.#watchers.add(watcher);
     let stopping: Promise<void> | undefined;
     return () =>
       (stopping ??= (async () => {
         if (!this.#closed) await client.unsubscribe(channel, registration);
+        // After the unsubscribe: a failed stop leaves its listener registered, and it keeps hearing of the gaps.
+        this.#watchers.delete(watcher);
       })().catch((error: unknown) => {
         stopping = undefined;
         throw error;
@@ -203,6 +240,38 @@ export class RedisConnection {
     return this.closeWithin(0);
   }
 
+  /**
+   * Calls the callbacks of the watchers — the only place that does. They run inside the driver's socket handlers: what escapes
+   * from one would fail the connection, so a throw or a rejection is logged and the next watcher still hears.
+   */
+  #tell(event: 'onInterrupt' | 'onResume'): void {
+    const report = (error: unknown) => {
+      try {
+        let text: string;
+        try {
+          text = error instanceof Error ? String(error.message) : String(error);
+        } catch {
+          text = Object.prototype.toString.call(error);
+        }
+        this.#logger.warn(`A Redis subscription's ${event} callback failed`, { connection: this.name, error: this.#redactor.text(text) });
+      } catch {
+        // Nothing left to report to.
+      }
+    };
+    for (const watcher of [...this.#watchers]) {
+      // Stopped by an earlier callback of this round.
+      if (!this.#watchers.has(watcher)) continue;
+      try {
+        const result: unknown = watcher[event]?.();
+        if (result !== null && typeof result === 'object' && typeof (result as PromiseLike<unknown>).then === 'function') {
+          (result as PromiseLike<unknown>).then(undefined, report);
+        }
+      } catch (error) {
+        report(error);
+      }
+    }
+  }
+
   #connect(): Promise<Client> {
     if (this.#closed) return Promise.reject(new Error(`The Redis connection "${this.name}" is closed (the application shut down).`));
     this.#client ??= this.#open().catch((error: unknown) => {
@@ -215,10 +284,14 @@ export class RedisConnection {
   async #open(): Promise<Client> {
     const { createClient } = await this.#load();
     let connected = false;
+    this.#down = false;
     const client = createClient({
       url: this.#options.url,
       // A command while the connection is down fails at once instead of waiting in a queue (a request would hang).
       disableOfflineQueue: true,
+      // A maintenance push swaps the socket without `reconnecting`, `ready` or a new subscribe, so a subscriber would lose messages unnoticed.
+      // Off, a move of the server arrives as a lost connection.
+      maintNotifications: 'disabled',
       socket: {
         connectTimeout: 5_000,
         // The first connect fails fast (Redis down, wrong URL); a lost connection is retried, at most every 2 s.
@@ -229,6 +302,16 @@ export class RedisConnection {
     client.on('error', (error) => {
       // The driver's text is masked by the app's Redactor, like every error line of the framework.
       if (connected) this.#logger.warn('The Redis connection failed; reconnecting', { connection: this.name, error: this.#redactor.text(error.message) });
+    });
+    client.on('reconnecting', () => {
+      if (this.#down) return;
+      this.#down = true;
+      this.#tell('onInterrupt');
+    });
+    client.on('ready', () => {
+      if (!this.#down) return;
+      this.#down = false;
+      this.#tell('onResume');
     });
     try {
       await client.connect();

@@ -98,7 +98,7 @@ describe('the live message between nodes: the fixtures of every version it once 
       },
       command: async (command: string[]) => void sent.push(command[2]!),
     } as unknown as RedisConnection;
-    return { backend: new RedisLiveBackend({ connection, script: () => ({}) as RedisScript, logger: silent }), sent };
+    return { backend: new RedisLiveBackend({ connection, script: () => ({}) as RedisScript, logger: silent, redactor: new Redactor() }), sent };
   };
   const named = (name: string) => files('redis-message', 'json').find((file) => file.name === name)!.text.trim();
 

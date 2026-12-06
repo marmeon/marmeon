@@ -344,10 +344,11 @@ a row when it sends a hint, and polls the table every `LIVE_POLL_MILLISECONDS` f
 - Each polling process deletes the rows nobody needs: those of ended sessions after five minutes, rows a newer hint of their
   channel replaced after five minutes, everything after a day. There is no command to run.
 
-While polls fail, such as when the database is down, the streams stay open, the failure is logged, and the process catches up when
-polling works again. The end of a session (signed out) or of an account's sign-ins, announced meanwhile, reaches the
-streams of a process whose polls failed for more than five minutes only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`)
-runs out and its browser is checked again, the same as during a Redis outage.
+While polls fail, such as when the database is down, the streams stay open, the failure is logged, and the process catches up when polling works again. Until it does, the streams of that process hear nothing of the other processes.
+
+A row that is deleted can no longer be read. A process deletes the rows of ended sessions, and the hints a newer one of their channel replaced, once they are five minutes old. So a process whose polls pause for four minutes or more may find rows gone that it never read. The pause can come from failed polls, a query that hangs, or a frozen process. A table made anew (`migrate:fresh`) loses its rows the same way. Once polling works again, the process tells every open stream to connect anew. The browser checks each stream and loads what has moved. A session that ended meanwhile is noticed at that check, not only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`) runs out. The four minutes leave one minute for the difference between the clocks of your processes and the time an insert takes. If the clocks differ by more, a shorter pause can cost rows without that signal.
+
+Two cases give no such signal. An id that never shows up (often a rolled-back insert) is waited for ten seconds and then given up. The next hint tells every prop to reload, but no stream connects anew, so a hint or an `end` behind that id may go unheard. A process also finds a table made anew only through the table's id counter. A role that cannot read the counter (on Postgres, one without `SELECT` on the id sequence) notices nothing, as [MySQL](#mysql) describes for that database. Your app must not depend on every `end` arriving: the stream's maximum time bounds one that went missing.
 
 ### MySQL
 
@@ -369,11 +370,13 @@ covers its connection.
 
 A server subscribes to the backend before its port accepts connections (for up to five seconds, then it starts anyway), so a stream never misses the end of its session. An app that serves through its own server built on `createHttpKernel`, not `startServer`, has its first streams connect once more after the start.
 
+If the subscription to Redis breaks while the server runs, Redis keeps nothing for it. Until it is back, the streams of that process hear nothing. After it, every one of those streams connects again after a random pause of 1 to 10 seconds and is checked again. The tab loads what moved meanwhile, and a session that ended meanwhile is noticed at that check. A proxy or firewall between the server and Redis that cuts idle connections makes every stream of that process connect again and be checked each time it does. A tab catches up instead of staying stale.
+
 ## Catching up
 
 Every hint carries its channel's sequence number. When a stream opens it says each channel's number, and the tab compares. A
-channel that moved while the tab was away reloads **once**, however many hints it missed: after a broken connection, a frozen tab
-or a restart of the server. Sequence numbers live a day after a channel's last hint, so a tab away longer reloads once anyway. With
+channel that moved while the tab was away reloads **once**, however many hints it missed: after a broken connection, a frozen tab,
+a broken subscription to Redis or a restart of the server. Sequence numbers live a day after a channel's last hint, so a tab away longer reloads once anyway. With
 the `database` driver a channel's number is the id of its last row in `live_hints`; it rises across channels and skips numbers,
 which is all a tab compares. The `memory` driver also forgets the channels hinted longest ago beyond 10 000, and counts on above every number it forgot.
 

@@ -23,7 +23,7 @@ export declare class RedisConnection {
     command<T = unknown>(args: readonly (string | number)[]): Promise<T>;
     run<T = unknown>(script: RedisScript, keys: readonly string[], args?: readonly (string | number)[]): Promise<T>;
     duplicate(): RedisConnection;
-    subscribe(channel: string, listener: (message: string) => void): Promise<() => Promise<void>>;
+    subscribe(channel: string, listener: (message: string) => void, options?: RedisSubscribeOptions): Promise<() => Promise<void>>;
     close(): Promise<void>;
 }
 // RedisConnectionDefinition
@@ -62,6 +62,11 @@ export declare class RedisServiceProvider implements ServiceProvider {
     static health: (typeof RedisHealthCheck)[];
     register(container: Container): void;
     shutdown(app: Application): Promise<void>;
+}
+// RedisSubscribeOptions
+export interface RedisSubscribeOptions {
+    readonly onInterrupt?: (() => void) | undefined;
+    readonly onResume?: (() => void) | undefined;
 }
 // defineRedisConnection
 export declare function defineRedisConnection<const Schema extends StandardSchemaV1>(name: string, definition: {

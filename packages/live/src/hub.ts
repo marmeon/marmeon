@@ -269,6 +269,8 @@ export class LiveHub {
   /** When the backend began to deliver ends to this hub (after the subscription answered); an end before it was seen by nobody. */
   #listeningSince = Number.POSITIVE_INFINITY;
   #closed = false;
+  /** The backend may have missed messages: everything this hub knew about ends and sign-ins starts again from now. */
+  readonly #onLost = () => outsideTransaction(() => this.#lost());
 
   /** `redactor` masks a failure's text in the log — the app's, so the names and patterns it adds count. */
   constructor(backend: LiveBackend, options: LiveHubOptions, logger: Logger, closing: AbortSignal | undefined, redactor: Redactor) {
@@ -391,9 +393,9 @@ export class LiveHub {
 
   #listen(): Promise<unknown> {
     this.#listening ??= this.#backend
-      .listen((message) => outsideTransaction(() => this.#deliver(message)))
+      .listen((message) => outsideTransaction(() => this.#deliver(message)), this.#onLost)
       .then((value) => {
-        this.#listeningSince = Math.min(this.#listeningSince, monotonicNow());
+        this.#listeningSince = monotonicNow();
         return value;
       })
       .catch((error: unknown) => {
@@ -402,6 +404,16 @@ export class LiveHub {
         throw error;
       });
     return this.#listening;
+  }
+
+  /** The backend may have missed messages (an end, a hint): every stream connects again, and `hello` of the new one names what moved. */
+  #lost(): void {
+    this.#listeningSince = monotonicNow();
+    if (this.#closed) return;
+    // Reconnecting comes first: a logger that throws must not hold it back.
+    const streams = [...this.#streams];
+    for (const stream of streams) stream.reconnect();
+    this.#logger.warn('The live backend may have missed messages; every live stream of this process connects again', { streams: streams.length });
   }
 
   #deliver(message: LiveMessage): void {
