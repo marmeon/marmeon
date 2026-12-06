@@ -37,6 +37,7 @@ export interface LiveBackend {
    * or whose start failed, is never called again, and neither is its `onLost`.
    * The backend catches and logs what `onLost` throws; it never reaches the connection's events or the poll loop.
    * `onLost` is called synchronously; a promise it returns is neither awaited nor caught.
+   * A backend that takes `onLost` replaces it when `listen` is called again with the same listener — with none if that call gives none; either call's stop ends that listener.
    */
   listen(listener: (message: LiveMessage) => void, onLost?: () => void): Promise<() => Promise<void>>;
   close(): Promise<void>;
@@ -130,7 +131,10 @@ export class MemoryLiveBackend implements LiveBackend {
 
   #send(message: LiveMessage): void {
     if (this.#listeners.size === 0) this.#onUnheard?.();
-    for (const listener of [...this.#listeners]) listener(message);
+    for (const listener of [...this.#listeners]) {
+      // A listener that an earlier one stopped hears nothing more.
+      if (this.#listeners.has(listener)) listener(message);
+    }
   }
 }
 

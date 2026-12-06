@@ -186,7 +186,7 @@ export class LiveServiceProvider implements ServiceProvider {
       }
       const redis = this.#redis;
       if (!redis) throw new LiveSetupError(withCode('H7', 'LIVE_DRIVER=redis needs @marmeon/redis (marmeon add redis; if it is installed already: marmeon discover; if the app does not boot yet: pnpm add -E @marmeon/redis@<version of your app>).'));
-      return new RedisLiveBackend({ connection: c.make(redis.RedisConnections).get(config.connection), script: redis.defineRedisScript, logger: c.make(Logger).child({ channel: 'live' }) });
+      return new RedisLiveBackend({ connection: c.make(redis.RedisConnections).get(config.connection), script: redis.defineRedisScript, logger: c.make(Logger).child({ channel: 'live' }), redactor: c.make(Redactor) });
     });
     container.singleton(LiveHub, (c) => {
       const { heartbeatSeconds, retryMs, maxStreams, maxStreamsPerSession, maxStreamSeconds } = c.make(LiveConfig);

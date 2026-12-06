@@ -17,6 +17,8 @@ interface FakeSubscriber {
   readonly stop: ReturnType<typeof vi.fn>;
   /** Whether this subscriber's subscription stands (the callback is the one the backend gave). */
   callback: ((text: string) => void) | undefined;
+  /** The options the backend gave `subscribe` (3rd argument). */
+  options: { readonly onResume?: () => void } | undefined;
 }
 
 /** How the nth subscriber's subscription goes: it waits for `gate`, then fails when `fail` is set. */
@@ -47,11 +49,13 @@ function fakeRedis(plans: readonly Plan[] = []) {
       const plan = plans[subscribers.length] ?? {};
       const subscriber: FakeSubscriber = {
         callback: undefined,
+        options: undefined,
         stop: vi.fn(async () => {
           if (!plan.late) subscriber.callback = undefined;
         }),
         close: vi.fn(async () => undefined),
-        subscribe: vi.fn(async (_channel: string, callback: (text: string) => void) => {
+        subscribe: vi.fn(async (_channel: string, callback: (text: string) => void, options?: { onResume?: () => void }) => {
+          subscriber.options = options;
           await plan.gate;
           if (plan.fail) throw new Error('subscribe refused');
           subscriber.callback = callback;
@@ -69,7 +73,10 @@ function fakeRedis(plans: readonly Plan[] = []) {
   return { connection, subscribers, publish };
 }
 
-const backendOf = (connection: RedisConnection) => new RedisLiveBackend({ connection, script: (() => ({})) as never, logger: silent });
+const backendOf = (connection: RedisConnection, logger: never = silent) => new RedisLiveBackend({ connection, script: (() => ({})) as never, logger, redactor: new Redactor() });
+
+/** The connection reports the return of a subscription: what `RedisConnection` does after the client subscribed again. */
+const resume = (subscriber: FakeSubscriber | undefined) => subscriber!.options!.onResume!();
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -180,5 +187,189 @@ describe('the Redis live backend without a server', () => {
     await backend.listen(c);
     publish(hint);
     expect([a.mock.calls.length, b.mock.calls.length, c.mock.calls.length]).toEqual([0, 0, 1]);
+  });
+
+  it('the return of the subscription tells every listener once; a hint after it reaches them, and a listener without onLost does not matter', async () => {
+    const { connection, subscribers, publish } = fakeRedis();
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const backend = backendOf(connection, logger as never);
+    cleanups.push(() => backend.close());
+    const lostA = vi.fn();
+    const lostB = vi.fn();
+    const heardA = vi.fn<(message: LiveMessage) => void>();
+    const heardB = vi.fn<(message: LiveMessage) => void>();
+    const heardC = vi.fn<(message: LiveMessage) => void>();
+    await backend.listen(heardA, lostA);
+    await backend.listen(heardB, lostB);
+    await backend.listen(heardC);
+    expect(subscribers[0]?.options?.onResume).toBeTypeOf('function');
+    expect(lostA).not.toHaveBeenCalled();
+    resume(subscribers[0]);
+    expect([lostA.mock.calls.length, lostB.mock.calls.length]).toEqual([1, 1]);
+    // The listener without an onLost is skipped without a word.
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    publish(hint);
+    expect([heardA.mock.calls.length, heardB.mock.calls.length, heardC.mock.calls.length]).toEqual([1, 1, 1]);
+    expect([lostA.mock.calls.length, lostB.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it('a listener whose start failed hears of no loss', async () => {
+    const { connection, subscribers } = fakeRedis(failing(1));
+    const backend = backendOf(connection);
+    cleanups.push(() => backend.close());
+    const lostA = vi.fn();
+    const lostB = vi.fn();
+    await expect(backend.listen(vi.fn(), lostA)).rejects.toThrow('subscribe refused');
+    await backend.listen(vi.fn(), lostB);
+    resume(subscribers[1]);
+    expect([lostA.mock.calls.length, lostB.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it('a listener that stopped, or the backend after close(), hears of no loss', async () => {
+    const { connection, subscribers } = fakeRedis([{ late: true }]);
+    const backend = backendOf(connection);
+    const lostA = vi.fn();
+    const lostB = vi.fn();
+    const stopA = await backend.listen(vi.fn(), lostA);
+    await backend.listen(vi.fn(), lostB);
+    await stopA();
+    resume(subscribers[0]);
+    expect([lostA.mock.calls.length, lostB.mock.calls.length]).toEqual([0, 1]);
+    await backend.close();
+    resume(subscribers[0]);
+    expect([lostA.mock.calls.length, lostB.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it('the return of a subscription that close() ended tells the listener of the newer one nothing', async () => {
+    const { connection, subscribers } = fakeRedis();
+    const backend = backendOf(connection);
+    cleanups.push(() => backend.close());
+    await backend.listen(vi.fn(), vi.fn());
+    await backend.close();
+    const lost = vi.fn();
+    await backend.listen(vi.fn(), lost);
+    expect(subscribers).toHaveLength(2);
+    // The old subscription's stop may still be pending when node-redis subscribes again: its onResume comes late.
+    resume(subscribers[0]);
+    expect(lost).not.toHaveBeenCalled();
+    resume(subscribers[1]);
+    expect(lost).toHaveBeenCalledTimes(1);
+  });
+
+  it('an onLost that throws is logged masked, whatever it throws, and holds back neither the next onLost nor the connection', async () => {
+    const error = vi.fn();
+    const { connection, subscribers } = fakeRedis();
+    const backend = backendOf(connection, { debug() {}, info() {}, warn: vi.fn(), error } as never);
+    cleanups.push(() => backend.close());
+    const throwers: unknown[] = [
+      new Error('failed with password=x'),
+      'a plain string',
+      {
+        toString() {
+          throw new Error('no text');
+        },
+      },
+    ];
+    for (const thrown of throwers) {
+      await backend.listen(vi.fn(), () => {
+        throw thrown;
+      });
+    }
+    const next = vi.fn();
+    await backend.listen(vi.fn(), next);
+    expect(() => resume(subscribers[0])).not.toThrow();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledTimes(3);
+    for (const call of error.mock.calls) expect(call[0]).toBe('A listener of the live backend failed to catch up');
+    const texts = error.mock.calls.map((call) => (call[1] as { exception: string }).exception);
+    expect(texts[0]).toContain('[redacted]');
+    expect(texts[0]).not.toContain('password=x');
+    expect(texts[1]).toContain('a plain string');
+    expect(texts[2]).toBe('[object Object]');
+  });
+
+  it('a logger that throws does not hold back the next onLost', async () => {
+    const error = vi.fn(() => {
+      throw new Error('logger down');
+    });
+    const { connection, subscribers } = fakeRedis();
+    const backend = backendOf(connection, { debug() {}, info() {}, warn() {}, error } as never);
+    cleanups.push(() => backend.close());
+    const next = vi.fn();
+    await backend.listen(vi.fn(), () => {
+      throw new Error('onLost failed');
+    });
+    await backend.listen(vi.fn(), next);
+    expect(() => resume(subscribers[0])).not.toThrow();
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("an onLost that stops a later listener, or closes the backend, means that listener is not told", async () => {
+    const { connection, subscribers } = fakeRedis();
+    const backend = backendOf(connection);
+    cleanups.push(() => backend.close());
+    const stops: (() => Promise<void>)[] = [];
+    const lostB = vi.fn();
+    const lostC = vi.fn();
+    await backend.listen(vi.fn(), () => void stops[0]!());
+    stops.push(await backend.listen(vi.fn(), lostB));
+    resume(subscribers[0]);
+    expect(lostB).not.toHaveBeenCalled();
+
+    const second = fakeRedis();
+    const closing = backendOf(second.connection);
+    // A listener that listens again right after the close() belongs to the newer subscription, which has not come back.
+    const heardC = vi.fn<(message: LiveMessage) => void>();
+    await closing.listen(vi.fn(), () => {
+      void closing.close();
+      void closing.listen(heardC, lostC).catch(() => undefined);
+    });
+    await closing.listen(heardC, lostC);
+    resume(second.subscribers[0]);
+    expect(lostC).not.toHaveBeenCalled();
+  });
+
+  it('an onLost that replaces the onLost of a later listener: the new one is called, the old one is not', async () => {
+    const { connection, subscribers } = fakeRedis();
+    const backend = backendOf(connection);
+    cleanups.push(() => backend.close());
+    const later = vi.fn();
+    const replaced = vi.fn();
+    const heardB = vi.fn<(message: LiveMessage) => void>();
+    await backend.listen(vi.fn(), () => void backend.listen(heardB, later));
+    await backend.listen(heardB, replaced);
+    resume(subscribers[0]);
+    expect(replaced).not.toHaveBeenCalled();
+    expect(later).toHaveBeenCalledTimes(1);
+  });
+
+  it('listen again with the same listener replaces its onLost; a call without one leaves it with none', async () => {
+    const { connection, subscribers } = fakeRedis();
+    const backend = backendOf(connection);
+    cleanups.push(() => backend.close());
+    const same = vi.fn<(message: LiveMessage) => void>();
+    const lostA = vi.fn();
+    const lostB = vi.fn();
+    await backend.listen(same, lostA);
+    await backend.listen(same, lostB);
+    resume(subscribers[0]);
+    expect([lostA.mock.calls.length, lostB.mock.calls.length]).toEqual([0, 1]);
+    await backend.listen(same);
+    resume(subscribers[0]);
+    expect(lostB).toHaveBeenCalledTimes(1);
+  });
+
+  it('a listener that stops a later one while a message is delivered: the later one does not get that message', async () => {
+    const { connection, publish } = fakeRedis();
+    const backend = backendOf(connection);
+    cleanups.push(() => backend.close());
+    let stopB!: () => Promise<void>;
+    const heardB = vi.fn<(message: LiveMessage) => void>();
+    await backend.listen(() => void stopB());
+    stopB = await backend.listen(heardB);
+    publish(hint);
+    expect(heardB).not.toHaveBeenCalled();
   });
 });

@@ -300,6 +300,18 @@ describe('the stream endpoint — GET /_marmeon/live', () => {
   });
 });
 
+describe('the memory backend delivers to the listeners that stand', () => {
+  it('a listener that stops a later one while a message is delivered: the later one does not get that message', async () => {
+    const backend = new MemoryLiveBackend();
+    let stopB!: () => Promise<void>;
+    const heardB = vi.fn();
+    await backend.listen(() => void stopB());
+    stopB = await backend.listen(heardB);
+    await backend.refresh('users.1', null, undefined);
+    expect(heardB).not.toHaveBeenCalled();
+  });
+});
+
 describe('the stream — hints, never data', () => {
   it('says hello with each channel’s sequence, then a hint per refresh: { channel, only, seq } — only to followers of the channel', async () => {
     const backend = new MemoryLiveBackend();
@@ -1266,17 +1278,21 @@ describe('a heartbeat keeps a stream alive behind a proxy with an idle timeout',
 
 describe.runIf(REDIS_URL)('the redis backend — every process hears every hint', () => {
   /** A process of the app: its own Redis connections (its own sockets), backend and hub. */
-  function processOf(prefix: string) {
+  function processOf(prefix: string, hubOptions: Partial<LiveHubOptions> = {}) {
     const connections = new RedisConnections({ connections: { default: { url: REDIS_URL!, prefix } }, logger: silent });
-    const backend = new RedisLiveBackend({ connection: connections.get(), script: defineRedisScript, logger: silent });
-    const hub = hubOf(backend);
+    const backend = new RedisLiveBackend({ connection: connections.get(), script: defineRedisScript, logger: silent, redactor: new Redactor() });
+    const hub = hubOf(backend, hubOptions);
+    // The copy the backend subscribes on: a test reads its client id to cut it.
+    const duplicated = vi.spyOn(connections.get(), 'duplicate');
     cleanups.push(async () => {
       // What the test left in Redis goes, whatever happened (a failing assertion included).
       const keys = await connections.get().command<string[]>(['KEYS', `${prefix}*`]);
       if (keys.length > 0) await connections.get().command(['DEL', ...keys]);
       await connections.close();
+      // `restoreMocks` is not configured.
+      duplicated.mockRestore();
     });
-    return { backend, hub, connections };
+    return { backend, hub, connections, duplicated };
   }
 
   it('a refresh in one process reaches a stream in the other — with the shared sequence', async () => {
@@ -1324,6 +1340,45 @@ describe.runIf(REDIS_URL)('the redis backend — every process hears every hint'
     expect(await backend.refresh('users.1', null, undefined)).toBe(1);
     await reader.waitFor(4);
     expect(reader.hints.map((hint) => hint.seq)).toEqual([1, 2, 3, 1]);
+  });
+
+  /**
+   * The hub's `retryMs` (50 s) lies outside the pause of a reconnect (1 to 10 s), so a stream that `reconnect()` closed tells from one closed otherwise.
+   * Two streams on different channels: every stream of the process must close. The subscriber is a RESP3 connection (the client's default), which
+   * runs commands while it is subscribed, so its id can be read after the streams opened. Only this process's own subscriber is cut: other test files run against the same Redis.
+   */
+  async function cutSubscription() {
+    const prefix = `marmeon-test-${crypto.randomUUID().slice(0, 8)}:`;
+    const one = processOf(prefix);
+    const two = processOf(prefix, { retryMs: 50_000 });
+    const users = await open(two.hub, ['users.1']);
+    const orders = await open(two.hub, ['orders.1'], { connection: 'tab-b-0001' });
+    await Promise.all([users.hello(), orders.hello()]);
+    const id = await two.duplicated.mock.results[0]!.value.command(['CLIENT', 'ID']);
+    expect(await one.connections.get().command(['CLIENT', 'KILL', 'ID', id])).toBe(1);
+    const closed = async (reader: LiveStreamReader) => {
+      await reader.waitFor(() => reader.ended, { timeout: { seconds: 3 }, what: 'the stream to close' });
+      // It reconnects (a pause of 1 to 10 s, `retry:`), it does not end.
+      expect(reader.events.map((each) => each.event)).not.toContain('end');
+      expect(reader.retryMs).toBeGreaterThanOrEqual(1000);
+      expect(reader.retryMs).toBeLessThanOrEqual(10_000);
+    };
+    return { one, two, users, orders, closed };
+  }
+
+  it('a subscription that was cut and came back makes every stream of the process connect again, and the hint sent meanwhile shows as missed', async () => {
+    const { one, two, users, orders, closed } = await cutSubscription();
+    // Lost in the gap, or published after the return: the stream is closed by then either way (the backend tells the hub
+    // before it delivers the first message after the gap), and the sequence in Redis counts the hint.
+    await one.backend.refresh('users.1', null, undefined);
+    await Promise.all([closed(users), closed(orders)]);
+    const again = await open(two.hub, ['users.1'], { lastEventId: users.events[0]!.id! });
+    expect(await again.hello()).toEqual({ seq: { 'users.1': 1 }, missed: ['users.1'] });
+  });
+
+  it('a subscription that was cut and came back closes every stream of the process even when no hint came', async () => {
+    const { users, orders, closed } = await cutSubscription();
+    await Promise.all([closed(users), closed(orders)]);
   });
 
   it('a session that ended in one process closes its streams in the other', async () => {

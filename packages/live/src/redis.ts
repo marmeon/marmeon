@@ -1,4 +1,4 @@
-import type { Logger } from '@marmeon/core';
+import type { Logger, Redactor } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
 import { messageText, parseMessage, type LiveBackend, type LiveMessage } from './backend.ts';
 
@@ -21,6 +21,7 @@ export interface RedisLiveDependencies {
   readonly connection: RedisConnection;
   readonly script: (name: string, lua: string) => RedisScript;
   readonly logger: Logger;
+  readonly redactor: Redactor;
 }
 
 /** A standing subscription: the connection copy it runs on and the function that ends it. */
@@ -35,18 +36,27 @@ interface Subscription {
  *
  * A hint published while Redis is unreachable is lost — the refresh logs it and the change stays without a hint; a stream that
  * reconnects later compares sequences and reloads only what it knows it missed.
+ *
+ * A subscription that breaks while the server runs gets nothing back from Redis for the gap, and no message reaches it until
+ * it is back. When it is, the backend tells every listener that gave an `onLost` before the first message after the gap, so
+ * the hub sends every stream to reconnect and catch up.
  */
 export class RedisLiveBackend implements LiveBackend {
   readonly #connection: RedisConnection;
   readonly #logger: Logger;
+  readonly #redactor: Redactor;
   readonly #refresh: RedisScript;
   readonly #channel: string;
   #subscription: Promise<Subscription> | undefined;
-  readonly #listeners = new Set<(message: LiveMessage) => void>();
+  /** Each listener with the function that tells it of a gap (none for a listener that gave no `onLost`). */
+  readonly #listeners = new Map<(message: LiveMessage) => void, (() => void) | undefined>();
+  /** Counts up with every `close()`: a subscription of an earlier count tells nobody of a gap, even while its stop is still pending. */
+  #generation = 0;
 
-  constructor({ connection, script, logger }: RedisLiveDependencies) {
+  constructor({ connection, script, logger, redactor }: RedisLiveDependencies) {
     this.#connection = connection;
     this.#logger = logger;
+    this.#redactor = redactor;
     this.#refresh = script('marmeon-live-refresh', REFRESH);
     this.#channel = connection.key('live');
   }
@@ -66,8 +76,8 @@ export class RedisLiveBackend implements LiveBackend {
     return values.map((value) => (value === null ? 0 : Number(value)));
   }
 
-  async listen(listener: (message: LiveMessage) => void): Promise<() => Promise<void>> {
-    this.#listeners.add(listener);
+  async listen(listener: (message: LiveMessage) => void, onLost?: () => void): Promise<() => Promise<void>> {
+    this.#listeners.set(listener, onLost);
     if (!this.#subscription) {
       // A failed start forgets itself only while it is still the stored one: a close() and a newer start may have come between.
       const pending: Promise<Subscription> = this.#subscribe().catch((error: unknown) => {
@@ -89,6 +99,7 @@ export class RedisLiveBackend implements LiveBackend {
   }
 
   async close(): Promise<void> {
+    this.#generation++;
     this.#listeners.clear();
     const subscription = this.#subscription;
     this.#subscription = undefined;
@@ -99,9 +110,14 @@ export class RedisLiveBackend implements LiveBackend {
 
   /** Subscribes on a copy of the connection; a subscription that fails closes the copy, so nothing of it stays open. */
   async #subscribe(): Promise<Subscription> {
+    const generation = this.#generation;
     const subscriber = this.#connection.duplicate();
     try {
-      return { subscriber, stop: await subscriber.subscribe(this.#channel, (text) => this.#hear(text)) };
+      // After close() the stop may still be pending, and the connection can call onResume until it resolves: only this count's own subscription tells of a gap.
+      const onResume = () => {
+        this.#resumed(generation);
+      };
+      return { subscriber, stop: await subscriber.subscribe(this.#channel, (text) => this.#hear(text), { onResume }) };
     } catch (error) {
       await subscriber.close().catch(() => undefined);
       throw error;
@@ -111,7 +127,37 @@ export class RedisLiveBackend implements LiveBackend {
   #hear(text: string): void {
     const message = parseMessage(text);
     if (!message) return void this.#logger.warn('A live message that is not one was published on the live channel; ignored', { channel: this.#channel });
-    for (const each of [...this.#listeners]) each(message);
+    for (const each of [...this.#listeners.keys()]) {
+      // A listener that an earlier one stopped hears nothing more.
+      if (this.#listeners.has(each)) each(message);
+    }
+  }
+
+  /**
+   * The subscription is back after a gap: Redis kept nothing of it, so every listener hears of the loss. It runs inside the
+   * connection's handler, so nothing may escape. A listener that an earlier `onLost` stopped (or `close()` ended) is not told.
+   */
+  #resumed(generation: number): void {
+    for (const listener of [...this.#listeners.keys()]) {
+      if (generation !== this.#generation) return;
+      const onLost = this.#listeners.get(listener);
+      if (!onLost) continue;
+      try {
+        onLost();
+      } catch (error) {
+        try {
+          let text: string;
+          try {
+            text = String(error);
+          } catch {
+            text = Object.prototype.toString.call(error);
+          }
+          this.#logger.error('A listener of the live backend failed to catch up', { exception: this.#redactor.text(text) });
+        } catch {
+          // Nothing left to report to.
+        }
+      }
+    }
   }
 
   #seqKey(channel: string): string {

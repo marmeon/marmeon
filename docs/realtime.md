@@ -370,11 +370,13 @@ covers its connection.
 
 A server subscribes to the backend before its port accepts connections (for up to five seconds, then it starts anyway), so a stream never misses the end of its session. An app that serves through its own server built on `createHttpKernel`, not `startServer`, has its first streams connect once more after the start.
 
+If the subscription to Redis breaks while the server runs, Redis keeps nothing for it. Until it is back, the streams of that process hear nothing. After it, every one of those streams connects again after a random pause of 1 to 10 seconds and is checked again. The tab loads what moved meanwhile, and a session that ended meanwhile is noticed at that check. A tab catches up instead of staying stale.
+
 ## Catching up
 
 Every hint carries its channel's sequence number. When a stream opens it says each channel's number, and the tab compares. A
-channel that moved while the tab was away reloads **once**, however many hints it missed: after a broken connection, a frozen tab
-or a restart of the server. Sequence numbers live a day after a channel's last hint, so a tab away longer reloads once anyway. With
+channel that moved while the tab was away reloads **once**, however many hints it missed: after a broken connection, a frozen tab,
+a broken subscription to Redis or a restart of the server. Sequence numbers live a day after a channel's last hint, so a tab away longer reloads once anyway. With
 the `database` driver a channel's number is the id of its last row in `live_hints`; it rises across channels and skips numbers,
 which is all a tab compares. The `memory` driver also forgets the channels hinted longest ago beyond 10 000, and counts on above every number it forgot.
 

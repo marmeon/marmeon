@@ -702,8 +702,18 @@ for (const { name, run, fresh } of targets) {
           const clock = { time: 1_700_000_000_000, now() { return this.time; } };
           const connectionsA = connectionsAt(target);
           const connectionsB = connectionsAt(target);
-          const { logger, logs } = recorder();
-          const gate = { failing: false, calls: 0, hold: undefined as Promise<void> | undefined, failStarts: 0 };
+          const { logger: base, logs } = recorder();
+          const gate = { failing: false, calls: 0, hold: undefined as Promise<void> | undefined, failStarts: 0, loggerThrows: false };
+          const errorLines: { message: string; context: unknown }[] = [];
+          const logger: typeof base = {
+            ...base,
+            error: (...args) => {
+              if (gate.loggerThrows) throw new Error('logger down');
+              errorLines.push({ message: args[0], context: args[1] });
+              base.error(...args);
+            },
+            child: () => logger,
+          };
           const hangs: { match: string; reached: number; open: Promise<void> }[] = [];
           const slow = (real: any) =>
             new Proxy(real, {
@@ -760,7 +770,7 @@ for (const { name, run, fresh } of targets) {
             return { reached: () => vi.waitFor(() => expect(entry.reached).toBeGreaterThan(0), { timeout: 10_000 }), release };
           };
           const levels = (level: string) => logs.filter((log) => log.level === level);
-          return { clock, backendA, backendB, connectionsB, gate, logs, levels, rounds, hold, hang };
+          return { clock, backendA, backendB, connectionsB, gate, logs, errorLines, levels, rounds, hold, hang };
         }
 
         it('a pause of the connection between two good polls tells the listener that rows may be gone, once, before the next message', async () => {
@@ -863,6 +873,104 @@ for (const { name, run, fresh } of targets) {
           expect(onLost).toHaveBeenCalledTimes(1);
           await rounds(5);
           expect(onLost).toHaveBeenCalledTimes(1);
+        });
+
+        /** A gap that tells: the connection fails, the clock travels past the limit, the connection works again. */
+        async function gapped(watch: Awaited<ReturnType<typeof watched>>, beforeReturn?: () => void) {
+          const { clock, gate, levels, rounds } = watch;
+          await rounds(2);
+          gate.failing = true;
+          await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
+          clock.time += LOST_AFTER_MS;
+          beforeReturn?.();
+          gate.failing = false;
+          await vi.waitFor(() => expect(levels('info')).toHaveLength(1), { timeout: 10_000 });
+          await rounds(3);
+        }
+
+        it('an onLost that stops a later listener means that listener is not told', async () => {
+          const watch = await watched();
+          let stopB!: () => Promise<void>;
+          const lostB = vi.fn();
+          await watch.backendA.listen(() => {}, () => void stopB());
+          stopB = await watch.backendA.listen(() => {}, lostB);
+          await gapped(watch);
+          expect(lostB).not.toHaveBeenCalled();
+        });
+
+        it('an onLost that closes the backend means the later listener is not told', async () => {
+          const watch = await watched();
+          const lostB = vi.fn();
+          const lostA = vi.fn(() => void watch.backendA.close());
+          await watch.backendA.listen(() => {}, lostA);
+          await watch.backendA.listen(() => {}, lostB);
+          // The close ends the loop, so there is no recovery line to wait for.
+          const { clock, gate, levels, rounds } = watch;
+          await rounds(2);
+          gate.failing = true;
+          await vi.waitFor(() => expect(levels('error')).toHaveLength(1), { timeout: 10_000 });
+          clock.time += LOST_AFTER_MS;
+          gate.failing = false;
+          await vi.waitFor(() => expect(lostA).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          expect(lostB).not.toHaveBeenCalled();
+        });
+
+        it('an onLost that replaces the onLost of a later listener: the new one is told, the old one is not', async () => {
+          const watch = await watched();
+          const heardB = () => {};
+          const replaced = vi.fn();
+          const later = vi.fn();
+          await watch.backendA.listen(() => {}, () => void watch.backendA.listen(heardB, later));
+          await watch.backendA.listen(heardB, replaced);
+          await gapped(watch);
+          expect(replaced).not.toHaveBeenCalled();
+          expect(later).toHaveBeenCalledTimes(1);
+        });
+
+        it('an onLost that throws is logged on level error with the text masked, whatever it throws', async () => {
+          const watch = await watched();
+          await watch.backendA.listen(() => {}, () => {
+            throw new Error('failed with password=x');
+          });
+          await watch.backendA.listen(() => {}, () => {
+            throw { toString() { throw new Error('no'); } };
+          });
+          await gapped(watch);
+          const failed = watch.errorLines.filter((line) => line.message === 'A listener of the live backend failed to catch up');
+          expect(failed).toHaveLength(2);
+          const texts = failed.map((line) => (line.context as { exception: string }).exception);
+          expect(texts[0]).toContain('[redacted]');
+          expect(texts[0]).not.toContain('password=x');
+          expect(texts[1]).toBe('[object Object]');
+        });
+
+        it('a throwing onLost and a throwing logger do not hold back the next onLost, and the round delivers', async () => {
+          const watch = await watched();
+          const lostB = vi.fn();
+          const heard: LiveMessage[] = [];
+          await watch.backendA.listen((message) => heard.push(message), () => {
+            throw new Error('onLost failed');
+          });
+          await watch.backendA.listen(() => {}, lostB);
+          await gapped(watch, () => {
+            watch.gate.loggerThrows = true;
+          });
+          expect(lostB).toHaveBeenCalledTimes(1);
+          await watch.backendB.refresh('orders.1', null, undefined);
+          await vi.waitFor(() => expect(heard).toHaveLength(1), { timeout: 10_000 });
+        });
+
+        it('a listener that stops a later one while a message is delivered: the later one does not get that message', async () => {
+          const { backendA, backendB, rounds } = await watched();
+          let stopB!: () => Promise<void>;
+          const heardB = vi.fn();
+          const heardA = vi.fn(() => void stopB());
+          await backendA.listen(heardA);
+          stopB = await backendA.listen(heardB);
+          await rounds(2);
+          await backendB.refresh('orders.1', null, undefined);
+          await vi.waitFor(() => expect(heardA).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+          expect(heardB).not.toHaveBeenCalled();
         });
 
         it('a shorter outage tells nothing', async () => {

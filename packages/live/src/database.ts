@@ -470,18 +470,31 @@ export class DatabaseLiveBackend implements LiveBackend {
 
   /** Tells every listener that rows may be gone unread; what a callback throws is logged and does not stop the loop. */
   #lostRows(): void {
-    for (const onLost of [...this.#listeners.values()]) {
+    for (const listener of [...this.#listeners.keys()]) {
+      // Read now, not from the snapshot: a listener that an earlier `onLost` stopped or replaced is told by what stands.
+      const onLost = this.#listeners.get(listener);
       if (!onLost) continue;
       try {
         onLost();
       } catch (error) {
-        this.#options.logger.error('A listener of the live backend failed to catch up', { exception: this.#options.redactor.text(String(error)) });
+        try {
+          let text: string;
+          try {
+            text = String(error);
+          } catch {
+            text = Object.prototype.toString.call(error);
+          }
+          this.#options.logger.error('A listener of the live backend failed to catch up', { exception: this.#options.redactor.text(text) });
+        } catch {
+          // Nothing left to report to.
+        }
       }
     }
   }
 
   #send(message: LiveMessage): void {
     for (const listener of [...this.#listeners.keys()]) {
+      if (!this.#listeners.has(listener)) continue;
       try {
         listener(message);
       } catch (error) {
