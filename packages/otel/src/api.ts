@@ -59,3 +59,34 @@ export function contextPropagates(api: OtelApi): boolean {
   const key = api.createContextKey('@marmeon/otel probe');
   return api.context.with(api.ROOT_CONTEXT.setValue(key, true), () => api.context.active().getValue(key) === true);
 }
+
+/** How flushing the SDK ended — `none`: its tracer provider has no `forceFlush()`. */
+export type SdkFlush = 'flushed' | 'none' | 'failed' | 'timed-out';
+
+/**
+ * Asks the SDK's tracer provider to export the spans it holds and waits at most `deadlineMs`. Never throws and never
+ * rejects: a throwing provider, a rejection or a missed deadline is an outcome. Only flushes — the SDK is the app's, so
+ * its `shutdown()` is never called.
+ */
+export function flushSdk(api: OtelApi, deadlineMs: number): Promise<SdkFlush> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<SdkFlush>((resolve) => {
+    timer = setTimeout(() => resolve('timed-out'), deadlineMs);
+  });
+  // Inside an async function a synchronous throw of an SDK adapter becomes a rejection, so it ends in the same `.catch`
+  // as a rejected flush — which stays attached when the deadline wins, so a late rejection is handled too.
+  const flushing = (async (): Promise<SdkFlush> => {
+    // The API registers a `ProxyTracerProvider` for every SDK, also one of a second copy of the API: its `getDelegate()` is
+    // the SDK's provider, and a provider without it is none to flush.
+    const provider: unknown = api.trace.getTracerProvider();
+    const getDelegate = (provider as { getDelegate?: unknown } | null)?.getDelegate;
+    if (typeof getDelegate !== 'function') return 'none';
+    const delegate: unknown = getDelegate.call(provider);
+    if ((typeof delegate !== 'object' && typeof delegate !== 'function') || delegate === null) return 'none';
+    const forceFlush = (delegate as { forceFlush?: unknown }).forceFlush;
+    if (typeof forceFlush !== 'function') return 'none';
+    await forceFlush.call(delegate);
+    return 'flushed';
+  })().catch((): SdkFlush => 'failed');
+  return Promise.race([flushing, deadline]).finally(() => clearTimeout(timer));
+}
