@@ -23,6 +23,12 @@ export interface RedisLiveDependencies {
   readonly logger: Logger;
 }
 
+/** A standing subscription: the connection copy it runs on and the function that ends it. */
+interface Subscription {
+  readonly subscriber: RedisConnection;
+  readonly stop: () => Promise<void>;
+}
+
 /**
  * Redis pub/sub: every process of the app hears every hint and every session that ended, over one subscriber
  * connection per process; the sequences are Redis keys (`<prefix>live:seq:<channel>`, a day after the last hint).
@@ -35,8 +41,7 @@ export class RedisLiveBackend implements LiveBackend {
   readonly #logger: Logger;
   readonly #refresh: RedisScript;
   readonly #channel: string;
-  #subscriber: RedisConnection | undefined;
-  #stop: Promise<() => Promise<void>> | undefined;
+  #subscription: Promise<Subscription> | undefined;
   readonly #listeners = new Set<(message: LiveMessage) => void>();
 
   constructor({ connection, script, logger }: RedisLiveDependencies) {
@@ -63,28 +68,50 @@ export class RedisLiveBackend implements LiveBackend {
 
   async listen(listener: (message: LiveMessage) => void): Promise<() => Promise<void>> {
     this.#listeners.add(listener);
-    this.#stop ??= (async () => {
-      this.#subscriber = this.#connection.duplicate();
-      return this.#subscriber.subscribe(this.#channel, (text) => {
-        const message = parseMessage(text);
-        if (!message) return void this.#logger.warn('A live message that is not one was published on the live channel; ignored', { channel: this.#channel });
-        for (const each of [...this.#listeners]) each(message);
+    if (!this.#subscription) {
+      // A failed start forgets itself only while it is still the stored one: a close() and a newer start may have come between.
+      const pending: Promise<Subscription> = this.#subscribe().catch((error: unknown) => {
+        if (this.#subscription === pending) this.#subscription = undefined;
+        throw error;
       });
-    })().catch((error: unknown) => {
-      this.#stop = undefined;
+      this.#subscription = pending;
+    }
+    const subscription = this.#subscription;
+    try {
+      await subscription;
+      // close() came while it subscribed: that start is closed once it stands, so nothing hears this listener.
+      if (this.#subscription !== subscription) throw new Error('The live backend closed while it subscribed.');
+    } catch (error) {
+      this.#listeners.delete(listener);
       throw error;
-    });
-    await this.#stop;
+    }
     return async () => void this.#listeners.delete(listener);
   }
 
   async close(): Promise<void> {
     this.#listeners.clear();
-    const stop = await this.#stop?.catch(() => undefined);
-    this.#stop = undefined;
-    await stop?.().catch(() => undefined);
-    await this.#subscriber?.close();
-    this.#subscriber = undefined;
+    const subscription = this.#subscription;
+    this.#subscription = undefined;
+    const open = await subscription?.catch(() => undefined);
+    await open?.stop().catch(() => undefined);
+    await open?.subscriber.close();
+  }
+
+  /** Subscribes on a copy of the connection; a subscription that fails closes the copy, so nothing of it stays open. */
+  async #subscribe(): Promise<Subscription> {
+    const subscriber = this.#connection.duplicate();
+    try {
+      return { subscriber, stop: await subscriber.subscribe(this.#channel, (text) => this.#hear(text)) };
+    } catch (error) {
+      await subscriber.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  #hear(text: string): void {
+    const message = parseMessage(text);
+    if (!message) return void this.#logger.warn('A live message that is not one was published on the live channel; ignored', { channel: this.#channel });
+    for (const each of [...this.#listeners]) each(message);
   }
 
   #seqKey(channel: string): string {

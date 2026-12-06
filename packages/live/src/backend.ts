@@ -26,7 +26,7 @@ export interface LiveBackend {
   end(scope: string): Promise<void>;
   /** The current sequence of each channel (0: no hint yet, or forgotten). */
   seqs(channels: readonly string[]): Promise<number[]>;
-  /** Hears every message — the first call starts listening (Redis: a connection of its own). Returns the function that stops. */
+  /** Hears every message — the first call starts listening (Redis: a connection of its own). Returns the function that stops. A start that fails rejects and keeps no listener; the next call tries again. */
   listen(listener: (message: LiveMessage) => void): Promise<() => Promise<void>>;
   close(): Promise<void>;
 }
