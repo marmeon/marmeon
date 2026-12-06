@@ -19,7 +19,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 const queued: { connection: string; queue: string; job: string }[] = [];
 /** What the jobs on the sync connection saw of their own context. */
 const ran: { job: string; queue: string; connection: string }[] = [];
-/** How often the factory of the provider connection `boom-x` ran — the fake must never run it. */
+/** How often the factory of the provider connection `boom-x` ran — the fake runs it only to check a priority and for a dispatch or read through `using(trx)`, as the real queue does. */
 const factoryRuns = { boom: 0 };
 
 class QueuedRecorder {
@@ -556,16 +556,19 @@ describe('the QueueFake with static queues and connections', () => {
     expect(fake.pending()).toEqual([]);
   });
 
-  it('builds no provider driver for a dispatch through a transaction the app began itself', async () => {
+  it('builds the provider driver of a connection when a dispatch goes through using(trx), and the dispatch records nothing', async () => {
     factoryRuns.boom = 0;
     await using ctx = await boot();
     const trx = await ctx.application.container.make(Connections).get().startTransaction().execute();
     try {
       const fake = new QueueFake(ctx.application.container).using(trx) as QueueFake;
-      await fake.dispatch(PlainJob, { n: 1 }, { connection: 'boom-x' });
-      await fake.bulk([[PlainJob, { n: 2 }]], { connection: 'boom-x' });
-      expect(fake.pending()).toHaveLength(2);
-      expect(factoryRuns.boom).toBe(0);
+      await expect(fake.dispatch(PlainJob, { n: 1 }, { connection: 'boom-x' })).rejects.toThrow('the factory of boom-x must not run');
+      await expect(fake.bulk([[PlainJob, { n: 2 }]], { connection: 'boom-x' })).rejects.toThrow('the factory of boom-x must not run');
+      await expect(fake.chain([[PlainJob, { n: 3 }]], { connection: 'boom-x' })).rejects.toThrow('the factory of boom-x must not run');
+      // The connection keeps the failure of its factory, so the later calls do not run it again.
+      expect(factoryRuns.boom).toBe(1);
+      expect(fake.dispatched(PlainJob)).toEqual([]);
+      expect(fake.pending()).toEqual([]);
     } finally {
       await trx.rollback().execute();
     }
