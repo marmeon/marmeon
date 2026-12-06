@@ -174,7 +174,7 @@ error, so run it under a supervisor that starts it again.
 | `<prefix>session:<key>` | Sessions. `<key>` is the SHA-256 of the session's id, never the id. |
 | `<prefix>queues:<queue>`, with `:delayed` and `:reserved`, and the set `<prefix>queues` | The queue. |
 | `<prefix>queues-priority:<queue>` | The jobs of the queue with a priority other than 0, in a sorted set scored by priority and the time a job became due; jobs with priority 0 wait in `queues:<queue>`. The queue's scripts touch it at every push, claim, acknowledgement with a successor, size, count and `queue:clear`, and a wait looks at it, also when no job has a priority (every claim reads it). An ACL key pattern must cover it (`~<prefix>queues-priority:*`), or those commands fail with `NOPERM`; the script then stops before it writes anything. The scripts call `ZADD`, `ZREM`, `ZPOPMIN`, `ZRANGE` and `ZCARD` on it and read the priority of a job's record with the `cjson` library that Redis scripts have. `queue:clear` calls `UNLINK` on it, on `queues:<queue>` and on its `:delayed` set. Every script of the queue also calls `TYPE` on the keys of the queue it writes, and stops before it writes anything when one holds a value of another type. See [Priorities](queues.md#priorities). |
-| `<prefix>queues-wake:<queue>` | The marker that a call to the queue's `wait` blocks on. The queue's scripts touch it at every push, claim, acknowledgement with a successor and release, whether or not anything waits: an ACL key pattern must cover it (`~<prefix>queues-wake:*`), or those commands fail with `NOPERM`. |
+| `<prefix>queues-wake:<queue>` | The marker that a call to the queue's `wait` blocks on. The queue's scripts touch it at every push, claim, acknowledgement with a successor and release, whether or not anything waits: an ACL key pattern must cover it (`~<prefix>queues-wake:*`), or those commands fail with `NOPERM`. The scripts call `ZSCORE` and `ZADD` on it, and `wait` blocks on it with `BZPOPMIN`. |
 | `<prefix>queues-batch:<id>`, with `:failed`, `:results` and `:order`, and `<prefix>queues-batch-members:<id>` | A batch or flow of the queue, written only when a batch, flow or result is stored. `<id>` is a UUID. `queues-batch:<id>` is a hash with the counters, the times and the continuations (as fields of the same hash); `queues-batch-members:<id>` is a hash with the state of each member; `:failed` and `:results` are hashes, `:order` is a list (a flow's members in order). An ACL key pattern must cover them (`~<prefix>queues-batch:*` and `~<prefix>queues-batch-members:*`), or `queue.batch()`, `findBatch()`, `cancelBatch()`, `job.batch.add()`, the start of a job that belongs to a batch and its acknowledgement fail with `NOPERM`; the script then stops before it writes anything. |
 | `<prefix>queues-batches` | The batches by the time they were created, in a sorted set. An ACL key pattern must cover it (`~<prefix>queues-batches`). |
 | `<prefix>queues-result:<id>`, and the sorted set `<prefix>queues-results` | The result of a job as a string that Redis removes a second after the result expired, and the ids of the results that are not a flow member's, scored by their expiry, so that a prune can count and remove them. An ACL key pattern must cover both (`~<prefix>queues-result:*` and `~<prefix>queues-results`). |
@@ -183,6 +183,27 @@ error, so run it under a supervisor that starts it again.
 
 `marmeon cache:clear` deletes only the cache's own keys, and never empties the whole Redis database: sessions, the queue and locks
 may live in the same one.
+
+### An ACL for the queue
+
+A Redis user of its own for the queue needs the keys and commands of the rows above. For an app whose prefix is `my-app:`:
+
+```sh
+redis-cli ACL SETUSER queue on '>a-long-password' resetkeys resetchannels -@all \
+  +evalsha +eval +rpush +lpop +llen +lrange +sadd +smembers \
+  +zadd +zrem +zcard +zscore +zrange +zrangebyscore +zremrangebyrank +zpopmin +bzpopmin \
+  +hset +hget +hmget +hgetall +hdel +hexists +hkeys +get +set +exists +del +unlink +type \
+  +client\|id +client\|unblock +ping \
+  '~my-app:queues' '~my-app:queues:*' '~my-app:queues-priority:*' '~my-app:queues-wake:*' \
+  '~my-app:queues-batch:*' '~my-app:queues-batch-members:*' '~my-app:queues-batches' \
+  '~my-app:queues-result:*' '~my-app:queues-results'
+```
+
+Give the queue a connection of its own with this user, as [More connections](#more-connections) shows: a URL with `queue:a-long-password@`, the same prefix as the key patterns, and `QUEUE_REDIS_CONNECTION` set to its name. The user covers the queue alone, so the cache, locks and sessions keep their own connection. When the URL names a database other than 0 (`/1`), add `+select`: the client selects it on every connect.
+
+`BZPOPMIN` and `CLIENT ID` serve the [blocking wait](#the-queues-blocking-wait): without them, `wait` fails, and a worker with `--block` logs a warning and polls instead (see [Waiting for a push](queues.md#waiting-for-a-push)). `CLIENT UNBLOCK` lets an aborted wait keep its connection. `PING` answers the [readiness check](#readiness) and lets a wait reuse its connection after a server error; without it, `/up/ready` fails for this connection.
+
+Grant the whole list before you deploy a release that adds to it. A key the user may not use stops a script at its first call that touches the key, before it writes anything. A command the user may not use fails only where the script calls it, and what the script wrote before stays, since a script does not roll back: a push without `ZSCORE` queues the job and then throws, so a caller that dispatches again queues it twice.
 
 ## Readiness
 
