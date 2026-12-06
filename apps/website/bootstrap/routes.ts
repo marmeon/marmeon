@@ -3,6 +3,8 @@
 // @marmeon-format 1
 
 import type { SearchController } from '../modules/docs/controllers/SearchController.ts';
+import type { ShowComparisonController } from '../modules/site/controllers/ShowComparisonController.ts';
+import type { ShowComparisonsController } from '../modules/site/controllers/ShowComparisonsController.ts';
 import type { ShowDocController } from '../modules/docs/controllers/ShowDocController.ts';
 import type { ShowDocSourceController } from '../modules/docs/controllers/ShowDocSourceController.ts';
 import type { ShowHomeController } from '../modules/docs/controllers/ShowHomeController.ts';
@@ -32,6 +34,8 @@ declare module '@marmeon/router' {
     'docs.markdown': { method: 'get'; path: '/docs/:file{[a-z0-9-]+\\.md}'; controller: typeof ShowDocSourceController };
     'docs.page': { method: 'get'; path: '/docs/:page'; controller: typeof ShowDocController };
     'docs.search': { method: 'get'; path: '/docs/search'; controller: typeof SearchController };
+    'site.compare': { method: 'get'; path: '/compare'; controller: typeof ShowComparisonsController };
+    'site.comparison': { method: 'get'; path: '/compare/:comparison{[a-z0-9-]+}'; controller: typeof ShowComparisonController };
     'site.home': { method: 'get'; path: '/'; controller: typeof ShowLandingController };
     'site.imprint': { method: 'get'; path: '/imprint'; controller: typeof ShowImprintController };
     'site.privacy': { method: 'get'; path: '/privacy'; controller: typeof ShowPrivacyController };
@@ -47,6 +51,8 @@ declare module '@marmeon/http/page' {
     'docs/LinePage': true;
     'docs/Page': true;
     'docs/Search': true;
+    'site/Comparison': true;
+    'site/Comparisons': true;
     'site/Landing': true;
     'site/Legal': true;
     'site/islands/RenderClock': true;
