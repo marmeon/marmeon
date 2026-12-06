@@ -3,6 +3,7 @@ import { SystemClock, type Clock } from '@marmeon/core';
 import type { MysqlTableShape } from '@marmeon/database/internal';
 import type { Connection } from '@marmeon/database';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
+import { decodeValue, encodeValue } from '../values.ts';
 
 /** The tables `marmeon make:cache-table` creates (the app owns the migration; the store types them itself). */
 export const CACHE_TABLE = 'cache';
@@ -77,22 +78,24 @@ export class DatabaseStore implements CacheStore, LockStore {
       await sql`delete from cache where "key" = ${k} and expiration <= ${now}`.execute(db);
       return undefined;
     }
-    return { value: JSON.parse(row.value) as unknown, expires: row.expiration === null ? null : Number(row.expiration) };
+    return { value: decodeValue(row.value), expires: row.expiration === null ? null : Number(row.expiration) };
   }
 
   async write(key: string, entry: CacheEntry): Promise<void> {
+    const text = encodeValue(entry.value, key);
     const { db, sql, driver } = await this.#use();
     const k = storedKey(driver, key);
     if (driver === 'mysql') {
-      await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires}) as new
+      await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires}) as new
         on duplicate key update value = new.value, expiration = new.expiration`.execute(db);
       return;
     }
-    await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires})
+    await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires})
       on conflict ("key") do update set value = excluded.value, expiration = excluded.expiration`.execute(db);
   }
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
+    const text = encodeValue(entry.value, key);
     const { db, sql, driver, isUniqueViolation } = await this.#use();
     const k = storedKey(driver, key);
     const now = this.#clock.now();
@@ -103,7 +106,7 @@ export class DatabaseStore implements CacheStore, LockStore {
       for (let attempt = 1; ; attempt++) {
         try {
           await sql`delete from cache where "key" = ${k} and expiration is not null and expiration <= ${now}`.execute(db);
-          await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires})`.execute(db);
+          await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires})`.execute(db);
           return true;
         } catch (error) {
           if (isUniqueViolation(error)) return false;
@@ -115,7 +118,7 @@ export class DatabaseStore implements CacheStore, LockStore {
       }
     }
     // Inserts a new row, or replaces an expired one; a live row stays and nothing is returned.
-    const { rows } = await sql`insert into cache ("key", value, expiration) values (${k}, ${serialize(entry.value)}, ${entry.expires})
+    const { rows } = await sql`insert into cache ("key", value, expiration) values (${k}, ${text}, ${entry.expires})
       on conflict ("key") do update set value = excluded.value, expiration = excluded.expiration
       where cache.expiration is not null and cache.expiration <= ${now}
       returning "key"`.execute(db);
@@ -318,9 +321,4 @@ export function storedKey(driver: DatabaseStoreConnection['driver'], key: string
   const points = [...key];
   if (points.length <= MYSQL_KEY_LIMIT) return key;
   return `${points.slice(0, MYSQL_KEY_PREFIX).join('')}#${createHash('sha256').update(key).digest('hex')}`;
-}
-
-/** JSON text; `undefined` (which JSON has not) is stored as `null`. */
-function serialize(value: unknown): string {
-  return JSON.stringify(value) ?? 'null';
 }

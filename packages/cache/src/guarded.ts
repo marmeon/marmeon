@@ -2,6 +2,7 @@ import type { Clock } from '@marmeon/core';
 import type { CacheDriver, CacheEntry, CacheStore, LockStore } from './cache.ts';
 import { CacheSetupError } from './errors.ts';
 import { withCode } from '@marmeon/core/internal';
+import { decodeValue, encodeValue } from './values.ts';
 
 const STORE_MEMBERS = ['read', 'write', 'add', 'increment', 'delete', 'clear'] as const;
 const LOCK_MEMBERS = ['lock', 'unlock', 'forceUnlock', 'lockOwner'] as const;
@@ -23,7 +24,7 @@ function missingMembers(made: unknown, members: readonly string[]): string[] {
 /**
  * The entries of a driver a provider brought, as the cache gets them: every key is checked here before the driver sees it, the
  * answers are held to the contract (`add` answers `true` only when it said so, `increment` an integer) and an entry past its expiry
- * is never served, whatever the driver kept. The driver's store is held privately and each member delegated.
+ * is never served, whatever the driver kept. A value reaches the driver as its JSON form. The driver's store is held privately and each member delegated.
  */
 export class GuardedStore implements CacheStore {
   readonly #store: CacheStore;
@@ -44,17 +45,24 @@ export class GuardedStore implements CacheStore {
   async read(key: string): Promise<CacheEntry | undefined> {
     const entry = await this.#store.read(keyOf('cache key', key));
     if (typeof entry !== 'object' || entry === null) return undefined;
+    // An entry without a value has none to serve: it counts as absent.
+    if (entry.value === undefined) return undefined;
     // Expiry is the contract's, not the driver's goodwill: an entry past it is gone.
     if (entry.expires !== null && (typeof entry.expires !== 'number' || entry.expires <= this.#clock.now())) return undefined;
     return entry;
   }
 
   async write(key: string, entry: CacheEntry): Promise<void> {
-    return this.#store.write(keyOf('cache key', key), entry);
+    const name = keyOf('cache key', key);
+    // The driver gets the value's JSON form, not the caller's object: no later mutation, no stateful toJSON() reaches it.
+    const text = encodeValue(entry.value, name);
+    return this.#store.write(name, { value: decodeValue(text), expires: entry.expires });
   }
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
-    return (await this.#store.add(keyOf('cache key', key), entry)) === true;
+    const name = keyOf('cache key', key);
+    const text = encodeValue(entry.value, name);
+    return (await this.#store.add(name, { value: decodeValue(text), expires: entry.expires })) === true;
   }
 
   async increment(key: string, by: number, expires: number | null): Promise<number> {

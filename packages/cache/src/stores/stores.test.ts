@@ -1,5 +1,7 @@
-import { readdirSync } from 'node:fs';
-import { err, ok } from '@marmeon/core';
+import { createHash } from 'node:crypto';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { err, errorCodeOf, ok } from '@marmeon/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreCache, type CacheStore, type LockStore } from '../cache.ts';
 import { RateLimiter } from '../rate-limiter.ts';
@@ -286,6 +288,164 @@ describe.each(storeKinds)('the %s store', (kind) => {
     });
   });
 
+  describe('values', () => {
+    const cyclic = (): unknown => {
+      const loop: Record<string, unknown> = {};
+      loop.self = loop;
+      return loop;
+    };
+    class Point {
+      x = 1;
+      area() {
+        return 0;
+      }
+    }
+    const refused: [string, () => unknown][] = [
+      ['a function', () => () => 1],
+      ['a symbol', () => Symbol('s')],
+      ['a BigInt', () => 10n],
+      ['a BigInt inside an object', () => ({ a: [1n] })],
+      ['a cycle', cyclic],
+      ['a toJSON() that throws', () => ({ toJSON: () => { throw new Error('x'); } })],
+      ['a toJSON() that returns nothing', () => ({ toJSON: () => undefined })],
+    ];
+
+    it('treats put() of undefined as removing the key', async () => {
+      const { cache } = await open();
+      await cache.put('k', undefined);
+      expect(await cache.get('k')).toBeUndefined();
+      expect(await cache.has('k')).toBe(false);
+      await cache.put('k', 'old');
+      await cache.put('k', undefined);
+      expect(await cache.get('k')).toBeUndefined();
+      expect(await cache.has('k')).toBe(false);
+    });
+
+    it('returns an undefined result of remember() without storing it', async () => {
+      const { cache } = await open();
+      const compute = vi.fn(() => undefined);
+      expect(await cache.remember('k', 60, compute)).toBeUndefined();
+      expect(await cache.remember('k', 60, compute)).toBeUndefined();
+      expect(compute).toHaveBeenCalledTimes(2);
+      expect(await cache.has('k')).toBe(false);
+    });
+
+    it('refuses add() of undefined with S11 and writes nothing', async () => {
+      const { cache } = await open();
+      const error = await cache.add('k', undefined).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TypeError);
+      expect(errorCodeOf(error)).toBe('S11');
+      expect(await cache.has('k')).toBe(false);
+    });
+
+    it.each(refused)('refuses put() of %s with S11 and keeps the old value', async (_name, make) => {
+      const { cache } = await open();
+      await cache.put('k', 'old');
+      const error = await cache.put('k', make()).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TypeError);
+      expect(errorCodeOf(error)).toBe('S11');
+      expect(await cache.get('k')).toBe('old');
+    });
+
+    it.each(refused)('refuses add() of %s with S11, also on a held key, and writes nothing', async (_name, make) => {
+      const { cache } = await open();
+      const free = await cache.add('free', make()).catch((caught: unknown) => caught);
+      expect(errorCodeOf(free)).toBe('S11');
+      expect(await cache.has('free')).toBe(false);
+      await cache.put('held', 'old');
+      const held = await cache.add('held', make()).catch((caught: unknown) => caught);
+      expect(errorCodeOf(held)).toBe('S11');
+      expect(await cache.get('held')).toBe('old');
+    });
+
+    it('refuses a remember() result without a JSON form with S11 and stores nothing', async () => {
+      const { cache } = await open();
+      const error = await cache.remember('k', 60, () => 10n).catch((caught: unknown) => caught);
+      expect(errorCodeOf(error)).toBe('S11');
+      expect(await cache.has('k')).toBe(false);
+    });
+
+    it('gives the same JSON form to a value on every store', async () => {
+      const { cache } = await open();
+      const cases: [unknown, unknown][] = [
+        [Number.NaN, null],
+        [Number.POSITIVE_INFINITY, null],
+        [{ a: Number.NaN, b: undefined, f() {} }, { a: null }],
+        [[undefined, () => 1, Symbol('s')], [null, null, null]],
+        [new Date(0), '1970-01-01T00:00:00.000Z'],
+        [new Map([[1, 2]]), {}],
+        [new Point(), { x: 1 }],
+      ];
+      for (const [value, expected] of cases) {
+        await cache.put('k', value);
+        const read = await cache.get('k');
+        expect(read).toStrictEqual(expected);
+        if (value instanceof Point) expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
+      }
+      await cache.put('k', -0);
+      expect(Object.is(await cache.get('k'), 0)).toBe(true);
+    });
+
+    it('lets remember() keep what compute() itself stored when it returns undefined', async () => {
+      const { cache } = await open();
+      const result = await cache.remember('k', 60, async () => {
+        await cache.put('k', 'other');
+        return undefined;
+      });
+      expect(result).toBeUndefined();
+      expect(await cache.get('k')).toBe('other');
+    });
+
+    it('stores null as a real value', async () => {
+      const { cache } = await open();
+      await cache.put('k', null);
+      expect(await cache.has('k')).toBe(true);
+      expect(await cache.get('k')).toBeNull();
+      expect(await cache.add('k2', null)).toBe(true);
+      expect(await cache.has('k2')).toBe(true);
+      const compute = vi.fn(() => null);
+      expect(await cache.remember('k3', 60, compute)).toBeNull();
+      expect(await cache.remember('k3', 60, compute)).toBeNull();
+      expect(compute).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a value over an expired entry, and add() of one on an expired key, without writing', async () => {
+      const { cache, pass } = await open();
+      await cache.put('k', 'old', 1);
+      await pass(1_100);
+      expect(errorCodeOf(await cache.put('k', 10n).catch((caught: unknown) => caught))).toBe('S11');
+      expect(await cache.has('k')).toBe(false);
+      expect(errorCodeOf(await cache.add('k', 10n).catch((caught: unknown) => caught))).toBe('S11');
+      expect(await cache.has('k')).toBe(false);
+      expect(await cache.add('k', 'fresh')).toBe(true);
+    });
+
+    it('refuses a lock owner that is no text or empty, before any lock is taken', async () => {
+      const { cache } = await open();
+      expect(() => cache.lock('n', 60, Symbol('o') as never)).toThrow(/non-empty string/);
+      expect(() => cache.lock('n', 60, '')).toThrow(/non-empty string/);
+      expect(() => cache.lock('n', 60, 7 as never)).toThrow(/non-empty string/);
+      // No lock was taken, and a probe lock is not shared with a refused one.
+      const first = cache.lock('n', 60);
+      expect(await first.get()).toBe(true);
+      expect(await cache.lock('n', 60).get()).toBe(false);
+    });
+
+    it('never puts the text of a thrown error or a property name into the S11 message', async () => {
+      const { cache } = await open();
+      const throwing = await cache.put('k', { toJSON: () => { throw new Error('secret-123'); } }).catch((caught: unknown) => caught);
+      expect(errorCodeOf(throwing)).toBe('S11');
+      expect((throwing as Error).message).not.toContain('secret-123');
+      expect(((throwing as Error).cause as Error).message).toBe('secret-123');
+      const loop: Record<string, unknown> = {};
+      loop['alice@example.com'] = loop;
+      const cycle = await cache.put('k', loop).catch((caught: unknown) => caught);
+      expect(errorCodeOf(cycle)).toBe('S11');
+      expect((cycle as Error).message).not.toContain('alice@example.com');
+      expect((cycle as Error).cause).toBeInstanceOf(Error);
+    });
+  });
+
   if (kind === 'file') {
     it('names files by the key hash and keeps locks (and guards) out of the entries', async () => {
       const { cache, target } = await open();
@@ -297,6 +457,32 @@ describe.each(storeKinds)('the %s store', (kind) => {
       expect(readdirSync(directory).filter((name) => /^[0-9a-f]{64}$/.test(name))).toHaveLength(2);
       await cache.flush();
       expect(readdirSync(directory)).toEqual(['locks']);
+    });
+
+    describe('files an earlier version wrote for undefined', () => {
+      const entryFile = (directory: string, key: string, locks = false) => join(directory, ...(locks ? ['locks'] : []), createHash('sha256').update(key).digest('hex'));
+
+      it.each([['with an expiry', true], ['without one', false]])('counts a file without a value as absent (%s)', async (_name, withExpiry) => {
+        const { cache, target, clock } = await open();
+        const directory = (target as { directory: string }).directory;
+        const body = withExpiry ? JSON.stringify({ expires: clock.now() + 60_000 }) : JSON.stringify({ expires: null });
+        writeFileSync(entryFile(directory, 'legacy'), body);
+        expect(await cache.has('legacy')).toBe(false);
+        expect(await cache.get('legacy')).toBeUndefined();
+        const compute = vi.fn(() => 'computed');
+        expect(await cache.remember('legacy', 60, compute)).toBe('computed');
+        expect(compute).toHaveBeenCalledTimes(1);
+        writeFileSync(entryFile(directory, 'legacy2'), body);
+        expect(await cache.add('legacy2', 'fresh')).toBe(true);
+        expect(await cache.get('legacy2')).toBe('fresh');
+      });
+
+      it('keeps a live lock file without a value held', async () => {
+        const { cache, target, clock } = await open();
+        const directory = (target as { directory: string }).directory;
+        writeFileSync(entryFile(directory, 'busy', true), JSON.stringify({ expires: clock.now() + 60_000 }));
+        expect(await cache.lock('busy', 60).get()).toBe(false);
+      });
     });
 
     it('survives a restart: a second store on the same directory reads what the first wrote', async () => {

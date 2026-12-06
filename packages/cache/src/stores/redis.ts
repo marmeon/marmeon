@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { RedisConnection, RedisScript } from '@marmeon/redis';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
+import { decodeValue, encodeValue } from '../values.ts';
 
 /** A named Lua script (the shape of `defineRedisScript` — built here, as @marmeon/redis is an optional peer). */
 function script(name: string, lua: string): RedisScript {
@@ -59,22 +60,24 @@ export class RedisStore implements CacheStore, LockStore {
     const name = redis.key(`cache:${key}`);
     const [value, ttl] = await Promise.all([redis.command<string | null>(['GET', name]), redis.command<number>(['PTTL', name])]);
     if (value === null || ttl === -2) return undefined; // -2: expired between the two replies
-    return { value: JSON.parse(value) as unknown, expires: ttl >= 0 ? this.#clock.now() + ttl : null };
+    return { value: decodeValue(value), expires: ttl >= 0 ? this.#clock.now() + ttl : null };
   }
 
   async write(key: string, entry: CacheEntry): Promise<void> {
+    const text = encodeValue(entry.value, key);
     const redis = await this.#connection();
     const name = redis.key(`cache:${key}`);
     const ms = this.#remaining(entry.expires);
-    if (ms === undefined) await redis.command(['SET', name, serialize(entry.value)]);
+    if (ms === undefined) await redis.command(['SET', name, text]);
     else if (ms <= 0) await redis.command(['DEL', name]); // already expired
-    else await redis.command(['SET', name, serialize(entry.value), 'PX', ms]);
+    else await redis.command(['SET', name, text, 'PX', ms]);
   }
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
+    const text = encodeValue(entry.value, key);
     const redis = await this.#connection();
     const ms = this.#remaining(entry.expires);
-    const args = ['SET', redis.key(`cache:${key}`), serialize(entry.value), 'NX', ...(ms === undefined ? [] : ['PX', Math.max(1, ms)])];
+    const args = ['SET', redis.key(`cache:${key}`), text, 'NX', ...(ms === undefined ? [] : ['PX', Math.max(1, ms)])];
     return (await redis.command(args)) === 'OK';
   }
 
@@ -124,10 +127,6 @@ export class RedisStore implements CacheStore, LockStore {
   #remaining(expires: number | null): number | undefined {
     return expires === null ? undefined : Math.ceil(expires - this.#clock.now());
   }
-}
-
-function serialize(value: unknown): string {
-  return JSON.stringify(value) ?? 'null';
 }
 
 /** A key as a literal in a `SCAN MATCH` pattern. */

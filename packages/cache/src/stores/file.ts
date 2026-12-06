@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { SystemClock, type Clock } from '@marmeon/core';
 import { withFileGuard } from '@marmeon/core/internal';
 import type { CacheEntry, CacheStore, LockStore } from '../cache.ts';
+import { encodeValue } from '../values.ts';
 
 /** A guard older than this was left by a process that died inside its few-microsecond critical section. */
 const STALE_GUARD_MS = 2_000;
@@ -12,6 +13,11 @@ const STALE_GUARD_MS = 2_000;
 const GUARD_TIMEOUT_MS = 10_000;
 
 const ENTRY = /^[0-9a-f]{64}$/;
+
+/** A file written for `undefined` by an earlier version has no `value`: it counts as absent (never a falsy test — 0, false, '' and null are values). */
+function hasValue(entry: CacheEntry): boolean {
+  return typeof entry === 'object' && entry !== null && Object.hasOwn(entry, 'value');
+}
 
 /**
  * One JSON file per key (named by its hash) with its expiry inside, written atomically (temporary file + rename).
@@ -34,19 +40,20 @@ export class FileStore implements CacheStore, LockStore {
 
   async read(key: string): Promise<CacheEntry | undefined> {
     const entry = await this.#readFile(this.#path(key));
-    return entry && this.#isAlive(entry) ? entry : undefined;
+    return entry && hasValue(entry) && this.#isAlive(entry) ? entry : undefined;
   }
 
   async write(key: string, entry: CacheEntry): Promise<void> {
-    await this.#writeFile(this.#path(key), entry);
+    await this.#writeFile(this.#path(key), encodeValue(entry.value, key), entry.expires);
   }
 
   add(key: string, entry: CacheEntry): Promise<boolean> {
+    const text = encodeValue(entry.value, key);
     const file = this.#path(key);
     return this.#guarded(file, async () => {
       const current = await this.#readFile(file);
-      if (current && this.#isAlive(current)) return false;
-      await this.#writeFile(file, entry);
+      if (current && hasValue(current) && this.#isAlive(current)) return false;
+      await this.#writeFile(file, text, entry.expires);
       return true;
     });
   }
@@ -56,9 +63,9 @@ export class FileStore implements CacheStore, LockStore {
     return this.#guarded(file, async () => {
       const current = await this.#readFile(file);
       const counting = current && this.#isAlive(current) && Number.isSafeInteger(current.value);
-      const next: CacheEntry = counting ? { value: (current.value as number) + by, expires: current.expires } : { value: by, expires };
-      await this.#writeFile(file, next);
-      return next.value as number;
+      const next = counting ? (current.value as number) + by : by;
+      await this.#writeFile(file, JSON.stringify(next), counting ? current.expires : expires);
+      return next;
     });
   }
 
@@ -78,7 +85,7 @@ export class FileStore implements CacheStore, LockStore {
     return this.#guarded(file, async () => {
       const current = await this.#readFile(file);
       if (current && this.#isAlive(current) && current.value !== owner) return false;
-      await this.#writeFile(file, { value: owner, expires });
+      await this.#writeFile(file, JSON.stringify(owner), expires);
       return true;
     });
   }
@@ -139,9 +146,11 @@ export class FileStore implements CacheStore, LockStore {
     }
   }
 
-  async #writeFile(file: string, entry: CacheEntry): Promise<void> {
+  /** `text`: the value as JSON, written as it is — the same bytes as `JSON.stringify({ value, expires })`. */
+  async #writeFile(file: string, text: string, expires: number | null): Promise<void> {
+    if (typeof text !== 'string') throw new TypeError('A cache file holds JSON text.');
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify(entry), { mode: 0o600 });
+    await writeFile(temporary, `{"value":${text},"expires":${JSON.stringify(expires)}}`, { mode: 0o600 });
     await rename(temporary, file);
   }
 

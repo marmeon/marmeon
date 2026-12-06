@@ -294,6 +294,8 @@ What a store must guarantee:
 - **`add` is atomic.** Of two calls at once for one key, one writes. It writes only when the key is absent or expired.
 - **`increment` is atomic.** Two processes counting at once never lose a count. A missing, expired or non-integer key starts
   over at `by` with the given expiry; an existing integer keeps its expiry, so a rate limit window does not restart with every hit.
+- **Values have a JSON form.** `write` and `add` get a value that survives `JSON.stringify()` and is never `undefined`. `read`
+  returns what `JSON.parse(JSON.stringify(value))` gives, so every store reads a value back alike.
 - **Expiry is the store's.** `read` returns no entry past its `expires`. The framework drops an entry that does come back
   expired, but an expired entry that `add` still treats as present blocks the next writer.
 - **`clear` removes entries and never a lock.** `marmeon cache:clear` must not free what a running job holds. This is why
@@ -307,8 +309,9 @@ What a lock store must guarantee:
 - **A lock expires.** A holder that crashed cannot block everyone forever; `lockOwner` returns nothing for an expired lock.
 
 The framework hands the driver only text as keys, lock names and owners, answers `true` only when the driver returned exactly
-`true`, and never serves an entry past its expiry. These are checks on top of the contract, not a replacement for it: whether a
-lock is atomic across processes is the driver's to guarantee.
+`true`, and never serves an entry past its expiry. It refuses a value without a JSON form with S11 before the driver sees
+it, and hands the driver the value's JSON form. These are checks on top of the contract, not a replacement for it: whether
+a lock is atomic across processes is the driver's to guarantee.
 
 `prune` is optional on both halves. `marmeon cache:prune` calls each one that has it and adds up the counts; when neither has
 it, the command says the entries expire on their own. A store that expires entries itself, as Redis does, leaves it out.

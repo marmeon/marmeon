@@ -1,4 +1,4 @@
-import { createApplication, Logger, SystemClock, type Application, type ServiceProviderClass } from '@marmeon/core';
+import { createApplication, errorCodeOf, Logger, SystemClock, type Application, type ServiceProviderClass } from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { silent } from './__fixtures__/stores.ts';
 import { Cache, StoreCache, type CacheDriver, type CacheDriverFactory, type CacheEntry, type CacheStore, type LockStore } from './cache.ts';
@@ -14,6 +14,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 class DictStore implements CacheStore {
   readonly entries = new Map<string, CacheEntry>();
   readonly keys: unknown[] = [];
+  readonly deleted: string[] = [];
   pruned = 0;
   prune?: () => Promise<number>;
   readonly #keepsExpired: boolean;
@@ -42,6 +43,7 @@ class DictStore implements CacheStore {
     return value;
   }
   async delete(key: string): Promise<void> {
+    this.deleted.push(key);
     this.entries.delete(key);
   }
   async clear(): Promise<void> {
@@ -166,9 +168,55 @@ describe('a cache driver of a provider', () => {
       expect(locks.calls).toEqual([['lock', '7', expect.any(String)]]);
       locks.calls.length = 0;
       // An owner that is empty would match a lock with no owner: refused before the driver sees it.
-      await expect(cache.lock('report', 5, '').get()).rejects.toThrow(/non-empty string/);
-      await expect(cache.lock('report', 5, '').release()).rejects.toThrow(/non-empty string/);
+      expect(() => cache.lock('report', 5, '')).toThrow(/non-empty string/);
       expect(locks.calls).toEqual([]);
+    });
+
+    it('never lets the driver see a value without a JSON form, and turns put() of undefined into a delete', async () => {
+      const store = new DictStore();
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const cache = app.container.make(Cache);
+      await cache.put('k', 'kept');
+      store.keys.length = 0;
+      store.deleted.length = 0;
+      const put = await cache.put('k', () => 1).catch((caught: unknown) => caught);
+      const add = await cache.add('k', 10n).catch((caught: unknown) => caught);
+      expect(errorCodeOf(put)).toBe('S11');
+      expect(errorCodeOf(add)).toBe('S11');
+      // add() reads the key first, so a driver that saw the call would have recorded it.
+      expect(store.keys).toEqual([]);
+      expect(store.entries.get('k')?.value).toBe('kept');
+      await cache.put('k', undefined);
+      expect(store.keys).toEqual([]);
+      expect(store.deleted).toEqual(['k']);
+      expect(store.entries.has('k')).toBe(false);
+    });
+
+    it('hands the driver the JSON form of a value, never the caller\'s object', async () => {
+      const store = new DictStore();
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })]);
+      const cache = app.container.make(Cache);
+      await cache.put('date', new Date(0));
+      expect(await cache.get('date')).toBe('1970-01-01T00:00:00.000Z');
+      expect(store.entries.get('date')?.value).toBe('1970-01-01T00:00:00.000Z');
+      let calls = 0;
+      await cache.put('stateful', { toJSON: () => (++calls === 1 ? 1 : undefined) });
+      expect(store.entries.get('stateful')?.value).toBe(1);
+      expect(await cache.add('stateful2', { toJSON: () => (++calls === 2 ? 2 : undefined) })).toBe(true);
+      expect(store.entries.get('stateful2')?.value).toBe(2);
+      const object = { a: 1 };
+      await cache.put('object', object);
+      object.a = 2;
+      expect(await cache.get('object')).toEqual({ a: 1 });
+    });
+
+    it('counts an entry a driver returns without a value as absent', async () => {
+      const store = new DictStore();
+      store.entries.set('p:k', { value: undefined, expires: null });
+      await using app = await boot([pluginProvider('DictPackage', { dict: dict(store) })], { CACHE_PREFIX: 'p:' });
+      const cache = app.container.make(Cache);
+      expect(await cache.has('k')).toBe(false);
+      expect(await cache.get('k')).toBeUndefined();
     });
 
     it('refuses what is no text when it reaches the wrapper', async () => {

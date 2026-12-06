@@ -127,8 +127,30 @@ never share a value, a count or a lock.
 | `ttlSeconds(key)` | Seconds until the key expires, or `undefined`. |
 | `flush()` | Removes every entry. Locks stay. |
 
-Values are stored as JSON, so they must survive `JSON.stringify()`: a `Date` comes back as a string. Expiry follows the app's
-clock, so `app.travel()` in a test moves it, except on Redis, whose keys expire by Redis' own clock.
+Expiry follows the app's clock, so `app.travel()` in a test moves it, except on Redis, whose keys expire by Redis' own clock.
+
+### Values
+
+The cache stores `JSON.stringify(value)` and reads it back with `JSON.parse()`. Every driver does the same, so a value reads
+back alike whether you run `memory` in a test and `redis` in production.
+
+The cache refuses a value that has no JSON form with a `TypeError` and error [S11](errors.md#server-error-codes). It checks
+before it writes, so nothing is written and a value already stored under the key stays. Refused are a function, a symbol, a
+`BigInt` (also inside an object or a list), an object that refers to itself, and a value whose own `toJSON()` throws or returns
+nothing. A nested `toJSON()` that returns nothing drops its field, like `undefined`.
+
+Everything else follows the rules of JSON, on every driver:
+
+- `NaN` and `Infinity` come back as `null`, and `-0` as `0`.
+- A `Date` comes back as its ISO string, a `Map` or a `Set` as `{}`, and a class instance as a plain object with its own fields.
+- In an object, a field that is `undefined`, a function or a symbol disappears. In a list, each becomes `null`.
+
+`undefined` means no value. `put(key, undefined)` removes the key, `remember()` returns an `undefined` result without storing it
+(the next call computes again), and `add(key, undefined)` throws S11, because there is nothing to write when the key is free.
+To cache a miss, return `null` from `compute`.
+
+Entries written before this version read as follows. A `database` or `redis` entry written for `undefined`, a function or a
+symbol reads `null` until it is overwritten or expires. A `file` entry without a value counts as absent.
 
 `add()` and `increment()` are atomic in every store, and across processes in the `file`, `database` and `redis` stores. Of two
 `add()` calls at once, exactly one stores its value. Two processes that count at once never lose a count. A new key of
@@ -183,7 +205,7 @@ export class ExportNotesController extends Controller {
 - **`forceRelease()`** frees it, whoever holds it. **`owned()`** says whether this object holds it now.
 
 Each lock object has a random owner token. `cache.lock(name, ttl, owner)` makes an object with a known owner, so a job can
-release a lock that a request took, given the lock's `owner`. The time to live must be positive.
+release a lock that a request took, given the lock's `owner`. The time to live must be positive, and `owner` a non-empty string.
 
 ```ts
 const exported = await this.#cache.lock('report', 60).get(() => this.#exports.build(ctx.user.id));
