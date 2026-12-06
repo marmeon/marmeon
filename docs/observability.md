@@ -213,7 +213,10 @@ OTEL_SERVICE_NAME=notes OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 NODE_O
   start warns.
 - **The propagator** reads a caller's `traceparent` header, which becomes a link, as [below](#a-callers-traceparent).
 - **No `SIGTERM` handler.** `marmeon` stops the server gracefully, and the provider flushes the SDK's spans when the app shuts
-  down, for at most two seconds. The spans of the last requests and jobs are exported.
+  down, for at most two seconds. The spans of the last requests and jobs are exported. If the SDK fails to flush or needs
+  longer, the provider writes a warning to the `otel` logger, and the app keeps shutting down. The provider calls only
+  `forceFlush()`, never `shutdown()`: if you want your tracer provider to close its exporters, call its `shutdown()`
+  yourself, after the app has stopped.
 - **Without an SDK** the provider subscribes to nothing: no span, no cost, no error.
 
 `@opentelemetry/sdk-node` starts in one line with `new NodeSDK({ traceExporter }).start()`, which registers the context manager
