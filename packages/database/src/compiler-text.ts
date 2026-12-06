@@ -1,6 +1,9 @@
 import { withCode } from '@marmeon/core/internal';
 import { AliasNode, BinaryOperationNode, OperatorNode, RawNode, UnaryOperationNode, ValueNode, type OperationNode } from 'kysely';
 
+/** What starts a comment on every driver: `--` to the end of the line, `/*` to its close. */
+export const COMMENT_STARTS: readonly string[] = ['--', '/*'];
+
 // The text Kysely writes into a statement as it is, checked where Marmeon's three query compilers write it: every statement of
 // every connection passes one of them (the app's, `infrastructure()`, `withoutPlugins()`), so a refusal here sends nothing.
 
@@ -33,6 +36,31 @@ export function refuseExplainFormat(format: unknown): void {
       `The explain format ${JSON.stringify(format)} is no plain identifier, and the compiler writes it into the statement as it is — the query was not sent. Use a plain name such as json. See docs/queries.md#writing-queries.`,
     ),
   );
+}
+
+/**
+ * Refuses an operator whose text contains the start of a comment: Kysely writes an operator into the statement as it is, and writes the
+ * statement on one line, so a comment would swallow the rest of it (the conditions after it, a soft-delete filter). None of the operators
+ * Kysely's builders accept contains one; only a hand-built `OperatorNode` can. An operator that is no string is refused too.
+ */
+export function refuseOperator(operator: unknown, commentStarts: readonly string[]): void {
+  if (typeof operator === 'string' && !commentStarts.some((start) => operator.includes(start))) return;
+  if (typeof operator !== 'string') throw new Error(withCode('D10', 'This query has an operator that is no string, so the statement was not compiled and nothing was sent. See docs/queries.md#writing-queries.'));
+  throw new Error(
+    withCode(
+      'D10',
+      `The operator ${JSON.stringify(operator)} contains the start of an SQL comment, and the compiler writes it into the statement as it is — the query was not sent. Use one of the operators the query builder accepts, or sql\`…\`. See docs/queries.md#writing-queries.`,
+    ),
+  );
+}
+
+/**
+ * Refuses a JSON operator other than `->` and `->>`, the only ones the builder writes there: Kysely writes it right against what follows
+ * it, with no space (`"a"->'b'`), so another operator could join that into a comment (`/` before `*`, `-` before `-1`).
+ */
+export function refuseJsonOperator(operator: OperationNode | undefined): void {
+  if (operator === undefined || (OperatorNode.is(operator) && (operator.operator === '->' || operator.operator === '->>'))) return;
+  throw new Error(withCode('D10', 'A JSON reference in this query has an operator other than -> and ->>, which the compiler writes against what follows it — the query was not sent. See docs/queries.md#writing-queries.'));
 }
 
 /**

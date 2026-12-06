@@ -1,4 +1,12 @@
 import {
+  BinaryOperationNode,
+  ColumnNode,
+  JSONOperatorChainNode,
+  JSONPathNode,
+  JSONReferenceNode,
+  ReferenceNode,
+  SelectAllNode,
+  type OperationNode,
   DummyDriver,
   ExpressionWrapper,
   OperatorNode,
@@ -33,6 +41,7 @@ import { createSqliteDialect, RowLockFreeCompiler } from './sqlite.ts';
 
 interface Tables {
   items: { x: number };
+  t: { flags: number; tenant_id: number };
 }
 
 const offline = (adapter: () => DialectAdapter, introspector: (db: Kysely<any>) => any, compiler: () => QueryCompiler): Kysely<Tables> =>
@@ -101,6 +110,46 @@ describe.each(Object.entries(drivers))('the text Kysely writes as it is, on %s',
     expect(() => explained('json; drop table x')).toThrow(D10);
     expect(explained('json')).toContain('json');
   });
+
+  it('refuses an operator built by hand that contains the start of a comment', () => {
+    const using = (operator: string) =>
+      db.selectFrom('items').selectAll().where(() => new ExpressionWrapper(BinaryOperationNode.create(ValueNode.createImmediate(1), OperatorNode.create(operator as never), ValueNode.createImmediate(1))) as never);
+    for (const operator of ['--', '= 1 --', '/*', '= /* x */']) expect(() => using(operator).compile()).toThrow(D10);
+    expect(() => select(() => new ExpressionWrapper(UnaryOperationNode.create(OperatorNode.create('not --' as never), ValueNode.createImmediate(1)))).compile()).toThrow(D10);
+    expect(using('=').compile().sql).toContain('1 = 1');
+    for (const operator of [undefined, 1, {}, new String('=')]) expect(() => using(operator as never).compile()).toThrow(/^\[marmeon:D10\] This query has an operator that is no string/);
+  });
+
+  it('refuses a JSON operator built by hand other than -> and ->>, which is written against what follows it', () => {
+    const chain = (operator: string, value: OperationNode) =>
+      db.selectFrom('items').selectAll().where(() => new ExpressionWrapper(JSONReferenceNode.create(ReferenceNode.create(ColumnNode.create('x')), JSONOperatorChainNode.cloneWithValue(JSONOperatorChainNode.create(OperatorNode.create(operator as never)), value as never))) as never);
+    expect(() => chain('/', SelectAllNode.create()).compile()).toThrow(D10);
+    expect(() => chain('-', ValueNode.createImmediate(-1)).compile()).toThrow(D10);
+    const path = JSONReferenceNode.create(ReferenceNode.create(ColumnNode.create('x')), JSONPathNode.create(OperatorNode.create('-' as never)));
+    expect(() => db.selectFrom('items').selectAll().where(() => new ExpressionWrapper(path) as never).compile()).toThrow(D10);
+    expect(db.selectFrom('items').select((eb) => eb.ref('x', '->>').key('a' as never).as('a')).compile().sql).toContain('->>');
+  });
+});
+
+// Kysely accepts `#` as an operator (XOR on Postgres) and writes a statement on one line: on MySQL `#` starts a comment to its end.
+describe('the operator # on MySQL', () => {
+  const mysql = drivers.mysql;
+  const forms = {
+    'a delete whose other conditions would be a comment': () => mysql.deleteFrom('t').where((eb) => eb(eb('flags', '#', 4), '=', 0)).where('tenant_id', '=', 7),
+    'an update that sets a column with it': () => mysql.updateTable('t').set((eb) => ({ flags: eb('flags', '#', 1) })).where('tenant_id', '=', 7),
+    'a where with it': () => mysql.selectFrom('t').selectAll().where('flags', '#' as never, 4).where('tenant_id', '=', 7),
+  };
+
+  it.each(Object.entries(forms))('refuses %s with D29', (_, query) => {
+    expect(() => query().compile()).toThrow(/^\[marmeon:D29\] MySQL has no # operator/);
+  });
+
+  it('is refused on MySQL only, and in a hand-built operator that contains it', () => {
+    expect(drivers.pgsql.selectFrom('t').selectAll().where('flags', '#' as never, 4).compile().sql).toContain('"flags" # $1');
+    expect(drivers.sqlite.selectFrom('t').selectAll().where('flags', '#' as never, 4).compile().sql).toContain('"flags" # ?');
+    const hand = mysql.selectFrom('t').selectAll().where(() => new ExpressionWrapper(BinaryOperationNode.create(ValueNode.createImmediate(1), OperatorNode.create('= 1 #' as never), ValueNode.createImmediate(1))) as never);
+    expect(() => hand.compile()).toThrow(D10);
+  });
 });
 
 describe('the checks of the text Kysely writes as it is', () => {
@@ -153,5 +202,20 @@ describe.each(driversWithMysql)('the text Kysely writes as it is, on a %s connec
     await expect(db().selectNoFrom((eb: any) => eb.fn.agg('count(*) --', [eb.lit(1)]).as('x')).execute()).rejects.toThrow(D10);
     await expect(db().selectNoFrom((eb: any) => eb.lit(1).as('x')).explain('json; drop table x' as never)).rejects.toThrow(D10);
     expect(sent).toEqual([]);
+  });
+
+  it.runIf(driver === 'mysql')('runs no statement with the operator # on MySQL, so no row is deleted or changed', async () => {
+    const db = connections.infrastructure();
+    await sql`create table xor_rows (flags int not null, tenant_id int not null)`.execute(db);
+    await sql`insert into xor_rows values (4, 7), (5, 8)`.execute(db);
+    for (const via of [() => connections.infrastructure(), () => connections.get().withoutPlugins()] as (() => Kysely<any>)[]) {
+      sent.length = 0;
+      // Literals, so no placeholder count stops the statement: MySQL would read `delete from xor_rows where flags` and delete both rows.
+      await expect(via().deleteFrom('xor_rows').where((eb: any) => eb(eb('flags', '#', eb.lit(4)), '=', eb.lit(0))).where((eb: any) => eb('tenant_id', '=', eb.lit(7))).execute()).rejects.toThrow(/\[marmeon:D29\]/);
+      await expect(via().updateTable('xor_rows').set((eb: any) => ({ flags: eb('flags', '#', eb.lit(1)) })).where((eb: any) => eb('tenant_id', '=', eb.lit(7))).execute()).rejects.toThrow(/\[marmeon:D29\]/);
+      expect(sent).toEqual([]);
+    }
+    const { rows } = await sql<{ flags: number; tenant_id: number }>`select flags, tenant_id from xor_rows order by tenant_id`.execute(db);
+    expect(rows).toEqual([{ flags: 4, tenant_id: 7 }, { flags: 5, tenant_id: 8 }]);
   });
 });

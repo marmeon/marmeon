@@ -4,10 +4,13 @@ import {
   type AggregateFunctionNode,
   type ExplainNode,
   type FunctionNode,
+  type JSONOperatorChainNode,
+  type JSONPathNode,
+  type OperatorNode,
   type QueryCompiler,
   type UnaryOperationNode,
 } from 'kysely';
-import { minusBeforeMinus, refuseExplainFormat, refuseFunctionName } from './compiler-text.ts';
+import { COMMENT_STARTS, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 
 export interface PostgresOptions {
@@ -119,6 +122,21 @@ export class MarmeonPostgresCompiler extends PostgresQueryCompiler {
   protected override visitExplain(node: ExplainNode): void {
     if (node.format !== undefined) refuseExplainFormat(node.format);
     super.visitExplain(node);
+  }
+
+  protected override visitOperator(node: OperatorNode): void {
+    refuseOperator(node.operator, COMMENT_STARTS);
+    super.visitOperator(node);
+  }
+
+  protected override visitJSONOperatorChain(node: JSONOperatorChainNode): void {
+    refuseJsonOperator(node.operator);
+    super.visitJSONOperatorChain(node);
+  }
+
+  protected override visitJSONPath(node: JSONPathNode): void {
+    refuseJsonOperator(node.inOperator);
+    super.visitJSONPath(node);
   }
 
   protected override visitUnaryOperation(node: UnaryOperationNode): void {

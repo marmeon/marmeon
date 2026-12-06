@@ -161,8 +161,11 @@ never give it input. `marmeon check` warns about `sql.raw()` and `sql.lit()` wit
 The name of a function (`eb.fn()`, `eb.fn.agg()`) and the format of an `explain()` are written into the SQL as they are too. One
 that is no plain identifier (ASCII letters, digits and `_`, with dots between the parts of a qualified function name, as in
 `pg_catalog.lower`) is refused with D10 before anything is sent, on every connection. A minus before an operand that is written with
-a leading minus, such as `eb.neg(eb.lit(-1))`, is written as `- -1`, never as `--`, which would start a comment. Other text in a node
-built by hand, such as a raw node or an operator, is raw SQL like `sql.raw()`.
+a leading minus, such as `eb.neg(eb.lit(-1))`, is written as `- -1`, never as `--`, which would start a comment. An operator that
+contains the start of a comment (`--` or `/*`, and on MySQL `#`) is refused with D10 on every connection; none of the operators the
+builder accepts contains one. So is a JSON operator other than `->` and `->>`, which is written against what follows it. Other text written as it is, is raw SQL like `sql.raw()`: the index type of `using()` in migration code
+(`createIndex().using()`, `createTable().addIndex().using()`, `alterTable().addIndex().using()`), and the text of a node built by hand,
+such as a raw node.
 
 The builder's types are exported under Marmeon's names: `Connection<DB>` is a connection's builder, `Transaction<DB>` the builder inside a
 transaction and `SelectQuery<DB, TB, O>` a select that you go on with. `ColumnReference<DB, TB>` is a column as a query names it
@@ -173,7 +176,7 @@ instead: `RowOf<NoteTable>`, `NewRowOf<NoteTable>` and `RowUpdateOf<NoteTable>`.
 Kysely's own documentation covers the builder: joins, subqueries, `onConflict`, `returning` and the rest. What Marmeon adds is
 on this page.
 
-MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the builder's `returning()`, `onConflict()` and merge are refused with
+MySQL has neither `RETURNING` nor `ON CONFLICT`: on a MySQL connection the builder's `returning()`, `onConflict()`, merge and the operator `#` are refused with
 [D29](errors.md#server-error-codes) before the statement is sent, see [Writing on MySQL](#writing-on-mysql). Pages by cursor and row locks on MySQL are in [Pages and row locks on MySQL](#pages-and-row-locks-on-mysql).
 
 > [!WARNING]
@@ -479,7 +482,8 @@ written. It uses no `INSERT IGNORE`, which would also hide other errors. An `on`
 whole number in every row, since `0` would become a new id on every run: any other value is a `TypeError`. With `managed: false` only the primary key can be `on`, any
 other columns are refused with D29, and every primary key value in `on` must be a positive whole number: Marmeon cannot tell a key column from an auto-increment one there, so any other value is a `TypeError`.
 
-The builder's `returning()`, `onConflict()` and merge are refused with D29 before they are sent.
+The builder's `returning()`, `onConflict()` and merge are refused with D29 before they are sent, and so is the operator `#`, which
+Kysely accepts as Postgres's XOR: on MySQL `#` starts a comment to the end of the line. XOR on MySQL is `^`.
 
 ### Route binding
 
