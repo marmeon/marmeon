@@ -248,17 +248,21 @@ for (const { name, run, fresh } of targets) {
       });
 
       /** A listening process A (cursor above 0) and a B, on a database whose table is then dropped and made again. */
-      async function recreating() {
+      async function recreating({ info, onLost }: { info?: (message: string) => void; onLost?: () => void } = {}) {
         const { target, drop } = await fresh();
         const connectionsA = connectionsAt(target);
         const connectionsB = connectionsAt(target);
         const a = recorder();
-        const backendA = openBackend(connectionsA, target.driver, { pollMs: 20, logger: a.logger });
+        // With a throwing `info`, `error` also keeps its context, so a throw that reaches the poll loop shows by its text.
+        const logger = info ? { ...a.logger, info, error: (message: string, context?: unknown) => void a.logs.push({ level: 'error', message: `${message} ${JSON.stringify(context)}` }) } : a.logger;
+        // A clock the test can move: the loop logs a failure once a minute at most, and the test must see the one it provokes.
+        const clock = { time: Date.now(), now() { return this.time; } };
+        const backendA = openBackend(connectionsA, target.driver, { pollMs: 20, logger, ...(info ? { clock } : {}) });
         const backendB = openBackend(connectionsB, target.driver);
         cleanups.push(drop, () => connectionsA.destroy(), () => connectionsB.destroy(), () => backendA.close(), () => backendB.close());
         for (let index = 0; index < 3; index++) await backendB.refresh('orders.1', null, undefined);
         const heard: LiveMessage[] = [];
-        await backendA.listen((message) => heard.push(message));
+        await backendA.listen((message) => heard.push(message), onLost);
         const recreate = async () => {
           if (target.driver === 'mysql') {
             // `migrate:fresh`: MySQL commits at every schema change, so the Migrator runs it, not a transaction.
@@ -268,7 +272,7 @@ for (const { name, run, fresh } of targets) {
           await sql`drop table live_hints`.execute(connectionsB.get());
           await migrate(connectionsB);
         };
-        return { backendA, backendB, connectionsB, heard, logs: a.logs, recreate, target };
+        return { backendA, backendB, connectionsB, heard, logs: a.logs, recreate, target, clock };
       }
       const restarted = (logs: { level: string; message: string }[]) => logs.filter((log) => log.message.includes('started again')).length;
 
@@ -284,6 +288,25 @@ for (const { name, run, fresh } of targets) {
         await new Promise((resolve) => setTimeout(resolve, 150));
         expect(heard.map((message) => (message as { seq: number }).seq)).toEqual([first, second]);
         expect(restarted(logs)).toBe(1);
+      });
+
+      it('a logger that throws on the restart line does not keep the streams from hearing of the gap, or the poll loop from going on', async () => {
+        const onLost = vi.fn();
+        // Only the restart line throws: the line that a failing poll's recovery logs would be a second throw.
+        const info = vi.fn((message: string) => {
+          if (message.includes('started again')) throw new Error('logger down');
+        });
+        const { backendB, heard, recreate, logs, clock } = await recreating({ info, onLost });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await recreate();
+        // A poll that failed while the table was gone has been logged; the throw's own line must not be held back as a repeat (under a minute, under the gap of four).
+        clock.time += 90_000;
+        const first = await backendB.refresh('orders.1', null, undefined);
+        await vi.waitFor(() => expect(heard).toEqual([{ kind: 'refresh', channel: 'orders.1', only: null, seq: first }]), { timeout: 10_000 });
+        expect(info.mock.calls.some(([message]) => message.includes('started again'))).toBe(true);
+        expect(onLost).toHaveBeenCalledTimes(1);
+        // The throw is swallowed where it happens: no line, not even a failed poll, carries its text.
+        expect(logs.filter((log) => log.level === 'error' && log.message.includes('logger down'))).toEqual([]);
       });
 
       it('hears the first row of a table that started again, and says once that it started again', async () => {

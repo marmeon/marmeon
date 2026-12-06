@@ -389,8 +389,13 @@ export class DatabaseLiveBackend implements LiveBackend {
       // A reconnect at `now` covers everything up to `now`; without a gap, the start of this read is the safe lower bound.
       this.#lastRead = gap ? now : startedAt;
       this.#forgetDelivered();
-      this.#options.logger.info('The live_hints table started again; polling it from its first row');
+      // The streams first: the cursor is reset, so no later round sees the restart, and a logger that throws must not keep them from it.
       this.#lostRows();
+      try {
+        this.#options.logger.info('The live_hints table started again; polling it from its first row');
+      } catch {
+        // Nothing left to report to.
+      }
       return true;
     }
     this.#lastRead = gap ? now : startedAt;
