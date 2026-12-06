@@ -132,7 +132,9 @@ export class NoteViews {
 | `connection.key(name)` | The key with the connection's prefix: `key('notes:views:7')` is `my-app:notes:views:7`. |
 | `connection.run(script, keys, args)` | Runs a script of `defineRedisScript(name, lua)` by its hash, and sends the script itself only when Redis does not know it yet, after a restart for example. |
 | `connection.duplicate()` | A second connection to the same Redis, with the same prefix. It throws once the connection is closed. |
-| `connection.subscribe(channel, listener)` | Listens on a channel and resolves with a function that stops listening. |
+| `connection.subscribe(channel, listener)` | Listens on a channel and resolves with a function that stops listening. The function removes only this listener. |
+
+The connection leaves a channel with its last listener. A second call of the stop function waits for the running stop and does nothing after it succeeded; after a failed stop, the next call tries again. If a listener throws, that is logged and the other listeners still get the message.
 
 Commands are raw, so **keys are not prefixed for you**: name every key with `key()`. A connection that subscribes runs no other
 commands, so subscribe on a `duplicate()`:
