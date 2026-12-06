@@ -132,7 +132,7 @@ export class NoteViews {
 | `connection.key(name)` | The key with the connection's prefix: `key('notes:views:7')` is `my-app:notes:views:7`. |
 | `connection.run(script, keys, args)` | Runs a script of `defineRedisScript(name, lua)` by its hash, and sends the script itself only when Redis does not know it yet, after a restart for example. |
 | `connection.duplicate()` | A second connection to the same Redis, with the same prefix. It throws once the connection is closed. |
-| `connection.subscribe(channel, listener)` | Listens on a channel and resolves with a function that stops listening. The function removes only this listener. |
+| `connection.subscribe(channel, listener, options?)` | Listens on a channel and resolves with a function that stops listening. The function removes only this listener and, once it has resolved, the callbacks of this subscription. `options.onInterrupt` and `options.onResume` tell you when the connection is lost and when it listens again ([When Redis is down](#when-redis-is-down)). |
 
 The connection leaves a channel with its last listener. A second call of the stop function waits for the running stop and does nothing after it succeeded; after a failed stop, the next call tries again. If a listener throws, that is logged and the other listeners still get the message.
 
@@ -150,6 +150,15 @@ Every connection closes when the app shuts down, duplicates included, yours too.
 - **Requests fail, they do not hang.** The first connection gives up after five seconds, with the address in the message and the
   password masked. While a lost connection reconnects, at most every two seconds, commands fail at once instead of waiting in a
   queue. A request with Redis down gets an error, a 500. When a working connection drops, the log says so with a warning.
+- **A subscription hears nothing while its connection reconnects, and Redis keeps nothing for it.** What is published in that
+  time is gone. `subscribe(channel, listener, { onInterrupt, onResume })` calls `onInterrupt` when the connection is lost and
+  `onResume` when it is back and the channel is subscribed again. `onResume` runs before the first message after the gap. The
+  driver notices a lost connection a moment after Redis cut it, so read what you missed from a point before `onInterrupt`, such
+  as the last message you heard. Both run once per drop for each subscription, never at the first connect, and they end once the
+  stop function has resolved; after a failed stop they keep running, like the listener. A callback that throws or returns a
+  rejected promise is logged and ignored. Neither is awaited: a message can arrive while an async `onResume` still runs, so drop
+  what you read twice. An app that passes no options notices nothing. The connection turns off the maintenance notifications of
+  the Redis client, so a move of the server reaches you as a lost connection and a reconnect.
 - **There is no fallback store.** Decide per app whether Redis is critical, and watch it with the readiness check.
 
 The cache, sessions, the queue and live updates load the client when the app starts, so a broken install stops the start. An

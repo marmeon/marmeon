@@ -4,7 +4,7 @@ import { RedisHealthCheck } from './health.ts';
 
 // Redis connections on node-redis, opened per name on first use: the cache, session, queue and live drivers build on them.
 export { defineRedisScript, RedisConnection, RedisConnections } from './connections.ts';
-export type { RedisConnectionOptions, RedisScript } from './connections.ts';
+export type { RedisConnectionOptions, RedisScript, RedisSubscribeOptions } from './connections.ts';
 export { RedisHealthCheck } from './health.ts';
 
 /** `My App` → `my-app:`; undefined when the name has no letter or digit to make a slug of. */
