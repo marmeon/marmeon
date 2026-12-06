@@ -1,12 +1,12 @@
 import type { Cache } from '@marmeon/cache';
-import { durationToSeconds, inTransaction, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
+import { durationToSeconds, outsideTransaction, Redactor, type Clock, type Duration, type ErrorReports, type Logger } from '@marmeon/core';
 import { describeError, guardedLog, withCode, withoutCode } from '@marmeon/core/internal';
 import { retryDelayOf } from './backoff.ts';
 import { isCompositionId } from './composition.ts';
+import { addToBatch, compositionReads, type CompositionSource } from './composition-access.ts';
 import { noStoreReason } from './drivers/database.ts';
-import { batchGateOf, childOutcomes, childResultValues, FlowFailedError, flowGateOf, flowOf as storedFlowOf, prepareAdded, readState, toBatch } from './batches.ts';
-import { BatchRefusedError, type BatchSettlement, type FailedJobStore, type JobRecord, type QueueComposition, type QueueDriver, type ReservedJob, type Settlement, type StoredBatchState, type StoredMember } from './driver.ts';
-import type { Batch, ChildOutcome, JobClass, PendingJob } from './job.ts';
+import { batchGateOf, FlowFailedError, flowGateOf, readState } from './batches.ts';
+import { BatchRefusedError, type BatchSettlement, type FailedJobStore, type JobRecord, type QueueDriver, type ReservedJob, type Settlement, type StoredBatchState } from './driver.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, JobReleased, type JobEvents } from './events.ts';
 import { ClaimKeeper, heartbeatInterval } from './heartbeat.ts';
 import { AttemptLocks, JobOnceBusyError, ONCE_BUSY_DELAY, releaseUnique } from './locks.ts';
@@ -1674,56 +1674,20 @@ export class Worker {
     return { id: batch.id, member: batch.member, outcome, job: record.uuid };
   }
 
-  /** Reads a batch for `job.batch.get()`: gone when the connection keeps none. */
-  async #readBatch(id: string): Promise<Batch | undefined> {
-    const store = await this.#deps.driver.composition?.();
-    const found = await store?.find(id);
-    return found === undefined ? undefined : toBatch(found);
-  }
-
-  /**
-   * Reads whether the batch is cancelled for `job.batch.cancelled()` from the state the gate reads — the cost of a gate, however many jobs ended on a store that offers `state()`.
-   * `undefined` when the batch is gone (the runner decides what that means for the job), `false` when the connection keeps no batches.
-   */
-  async #readCancelled(id: string): Promise<boolean | undefined> {
-    const store = await this.#deps.driver.composition?.();
-    if (store === undefined) return false;
-    const state = await readState(store, id);
-    return state === undefined ? undefined : state.cancelledAt !== undefined;
-  }
-
-  /** The store of this connection, for a parent that reads its flow: a `QueueError` when there is none or the flow is gone — a parent never reads an empty list for a flow it cannot see. */
-  async #flowOf(id: string): Promise<{ readonly store: QueueComposition; readonly members: readonly StoredMember[]; readonly failed: ReadonlySet<string> }> {
-    const store = await this.#deps.driver.composition?.();
-    if (store === undefined) throw new QueueError(`The ${this.#deps.connection} queue connection keeps no flows: ${await noStoreReason(this.#deps.driver)} The children of ${id} cannot be read.`);
-    return { store, ...(await storedFlowOf(store, id)) };
-  }
-
-  /** The children of the flow `id` for `job.children()`. */
-  async #readChildren(id: string): Promise<readonly ChildOutcome[]> {
-    return childOutcomes(await this.#flowOf(id));
-  }
-
-  /** The results of the children of the flow `id` that ran `job`, in the order of the children, each read and checked as `queue.result()` reads it. */
-  async #readChildResults(id: string, job: JobClass): Promise<unknown[]> {
-    const { store, members } = await this.#flowOf(id);
-    return childResultValues(store, id, members, job, { cipher: this.#deps.runner.cipher, warn: (message: string) => guardedLog(() => this.#deps.logger.warn(message)) });
-  }
-
-  /**
-   * Queues `jobs` into the batch `id` for a running member (`job.batch.add()`), with the priority of that member: a `QueueError` when the store refuses, so a job never believes it added what the batch does not count.
-   * It writes at once, so it refuses inside a transaction, which would otherwise see its jobs queued before the commit and kept after a rollback.
-   */
-  async #addToBatch(id: string, jobs: readonly PendingJob[], queue: string, priority: number | undefined): Promise<string[]> {
-    const { runner, connection, clock, batchConnection } = this.#deps;
-    if (inTransaction()) throw new QueueError('job.batch.add() queues its jobs at once, so it cannot run inside connections.transaction(): call it after connections.transaction() has returned.');
-    // A member runs only after the worker read its batch from the store, so the store is there; a driver that lost it meanwhile is refused all the same.
-    const store = await this.#deps.driver.composition?.();
-    if (store === undefined) throw new QueueError(`The ${connection} queue connection keeps no batches: ${await noStoreReason(this.#deps.driver)} There is no batch to add jobs to.`);
-    const { pushes, ids, names } = await prepareAdded({ registry: runner.registry, cipher: runner.cipher, clock }, id, jobs, { queue, connection: batchConnection?.(id) ?? connection, ...(priority === undefined ? {} : { priority }) });
-    if (!(await store.add(id, pushes))) throw new QueueError(`The batch ${id} takes no more jobs: it is finished, cancelled, a flow or gone.`);
-    for (const [index, push] of pushes.entries()) await this.#emit(new JobQueued({ connection, queue: push.queue, job: names[index]!, jobId: ids[index]!, delaySeconds: 0 }));
-    return ids;
+  /** What a running job reads of its batch or flow, and adds to it, on the store of this connection. */
+  #source(): CompositionSource {
+    const { runner, connection, clock, batchConnection, driver, logger } = this.#deps;
+    return {
+      store: async () => driver.composition?.(),
+      noStore: () => noStoreReason(driver),
+      connection,
+      registry: runner.registry,
+      cipher: runner.cipher,
+      clock,
+      warn: (message: string) => guardedLog(() => logger.warn(message)),
+      emit: (event) => this.#emit(event),
+      ...(batchConnection === undefined ? {} : { batchConnection }),
+    };
   }
 
   /**
@@ -1892,6 +1856,7 @@ export class Worker {
     const timeout = timeoutOf(prepared.job);
     const abort = new AbortController();
     const timers = new AbortController();
+    const source = this.#source();
     const running = this.#deps.runner
       .run(prepared, {
         attempt: reserved.attempts,
@@ -1899,11 +1864,8 @@ export class Worker {
         connection: this.#deps.connection,
         signal: abort.signal,
         now: () => this.#deps.clock.now(),
-        readBatch: (id) => this.#readBatch(id),
-        readCancelled: (id) => this.#readCancelled(id),
-        readChildren: (id) => this.#readChildren(id),
-        readChildResults: (id, results) => this.#readChildResults(id, results),
-        addToBatch: (id, jobs, inherit) => this.#addToBatch(id, jobs, reserved.queue, inherit.priority),
+        ...compositionReads(source),
+        addToBatch: (id, jobs, inherit) => addToBatch(source, reserved.queue, id, jobs, inherit.priority),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: this.#deps.retryAfterSeconds }),
         ...(this.#deps.retryAfterSeconds === undefined ? {} : { holdSeconds: this.#holdSeconds(prepared, grace, this.#deps.retryAfterSeconds) }),
         ...(claim.locks ? { locks: claim.locks } : {}),
@@ -2142,7 +2104,7 @@ export class Worker {
     // The child logger is built inside the guard: a logger whose child() throws costs neither failed() nor JobFailed.
     const log = (message: string): void => guardedLog(() => this.#deps.logger.child(bindings).error(message, { queue: reserved.queue }));
     const running = this.#deps.runner
-      .failed(prepared, { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection, signal: abort.signal, readBatch: (id) => this.#readBatch(id), readCancelled: (id) => this.#readCancelled(id), readChildren: (id) => this.#readChildren(id), readChildResults: (id, results) => this.#readChildResults(id, results) }, error)
+      .failed(prepared, { attempt: reserved.attempts, queue: reserved.queue, connection: this.#deps.connection, signal: abort.signal, ...compositionReads(this.#source()) }, error)
       .then(
         () => undefined,
         (thrown: unknown) => log(`failed() of ${name} threw: ${this.#message(thrown)}`),
