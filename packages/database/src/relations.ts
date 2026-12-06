@@ -55,6 +55,7 @@ import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { withCode } from '@marmeon/core/internal';
 import { keyClassOf } from './mysql-key-class.ts';
+import { foldIdentifier } from './mysql-table-shape.ts';
 import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
 
 /**
@@ -420,9 +421,14 @@ class Unknown extends OperationNodeTransformer {
     }
     const aliases = new Set<string>();
     if (this.#scopes.length > 0 || this.#ordered) {
-      for (const { selection } of node.selections ?? []) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) aliases.add(selection.alias.name);
+      for (const { selection } of node.selections ?? []) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) aliases.add(this.#aliasKey(selection.alias.name));
     }
     return { tables: sources.map((source) => source.table ?? source.ref), own, derived, aliases, items, joins, froms: froms.length, ordering: false };
+  }
+
+  /** An alias as the order finds it: MySQL in any letter case (folded as it folds names), the others exactly. */
+  #aliasKey(name: string): string {
+    return this.#metadata.driver === 'mysql' ? foldIdentifier(name) : name;
   }
 
   #hiding<T>(hidden: NonNullable<Scope['hidden']>, walk: () => T): T {
@@ -485,7 +491,7 @@ class Unknown extends OperationNodeTransformer {
     const visible = this.#scopes.filter((scope) => scope.hidden !== 'all');
     const may = visible.some((scope) => ownOf(scope) === undefined || (scope.hidden === undefined && scope.derived === undefined));
     const found =
-      visible.some((scope) => ownOf(scope)?.has(name) || (scope.hidden === undefined && scope.derived?.has(name))) || (inner.ordering && inner.aliases.has(name));
+      visible.some((scope) => ownOf(scope)?.has(name) || (scope.hidden === undefined && scope.derived?.has(name))) || (inner.ordering && inner.aliases.has(this.#aliasKey(name)));
     if (!found && !may) {
       const tables = [...visible].reverse().flatMap((scope) => scope.tables);
       throw new Error(
@@ -928,14 +934,22 @@ function positioned(query: OperationNode, list: boolean, shaped: boolean): Opera
   if (query.setOperations?.length) {
     throw new UnsupportedDriverError(withCode('D29', 'An ordered relation that loads a list and is made of an intersect or an except does not run on MySQL: leave the order out, or the set operation.'));
   }
-  // A window's order sees no alias of the select, the select's own order does: an item naming one is spelled with what it stands for.
-  const aliased = new Map<string, OperationNode>();
-  for (const { selection } of query.selections ?? []) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) aliased.set(selection.alias.name, selection.node);
+  // A window's order sees no alias of the select, the select's own order does: an item naming one is spelled with what it stands for. MySQL
+  // finds an alias in any letter case, so the names are folded as it folds them; two aliases one name then would be a guess, and are refused.
+  const aliased = new Map<string, OperationNode[]>();
+  for (const { selection } of query.selections ?? []) {
+    if (!AliasNode.is(selection) || !IdentifierNode.is(selection.alias)) continue;
+    const key = foldIdentifier(selection.alias.name);
+    aliased.set(key, [...(aliased.get(key) ?? []), selection.node]);
+  }
   const items = query.orderBy.items.map((item) => {
     const by = item.orderBy;
     const name = ReferenceNode.is(by) && !by.table && ColumnNode.is(by.column) ? by.column.column.name : ColumnNode.is(by) ? by.column.name : undefined;
-    const stands = name === undefined ? undefined : aliased.get(name);
-    return stands ? { ...item, orderBy: stands } : item;
+    const stands = name === undefined ? undefined : aliased.get(foldIdentifier(name));
+    if (stands && stands.length > 1) {
+      throw new TypeError(`An ordered relation orders by "${name}", and on MySQL that names more than one of its selections (their aliases differ only in letter case): give them names that differ in more than that.`);
+    }
+    return stands ? { ...item, orderBy: stands[0]! } : item;
   });
   const distinct = query.frontModifiers?.some((modifier) => modifier.modifier === 'Distinct') === true;
   const number = AggregateFunctionNode.cloneWithOver(AggregateFunctionNode.create(distinct ? 'dense_rank' : 'row_number'), OverNode.cloneWithOrderByItems(OverNode.create(), items));

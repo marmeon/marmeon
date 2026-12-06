@@ -557,6 +557,36 @@ describe.runIf(driversWithMysql.includes('mysql' as never))('the keys a relation
     expect(plan.find((row: any) => row.table === 'bin_items')).toMatchObject({ type: 'ref', key: 'bin_items_owner_name' });
   });
 
+  it('orders by a selection’s alias written in another letter case, as MySQL finds it', async () => {
+    // A later id with a label that sorts first: an order by the column id would put it first, an order by the label last.
+    await db.insertInto('ci_items').values({ owner_name: 'Ada', label: 'aaa' }).execute();
+    const ada = () => db.selectFrom('ci_owners').select('ci_owners.name').where('ci_owners.name', '=', 'Ada');
+    const relation = { table: 'ci_items', foreignKey: 'owner_name', localKey: 'name' };
+    const [headline] = await ada()
+      .withRelation('items', relation, (q: any) => q.select(['ci_items.label as headline']).orderBy('HEADLINE', 'desc'))
+      .execute();
+    // No column of the table itself is selected, so the relation loads its columns too (the rule of the result type); the alias decides the order.
+    expect((headline!.items as { headline: string }[]).map((row) => row.headline)).toEqual(['exact', 'aaa']);
+    // The alias in another case than a column's name: MySQL's own order takes the alias, and so must the window.
+    const [shadowing] = await ada()
+      .withRelation('items', relation, (q: any) => q.select(['ci_items.owner_name', 'ci_items.label as ID']).orderBy('id', 'desc'))
+      .execute();
+    expect(shadowing!.items).toEqual([{ owner_name: 'Ada', ID: 'exact' }, { owner_name: 'Ada', ID: 'aaa' }]);
+    await db.deleteFrom('ci_items').where('label', '=', 'aaa').execute();
+  });
+
+  it('refuses an order by a name two selections’ aliases share up to letter case, before anything is sent', async () => {
+    queries.length = 0;
+    await expect(
+      db
+        .selectFrom('ci_owners')
+        .select('ci_owners.name')
+        .withRelation('items', { table: 'ci_items', foreignKey: 'owner_name', localKey: 'name' }, (q: any) => q.select(['ci_items.label as Headline', 'ci_items.id as headline']).orderBy('headline'))
+        .execute(),
+    ).rejects.toThrow(/^An ordered relation orders by "headline", and on MySQL that names more than one of its selections/);
+    expect(queries).toHaveLength(0);
+  });
+
   it('refuses a key that is a JSON column, whose class Marmeon cannot tell', async () => {
     queries.length = 0;
     await expect(
