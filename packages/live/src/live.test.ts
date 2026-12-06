@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryLiveBackend, type LiveBackend, type LiveMessage } from './backend.ts';
 import { LiveBroadcaster } from './broadcaster.ts';
 import { LiveStreamController } from './endpoint.ts';
-import { LiveHub, OpenStream, type LiveHubOptions } from './hub.ts';
+import { LiveHub, OpenStream, type LiveHubOptions, type LiveStreamRequest } from './hub.ts';
 import { monotonicNow } from './monotonic.ts';
 import { BroadcastTester } from './recorder.ts';
 import { RedisLiveBackend } from './redis.ts';
@@ -740,6 +740,222 @@ describe('the stream — hints, never data', () => {
     expect(hub.size).toBe(1);
     await reader.close();
     expect(hub.size).toBe(0);
+  });
+});
+
+describe('a backend that may have missed messages', () => {
+  class LosingBackend extends MemoryLiveBackend {
+    lost: (() => void) | undefined;
+    /** Holds `listen` back until it resolves. */
+    gate: Promise<void> | undefined;
+    failures = 0;
+    seqsGate: Promise<void> | undefined;
+    override async listen(listener: (message: LiveMessage) => void, onLost?: () => void) {
+      this.lost = onLost;
+      await this.gate;
+      if (this.failures > 0) {
+        this.failures -= 1;
+        throw new Error('no start');
+      }
+      return super.listen(listener);
+    }
+    override async seqs(channels: readonly string[]) {
+      await this.seqsGate;
+      return super.seqs(channels);
+    }
+  }
+
+  /** The hub's `retryMs` lies outside the range of a reconnect's pause, so a stream closed by `reconnect()` tells from one closed otherwise. */
+  const hubFor = (backend: LiveBackend, logger: Logger = silent, closing?: AbortSignal) => {
+    const hub = new LiveHub(backend, { heartbeatSeconds: 20, retryMs: 50_000, maxStreams: 100 }, logger, closing, new Redactor());
+    cleanups.push(() => hub.close());
+    return hub;
+  };
+  const reconnected = (reader: LiveStreamReader) => {
+    expect(reader.retryMs).toBeGreaterThanOrEqual(1000);
+    expect(reader.retryMs).toBeLessThanOrEqual(10_000);
+    expect(reader.events.map((each) => each.event)).not.toContain('end');
+  };
+  const gateOf = () => {
+    let open!: () => void;
+    const promise = new Promise<void>((resolve) => (open = resolve));
+    return { promise, open };
+  };
+  const readerOf = async (hub: LiveHub, request: Partial<LiveStreamRequest> = {}) => {
+    const reader = new LiveStreamReader(await hub.open({ channels: ['users.1'], scope: 'session-a', connection: 'tab-s-0001', ...request }));
+    cleanups.push(() => reader.close());
+    return reader;
+  };
+
+  it("every open stream connects again — a guest's and a signed-in one's — told to wait, not ended", async () => {
+    const backend = new LosingBackend();
+    const hub = hubFor(backend);
+    await hub.listen();
+    const guest = await readerOf(hub, { connection: 'tab-a-0001', scope: 'session-a' });
+    const signedIn = await readerOf(hub, { connection: 'tab-b-0001', scope: 'session-b', accounts: ['a:ada'] });
+    await Promise.all([guest.hello(), signedIn.hello()]);
+    backend.lost!();
+    await Promise.all([guest.closed, signedIn.closed]);
+    for (const reader of [guest, signedIn]) {
+      reconnected(reader);
+      expect(reader.events.map((each) => each.event)).toEqual(['hello']);
+    }
+    expect(hub.size).toBe(0);
+  });
+
+  it('a stream whose sign-in was read before the loss and that opens after it is asked again', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    try {
+      const backend = new LosingBackend();
+      const hub = hubFor(backend);
+      await hub.listen();
+      const checkedAt = monotonicNow();
+      vi.advanceTimersByTime(1);
+      backend.lost!();
+      const stale = await readerOf(hub, { accounts: ['a:ada'], checkedAt });
+      await stale.closed;
+      expect(stale.events.map((each) => each.event)).toEqual(['hello']);
+      reconnected(stale);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a stream whose sign-in was read after the loss opens and hears hints', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    try {
+      const backend = new LosingBackend();
+      const hub = hubFor(backend);
+      await hub.listen();
+      backend.lost!();
+      vi.advanceTimersByTime(1);
+      const checkedAt = monotonicNow();
+      const fresh = await readerOf(hub, { accounts: ['a:ada'], checkedAt });
+      await fresh.hello();
+      await backend.refresh('users.1', null, undefined);
+      await fresh.waitFor(1);
+      expect(fresh.hints).toHaveLength(1);
+      expect(hub.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a loss while the start still waits does not pull the hub back to before it: a sign-in read after the loss and before the start is asked again', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    try {
+      const backend = new LosingBackend();
+      const gate = gateOf();
+      backend.gate = gate.promise;
+      const hub = hubFor(backend);
+      const starting = hub.listen();
+      await settle();
+      backend.lost!();
+      vi.advanceTimersByTime(1);
+      const checkedAt = monotonicNow();
+      vi.advanceTimersByTime(1);
+      gate.open();
+      await starting;
+      const reader = await readerOf(hub, { accounts: ['a:ada'], checkedAt });
+      await reader.closed;
+      expect(reader.events.map((each) => each.event)).toEqual(['hello']);
+      reconnected(reader);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a stray loss after a start that failed does not count: the next start sets what the hub knows from', async () => {
+    vi.useFakeTimers({ toFake: ['performance', 'Date'] });
+    try {
+      const backend = new LosingBackend();
+      backend.failures = 1;
+      const hub = hubFor(backend);
+      await expect(hub.listen()).rejects.toThrow('no start');
+      const stray = backend.lost!;
+      vi.advanceTimersByTime(1);
+      stray();
+      vi.advanceTimersByTime(1);
+      const checkedAt = monotonicNow();
+      vi.advanceTimersByTime(1);
+      await hub.listen();
+      const reader = await readerOf(hub, { accounts: ['a:ada'], checkedAt });
+      await reader.closed;
+      reconnected(reader);
+      vi.advanceTimersByTime(1);
+      const later = await readerOf(hub, { accounts: ['a:ada'], checkedAt: monotonicNow(), connection: 'tab-t-0001' });
+      await later.hello();
+      expect(hub.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a loss is logged once with the streams it closed — and not at all when the hub is closed', async () => {
+    const warnings: { message: string; fields: unknown }[] = [];
+    const logger: Logger = { ...silent, warn: (message: string, fields?: unknown) => void warnings.push({ message, fields }) } as Logger;
+    const closing = new AbortController();
+    const backend = new LosingBackend();
+    const hub = hubFor(backend, logger, closing.signal);
+    await hub.listen();
+    const readers = [await readerOf(hub, { connection: 'tab-a-0001' }), await readerOf(hub, { connection: 'tab-b-0001', scope: 'session-b' })];
+    await Promise.all(readers.map((reader) => reader.hello()));
+    backend.lost!();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.fields).toEqual({ streams: 2 });
+    closing.abort();
+    backend.lost!();
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('a logger that throws does not keep the streams from connecting again', async () => {
+    const logger: Logger = {
+      ...silent,
+      warn() {
+        throw new Error('the log is broken');
+      },
+    } as Logger;
+    const backend = new LosingBackend();
+    const hub = hubFor(backend, logger);
+    await hub.listen();
+    const readers = [await readerOf(hub, { connection: 'tab-a-0001' }), await readerOf(hub, { connection: 'tab-b-0001', scope: 'session-b' })];
+    await Promise.all(readers.map((reader) => reader.hello()));
+    // `outsideTransaction` runs the function as it is: the failure of the log goes on to the backend's caller, after the streams closed.
+    expect(() => backend.lost!()).toThrow('the log is broken');
+    await Promise.all(readers.map((reader) => reader.closed));
+    for (const reader of readers) reconnected(reader);
+    expect(hub.size).toBe(0);
+  });
+
+  it('a stream that is still opening when the loss comes connects again, without ever saying hello', async () => {
+    const backend = new LosingBackend();
+    const gate = gateOf();
+    backend.seqsGate = gate.promise;
+    const hub = hubFor(backend);
+    await hub.listen();
+    const opening = readerOf(hub);
+    await settle();
+    expect(hub.size).toBe(1);
+    backend.lost!();
+    gate.open();
+    const reader = await opening;
+    await reader.closed;
+    expect(reader.events).toEqual([]);
+    reconnected(reader);
+    expect(hub.size).toBe(0);
+  });
+
+  it('after the loss a reconnect names the channel that moved as missed', async () => {
+    const backend = new LosingBackend();
+    const hub = hubFor(backend);
+    await hub.listen();
+    const first = await readerOf(hub);
+    await first.hello();
+    backend.lost!();
+    await first.closed;
+    await backend.refresh('users.1', null, undefined);
+    const again = await readerOf(hub, { lastEventId: first.events[0]!.id! });
+    expect((await again.hello()).missed).toEqual(['users.1']);
   });
 });
 
