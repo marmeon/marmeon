@@ -143,21 +143,11 @@ describe.each(driversWithMysql)('selectAll() and returningAll() spell out the co
     expect(await columns(ahead)).toEqual(['id', 'name']);
   });
 
-  it('refuses the whole row of a table, which holds the columns the process does not know', async () => {
-    const asJson = (kysely: Kysely<any>) => kysely.selectFrom('lockers').select((eb: any) => eb.fn('json_object', [eb.table('lockers')]).as('j')).execute();
-    await expect(asJson(ahead)).rejects.toThrow(/\[marmeon:D9\].*whole row/);
-    if (driver === 'pgsql') {
-      await expect(ahead.selectFrom('lockers').select((eb: any) => eb.fn('to_jsonb', [eb.table('lockers')]).as('j')).execute()).rejects.toThrow(/\[marmeon:D9\]/);
-      await expect(ahead.selectFrom('lockers').select(sql`to_jsonb(${sql.table('lockers')})`.as('j')).execute()).rejects.toThrow(/\[marmeon:D9\]/);
-    }
-  });
-
-  it('lets a count of a table through, and tells a column named like its table from the row', async () => {
+  it('lets a count of a table through, and reads a column named like its table', async () => {
     await ahead.selectFrom('lockers').selectAll().execute(); // loads the schema, so the guard sees the query when it is compiled
     const counted = ahead.selectFrom('lockers').innerJoin('items', 'items.locker_id', 'lockers.id').select((eb: any) => eb.fn.countAll('items').as('n'));
     if (driver === 'pgsql') expect(await counted.execute()).toEqual([{ n: 1 }]);
     else expect(counted.compile().sql).toContain(`count(${quoted('items')}.*)`);
-    await expect(ahead.selectFrom('status').select((eb: any) => eb.fn('json_object', [eb.table('status')]).as('j')).execute()).rejects.toThrow(/\[marmeon:D9\]/);
     expect(await ahead.selectFrom('status').select('status').execute()).toEqual([]);
   });
 

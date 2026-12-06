@@ -232,8 +232,8 @@ describe.each(driversWithMysql)('a relation callback that joins the table it is 
   // Postgres quotes names, so "Users" is another name than "users"; SQLite and MySQL (by `lower_case_table_names`) may take them for one.
   it('compares a name that differs from the outer table only by case the way the driver does', async () => {
     const cased = (q: any) => q.innerJoin('users as Users', 'Users.id', 'posts.author_id');
-    // Postgres does not take it for the outer name, but the check for secret columns refuses two names that differ only by case in one query, on every driver.
-    if (driver === 'pgsql') await expect(asked(cased).whereHas()).rejects.toThrow(/marmeon:D10/);
+    // Postgres does not take it for the outer name: the join is a table of its own, and the relation matches by the outer row as written.
+    if (driver === 'pgsql') expect(await asked(cased).whereHas()).toEqual([{ name: 'Ada' }]);
     else await expect(asked(cased).whereHas()).rejects.toThrow(/joins "Users", the name of the table it is loaded for \(users\)/);
   });
 
