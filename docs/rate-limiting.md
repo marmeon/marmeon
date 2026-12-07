@@ -51,7 +51,7 @@ promise of either:
 | `Limit.perDay(max, days = 1)` | `max` attempts per `days` days. |
 | `Limit.none()` | No limit. |
 
-`.by(key)` says whose attempts count together. Use the client's address for guests and the user's id for signed-in users. A list
+`.by(key)` says whose attempts count together. Use the client's address for guests and the user's id for signed-in users. The key is a string, so a number id is `String(ctx.user?.id ?? clientKey(ctx.ip))`, with the address as the fallback for guests; anything else is a `TypeError`. A list
 of limits counts each one on its own, and the first one that is used up refuses the request:
 
 ```ts title="modules/members/MembersServiceProvider.ts"
@@ -67,6 +67,10 @@ export class MembersServiceProvider implements ServiceProvider {
   }
 }
 ```
+
+A limiter that returns an empty list, a list in a list, a value that is no `Limit` or a `Limit` whose numbers were changed into ones
+it could not have been made with fails the request with a 500 before anything is counted. The error names the limiter. For no
+limit, return `Limit.none()`. `Limit.perMinute(Number.POSITIVE_INFINITY)` is a `TypeError` too: infinity is only `Limit.none()`.
 
 `ctx.user` is the signed-in user, of your app's user type, when `authenticate()` runs before `throttle()` on the route. Elsewhere it
 is `undefined`, so the type says it may be missing. Without `@marmeon/auth` the context has no `user`.
@@ -167,7 +171,7 @@ export class SystemServiceProvider implements ServiceProvider {
 }
 ```
 
-`Limit.none()` turns it off. The [validation](validation.md#live-validation) page explains live validation.
+`Limit.none()` turns it off. A `live-validation` limiter that returns an empty list, a value that is no `Limit` or a changed `Limit` fails the live validation with a 500, as `throttle()` does. The [validation](validation.md#live-validation) page explains live validation.
 
 ## Counting by hand
 

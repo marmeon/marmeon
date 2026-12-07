@@ -20,7 +20,8 @@ function kindOf(value: unknown): string {
  * one window and key share a counter, in the place of the first of them, counted at most once per attempt against the smallest maximum.
  * On `sync` the job fails with a `QueueError`. The key goes into the name of the counter as given: use an id, never personal data. See `docs/queues.md#rate-limited-jobs`.
  *
- * The cache failing, or a value that is no `Limit`, fails the attempt: the job never runs past a limit that could not be checked.
+ * The cache failing, or a value that is no `Limit`, fails the attempt: the job never runs past a limit that could not be checked. An empty
+ * list fails it too; for no limit, use `Limit.none()`.
  *
  * The type argument types the payload (the class is not known yet where its own static field is written). Only its `schema` is looked at.
  */
@@ -31,13 +32,8 @@ export function rateLimited<J extends { readonly schema: StandardSchemaV1 } = { 
     async handle(context, next) {
       const given = typeof limit === 'function' ? await limit(context.payload) : limit;
       const cache = await context.cache();
-      const { limitOf } = await import('@marmeon/cache/internal');
-      const list = Array.isArray(given) ? Array.from(given as readonly unknown[]) : [given];
-      // No limit at all is `Limit.none()`: an empty list is a mistake, and a hole in a list is not a limit.
-      if (list.length === 0) throw new QueueError(`rateLimited() of ${context.job.name} needs at least one Limit; for no limit, use Limit.none().`);
-      const limits = list.map((value) => {
-        const found = limitOf(value);
-        if (!found) throw new QueueError(`rateLimited() of ${context.job.name} needs a Limit of @marmeon/cache (\`Limit.perMinute(5).by(key)\`), not ${kindOf(value)}.`);
+      const { limitsOf } = await import('@marmeon/cache/internal');
+      const limits = limitsOf(given, (reason) => new QueueError(`rateLimited() of ${context.job.name} ${reason}.`)).map((found) => {
         // Fewer than one attempt can never be met: the job would wait for ever with its attempts untouched.
         if (found.maxAttempts < 1) throw new QueueError(`rateLimited() of ${context.job.name}: a limit allows at least 1 attempt per window, not ${found.maxAttempts}.`);
         if (found.decaySeconds > MAX_DELAY_SECONDS) throw new QueueError(`rateLimited() of ${context.job.name}: a window is at most ${MAX_DELAY_SECONDS} seconds, not ${found.decaySeconds}.`);

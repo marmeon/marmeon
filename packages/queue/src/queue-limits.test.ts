@@ -1348,10 +1348,17 @@ describe('QueueConnections.limit() registration', () => {
   });
 
   const bad: [string, unknown, RegExp][] = [
-    ['a plain object that looks like a limit', { maxAttempts: 5, decaySeconds: 60, key: '' }, /needs a Limit of @marmeon\/cache/],
+    ['a plain object that looks like a limit', { maxAttempts: 5, decaySeconds: 60, key: '' }, /needs a Limit of @marmeon\/cache \(`Limit\.perMinute\(10\)`\), not an object\./],
     ['fewer than one start', Limit.perMinute(0.5), /at least 1 start per window/],
     ['a key', Limit.perMinute(5).by('x'), /takes no key.*rateLimited\(\)/],
     ['a window past the longest delay', Limit.perDay(1, 3e7), /a window is at most/],
+    ['a Limit changed afterwards', Object.assign(Limit.perMinute(5), { decaySeconds: 0 }), /whose numbers were changed into ones it could not have been made with/],
+    ['a Limit changed to Infinity', Object.assign(Limit.perMinute(5), { maxAttempts: Number.POSITIVE_INFINITY }), /whose numbers were changed into ones it could not have been made with/],
+    ['a list with one limit', [Limit.perMinute(5)], /not a list\./],
+    ['a list with Limit.none()', [Limit.none()], /not a list\./],
+    ['a list of two limits', [Limit.perMinute(1), Limit.perHour(5)], /not a list\./],
+    ['an empty list', [], /not a list\./],
+    ['a list in a list', [[Limit.perMinute(5)]], /not a list\./],
   ];
 
   it.each(bad)('throws a Q4 from limit() itself for %s', async (_name, value, message) => {

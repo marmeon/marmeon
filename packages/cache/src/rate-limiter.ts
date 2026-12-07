@@ -14,7 +14,8 @@ export class Limit {
 
   /**
    * `decay` is how long a window lasts: whole seconds, or `{ minutes: 1 }` — a fraction of a second is a `RangeError`. `maxAttempts`
-   * is a positive finite number (or infinite, for `none()`); anything else is a `TypeError`, so a limit never silently counts as none.
+   * is a positive finite number; anything else is a `TypeError`, so a limit never silently counts as none. Infinity is only the
+   * limit of `Limit.none()`, with a window of 0.
    * @internal Made by the factories (`Limit.perMinute(5)`).
    */
   constructor(maxAttempts: number, decay: Duration, key = '') {
@@ -23,6 +24,7 @@ export class Limit {
     }
     const decaySeconds = durationToSeconds(decay);
     if (!Number.isInteger(decaySeconds)) throw new RangeError(`A limit's window is a whole number of seconds (the key of its counter), not ${JSON.stringify(decay)}.`);
+    if (maxAttempts === Number.POSITIVE_INFINITY && decaySeconds !== 0) throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
     if (decaySeconds <= 0 && Number.isFinite(maxAttempts)) throw new RangeError(`A limit with a finite number of attempts needs a window longer than 0 seconds, not ${JSON.stringify(decay)}.`);
     this.maxAttempts = maxAttempts;
     this.decaySeconds = decaySeconds;
@@ -30,41 +32,82 @@ export class Limit {
   }
 
   static perSecond(maxAttempts: number, seconds = 1): Limit {
-    return new Limit(maxAttempts, seconds);
+    return new Limit(finiteAttempts(maxAttempts), seconds);
   }
   static perMinute(maxAttempts: number, minutes = 1): Limit {
-    return new Limit(maxAttempts, 60 * minutes);
+    return new Limit(finiteAttempts(maxAttempts), 60 * minutes);
   }
   static perHour(maxAttempts: number, hours = 1): Limit {
-    return new Limit(maxAttempts, 3600 * hours);
+    return new Limit(finiteAttempts(maxAttempts), 3600 * hours);
   }
   static perDay(maxAttempts: number, days = 1): Limit {
-    return new Limit(maxAttempts, 86_400 * days);
+    return new Limit(finiteAttempts(maxAttempts), 86_400 * days);
   }
   /** No limit — e.g. for trusted users: `user.isAdmin ? Limit.none() : Limit.perMinute(60)`. */
   static none(): Limit {
     return new Limit(Number.POSITIVE_INFINITY, 0);
   }
 
-  /** Attempts with the same key share the limit: `by(clientKey(ctx.ip))`, `by(\`${email}|${clientKey(ctx.ip)}\`)`. */
+  /**
+   * Attempts with the same key share the limit: `by(clientKey(ctx.ip))`, `by(\`${email}|${clientKey(ctx.ip)}\`)`. The key is a string
+   * (`by(String(ctx.user?.id ?? clientKey(ctx.ip)))`); a key that is no string is a `TypeError`. A key that is the same for many clients
+   * (`''`, `'undefined'`) is one counter for all of them.
+   */
   by(key: string): Limit {
+    if (typeof key !== 'string') throw new TypeError(`A limit's key is a string (\`.by(String(ctx.user?.id ?? clientKey(ctx.ip)))\`), not ${kindOf(key)}.`);
     return new Limit(this.maxAttempts, this.decaySeconds, key);
   }
 }
 
+/** The factories never make `Limit.none()`, whatever window they are given: Infinity is `none()`'s alone. */
+function finiteAttempts(maxAttempts: number): number {
+  if (maxAttempts === Number.POSITIVE_INFINITY) throw new TypeError('A limit needs a positive finite number of attempts, not Infinity. For no limit, use Limit.none().');
+  return maxAttempts;
+}
+
+/** @internal The numbers of a checked {@link Limit}. */
+export interface LimitNumbers {
+  readonly maxAttempts: number;
+  readonly decaySeconds: number;
+  readonly key: string;
+}
+
 /**
- * @internal The numbers of a {@link Limit}, for the queue's `rateLimited()` — `undefined` for anything that is not one, or whose numbers
- * break the rules of the constructor (an instance changed afterwards): a count that is no positive finite number and not `none()`'s infinity,
- * a window that is no positive whole number (a `none()` takes 0 as well), a key that is no string. The check is `instanceof` in this package, so a
+ * @internal The numbers of a {@link Limit} — `undefined` for anything that is not one, or whose numbers
+ * break the rules of the constructor (an instance changed afterwards): a count that is no positive finite number and not `none()`'s infinity
+ * with a window of 0, a window that is no positive whole number (0 only for `none()`'s infinity), a key that is no string. The check is `instanceof` in this package, so a
  * plain object with the same fields never counts as a limit.
  */
-export function limitOf(value: unknown): { readonly maxAttempts: number; readonly decaySeconds: number; readonly key: string } | undefined {
+export function limitOf(value: unknown): LimitNumbers | undefined {
   if (!(value instanceof Limit)) return undefined;
   const { maxAttempts, decaySeconds, key } = value;
   if (typeof key !== 'string') return undefined;
-  if (maxAttempts === Number.POSITIVE_INFINITY) return Number.isInteger(decaySeconds) && decaySeconds >= 0 ? { maxAttempts, decaySeconds, key } : undefined;
+  if (maxAttempts === Number.POSITIVE_INFINITY) return decaySeconds === 0 ? { maxAttempts, decaySeconds, key } : undefined;
   if (!isAttemptCount(maxAttempts) || typeof decaySeconds !== 'number' || !Number.isInteger(decaySeconds) || decaySeconds <= 0) return undefined;
   return { maxAttempts, decaySeconds, key };
+}
+
+/**
+ * @internal What a limiter answered (a route's, the live validation's, a job's `rateLimited()`), checked at run time before anything is
+ * read or counted: a `Limit` or a list of them that is not empty, one level deep, each passing `limitOf`. Returns every limit in order,
+ * `Limit.none()` included (the caller drops what has no end). Anything else throws what `refuse` makes of the reason; the reason names
+ * the kind of a wrong value, never the value (a key may hold an email). `example` is the Limit the hint shows.
+ */
+export function limitsOf(given: unknown, refuse: (reason: string) => Error, example = '`Limit.perMinute(5).by(key)`'): LimitNumbers[] {
+  const list = Array.isArray(given) ? Array.from(given as readonly unknown[]) : [given];
+  // No limit at all is `Limit.none()`: an empty list is a mistake, and a hole in a list is not a limit.
+  if (list.length === 0) throw refuse('needs at least one Limit; for no limit, use Limit.none()');
+  return list.map((value) => {
+    const found = limitOf(value);
+    if (found) return found;
+    if (value instanceof Limit) throw refuse('needs a Limit as Limit.perMinute() and the other factories make it, not one whose numbers were changed into ones it could not have been made with');
+    throw refuse(`needs a Limit of @marmeon/cache (${example}), not ${kindOf(value)}`);
+  });
+}
+
+/** What a value is, for a message: its kind only, never the value (it may hold personal data). */
+function kindOf(value: unknown): string {
+  return Array.isArray(value) ? 'a list' : value === null ? 'null' : value === undefined ? 'undefined' : `${typeof value === 'object' ? 'an' : 'a'} ${typeof value}`;
 }
 
 /** A number of attempts a limit can hold: positive and finite. The one rule of `Limit` and `RateLimiter.attempt()`. */
@@ -154,6 +197,11 @@ function expandIPv6(address: string): number[] {
  */
 export interface LimiterContext {}
 
+/**
+ * What a named limiter answers: a `Limit` or a non-empty list of them (`Limit.none()` for no limit). Anything else — an empty list, a list
+ * in a list, a value that is no `Limit`, a `Limit` whose numbers were changed into ones it could not have been made with — fails the
+ * request with a `TypeError` before anything is counted. See `docs/rate-limiting.md#defining-limiters`.
+ */
 export type LimiterCallback = (ctx: HttpContext & LimiterContext) => Limit | readonly Limit[] | Promise<Limit | readonly Limit[]>;
 
 /**
@@ -174,7 +222,11 @@ export class RateLimiter {
     this.#cache = cache;
   }
 
-  /** `limiter.for('login', async (ctx) => Limit.perMinute(5).by(clientKey(ctx.ip)))`. */
+  /**
+   * `limiter.for('login', async (ctx) => Limit.perMinute(5).by(clientKey(ctx.ip)))`. An empty list or a value that is no `Limit` is a
+   * `TypeError` when the limiter answers, before anything is counted; for no limit, return `Limit.none()`. See
+   * `docs/rate-limiting.md#defining-limiters`.
+   */
   for(name: string, callback: LimiterCallback): this {
     this.#limiters.set(name, callback);
     return this;
@@ -231,7 +283,9 @@ export class RateLimiter {
  * Middleware for a named limiter: `Route.middleware(throttle('login')).post(…)`.
  * Answers 429 with `Retry-After` once a limit is used up; successful responses
  * carry `X-RateLimit-Limit` / `X-RateLimit-Remaining` of the tightest limit — the one with the fewest attempts left.
- * A limiter the app never defines fails the start (the server asks every route's middleware when it starts).
+ * A limiter the app never defines fails the start (the server asks every route's middleware when it starts). A limiter that answers an empty
+ * list, a list in a list, a value that is no `Limit`, or a `Limit` whose numbers were changed into ones it could not have been made with
+ * fails the request with a `TypeError` before anything is counted; for no limit, it answers `Limit.none()`.
  */
 export function throttle(name: string): MiddlewareClass<{}, {}> {
   const Throttle = class {
@@ -255,7 +309,7 @@ export function throttle(name: string): MiddlewareClass<{}, {}> {
     async handle(ctx: HttpContext, next: Next<{}>): Promise<Response> {
       const callback = this.#limiter.limiter(name);
       if (!callback) throw new Error(`Rate limiter [${name}] is not defined. Define it with RateLimiter.for('${name}', …).`);
-      const limits = [await callback(ctx as HttpContext & LimiterContext)].flat().filter((limit) => Number.isFinite(limit.maxAttempts));
+      const limits = limitsOf(await callback(ctx as HttpContext & LimiterContext), (reason) => new TypeError(`Rate limiter [${name}] ${reason}.`)).filter((limit) => Number.isFinite(limit.maxAttempts));
       const live = isLiveValidation(ctx.request);
 
       // The headers of the tightest limit: the fewest attempts left (the first of equals).
@@ -318,7 +372,8 @@ export const DEFAULT_LIVE_VALIDATION_LIMIT = 30;
 /**
  * The limit of live validations, in the global stack: 30 a minute per route and client address, then `429`; a limiter named
  * `live-validation` replaces it. It keeps what a live validation may still tell (a `.live()` rule's "taken") from being a
- * faster way to ask than submitting. See `docs/rate-limiting.md#live-validations`.
+ * faster way to ask than submitting. A `live-validation` limiter that answers an empty list, a value that is no `Limit` or a changed `Limit`
+ * fails the live validation with a `TypeError` before anything is counted. See `docs/rate-limiting.md#live-validations`.
  */
 export class LimitLiveValidation {
   readonly #limiter: RateLimiter;
@@ -334,7 +389,7 @@ export class LimitLiveValidation {
     if (!route || !isLiveValidation(ctx.request)) return next();
     const callback = this.#limiter.limiter(LIVE_VALIDATION_LIMITER);
     const chosen = callback ? await callback(ctx) : Limit.perMinute(DEFAULT_LIVE_VALIDATION_LIMIT).by(clientKey(ctx.ip));
-    const limits = [chosen].flat().filter((limit) => Number.isFinite(limit.maxAttempts));
+    const limits = limitsOf(chosen, (reason) => new TypeError(`Rate limiter [${LIVE_VALIDATION_LIMITER}] ${reason}.`)).filter((limit) => Number.isFinite(limit.maxAttempts));
     const name = route.routeName ?? `${ctx.request.method} ${route.path}`;
     for (const limit of limits) {
       const key = `${LIVE_VALIDATION_LIMITER}:${name}:${limit.decaySeconds}:${limit.key}`;
