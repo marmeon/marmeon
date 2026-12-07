@@ -18,7 +18,7 @@ const PAGE_MIGRATIONS = new URL('./migrations/', import.meta.url);
  * An app on a fresh database with `SEARCH_DRIVER=database`, the given indexes registered and every migration run: the `pages` table and
  * the stub migration of the package, `migrate` passed to the run, and `config` listed in the app's config (such as a `defineSearch()`). `close()` shuts the app down and drops the Postgres database.
  */
-export async function migratedApp(driver: 'sqlite' | 'pgsql', indexes: readonly SearchIndexClass[], migrate: Parameters<Migrator['migrate']>[0] = {}, config: readonly ConfigDefinition<unknown>[] = []): Promise<{ app: Application; close: () => Promise<void> }> {
+export async function migratedApp(driver: 'sqlite' | 'pgsql', indexes: readonly SearchIndexClass[], migrate: Parameters<Migrator['migrate']>[0] = {}, config: readonly ConfigDefinition<unknown>[] = [], sessionOptions?: string): Promise<{ app: Application; close: () => Promise<void> }> {
   let env: Record<string, string> = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
   let drop = async () => {};
   if (driver === 'pgsql') {
@@ -27,6 +27,8 @@ export async function migratedApp(driver: 'sqlite' | 'pgsql', indexes: readonly 
     await sql`create database ${sql.id(name)}`.execute(admin.get());
     const url = new URL(PGSQL_URL!);
     url.pathname = `/${name}`;
+    // Settings of every session of the app, such as `-c default_transaction_isolation=serializable`.
+    if (sessionOptions !== undefined) url.searchParams.set('options', sessionOptions);
     env = { DB_DRIVER: 'pgsql', DB_URL: url.href };
     drop = async () => {
       await sql`drop database ${sql.id(name)} with (force)`.execute(admin.get());

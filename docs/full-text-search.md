@@ -118,7 +118,7 @@ Listing the same class twice, from a module and a provider for example, counts a
 
 ## Keeping the index current
 
-Your code tells search which rows changed, and the driver brings their documents into the index in step with your transaction.
+Your code tells search which rows changed, and the driver brings their documents into the index in step with your transaction (on Postgres at REPEATABLE READ or SERIALIZABLE, after its commit: see [Postgres](#postgres)).
 Inject `Search` and call `index()` after you write a row:
 
 ```ts title="modules/pages/PagePublishing.ts"
@@ -186,7 +186,7 @@ The driver decides how a change reaches its index:
 
 | Driver writes | Drivers | What happens |
 | --- | --- | --- |
-| In the transaction | `database` | The documents are written inside your [transaction](transactions.md). Outside one, each batch is written in a transaction of its own. |
+| In the transaction | `database` | The documents are written inside your [transaction](transactions.md). Outside one, each batch is written in a transaction of its own. On Postgres, in a transaction at REPEATABLE READ or SERIALIZABLE they are written after the commit ([Postgres](#postgres)). |
 | Through the queue | `meilisearch` | Search queues the job `marmeon.search.sync` with the name of the index and the keys, never the text. Inside a transaction the job is held for the commit, like [any dispatch](queues.md#inside-a-transaction). |
 | After the commit | the fake in tests | Search reads the documents at the call and hands them to the driver once the transaction has committed. Then it reads the rows again and writes once more while they changed, up to three writes, so a slower write of an older state never stays in the index. A row that changes again after each of the three writes makes the call throw, after the commit. `remove()` does the same: its first write is the delete, and a row that still exists and that `includes()` keeps is written back. |
 
@@ -409,7 +409,7 @@ state of a running rebuild, on every driver: publish and run the migration for M
 not name those objects as unknown.
 
 The driver writes in your transaction: a document is stored or removed with the statements of your own change, and a rollback
-takes it back with them. `/up/ready` stays red until `search_documents` has every column the driver uses and its text columns are
+takes it back with them (in a transaction at REPEATABLE READ or SERIALIZABLE on Postgres, the driver writes after the commit: see [Postgres](#postgres)). `/up/ready` stays red until `search_documents` has every column the driver uses and its text columns are
 secret ([package tables](package-tables.md#tables)). An error of the database, such as a table that was not migrated yet, throws from `search.query()` like any
 other query of your app; the `unavailable` failure is for search services outside your database. The driver does not run on MySQL ([MySQL](#mysql)).
 
@@ -473,14 +473,33 @@ document, it reads the text of each weight with the text search configuration of
   ordinary text, but many distinct long words can pass it, such as hyphenated compounds in Chinese. `search.index()` then writes
   the other documents of the call, every batch of them, removes the old document of that key and throws an `Error` that names the index, the key and
   the limit. Outside a transaction, the call commits those writes before it throws. Inside yours, they are part of your
-  transaction: they stay if you catch the error and commit. A [rebuild](#rebuilding-and-flushing) reports such a key and goes on.
+  transaction: they stay if you catch the error and commit. At REPEATABLE READ or SERIALIZABLE the writes come after the commit, and
+  `transaction()` throws the error then, inside an `AggregateError` when several calls failed. A [rebuild](#rebuilding-and-flushing) reports such a key and goes on.
 - **Concurrent writes.** Two writes of one document never interleave. Before `index()`, `remove()` or a rebuild batch writes,
   search takes an advisory lock for each document until the transaction ends, so the write that reads last also writes last.
   The locks use the two-key form of `pg_advisory_xact_lock` with the first key 1397900104 (`SRCH` in ASCII), so they never meet a
   lock with one 64-bit key, such as the one of `marmeon migrate`. Each index has 128 locks that its documents share, so one
   transaction holds at most 128 of them per index, however many keys it writes. Two documents that share a lock wait for each
   other too: a large import that indexes its rows inside one long transaction holds most of the locks of that index until it
-  commits, and the other writes of that index wait for it.
+  commits, and the other writes of that index wait for it. At REPEATABLE READ or SERIALIZABLE the locks are held only while
+  the write after the commit runs.
+- **Isolation levels.** The transactions that search opens itself, for a call outside a transaction and for each rebuild batch and
+  sweep, run at READ COMMITTED whatever default your server, role or database sets, so the read after the locks sees every row that
+  has committed while it waited. Inside your own transaction at REPEATABLE READ or SERIALIZABLE, a read sees only what had committed
+  when your transaction made its first query, whatever shape `source()` has. So there `index()` and `remove()` write after your
+  transaction commits, in a transaction of their own, and a rollback writes nothing. Until the commit, a search does not find the
+  change, not even inside your transaction. The read of `source()` happens then too, so its errors, such as a `TypeError` for a
+  broken document or a key in another spelling, arrive after the commit as well. Your data is committed by then, and so
+  `transaction()` throws what failed: an `Error` of search without a `code` property, whose `cause` is the failure, and an
+  `AggregateError` when several calls failed. Search first removes the documents of the keys it did not write, so a row you took
+  down is not left searchable, unless removing them fails too, which the error then says, advising `marmeon search:rebuild`. Otherwise the message says to call `index()` for those keys again or run `marmeon search:rebuild`; do not
+  run your transaction again, which a retry wrapper would do for a database error. A document too long for Postgres is thrown as
+  described under Size. A process that stops between the commit and the write leaves the index without the change and without an
+  error until the next rebuild, and after `remove()` the deleted row stays findable. A transaction on the default connection that runs inside a transaction of another connection is a `TypeError` at these levels, since the
+  write would be dropped when the other transaction rolls back; a transaction of another connection inside yours changes nothing. A
+  rebuild, or a flush, refuses to run inside a transaction at these levels, with an error that tells you to run it outside a
+  transaction or at READ COMMITTED. Inside a transaction at READ COMMITTED, the default, the documents are written in your
+  transaction and a search finds them before the commit.
 - **Deadlocks.** Search locks the keys of one batch, up to 500, in a fixed order, so one call of up to 500 keys never deadlocks
   with another call. Several `index()` or `remove()` calls on one index in one transaction, or a call of more than 500 keys in
   yours, can deadlock with another transaction that holds a lock they need, even one that writes none of the same documents, since
@@ -643,7 +662,7 @@ next batch or try, and the other one goes on from the last saved batch. Without 
 others, but the command still exits with code 1.
 
 A rebuild keeps its lock and checkpoints in `search_rebuilds` on MySQL as on every other database. On MySQL, `search:rebuild` and
-`search:flush` refuse to run inside a transaction, because their lock must be visible to other runs at once.
+`search:flush` refuse to run inside a transaction, because their lock must be visible to other runs at once. On Postgres they refuse to run inside a transaction at REPEATABLE READ or SERIALIZABLE too ([Postgres](#postgres)).
 
 With a provider driver that writes in the transaction, a batch of the rebuild gives way to your app on MySQL, as it does on Postgres.
 The batch runs at `REPEATABLE READ`, which it asks for whatever the server defaults to. It locks and reads each of its keys with its

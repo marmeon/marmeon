@@ -306,6 +306,48 @@ export function hasCode(error: unknown, code: string): boolean {
 }
 
 /**
+ * @internal Whether the current transaction reads from a snapshot older than its statements: on Postgres, inside a transaction at
+ * REPEATABLE READ or SERIALIZABLE. There a read after the slot locks can miss a row that another transaction committed after the
+ * transaction's first statement, whatever shape `source()` has, so search writes after the commit instead. `read uncommitted` behaves as
+ * READ COMMITTED on Postgres; a level this does not know counts as raised. Outside a transaction, and on the other drivers, nothing is asked.
+ */
+export async function readsSnapshot(connections: Connections): Promise<boolean> {
+  if (lockStyle(connections) !== 'slots' || !connections.inTransaction()) return false;
+  const { rows } = await sql<{ level: string }>`select current_setting('transaction_isolation') as level`.execute(connections.get('default'));
+  const level = rows[0]?.level;
+  return level !== 'read committed' && level !== 'read uncommitted';
+}
+
+/**
+ * @internal The options of a transaction that search opens itself: on Postgres, outside any transaction, READ COMMITTED whatever the
+ * server, role or database defaults to, so the read after the slot locks sees what committed during the wait and no write meets a
+ * serialization failure. Inside a transaction, and on the other drivers, the options stay empty.
+ */
+export function ownLevel(connections: Connections): { readonly isolationLevel?: 'read committed' } {
+  return lockStyle(connections) === 'slots' && !connections.inTransaction() ? { isolationLevel: 'read committed' } : {};
+}
+
+/**
+ * @internal Hands `work` to the commit of the app's transaction on the default connection when `readsSnapshot` says search must write
+ * after it, and tells whether it did; otherwise nothing is done and the caller writes at once. The work attaches to the innermost
+ * transaction of that connection, so a savepoint that rolls back drops it and one that commits hands it up, and a transaction of
+ * another connection inside neither drops nor delays it. A transaction of another connection around it would drop the work
+ * without an error when it rolls back: that is a `TypeError`.
+ */
+async function afterCommitOfApp(connections: Connections, work: () => Promise<void>): Promise<boolean> {
+  if (!(await readsSnapshot(connections))) return false;
+  const frame = connections.transactionFrame('default');
+  if (frame === undefined) return false;
+  for (let parent = frame.parent; parent !== undefined; parent = parent.parent) {
+    if (parent.owner !== frame.owner) {
+      throw new TypeError(`search.index() and search.remove() cannot write after the commit of a transaction on the default connection that runs inside a transaction of another connection ("${parent.label}"): if that one rolls back, the write would be dropped without an error. Open the transaction on the default connection first, or call search outside the other one.`);
+    }
+  }
+  frame.addAfterCommit([work]);
+  return true;
+}
+
+/**
  * @internal How a write of search on this connection keeps two writes of one document apart: `slots` are advisory locks of
  * `lockDocuments` (Postgres), `rows` are the row locks of a rebuild batch (MySQL, `IndexReader.read` with `lock`), `none` is SQLite,
  * whose transactions begin immediate so one writer runs at a time. An unknown driver throws.
@@ -319,8 +361,9 @@ export function lockStyle(connections: Connections): 'slots' | 'rows' | 'none' {
 }
 
 /**
- * @internal Locks the documents of these keys until the current transaction ends, on Postgres; call it in a transaction, before the rows
- * are read. Under READ COMMITTED an `on conflict do update` waits for a newer committed write of the same document and then
+ * @internal Locks the documents of these keys until the current transaction ends, on Postgres; call it in a transaction at READ COMMITTED,
+ * before the rows are read: at a higher level the read would still see the snapshot of the first statement, not what committed during
+ * the wait. Under READ COMMITTED an `on conflict do update` waits for a newer committed write of the same document and then
  * overwrites it with the state its own older read found: a rebuild batch would put the filters of a row live again after the app
  * changed them and indexed the row. With the lock, the read and the write of one document never interleave with another's.
  *
@@ -430,20 +473,29 @@ export class Search {
    * Brings rows into the index: one row or key, or a list of only rows or only keys. Each row is read again through `source()`;
    * a row that is gone, or that `includes()` refuses, is removed. An unregistered index, rows and keys in one list, an invalid key, a
    * key the database matched in another spelling or a document `toDocument()` returns broken is a `TypeError`. A document too long for
-   * Postgres (`docs/full-text-search.md#postgres`) and rows that change at each of three writes after the commit throw an `Error`. See
+   * Postgres (`docs/full-text-search.md#postgres`) and rows that change at each of three writes after the commit throw an `Error`.
+   * In a transaction at REPEATABLE READ or SERIALIZABLE on Postgres, a driver that writes in the transaction is called after the commit,
+   * in a transaction of search's own. What fails then, the errors of the read included, is thrown by the `transaction()` call that
+   * committed, as an `Error` of search without `code` whose `cause` is the failure; the documents of the keys not written are removed
+   * first (an `AggregateError` when several calls failed). A `DocumentsTooLongError` is thrown as it is. A transaction on the default connection
+   * inside a transaction of another connection is a `TypeError` there. See
    * `docs/full-text-search.md#keeping-the-index-current`.
    */
   async index<I extends SearchIndexClass>(Index: I, rowsOrKeys: IndexInput<I>): Promise<void> {
     const info = this.#parts.indexes.info(Index);
     const keys = this.#keys(Index, info, rowsOrKeys, true);
     const driver = this.#parts.driver();
-    // Documents too long for the database fail only themselves: every batch is written, the error comes after the last one. In a
-    // transaction of its own, each batch commits the rest and the removal of their old documents first; a rollback would leave the
-    // old documents searchable.
-    const tooLong: { keys: SearchKey[]; cause?: DocumentsTooLongError } = { keys: [] };
+    if (driver.writes === 'transaction') {
+      // In a transaction at REPEATABLE READ or SERIALIZABLE the read would come from the snapshot of the first statement, so the write
+      // waits for the commit and reads in a transaction of its own (docs/full-text-search.md#postgres). Asked once, inside the transaction.
+      if (!(await afterCommitOfApp(this.#parts.connections(), () => this.#indexBatches(Index, info, driver, keys, 'index')))) {
+        await this.#indexBatches(Index, info, driver, keys);
+      }
+      return;
+    }
     for (const batch of batches(keys)) {
       if (driver.writes === 'queue') await this.#queue(info, batch);
-      else if (driver.writes === 'after-commit') {
+      else {
         const first = await this.#parts.reader.read(Index, batch);
         // Read again after the write, and written again while the rows changed, as the job does: a slower write of an older read
         // that lands after this one would otherwise leave the older state in the index.
@@ -454,7 +506,22 @@ export class Search {
             exhausted: () => new Error(`The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.index() wrote them after the commit; call it again.`),
           });
         });
-      } else {
+      }
+    }
+  }
+
+  /**
+   * Writes the documents of the keys in the transaction of the caller, or in one of search's own at READ COMMITTED. Documents too long for the database fail only
+   * themselves: every batch is written, the error comes after the last one. In a transaction of its own, each batch commits the rest
+   * and the removal of their old documents first; a rollback would leave the old documents searchable. With `committed` (the work of
+   * a transaction that has committed), another failure clears the documents of the keys not written yet and throws what `#clearAfterFailure`
+   * builds; `committed` names the call only for that error's message.
+   */
+  async #indexBatches(Index: SearchIndexClass, info: IndexInfo, driver: SearchDriver, keys: readonly SearchKey[], committed?: 'index'): Promise<void> {
+    const tooLong: { keys: SearchKey[]; cause?: DocumentsTooLongError } = { keys: [] };
+    const all = batches(keys);
+    for (const [at, batch] of all.entries()) {
+      try {
         await this.#inTransaction(async () => {
           await lockDocuments(this.#parts.connections(), info.name, batch);
           const found = await this.#parts.reader.read(Index, batch);
@@ -466,9 +533,37 @@ export class Search {
             tooLong.cause ??= error;
           }
         });
+      } catch (error) {
+        if (committed === undefined) throw error;
+        return this.#clearAfterFailure(info, driver, all.slice(at), error, committed);
       }
     }
     if (tooLong.cause !== undefined) throw tooLong.keys.length === tooLong.cause.keys.length ? tooLong.cause : new DocumentsTooLongError(info.name, tooLong.keys, tooLong.cause.cause);
+  }
+
+  /**
+   * The write after a commit failed: removes the documents of the batches not written, in a transaction of search's own (missing beats
+   * stale; a failure of its own is reported, not thrown first), then throws an error of search's own. It has no `code`, so a retry
+   * wrapper of the app never mistakes it for a failure of its own transaction, which is committed.
+   */
+  async #clearAfterFailure(info: IndexInfo, driver: SearchDriver, rest: readonly (readonly SearchKey[])[], cause: unknown, call: 'index' | 'remove'): Promise<never> {
+    let cleanup: unknown;
+    try {
+      for (const batch of rest) {
+        await this.#inTransaction(async () => {
+          await lockDocuments(this.#parts.connections(), info.name, batch);
+          await driver.delete(info, batch);
+        });
+      }
+    } catch (error) {
+      cleanup = error;
+    }
+    const count = rest.reduce((sum, batch) => sum + batch.length, 0);
+    const outcome =
+      cleanup === undefined
+        ? `The documents of ${count === 1 ? '1 key was' : `${count} keys were`} removed from the index${call === 'index' ? '; call search.index() for them again, or run marmeon search:rebuild ' + info.name : ''}.`
+        : `Removing them failed too (${cleanup instanceof Error ? cleanup.message : String(cleanup)}), so the index may still hold their old documents: run marmeon search:rebuild ${info.name}.`;
+    throw new Error(`search.${call}() could not write "${info.name}" after your transaction committed (the cause is the first error). Your transaction is committed: do not run it again. ${outcome}`, { cause });
   }
 
   /**
@@ -481,17 +576,26 @@ export class Search {
    * too, the batch throws an `AggregateError` of both errors. Outside a transaction every batch is tried first, then one failure
    * is thrown as it is and several as an `AggregateError`. Pass each key exactly as the key column holds it: on a driver that
    * writes in the transaction, and once the row is deleted on any driver, `"42"` for `42` or `"About"` for `"about"` removes
-   * nothing. An unregistered index or an invalid key is a `TypeError`. See `docs/full-text-search.md#keeping-the-index-current`.
+   * nothing. An unregistered index or an invalid key is a `TypeError`. In a transaction at REPEATABLE READ or SERIALIZABLE on Postgres, a
+   * driver that writes in the transaction deletes after the commit, and fails as `index()` does. See
+   * `docs/full-text-search.md#keeping-the-index-current`.
    */
   async remove<I extends SearchIndexClass>(Index: I, keys: KeyOf<I> | readonly KeyOf<I>[]): Promise<void> {
     const info = this.#parts.indexes.info(Index);
     const list = this.#keys(Index, info, keys, false);
     const driver = this.#parts.driver();
+    if (driver.writes === 'transaction') {
+      // As in index(): a delete in a transaction at REPEATABLE READ cannot see a document committed after its snapshot.
+      if (!(await afterCommitOfApp(this.#parts.connections(), () => this.#removeBatches(info, driver, list, 'remove')))) {
+        await this.#removeBatches(info, driver, list);
+      }
+      return;
+    }
     // Outside a transaction a batch that fails must not keep the deletes of the later batches from running.
     const failures: unknown[] = [];
     for (const batch of batches(list)) {
       if (driver.writes === 'queue') await this.#queue(info, batch);
-      else if (driver.writes === 'after-commit') {
+      else {
         // Read again after the delete, as index() does: a slower delete landing after a newer index() would otherwise take out the
         // document of a row that exists.
         try {
@@ -520,16 +624,27 @@ export class Search {
         } catch (error) {
           failures.push(error);
         }
-      } else {
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, `${failures.length} batches of search.remove() failed after the commit; the deletes of the others are written.`);
+  }
+
+  /** Deletes the documents of the keys, batch by batch; `committed` as in `#indexBatches`. */
+  async #removeBatches(info: IndexInfo, driver: SearchDriver, list: readonly SearchKey[], committed?: 'remove'): Promise<void> {
+    const all = batches(list);
+    for (const [at, batch] of all.entries()) {
+      try {
         await this.#inTransaction(async () => {
           // On Postgres locked like index(): a write of an older read that waits for this delete would otherwise put the document back.
           await lockDocuments(this.#parts.connections(), info.name, batch);
           await driver.delete(info, batch);
         });
+      } catch (error) {
+        if (committed === undefined) throw error;
+        return this.#clearAfterFailure(info, driver, all.slice(at), error, committed);
       }
     }
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, `${failures.length} batches of search.remove() failed after the commit; the deletes of the others are written.`);
   }
 
   /**
@@ -648,6 +763,7 @@ export class Search {
   async #inTransaction(work: () => Promise<void>): Promise<void> {
     const connections = this.#parts.connections();
     if (connections.inTransaction()) await work();
-    else await connections.transaction(work);
+    // The server, role or database may default to REPEATABLE READ: the read after the slot must see what committed while it waited.
+    else await connections.transaction(work, ownLevel(connections));
   }
 }
