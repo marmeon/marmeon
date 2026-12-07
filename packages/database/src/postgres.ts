@@ -8,9 +8,13 @@ import {
   type JSONPathNode,
   type OperatorNode,
   type QueryCompiler,
+  type CompiledQuery,
+  type QueryId,
+  type RawNode,
+  type RootOperationNode,
   type UnaryOperationNode,
 } from 'kysely';
-import { COMMENT_STARTS, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
+import { COMMENT_STARTS, LINE_COMMENT_STARTS, LineCommentTracker, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
 
 export interface PostgresOptions {
@@ -109,6 +113,24 @@ export function createPostgresDialect(options: PostgresOptions): PostgresDialect
 
 /** Kysely's Postgres compiler, with the text Kysely writes as it is checked (`compiler-text.ts`). */
 export class MarmeonPostgresCompiler extends PostgresQueryCompiler {
+  readonly #lines = new LineCommentTracker(LINE_COMMENT_STARTS);
+
+  override compileQuery(node: RootOperationNode, queryId: QueryId): CompiledQuery {
+    this.#lines.reset();
+    return super.compileQuery(node, queryId);
+  }
+
+  protected override append(str: string): void {
+    this.#lines.write(str);
+    super.append(str);
+  }
+
+  protected override visitRaw(node: RawNode): void {
+    const start = this.#lines.length;
+    super.visitRaw(node);
+    if (this.#lines.commentSince(start)) this.append('\n');
+  }
+
   protected override visitFunction(node: FunctionNode): void {
     refuseFunctionName(node.func);
     super.visitFunction(node);

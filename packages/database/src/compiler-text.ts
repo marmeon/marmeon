@@ -4,6 +4,9 @@ import { AliasNode, BinaryOperationNode, OperatorNode, RawNode, UnaryOperationNo
 /** What starts a comment on every driver: `--` to the end of the line, `/*` to its close. */
 export const COMMENT_STARTS: readonly string[] = ['--', '/*'];
 
+/** What starts a comment to the end of the line on every driver. */
+export const LINE_COMMENT_STARTS: readonly string[] = ['--'];
+
 // The text Kysely writes into a statement as it is, checked where Marmeon's three query compilers write it: every statement of
 // every connection passes one of them (the app's, `infrastructure()`, `withoutPlugins()`), so a refusal here sends nothing.
 
@@ -12,6 +15,56 @@ export const FUNCTION_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 
 /** An explain format Kysely may write as it is (`json`, `text`). */
 const EXPLAIN_FORMAT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Follows what a compiler writes, one character once, so it knows where the last line comment of the current line starts without
+ * reading the statement back. A compiler composes one: `write()` from its `append()`, `reset()` from its `compileQuery()`, and after
+ * every raw fragment `commentSince()` says whether that fragment left a line comment open, which the compiler then ends with a line
+ * break so it cannot swallow what follows (a condition, `limit`, `returning`). A marker inside a string literal counts too: nothing is
+ * lexed, so a literal that is split across fragments gets the break inside it. See docs/queries.md#writing-queries.
+ */
+export class LineCommentTracker {
+  readonly #markers: readonly string[];
+  #length = 0;
+  #commentStart = -1;
+  #previous = '';
+
+  constructor(markers: readonly string[]) {
+    this.#markers = markers;
+  }
+
+  /** The length of what has been written since the last `reset()`. */
+  get length(): number {
+    return this.#length;
+  }
+
+  /** Forgets what was written, for the next statement. */
+  reset(): void {
+    this.#length = 0;
+    this.#commentStart = -1;
+    this.#previous = '';
+  }
+
+  write(text: string): void {
+    for (let at = 0; at < text.length; at++) {
+      const char = text[at]!;
+      const position = this.#length + at;
+      if (char === '\n') this.#commentStart = -1;
+      else {
+        for (const marker of this.#markers) {
+          if (marker.length === 1 ? char === marker : this.#previous === marker[0] && char === marker[1]) this.#commentStart = position - (marker.length - 1);
+        }
+      }
+      this.#previous = char;
+    }
+    this.#length += text.length;
+  }
+
+  /** Whether the current line has a marker that starts at or after `start`, the `length` read before the fragment was written. */
+  commentSince(start: number): boolean {
+    return this.#commentStart >= start;
+  }
+}
 
 /**
  * Refuses a function name that is no identifier: Kysely writes the name of `eb.fn()` and `fn.agg()` into the statement as it is, so
