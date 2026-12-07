@@ -56,7 +56,7 @@ describe('temporary uploads: what may wait unsent', () => {
   function uploads(limits: Partial<Limits> = {}, db: () => unknown = () => connections.get(), on: () => Disk = () => disk): TemporaryUploads {
     return new TemporaryUploads({
       sql,
-      db: db as never,
+      db: (() => ({ db: db(), driver: 'sqlite' })) as never,
       disk: on,
       clock,
       keys: [new Uint8Array(32).fill(7)],

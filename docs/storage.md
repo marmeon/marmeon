@@ -612,6 +612,27 @@ export const schedule = defineSchedule((s) => {
 On several servers, give them one shared uploads disk, such as S3 or a shared volume. With a local uploads disk on each server,
 a server counts the files of the others as deleted: the first prune takes their rows, and those files stay for good.
 
+#### MySQL
+
+MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the uploads table works once it can. A target counts and inserts in one
+statement outside any transaction. At the server's default isolation level (REPEATABLE READ) InnoDB locks the rows it counts, so several
+targets at once can deadlock, and InnoDB rolls one back and writes nothing of it; at READ COMMITTED it does not lock them, and the count after
+the insert settles the race. The target treats that like a limit that passed meanwhile: it waits a moment and tries again, a few times, and
+then answers 429 like any target over a limit, never a 500. A session never holds more than `UPLOADS_MAX_OPEN` open uploads with a token, and a token is used
+up exactly once, however many submits race for it. A target that cannot take its own row back after
+repeated deadlocks leaves that row without a token, and the row still counts against the limits, the session's and the one over all sessions, until it expires.
+
+`uploads:prune` and `discard()` work the same way on MySQL as on the other databases: every step is one statement on the uploads connection, which has
+no transactions. The prune marks the rows that qualify in one `UPDATE`, deletes each file, and only then deletes the row. A file that cannot be deleted
+keeps its marked row, which no token resolves, and the next prune takes it; a file that is gone already counts as deleted. A statement that InnoDB picks
+as a deadlock victim runs again, three times in all, and any other error ends the prune with the rows it did not finish still marked.
+
+The table must be exactly what the migration of `make:uploads-table` creates: the same columns and types, text columns that compare byte by
+byte (the sessions `Ab` and `ab` stay two sessions), one unique index on `id`, the same other indexes, no foreign keys, no triggers (a trigger is
+only visible to a role with the `TRIGGER` privilege on the table, see [MySQL](database.md#the-catalog-of-mysql)) and the InnoDB engine. On first
+use the service compares them and refuses a table that differs, before it writes anything, with error [D6](errors.md#server-error-codes) that
+names the first difference and the statement that fixes it.
+
 ### Replacing a file
 
 `store()` returns the key it chose, a random name, so keep that key in the record. Replacing a stored file touches two systems

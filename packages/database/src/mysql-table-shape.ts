@@ -65,8 +65,8 @@ export function foldIdentifier(name: string): string {
   return [...name].map((char) => (FOLDED_POINTS.has(char.codePointAt(0)!) ? [...char.toLowerCase()][0]! : char)).join('');
 }
 
-/** The columns whose values the stores compare with `=`: keys, lock owners, session ids and user ids, queue names and the uuids of failed jobs. */
-const COMPARED = new Set(['key', 'owner', 'id', 'user_id', 'queue', 'uuid']);
+/** The columns whose values the stores compare with `=`: keys, lock owners, session ids and user ids, queue names, the uuids of failed jobs, the session of an upload and the recipient of a notification. */
+const COMPARED = new Set(['key', 'owner', 'id', 'user_id', 'queue', 'uuid', 'session', 'recipient_type', 'recipient_id']);
 const COLLATION = 'utf8mb4_0900_bin';
 const CHARACTER_SET = 'utf8mb4';
 

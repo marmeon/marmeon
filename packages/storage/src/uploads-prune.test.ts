@@ -1,8 +1,6 @@
 import { rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { ConsoleLogger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, sql } from '@marmeon/database';
+import { sql, type Connections } from '@marmeon/database';
 import { ValidationError } from '@marmeon/router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Disk, FileContents, PutOptions } from './disk.ts';
@@ -14,8 +12,8 @@ import { PruneUploadsCommand } from './uploads/commands.ts';
 import { TemporaryUploads } from './uploads/service.ts';
 import { RejectedUpload, TemporaryUpload } from './uploads/temporary-upload.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { uploadDrivers, uploadsDatabase, type UploadsDatabase } from './__fixtures__/uploads-db.ts';
 
-const silent = Object.assign(new ConsoleLogger(), { debug() {}, info() {}, warn() {}, error() {} });
 const HOUR = 3_600_000;
 const LIFETIME = 2 * HOUR;
 const CSV = new TextEncoder().encode('name;email\nAda;ada@example.com\n');
@@ -68,9 +66,11 @@ interface Row {
   consumed_at: number | null;
 }
 
-describe('uploads:prune keeps a row until its file is gone', () => {
+// Runs on Postgres when MARMEON_TEST_PGSQL_URL is set (`pnpm test:pgsql`) and on MySQL when MARMEON_TEST_MYSQL_URL is (`pnpm test:mysql`).
+describe.each(uploadDrivers)('uploads:prune keeps a row until its file is gone, on %s', (driver) => {
   let directory: string;
   let connections: Connections;
+  let database: UploadsDatabase;
   let clock: TestClock;
   let disk: FlakyDisk;
 
@@ -79,24 +79,18 @@ describe('uploads:prune keeps a row until its file is gone', () => {
     clock = new TestClock();
     clock.freeze();
     disk = new FlakyDisk({ name: 'uploads', visibility: 'private', url: undefined, temporaryUrls: NO_TEMPORARY_URLS, clock });
-    connections = new Connections({ connections: { default: { driver: 'sqlite', database: join(directory, 'uploads.sqlite'), managed: false } }, root: directory, logger: silent });
-    await sql`
-      create table ${sql.table(UPLOADS_TABLE)} (
-        id varchar(36) primary key, session varchar(64) not null, route varchar(200) not null, field varchar(200) not null,
-        disk varchar(100) not null, key varchar(255) not null, name varchar(255) not null, max_bytes bigint not null, size bigint,
-        created_at bigint not null, expires_at bigint not null, started_at bigint, uploaded_at bigint, consumed_at bigint
-      )
-    `.execute(connections.get());
+    database = await uploadsDatabase(driver, directory);
+    connections = database.connections;
   });
   afterEach(async () => {
-    await connections.destroy();
+    await database.close();
     rmSync(directory, { recursive: true, force: true });
   });
 
   const service = (limits: { maxOpen?: number } = {}, on: () => Disk = () => disk) =>
     new TemporaryUploads({
       sql,
-      db: (() => connections.get()) as never,
+      db: database.db as never,
       disk: on,
       clock,
       keys: [new Uint8Array(32).fill(7)],

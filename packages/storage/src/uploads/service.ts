@@ -1,6 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Clock } from '@marmeon/core';
 import type { Connection, sql as Sql } from '@marmeon/database';
+import type { MysqlTableShape } from '@marmeon/database/internal';
 import { HttpError, ValidationError } from '@marmeon/router';
 import type { Disk } from '../disk.ts';
 import { FileNotFoundError, StorageSetupError } from '../errors.ts';
@@ -13,8 +14,17 @@ import { withCode } from '@marmeon/core/internal';
 /** The table `marmeon make:uploads-table` creates (the app owns the migration; this package types it itself). */
 export const UPLOADS_TABLE = 'temporary_uploads';
 /** The database drivers the service's SQL is written for, and what it says of a connection on another one. */
-export const UPLOAD_DRIVERS = ['sqlite', 'pgsql'] as const;
+export const UPLOAD_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
+export type UploadDriver = (typeof UPLOAD_DRIVERS)[number];
 export const UPLOAD_DRIVER_FEATURE = { what: 'The uploads table', instead: 'point UPLOADS_CONNECTION at one' };
+/** For messages of the database: who uses its infrastructure connection, and what to do on a shared SQLite file. */
+export const UPLOADS_INFRASTRUCTURE = {
+  system: 'Temporary uploads (temporary_uploads)',
+  remedy:
+    'Give them their own SQLite file — the connection of the cache and sessions (UPLOADS_CONNECTION=system) — and `marmeon migrate` (the migration of ' +
+    '`marmeon make:uploads-table` follows UPLOADS_CONNECTION), or store a file outside the transaction.',
+};
+
 /** The columns the service reads and writes; readiness is red while the table lacks one. */
 export const UPLOADS_COLUMNS = ['id', 'session', 'route', 'field', 'disk', 'key', 'name', 'max_bytes', 'size', 'created_at', 'expires_at', 'started_at', 'uploaded_at', 'consumed_at'];
 
@@ -35,6 +45,34 @@ interface UploadRow {
   consumed_at: number | string | null;
 }
 type Tables = { [UPLOADS_TABLE]: UploadRow };
+
+/**
+ * The table as the migration of `marmeon make:uploads-table` creates it on MySQL. The service refuses a table that differs, on first use (D6): the
+ * limits and the one-time token rest on `session` and `id` comparing byte by byte. The test of the stub migration on MySQL compares this with the database.
+ */
+export const UPLOADS_TABLE_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: UPLOADS_TABLE,
+    columns: [
+      { name: 'id', type: 'varchar(36)', nullable: false, text: true },
+      { name: 'session', type: 'varchar(64)', nullable: false, text: true },
+      { name: 'route', type: 'varchar(200)', nullable: false, text: true },
+      { name: 'field', type: 'varchar(200)', nullable: false, text: true },
+      { name: 'disk', type: 'varchar(100)', nullable: false, text: true },
+      { name: 'key', type: 'varchar(255)', nullable: false, text: true },
+      { name: 'name', type: 'varchar(255)', nullable: false, text: true },
+      { name: 'max_bytes', type: 'bigint', nullable: false, text: false },
+      { name: 'size', type: 'bigint', nullable: true, text: false },
+      { name: 'created_at', type: 'bigint', nullable: false, text: false },
+      { name: 'expires_at', type: 'bigint', nullable: false, text: false },
+      { name: 'started_at', type: 'bigint', nullable: true, text: false },
+      { name: 'uploaded_at', type: 'bigint', nullable: true, text: false },
+      { name: 'consumed_at', type: 'bigint', nullable: true, text: false },
+    ],
+    unique: ['id'],
+    indexes: [['created_at'], ['expires_at'], ['session', 'expires_at']],
+  },
+];
 
 /** Where the browser sends the file: the app's own route (local and memory disks) or an S3 presigned POST. */
 export interface UploadTarget {
@@ -63,8 +101,8 @@ export interface TargetRequest {
 export interface UploadsOptions {
   /** The `sql` tag of @marmeon/database — handed in by boot, because that package is an optional peer and must not load with storage. */
   readonly sql: typeof Sql;
-  /** The infrastructure connection of `temporary_uploads` — resolved on first use. */
-  readonly db: () => Connection<Tables>;
+  /** The infrastructure connection of `temporary_uploads` and its driver — resolved, and the driver judged, on first use. */
+  readonly db: () => { readonly db: Connection<Tables>; readonly driver: UploadDriver };
   /** The private disk of temporary uploads. */
   readonly disk: () => Disk;
   readonly clock: Clock;
@@ -159,11 +197,37 @@ export class StagedUploads {
  */
 export class TemporaryUploads {
   readonly #options: UploadsOptions;
-  readonly #charge: ReturnType<typeof Sql>;
+  #tableChecked: Promise<void> | undefined;
+  #internal: Promise<typeof import('@marmeon/database/internal')> | undefined;
 
   constructor(options: UploadsOptions) {
     this.#options = options;
-    this.#charge = options.sql`case when size > ${OPEN_UPLOAD_MIN_CHARGE} then size else ${OPEN_UPLOAD_MIN_CHARGE} end`;
+  }
+
+  /** What an open upload counts for in the sums. On MySQL the constant is cast, so the sum stays an integer, as on the other drivers. */
+  #charge(driver: UploadDriver): ReturnType<typeof Sql> {
+    const { sql } = this.#options;
+    return driver === 'mysql'
+      ? sql`case when size > ${OPEN_UPLOAD_MIN_CHARGE} then size else cast(${OPEN_UPLOAD_MIN_CHARGE} as signed) end`
+      : sql`case when size > ${OPEN_UPLOAD_MIN_CHARGE} then size else ${OPEN_UPLOAD_MIN_CHARGE} end`;
+  }
+
+  /**
+   * The connection, its driver and what the statements take from `@marmeon/database/internal` (loaded here: that package is an optional peer and must not
+   * load with storage). On MySQL a table that differs from the migration is refused before any statement (the check runs once; a failed one runs again on the next call).
+   */
+  async #use(): Promise<{ db: Connection<Tables>; driver: UploadDriver; isDeadlock: (error: unknown) => boolean; retryDeadlock: <R>(run: () => Promise<R>) => Promise<R> }> {
+    const { db, driver } = this.#options.db();
+    this.#internal ??= import('@marmeon/database/internal');
+    const internal = await this.#internal;
+    if (driver === 'mysql') {
+      this.#tableChecked ??= internal.requireMysqlTables(db, UPLOADS_TABLE_SHAPES, { what: 'the uploads service', command: 'marmeon make:uploads-table' }).catch((error: unknown) => {
+        this.#tableChecked = undefined;
+        throw error;
+      });
+      await this.#tableChecked;
+    }
+    return { db, driver, isDeadlock: internal.isDeadlock, retryDeadlock: internal.retryDeadlock };
   }
 
   get disk(): Disk {
@@ -186,29 +250,39 @@ export class TemporaryUploads {
     const disk = this.disk;
     const id = randomUUID();
     const now = this.#options.clock.now();
-    const db = this.#options.db();
+    const { db, driver, isDeadlock } = await this.#use();
     const charge = Math.max(request.size, OPEN_UPLOAD_MIN_CHARGE);
     // Counting and inserting are one statement, so requests one after another never get past a limit. On a database where statements
     // do not see each other's uncommitted rows (Postgres), requests at the very same moment may all have counted before any inserted:
     // the count after the insert settles it, and those that find a limit passed give way — and try again a moment later, so a burst
-    // does not turn everyone away.
+    // does not turn everyone away. On MySQL at REPEATABLE READ (the default) the statement locks the rows it counts, so requests at the
+    // same moment may deadlock: InnoDB rolls the victim back and nothing of it is written, which counts like a limit that passed
+    // meanwhile. At READ COMMITTED it does not lock, and the count after the insert settles it.
     for (let attempt = 1; ; attempt++) {
-      const { numAffectedRows } = await this.#insertWithinLimits(db, {
-        id,
-        session: request.session,
-        route: request.route,
-        field,
-        disk: disk.name,
-        name: Array.from(request.name.toWellFormed().slice(0, 1020)).slice(0, 255).join(''),
-        maxBytes: rule.maxBytes,
-        size: request.size,
-        charge,
-        now,
-      });
-      if (numAffectedRows !== 1n) throw await this.#tooMany(db, request.session, charge, now);
-      if (!(await this.#over(db, request.session, 0, 0, now))) break;
-      await db.deleteFrom(UPLOADS_TABLE).where('id', '=', id).execute();
-      if (attempt === SETTLE_ATTEMPTS) throw await this.#tooMany(db, request.session, charge, now);
+      let inserted: bigint;
+      try {
+        ({ numAffectedRows: inserted } = await this.#insertWithinLimits(db, driver, {
+          id,
+          session: request.session,
+          route: request.route,
+          field,
+          disk: disk.name,
+          name: Array.from(request.name.toWellFormed().slice(0, 1020)).slice(0, 255).join(''),
+          maxBytes: rule.maxBytes,
+          size: request.size,
+          charge,
+          now,
+        }));
+      } catch (error) {
+        if (!isDeadlock(error)) throw error;
+        if (attempt === SETTLE_ATTEMPTS) throw await this.#tooMany(db, driver, request.session, charge, now);
+        await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
+        continue;
+      }
+      if (inserted !== 1n) throw await this.#tooMany(db, driver, request.session, charge, now);
+      if (!(await this.#over(db, driver, request.session, 0, 0, now))) break;
+      // Never a 500 from here: when the row cannot be taken back, the request is turned away like any other over a limit.
+      if (!(await this.#removeOwn(db, isDeadlock, id)) || attempt === SETTLE_ATTEMPTS) throw await this.#tooMany(db, driver, request.session, charge, now);
       await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
     }
     const token = `tu_${id}.${this.#sign(id)}`;
@@ -226,7 +300,7 @@ export class TemporaryUploads {
    */
   async receive(id: string, session: string, body: ReadableStream<Uint8Array> | null, declared: number | undefined): Promise<number> {
     if (!ID.test(id)) throw new HttpError(404);
-    const db = this.#options.db();
+    const { db } = await this.#use();
     const row = await db.selectFrom(UPLOADS_TABLE).selectAll().where('id', '=', id).executeTakeFirst();
     const now = this.#options.clock.now();
     // A row that was marked or discarded before any byte arrived is as good as none. (One that was sent already says so below: 409.)
@@ -284,7 +358,8 @@ export class TemporaryUploads {
     const match = TOKEN.exec(value);
     if (!match || !this.#verify(match[1]!, match[2]!)) return new RejectedUpload('invalid');
     const id = match[1]!;
-    const row = await this.#options.db().selectFrom(UPLOADS_TABLE).selectAll().where('id', '=', id).executeTakeFirst();
+    const { db } = await this.#use();
+    const row = await db.selectFrom(UPLOADS_TABLE).selectAll().where('id', '=', id).executeTakeFirst();
     if (!row || row.session !== scope.session || row.route !== scope.route || row.field !== scope.field) return new RejectedUpload('invalid');
     if (row.consumed_at !== null) return new RejectedUpload('used');
     if (Number(row.expires_at) <= this.#options.clock.now()) return new RejectedUpload('expired');
@@ -300,8 +375,8 @@ export class TemporaryUploads {
   async staged(session: string | undefined, id: string, scope: string): Promise<TemporaryUpload | undefined> {
     if (session === undefined || !ID.test(id) || !STAGED_SCOPE.test(scope)) return undefined;
     const now = this.#options.clock.now();
-    const row = await this.#options
-      .db()
+    const { db } = await this.#use();
+    const row = await db
       .selectFrom(UPLOADS_TABLE)
       .selectAll()
       .where('id', '=', id)
@@ -366,16 +441,17 @@ export class TemporaryUploads {
     const now = this.#options.clock.now();
     const wanted = now + minutes * 60_000;
     const { sql } = this.#options;
-    const result = await this.#options
-      .db()
+    const { db, driver, retryDeadlock } = await this.#use();
+    // One statement that changes the indexed `expires_at` beside the targets' inserts: a deadlock victim rolled none of it back, so it runs again.
+    const result = await retryDeadlock(() => db
       .updateTable(UPLOADS_TABLE)
       // Never past KEEP_MAX_MINUTES after the upload was made: asking again does not make it last for ever.
-      .set({ route: etag === undefined ? `${STAGED_PREFIX}${scope}` : `${STAGED_PREFIX}${scope}:${etag}`, expires_at: sql`case when created_at + ${KEEP_MAX_MINUTES * 60_000} < ${wanted} then created_at + ${KEEP_MAX_MINUTES * 60_000} else cast(${wanted} as bigint) end` })
+      .set({ route: etag === undefined ? `${STAGED_PREFIX}${scope}` : `${STAGED_PREFIX}${scope}:${etag}`, expires_at: sql`case when created_at + ${KEEP_MAX_MINUTES * 60_000} < ${wanted} then created_at + ${KEEP_MAX_MINUTES * 60_000} else cast(${wanted} as ${sql.raw(driver === 'mysql' ? 'signed' : 'bigint')}) end` })
       .where('id', '=', id)
       .where('session', '=', session)
       .where('consumed_at', 'is', null)
       .where('expires_at', '>', now)
-      .executeTakeFirst();
+      .executeTakeFirst());
     return Number(result.numUpdatedRows) === 1;
   }
 
@@ -385,29 +461,32 @@ export class TemporaryUploads {
    */
   async #discard(id: string, disk: Disk, key: string): Promise<boolean> {
     const now = this.#options.clock.now();
-    const db = this.#options.db();
-    const result = await db
-      .updateTable(UPLOADS_TABLE)
-      .set({ consumed_at: now, field: PRUNING })
-      .where('id', '=', id)
-      .where('consumed_at', 'is', null)
-      .where('expires_at', '>', now)
-      .executeTakeFirst();
+    const { db, retryDeadlock } = await this.#use();
+    // One statement each, so a deadlock rolled none of it back and the statement runs again.
+    const result = await retryDeadlock(() =>
+      db
+        .updateTable(UPLOADS_TABLE)
+        .set({ consumed_at: now, field: PRUNING })
+        .where('id', '=', id)
+        .where('consumed_at', 'is', null)
+        .where('expires_at', '>', now)
+        .executeTakeFirst(),
+    );
     if (Number(result.numUpdatedRows) !== 1) return false;
     try {
       await disk.delete(key);
     } catch (error) {
       if (!(error instanceof FileNotFoundError)) throw error;
     }
-    await db.deleteFrom(UPLOADS_TABLE).where('id', '=', id).where('field', '=', PRUNING).execute();
+    await retryDeadlock(() => db.deleteFrom(UPLOADS_TABLE).where('id', '=', id).where('field', '=', PRUNING).execute());
     return true;
   }
 
   /** Uses upload `id` up — `false` when it was used already or has expired. One statement: of two at once, one wins. */
   async consume(id: string): Promise<boolean> {
     const now = this.#options.clock.now();
-    const result = await this.#options
-      .db()
+    const { db } = await this.#use();
+    const result = await db
       .updateTable(UPLOADS_TABLE)
       .set({ consumed_at: now })
       .where('id', '=', id)
@@ -425,23 +504,26 @@ export class TemporaryUploads {
    * while it is being moved. A file the uploads disk does not have counts as deleted; a row whose file could not be deleted stays
    * marked for the next prune, which also takes the leftovers of earlier runs. A row on another disk than the one uploads use now
    * is dropped (its file stays there) and named in `elsewhere`; with no uploads disk configured the prune throws before it marks anything.
+   * Every step is one statement, so it runs on the uploads connection, which has no transactions, and a deadlock victim runs again.
    */
   async prune(before: number): Promise<PruneOutcome> {
     const now = this.#options.clock.now();
+    const { db, driver, retryDeadlock } = await this.#use();
     const { sql } = this.#options;
-    const db = this.#options.db();
     // Resolved before anything is marked: a missing uploads disk (a setup error) ends the run, it never drops rows.
     const disk = this.disk;
-    await db
-      .updateTable(UPLOADS_TABLE)
-      .set({ field: PRUNING, consumed_at: sql`coalesce(consumed_at, cast(${now} as bigint))` })
-      .where((eb) =>
-        eb.or([
-          eb.and([eb('expires_at', '<=', now), eb('consumed_at', 'is', null)]),
-          eb.and([eb('created_at', '<=', before), eb.not(eb.and([eb('route', 'like', `${STAGED_PREFIX}%`), eb('consumed_at', 'is', null), eb('expires_at', '>', now)]))]),
-        ]),
-      )
-      .execute();
+    await retryDeadlock(() =>
+      db
+        .updateTable(UPLOADS_TABLE)
+        .set({ field: PRUNING, consumed_at: sql`coalesce(consumed_at, cast(${now} as ${sql.raw(driver === 'mysql' ? 'signed' : 'bigint')}))` })
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('expires_at', '<=', now), eb('consumed_at', 'is', null)]),
+            eb.and([eb('created_at', '<=', before), eb.not(eb.and([eb('route', 'like', `${STAGED_PREFIX}%`), eb('consumed_at', 'is', null), eb('expires_at', '>', now)]))]),
+          ]),
+        )
+        .execute(),
+    );
     const marked = await db.selectFrom(UPLOADS_TABLE).select(['id', 'disk', 'key']).where('field', '=', PRUNING).where('consumed_at', 'is not', null).execute();
     let pruned = 0;
     let failed = 0;
@@ -460,7 +542,7 @@ export class TemporaryUploads {
           }
         }
       }
-      const removed = await db.deleteFrom(UPLOADS_TABLE).where('id', '=', row.id).where('field', '=', PRUNING).executeTakeFirst();
+      const removed = await retryDeadlock(() => db.deleteFrom(UPLOADS_TABLE).where('id', '=', row.id).where('field', '=', PRUNING).executeTakeFirst());
       if (Number(removed.numDeletedRows) !== 1) continue;
       pruned++;
       if (!here) elsewhere.set(row.disk, (elsewhere.get(row.disk) ?? 0) + 1);
@@ -468,20 +550,38 @@ export class TemporaryUploads {
     return { pruned, failed, ...(failed > 0 ? { error } : {}), elsewhere };
   }
 
+  /** Deletes the row of this call's own upload, which has no token yet; a deadlock waits and tries again. `false` when it never went through. */
+  async #removeOwn(db: Connection<Tables>, isDeadlock: (error: unknown) => boolean, id: string): Promise<boolean> {
+    for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt++) {
+      try {
+        await db.deleteFrom(UPLOADS_TABLE).where('id', '=', id).execute();
+        return true;
+      } catch (error) {
+        if (!isDeadlock(error)) throw error;
+        await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
+      }
+    }
+    return false;
+  }
+
   async #insertWithinLimits(
     db: Connection<Tables>,
+    driver: UploadDriver,
     row: { id: string; session: string; route: string; field: string; disk: string; name: string; maxBytes: number; size: number; charge: number; now: number },
   ): Promise<{ numAffectedRows: bigint }> {
     const { maxOpen, maxOpenBytes, maxOpenTotalBytes, sql } = this.#options;
+    const charge = this.#charge(driver);
+    // The `bigint` of the other drivers is `signed` on MySQL.
+    const bigint = sql.raw(driver === 'mysql' ? 'signed' : 'bigint');
     const open = sql`consumed_at is null and expires_at > ${row.now}`;
-    const total = maxOpenTotalBytes === 0 ? sql`1 = 1` : sql`(select coalesce(sum(${this.#charge}), 0) from ${sql.table(UPLOADS_TABLE)} where ${open}) + ${row.charge} <= ${maxOpenTotalBytes}`;
+    const total = maxOpenTotalBytes === 0 ? sql`1 = 1` : sql`(select coalesce(sum(${charge}), 0) from ${sql.table(UPLOADS_TABLE)} where ${open}) + ${row.charge} <= ${maxOpenTotalBytes}`;
     const result = await sql`
       insert into ${sql.table(UPLOADS_TABLE)}
-        (id, session, route, field, disk, key, name, max_bytes, size, created_at, expires_at, started_at, uploaded_at, consumed_at)
-      select ${row.id}, ${row.session}, ${row.route}, ${row.field}, ${row.disk}, ${row.id}, ${row.name}, cast(${row.maxBytes} as bigint),
-        cast(${row.size} as bigint), cast(${row.now} as bigint), cast(${row.now + this.#options.lifetimeMilliseconds} as bigint), null, null, null
+        (id, session, route, field, disk, "key", name, max_bytes, size, created_at, expires_at, started_at, uploaded_at, consumed_at)
+      select ${row.id}, ${row.session}, ${row.route}, ${row.field}, ${row.disk}, ${row.id}, ${row.name}, cast(${row.maxBytes} as ${bigint}),
+        cast(${row.size} as ${bigint}), cast(${row.now} as ${bigint}), cast(${row.now + this.#options.lifetimeMilliseconds} as ${bigint}), null, null, null
       where (select count(*) from ${sql.table(UPLOADS_TABLE)} where session = ${row.session} and ${open}) < ${maxOpen}
-        and (select coalesce(sum(${this.#charge}), 0) from ${sql.table(UPLOADS_TABLE)} where session = ${row.session} and ${open}) + ${row.charge} <= ${maxOpenBytes}
+        and (select coalesce(sum(${charge}), 0) from ${sql.table(UPLOADS_TABLE)} where session = ${row.session} and ${open}) + ${row.charge} <= ${maxOpenBytes}
         and ${total}
     `.execute(db).catch((error: unknown) => {
       // The table is the app's to make: say which command makes it, not the driver's "no such table".
@@ -495,22 +595,23 @@ export class TemporaryUploads {
   }
 
   /** Whether the open uploads of `session` (and of all) stand over a limit once `count` more files and `bytes` more bytes are added. */
-  async #over(db: Connection<Tables>, session: string, count: number, bytes: number, now: number): Promise<'session' | 'total' | undefined> {
+  async #over(db: Connection<Tables>, driver: UploadDriver, session: string, count: number, bytes: number, now: number): Promise<'session' | 'total' | undefined> {
     const { maxOpen, maxOpenBytes, maxOpenTotalBytes, sql } = this.#options;
+    const charge = this.#charge(driver);
     const open = sql`consumed_at is null and expires_at > ${now}`;
     const mine = await sql<{ files: number | string; bytes: number | string | null }>`
-      select count(*) as files, coalesce(sum(${this.#charge}), 0) as bytes from ${sql.table(UPLOADS_TABLE)} where session = ${session} and ${open}
+      select count(*) as files, coalesce(sum(${charge}), 0) as bytes from ${sql.table(UPLOADS_TABLE)} where session = ${session} and ${open}
     `.execute(db);
     if (Number(mine.rows[0]!.files) + count > maxOpen || Number(mine.rows[0]!.bytes) + bytes > maxOpenBytes) return 'session';
     if (maxOpenTotalBytes === 0) return undefined;
-    const all = await sql<{ bytes: number | string | null }>`select coalesce(sum(${this.#charge}), 0) as bytes from ${sql.table(UPLOADS_TABLE)} where ${open}`.execute(db);
+    const all = await sql<{ bytes: number | string | null }>`select coalesce(sum(${charge}), 0) as bytes from ${sql.table(UPLOADS_TABLE)} where ${open}`.execute(db);
     return Number(all.rows[0]!.bytes) + bytes > maxOpenTotalBytes ? 'total' : undefined;
   }
 
   /** The 429 of a target over a limit: `Retry-After` is when the first open upload that counts expires. */
-  async #tooMany(db: Connection<Tables>, session: string, size: number, now: number): Promise<HttpError> {
+  async #tooMany(db: Connection<Tables>, driver: UploadDriver, session: string, size: number, now: number): Promise<HttpError> {
     const { sql } = this.#options;
-    const over = (await this.#over(db, session, 1, size, now)) ?? 'total';
+    const over = (await this.#over(db, driver, session, 1, size, now)) ?? 'total';
     const oldest = await sql<{ at: number | string | null }>`
       select min(expires_at) as at from ${sql.table(UPLOADS_TABLE)}
       where consumed_at is null and expires_at > ${now} ${over === 'session' ? sql`and session = ${session}` : sql``}
