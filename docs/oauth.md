@@ -905,9 +905,13 @@ Inside a transaction of your own, `find()` (which the sign-in and the confirmati
 written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's
 repeatable-read level. A link that committed after it is not seen by `find()`, and a following `create()` answers `taken`. What your `UserProvider` and
 `SocialUserProvider` read there is the snapshot of that transaction, so call `signIn()` and `confirm()` outside one. `link()` refuses to run inside one.
-On MySQL, when a unique
-violation does not name `provider_id`, `create()` reads the account under a lock that can meet an unlink of the same account in a deadlock error
-(it fails closed). That happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
+On MySQL, two parallel `create()` of an account whose row was deleted, or whose insert was rolled back, a moment ago can meet in a deadlock error, and so can
+`create()` and an unlink of the same account (when a unique violation does not name `provider_id`, `create()` reads the account under a lock). The transactions
+`link()` and the sign-in open run again, up to three times in all, when InnoDB picks them as the victim. Two first sign-ins of one provider account
+for a new user (rule 3) answer one `signed-in` and one `account-exists`, and the loser's new user is rolled back. Two for an existing user whose address matches (rule 2) both sign that
+user in: the loser's rerun finds the account taken and signs in its owner. Because the registration of rule 3 runs again, `SocialUserProvider.create()` must write the user inside the
+transaction, and a `Registered` listener with an effect outside the database should be queued or use `afterCommit()`. A `create()` outside any transaction runs again the same way. Inside a transaction of yours the deadlock goes to you, because InnoDB has
+rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
 The claim locks the account's row, which protects against an ended session, not against the address changing: an address that becomes
 unconfirmed after that read keeps the link, with or without a session key.
 

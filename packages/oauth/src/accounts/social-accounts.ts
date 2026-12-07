@@ -1,4 +1,5 @@
 import { Auth, AuthConfig, Registered, TwoFactorState, UserProvider, type AuthUser, type AuthUserId } from '@marmeon/auth';
+import { retryDeadlock } from '@marmeon/database/internal';
 import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, claimRefused, claimTransaction, CONFIRM_REAUTHENTICATED, idOf, type Reauthenticator } from '@marmeon/auth/internal';
 import { err, EventDispatcher, inTransaction, ok, type Clock, type Logger, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
@@ -251,7 +252,7 @@ export class SocialAccounts {
       const created = await this.#store.create(userId, social);
       if (!created.ok) return err(created.error);
       return ok({ record: created.value, created: true });
-    });
+    }, { rerun: true });
     if (!written.ok) {
       if (written.error.kind !== 'signed-out') return err(written.error);
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.
@@ -439,13 +440,13 @@ export class SocialAccounts {
     // Written and checked in one transaction: no other request sees the link before the address has been checked again, and an err (or a
     // throw) rolls it back. The address may have changed, or lost its verification, since the lookup; the user is asked again the way the
     // lookup asked, and anything but the same user with a verified address undoes the link.
-    const written = await this.#connections.transaction(async () => {
+    const written = await this.#owned(() => this.#connections.transaction(async () => {
       const linked = await this.#store.create(userId, social);
       if (!linked.ok) return err({ kind: 'not-written' as const, error: linked.error });
       const now = await this.#socialUsers().findByEmail(email);
       if (now === undefined || now === null || now.emailVerified !== true || String(idOf(now.user)) !== String(userId)) return err({ kind: 'address-changed' as const });
       return ok(linked.value);
-    });
+    }));
     if (!written.ok) {
       if (written.error.kind === 'address-changed' || written.error.error.kind === 'provider-linked') return refused;
       // The account was linked between the lookup and the insert: asked again once, it is rule 1.
@@ -459,7 +460,7 @@ export class SocialAccounts {
   /** Rule 3: the user and the link in one transaction. An address taken in the meantime rolls the user back. */
   async #register(social: SocialUser, subject: VerifiedInfo['subject'], providerVerified: boolean): Promise<Result<SocialSignIn, SocialSignInError>> {
     if (!this.#config.registration) return err({ kind: 'registration-closed' });
-    const created = await this.#connections.transaction(async () => {
+    const created = await this.#owned(() => this.#connections.transaction(async () => {
       const made = await this.#socialUsers().create(social as SocialUser & { readonly email: string }, { emailVerified: providerVerified });
       if (!made.ok) return err({ kind: 'account-exists' as const, providerVerified });
       const userId = idOf(made.value);
@@ -469,11 +470,20 @@ export class SocialAccounts {
       // As the registration of the app does, in the same transaction: the verification mail listens to it.
       await this.#events.dispatch(new Registered(made.value));
       return ok({ user: made.value, row: linked.value });
-    });
+    }));
     if (!created.ok) return err(created.error);
     const { user, row } = created.value;
     await this.#events.dispatch(new SocialAccountLinked(user, subject.provider, subject.email, social.nickname));
     return this.#enterAs(user, row, err({ kind: 'account-exists' as const, providerVerified }), true);
+  }
+
+  /**
+   * Runs `transaction`, a transaction of this class, again (three times in all) when InnoDB picks it as a deadlock victim on MySQL, as two sign-ins of one provider account can make
+   * each other: only where the transaction is the outermost one, since inside one of the app the whole transaction is gone and the deadlock goes to the app. The other drivers never
+   * answer with that error. The app's code inside the transaction runs again with it: `SocialUserProvider.create()` and a listener of `Registered` that is not queued (see docs/oauth.md#mysql).
+   */
+  #owned<R>(transaction: () => Promise<R>): Promise<R> {
+    return this.#connections.inTransaction() ? transaction() : retryDeadlock(transaction);
   }
 
   /** The app's `SocialUserProvider`, asked for when a user is looked up, made or checked. One that is bound but cannot be built throws its own error. */

@@ -21,15 +21,18 @@ export function mysqlTransaction<R>(connections: Connections, work: () => Promis
  * The transaction in which a package stores something for the signed-in account: `work` claims the account first (`CLAIM_ACCOUNT`), then writes.
  * As the outermost transaction it runs at READ COMMITTED on Postgres and MySQL (SQLite has one writer and ignores levels), so that the claim's re-read of the account is a fresh read, never the
  * snapshot an earlier read of a REPEATABLE READ (or SERIALIZABLE) transaction took. On MySQL the methods that call it refuse inside a transaction before they do anything, and this
- * function refuses as well, as the backstop. On the other drivers, inside an open transaction the work joins it as a savepoint at that transaction's level (so a claim inside a
+ * function refuses as well, as the backstop. On MySQL the transaction is always the outermost one, so with `rerun: true` it runs again, up to three times in all, when InnoDB picks it as a
+ * deadlock victim; only for `work` that writes nothing but the database, since a rerun repeats everything else it does. Without it (the default, so that a new caller fails closed) the deadlock error
+ * reaches the caller after one attempt: `work` that calls code of the app (a handler) must not run twice. On the other drivers, inside an open transaction the work joins it as a savepoint at that transaction's level (so a claim inside a
  * repeatable-read or serializable transaction of the app reads that snapshot); only `SocialAccounts.link()` refuses there too.
  */
-export async function claimTransaction<R>(connections: Connections, work: () => Promise<R>): Promise<R> {
+export async function claimTransaction<R>(connections: Connections, work: () => Promise<R>, options: { readonly rerun?: boolean } = {}): Promise<R> {
   if (!onMysql(connections)) {
     return connections.inTransaction() ? connections.transaction(work) : connections.transaction(work, { isolationLevel: 'read committed' });
   }
   refuseInTransaction(connections, 'Storing something for the signed-in account');
-  return connections.transaction(work, { isolationLevel: 'read committed' });
+  const run = () => connections.transaction(work, { isolationLevel: 'read committed' });
+  return options.rerun === true ? retryDeadlock(run) : run();
 }
 
 /**

@@ -260,7 +260,7 @@ export class TwoFactor {
     const stored = await claimTransaction(this.#connections, async () => {
       if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
       return ok(await this.#store.confirm(id, step, encrypted, hashes));
-    });
+    }, { rerun: true });
     if (!stored.ok) {
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.
       if (await this.#auth[ACCOUNT_STILL_CLAIMED]()) throw claimRefused('twoFactor.confirm()');

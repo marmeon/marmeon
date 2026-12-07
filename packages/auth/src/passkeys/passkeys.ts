@@ -244,7 +244,7 @@ export class Passkeys {
         await this.#twoFactorStore.removeTotp(id, { lastFactor: false });
       }
       return result; // an err rolls the transaction back
-    });
+    }, { rerun: true });
     if (!created.ok) {
       if (created.error.kind !== 'signed-out') return err({ kind: 'duplicate' });
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.

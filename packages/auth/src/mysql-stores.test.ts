@@ -1,10 +1,12 @@
-import { ConsoleLogger, type Logger } from '@marmeon/core';
+import { ConsoleLogger, ok, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, isUniqueViolation, sql } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { freshMysqlDatabase, hashShapeMigrations, migratedConnections, withMysql } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE } from './email-changes.ts';
+import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, VERIFIED_SESSION_KEY } from './auth.ts';
+import { EmailChange } from './email-change.ts';
 import { claimTransaction, mysqlTransaction } from './mysql.ts';
 import { TwoFactorDisabled } from './events.ts';
 import { NewPassword } from './new-password.ts';
@@ -81,6 +83,169 @@ withMysql('the auth stores on MySQL', () => {
       expect(answers.filter((answer) => !answer.ok && answer.error.kind === 'stolen')).toHaveLength(1);
       expect(answers.filter((answer) => !answer.ok && answer.error.kind === 'invalid')).toHaveLength(3);
       expect(await db().selectFrom(SIGN_INS_TABLE).select('user_id').execute()).toEqual([{ user_id: 2 }, { user_id: 2 }]);
+    });
+  });
+
+  describe('sign-ins and the order of locks', () => {
+    beforeEach(async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+    });
+
+    /** Waits until a transaction of this database waits for a lock; `data_lock_waits` is live and server-wide, so it is joined to the locks of this database. Counts the work, caps at ten seconds. */
+    const untilLockWait = async () => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const waits = await sql<{ n: number | string }>`select count(distinct w.requesting_engine_transaction_id) as n from performance_schema.data_lock_waits w
+          join performance_schema.data_locks l on l.engine_lock_id = w.requesting_engine_lock_id where l.object_schema = database()`.execute(other.get<any>());
+        if (Number(waits.rows[0]?.n) >= 1) return;
+        await new Promise((resolve) => setTimeout(resolve, 20)); // the poll waits for work to happen; it does not measure it
+      }
+      throw new Error('No transaction of this database came into lock wait within ten seconds: the call did not reach the row the other transaction holds.');
+    };
+
+    /** What `#removeAllOf` does: locks the rows of the account, then deletes them (or, with `deleting` off, ends without writing). Resolves with how the call under test ended, once it waits. */
+    const against = async <R>(call: () => Promise<R>, deleting: boolean): Promise<{ removing: PromiseSettledResult<void>; called: PromiseSettledResult<R> }> => {
+      let locked!: () => void;
+      const holding = new Promise<void>((resolve) => (locked = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const removing = connections.transaction(async () => {
+        const ids = (await db().selectFrom(SIGN_INS_TABLE).select('id').where('user_id', '=', 1).forUpdate().execute()).map((row: { id: string }) => row.id);
+        locked();
+        await released;
+        if (deleting) await db().deleteFrom(SIGN_INS_TABLE).where('id', 'in', ids).execute();
+      });
+      await holding;
+      const called = call();
+      try {
+        await untilLockWait();
+      } catch (error) {
+        release();
+        await Promise.allSettled([removing, called]);
+        throw error;
+      }
+      release();
+      const [removed, result] = await Promise.allSettled([removing, called]);
+      expect(removed.status, String((removed as PromiseRejectedResult).reason)).toBe('fulfilled');
+      return { removing: removed, called: result };
+    };
+
+    const withToken = async () => {
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      await store.create({ userId: 1, userAgent: undefined });
+      return { store, cookie: await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' }) };
+    };
+
+    // `removeAllOf` locks the account's rows by their primary keys and needs the selector's index record when it deletes them. A call that locked the index record first
+    // and then waited for the row would be the other half of a deadlock, and inside a transaction of the app it would take that transaction down.
+    const calls: Record<'consume' | 'rebind' | 'remembered' | 'forgetToken', { run: (store: DatabaseSignIns, cookie: string) => Promise<unknown>; gone: (value: unknown) => boolean; kept: (value: unknown) => boolean }> = {
+      consume: { run: (store: DatabaseSignIns, cookie: string) => store.consume(cookie), gone: (value: unknown) => (value as { ok: boolean; error: { kind: string } }).error.kind === 'invalid', kept: (value: unknown) => (value as { ok: boolean }).ok },
+      rebind: { run: (store: DatabaseSignIns, cookie: string) => store.rebind(1 as never, cookie, 'fingerprint'), gone: (value: unknown) => (value as { ok: boolean; error: { kind: string } }).error.kind === 'invalid', kept: (value: unknown) => (value as { ok: boolean }).ok },
+      remembered: { run: (store: DatabaseSignIns, cookie: string) => store.remembered(cookie), gone: (value: unknown) => value === false, kept: (value: unknown) => value === true },
+      forgetToken: { run: (store: DatabaseSignIns, cookie: string) => store.forgetToken(cookie), gone: (value: unknown) => value === undefined, kept: (value: unknown) => value === undefined },
+    };
+
+    it.each(['consume', 'rebind', 'remembered', 'forgetToken'] as const)('does not deadlock %s() of a cookie with a transaction that holds the rows of the account and then deletes them', async (method) => {
+      const { store, cookie } = await withToken();
+      const { called } = await against(() => calls[method].run(store, cookie), true);
+      expect(called.status, String((called as PromiseRejectedResult).reason)).toBe('fulfilled');
+      expect(calls[method].gone((called as PromiseFulfilledResult<unknown>).value), 'the row went with the transaction').toBe(true);
+      expect(await db().selectFrom(SIGN_INS_TABLE).select('id').execute()).toEqual([]);
+    }, 30_000);
+
+    it.each(['consume', 'rebind', 'remembered'] as const)('answers %s() from the row under the lock when the transaction that held it ends without deleting', async (method) => {
+      const { store, cookie } = await withToken();
+      const { called } = await against(() => calls[method].run(store, cookie), false);
+      expect(called.status, String((called as PromiseRejectedResult).reason)).toBe('fulfilled');
+      expect(calls[method].kept((called as PromiseFulfilledResult<unknown>).value), 'the row is still there').toBe(true);
+    }, 30_000);
+
+    it('deletes the row of the cookie with forgetToken() once the transaction that held it ends without deleting, and leaves the account\'s other sign-in', async () => {
+      const { store, cookie } = await withToken();
+      const { called } = await against(() => store.forgetToken(cookie), false);
+      expect(called.status, String((called as PromiseRejectedResult).reason)).toBe('fulfilled');
+      const left = (await sql<{ remember_selector: string | null }>`select remember_selector from sign_ins`.execute(db())).rows;
+      expect(left).toHaveLength(1);
+      expect(left[0]!.remember_selector, 'the row that is left is not the cookie\'s').toBeNull();
+    }, 30_000);
+
+    // A transaction of the app at REPEATABLE READ reads its snapshot first: a token that another connection issued after it is still found, as a locking read through the selector finds it.
+    it.each(['consume', 'rebind', 'remembered', 'forgetToken'] as const)('finds a token issued after the snapshot of a repeatable-read transaction of the app, in %s()', async (method) => {
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const answer = await connections.transaction(
+        async () => {
+          await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // fixes the snapshot
+          const cookie = await new DatabaseSignIns(other, clock).issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+          const selector = cookie.split('.')[0];
+          // The plain lookup of the store misses the token: the call below takes the path through the selector.
+          expect((await sql`select id from sign_ins where remember_selector = ${selector}`.execute(db())).rows).toEqual([]);
+          return calls[method].run(store, cookie);
+        },
+        { isolationLevel: 'repeatable read' },
+      );
+      if (method === 'forgetToken') expect(await db().selectFrom(SIGN_INS_TABLE).select('id').where('id', '=', own).execute(), 'the row of the cookie is gone').toEqual([]);
+      else expect(calls[method].kept(answer)).toBe(true);
+    }, 30_000);
+  });
+
+  describe('the claim transaction', () => {
+    const deadlock = () => Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), { errno: 1213, sqlState: '40001' });
+
+    // A real deadlock needs a second transaction that is the victim by weight, which InnoDB does not promise: the error is the one the driver throws, from inside the work.
+    it('runs the work again with `rerun: true` when InnoDB picks it as a deadlock victim, and keeps the write of the attempt that ended only', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      let attempts = 0;
+      const result = await claimTransaction(
+        connections,
+        async () => {
+          attempts++;
+          await new DatabaseSignIns(connections, clock).create({ userId: 7, userAgent: `attempt-${attempts}` });
+          if (attempts === 1) throw deadlock();
+          return attempts;
+        },
+        { rerun: true },
+      );
+      expect(result).toBe(2);
+      expect((await db().selectFrom(SIGN_INS_TABLE).select('user_agent').execute()).map((row: { user_agent: string }) => row.user_agent)).toEqual(['attempt-2']);
+    });
+
+    it('runs the work once by default, and at most three times in all with `rerun: true`, then throws the deadlock', async () => {
+      let attempts = 0;
+      const always = async () => {
+        attempts++;
+        throw deadlock();
+      };
+      await expect(claimTransaction(connections, always)).rejects.toMatchObject({ errno: 1213 });
+      expect(attempts).toBe(1);
+      attempts = 0;
+      await expect(claimTransaction(connections, always, { rerun: true })).rejects.toMatchObject({ errno: 1213 });
+      expect(attempts).toBe(3);
+    });
+
+    // The handlers are the app's code: a rerun would call them twice.
+    describe.each([
+      ['apply', false],
+      ['deliver', true],
+    ] as const)('EmailChange.request() with a failing %s handler', (handler, privateRegistration) => {
+      it('calls the handler once and hands the deadlock to the caller', async () => {
+        await db().deleteFrom(EMAIL_CHANGES_TABLE).execute();
+        await db().deleteFrom('users').execute();
+        await db().insertInto('users').values({ id: 1, session_key: KEY }).execute();
+        const auth = { user: async () => ({ id: 1, email: 'ada@example.com' }), checkPassword: async () => ({ ok: true }), [CLAIM_ACCOUNT]: async () => true, [VERIFIED_SESSION_KEY]: () => KEY, [ACCOUNT_STILL_CLAIMED]: async () => true };
+        const config = { privateRegistration, emailChangeThrottleSeconds: 0, emailChangeMinutes: 60 };
+        const service = new EmailChange(auth as never, undefined as never, { factors: async () => [] } as never, new DatabaseEmailChanges(connections, clock), config as never, clock, connections, { clear: async () => {} } as never, { dispatch: async () => {} } as never);
+        let calls = 0;
+        const fail = async () => {
+          calls++;
+          throw deadlock();
+        };
+        const handlers = { apply: handler === 'apply' ? fail : async () => ok(undefined), deliver: handler === 'deliver' ? fail : async () => {} };
+        await expect(service.request('new@example.com', 'secret', handlers as never)).rejects.toMatchObject({ errno: 1213 });
+        expect(calls).toBe(1);
+        expect(await db().selectFrom(EMAIL_CHANGES_TABLE).select('user_id').execute(), 'nothing of the attempt stays').toEqual([]);
+      });
     });
   });
 

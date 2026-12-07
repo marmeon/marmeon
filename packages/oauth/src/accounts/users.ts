@@ -25,7 +25,9 @@ export interface SocialUserProvider<U = AuthUser> {
    * Makes the user for `social`, whose address is unvalidated data of the provider (see {@link findByEmail}). `options.emailVerified` is
    * whether the provider vouched for the address: store it as confirmed only then. A user with that address already (a race with
    * another registration) is `err({ kind: 'duplicate' })`. It runs in the transaction that also links the account, so an `err` and a
-   * throw both undo it.
+   * throw both undo it. On MySQL that transaction runs again, up to three times in all, when InnoDB picks it as a deadlock victim (two first
+   * sign-ins of one provider account can make each other one): write the user through the app's database inside it, and give the code that
+   * runs for the new user (a `Registered` listener) no effect outside the database unless it is queued or runs in `afterCommit()`.
    */
   create(social: SocialUser & { readonly email: string }, options: { readonly emailVerified: boolean }): Promise<Result<U, { readonly kind: 'duplicate' }>>;
 }
