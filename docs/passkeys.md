@@ -41,7 +41,7 @@ These are checked the first time passkeys are used, not at the start: a wrong `A
 Add the table, register the provider and tell the framework that passkeys are factors. The table is yours, like the tables of
 [two-factor authentication](two-factor-authentication.md#setting-up):
 
-```ts title="modules/auth/migrations/2026_10_13_130000_create_passkeys_table.ts"
+```ts title="modules/auth/migrations/2026_12_07_120000_create_passkeys_with_id_hash_table.ts"
 import { defineMigration } from '@marmeon/database';
 
 export default defineMigration({
@@ -50,7 +50,8 @@ export default defineMigration({
       table.id();
       table.foreignId('user_id').constrained().cascadeOnDelete();
       table.string('user_handle', 64); // the account's random handle, the same in each of its rows
-      table.string('credential_id', 1400).unique();
+      table.string('credential_id', 1400);
+      table.string('credential_id_hash', 64).unique(); // the lower-case hex SHA-256 of credential_id
       table.text('public_key'); // public: not .secret()
       table.integer('algorithm');
       table.bigInteger('sign_count');
@@ -60,11 +61,14 @@ export default defineMigration({
       table.boolean('backed_up');
       table.string('name', 100);
       table.timestamp('last_used_at').nullable();
+      table.timestamp('suspended_at').nullable(); // a sign count went backwards: no sign-in until the owner releases it
       table.timestamps();
     }),
   down: (schema) => schema.drop('passkeys'),
 });
 ```
+
+The credential id is up to 1364 characters, more than MySQL indexes (3072 bytes), so `credential_id_hash` carries the unique index. `PasskeyStore` writes the hash, finds a passkey by it and compares the id itself. `make:auth` writes this file for a new app. If you copy it from `node_modules/@marmeon/auth/stubs/react/modules/auth/migrations/`, rename it with the date of the day.
 
 ```ts title="modules/auth/index.ts"
 import { PasskeyServiceProvider } from '@marmeon/auth/passkeys';
@@ -98,13 +102,31 @@ export class AuthServiceProvider implements ServiceProvider {
 passkey. The binding of `TwoFactorState` is what makes a registered passkey a factor: `combineFactors()` joins the authenticator app and
 the passkeys into one answer. Without it `registrationOptions()` throws, because a passkey that is never asked for would be no protection.
 
-`PASSKEYS_TABLE` and the row type `PasskeyTable` (`@marmeon/auth/passkeys`) name the table and its columns.
+`PASSKEYS_TABLE` and the row type `PasskeyTable` (`@marmeon/auth/passkeys`) name the table and the columns `PasskeyStore` needs. `credential_id_hash` is not among them: the table types of your app (`marmeon db:types`) hold the full row.
 
 To switch passkeys off again, remove the provider, `PasskeyStore` from `combineFactors()` and both imports of `@marmeon/auth/passkeys`.
 
 Because a registered passkey is a factor, an account that has one needs a second step after its password too. The first passkey of an
 account turns two-factor authentication on for it: it makes the [recovery codes](two-factor-authentication.md#recovery-codes) and signs out
 the other devices, as the first authenticator app does.
+
+### The credential id hash
+
+An app made with `make:auth` gets the migration above. An app made earlier has `create_passkeys_table`, with a unique `credential_id` and no hash, and keeps it. `PasskeyStore` serves both shapes and decides by whether the table has `credential_id_hash`.
+
+`make:auth` looks for `create_passkeys_table` in `modules/*/migrations` of your app, following links. A module whose `migrations` option points elsewhere is not seen. When it finds the migration, `make:auth --force` does not write the new one, and never writes the old one. If both files end up in your app, error D19 stops `migrate`: delete the new file.
+
+You have not run the old migration yet, and the app will run on MySQL? MySQL refuses the old file with error D18. Delete it and add the new file from `node_modules/@marmeon/auth/stubs/react/modules/auth/migrations/0001_01_01_000009_create_passkeys_with_id_hash_table.ts` under a dated name. Nothing happens on the database, because the old one never ran. `make:auth --force` then keeps your file.
+
+Your old migration ran, and you deleted the file? Restore it from `@marmeon/auth`'s stubs (`0001_01_01_000005_create_passkeys_table.ts` still ships unchanged) under its recorded name. `make:auth --force` would write the new file, and `migrate` refuses it because the table exists.
+
+You can add `credential_id_hash` to an existing table by hand. Then:
+
+- The column is nullable until every row holds the hash, because a `NOT NULL` column added to a table with rows needs a default, and one default in every row would collide on the unique index. The hash is the lower-case hex SHA-256 of the credential id. Fill it in JavaScript, because SQLite has no SHA-256.
+- The column has a unique index of its own.
+- The unique index on `credential_id` stays until every row is filled. `create` relies on it to refuse a duplicate whose existing row has no hash yet, and the store cannot find a row without a hash.
+
+The previous release of your app writes rows without the hash while a deploy runs. Fill those once the rollout is over, or stop the previous release before `migrate` ([migrating a running app](migrations.md#migrating-a-running-app)).
 
 ## Passwordless sign-in
 
@@ -348,7 +370,7 @@ address nobody confirmed cannot add a passkey, and the password reset of such an
 [security](security.md#open-registration).
 
 `make:auth` writes the passkeys into a new app (the [starter kit](starter-kit.md#passkeys)): the migration of the `passkeys` table
-(`foreignId('user_id').constrained().cascadeOnDelete()`, with `suspended_at`), the binding
+(`foreignId('user_id').constrained().cascadeOnDelete()`, with `credential_id_hash` and `suspended_at`), the binding
 `combineFactors(TwoFactorStore, PasskeyStore)` and `PasskeyServiceProvider` in the module, the controllers and routes, the limits of the
 options requests (`auth.passkey-sign-in-options`, 30 a minute for each client; `auth.passkey-challenge-options`, 10), and of the two requests that check an answer (`auth.passkey-sign-in`, `auth.passkey-challenge`, 10), the mails and the pages, in both languages:
 

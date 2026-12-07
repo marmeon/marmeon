@@ -998,6 +998,9 @@ mark. Seven rules:
    two pull requests that each add a file to the same directory are green apart and can sort wrongly once both are merged.
    An updated database is identical to a new one: tables, columns, and the names of indexes and constraints. Readiness is red
    while a required column does not fit the code.
+   A kit migration that `make:auth` replaces for new apps under a new name (`REPLACED_MIGRATIONS` in `packages/auth/src/make-auth.ts`)
+   is the one exception: the package's store serves both shapes, `make:auth` never writes the old file again, and
+   `framework-tables.test.ts` pins the exact difference.
 7. **From 1.0 on, a change of format and a rename of a shared table is rolling**: rules 3 and 4, and for a table create anew,
    write twice, drop over two releases. In a release whose upgrade stops every process, nothing exists only so that an old process
    can run beside a new one: data of the old release is carried over by a migration or refused.

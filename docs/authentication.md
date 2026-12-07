@@ -1883,7 +1883,7 @@ MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the store
 - `EmailChange.request()`, `TwoFactor.confirm()` and `Passkeys.register()` store something for the signed-in account under a claim, and throw inside a transaction of your own on MySQL, before they do anything: their check of the account would read the snapshot of that transaction, where a session that ended since is still valid. Call them outside a transaction. `EmailChange.confirm()` takes no claim and joins your transaction.
 - Inside a transaction of yours, the request's sign-in row stays locked until the transaction ends, so parallel requests of one browser that resolve the user inside transactions wait for each other.
 - A text key (an address, a credential id) must be a string: MySQL compares a number with text as a number, and `'05'` would match `5`. The stores throw a `TypeError` for anything else.
-- The starter kit's passkeys migration does not migrate on MySQL yet: its `credential_id` column is longer than a unique index may span (3072 bytes), and Marmeon refuses it with error D18. That is tracked separately.
+- The kit's passkeys migration of a new app is unique by `credential_id_hash`, the SHA-256 of the credential id, and migrates on MySQL. The older `create_passkeys_table`, with a unique `credential_id` of 1400 characters (longer than the 3072 bytes an index may span), is refused there with error D18; [Passkeys](passkeys.md#the-credential-id-hash) says how to replace it. A table you made yourself needs `credential_id_hash` on MySQL, because no unique index spans the full credential id there. On SQLite and Postgres a table without the column is used as it is and needs a unique index on `credential_id`.
 
 ## Signed-in pages are never cached
 

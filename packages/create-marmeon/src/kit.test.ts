@@ -109,7 +109,9 @@ it(
     expect(migrated.out).toContain('create_personal_access_tokens_table');
     expect(migrated.out).toContain('create_users_table');
     expect(migrated.out).toContain('create_two_factor_tables');
-    expect(migrated.out).toContain('create_passkeys_table');
+    // A new app gets the passkeys table with the hash of the credential id, never the older one.
+    expect(migrated.out).toContain('create_passkeys_with_id_hash_table');
+    expect(migrated.out).not.toContain('create_passkeys_table');
     expect(migrated.out).toContain('create_sign_ins_table');
     expect(migrated.out).toContain('create_email_changes_table');
     // `users.password` takes NULL (an account without a password); the column stays secret.

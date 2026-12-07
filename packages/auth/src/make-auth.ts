@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CommandArgumentsError, editDefinitionFile, importedBindings } from '@marmeon/core';
 import { escapesRoot, readStubManifest, recordStubSet, removeLeftovers, STUB_MANIFEST, stubHash } from '@marmeon/core/internal';
@@ -107,8 +107,14 @@ export class MakeAuthCommand {
       return 1;
     }
     const templates = join(source, 'migrations');
+    // Planned before the first write too: a module the command cannot read may hold the migration that decides the plan.
+    const planned = planMigrations(templates, migrations, input.root);
+    if (!planned.ok) {
+      input.output.error(planned.message);
+      return 1;
+    }
     cpSync(source, target, { recursive: true, force: true, filter: (path) => path !== templates && !path.startsWith(templates + sep) });
-    const kept = copyMigrations(templates, migrations);
+    const kept = copyMigrations(templates, migrations, planned);
     if (kept.raced.length > 0) {
       for (const file of kept.raced) input.output.error(`modules/auth/migrations/${file} appeared while the migrations were written and was not overwritten.`);
       input.output.error('The rest of modules/auth was written again; marmeon-stubs.json was not updated. Run marmeon make:auth --force again.');
@@ -208,37 +214,111 @@ function countFiles(directory: string): number {
 const MIGRATION_FILE = /^\d{4}_\d{2}_\d{2}_\d{6}_([a-z][a-z0-9_]*)\.(?:ts|js|mts|mjs)$/;
 
 /**
- * Writes the migrations of the templates the app lacks and leaves every other file as it is. A migration counts as present when
- * the app has a file of the same name apart from timestamp and extension; `differs` lists the kept files whose content is not the template's.
+ * Kit migrations that a newer one replaces for new apps: the identity of the old one, then of the new one. An app that has the old
+ * one anywhere is complete, and the old one is never written again.
+ * @internal
  */
-function copyMigrations(templates: string, target: string): { kept: number; differs: string[]; odd: string[]; raced: string[] } {
+export const REPLACED_MIGRATIONS = new Map([['create_passkeys_table', 'create_passkeys_with_id_hash_table']]);
+
+/**
+ * Which of `identities` the `migrations` directory of some module of the app holds, under any timestamp and extension, and the paths
+ * it could not read. Links are followed to list the names (as the migrator walks them); one that leads nowhere, and a file in place of
+ * a directory, count as absent. Only the listing follows links: what is written keeps its guards.
+ */
+function presentAnywhere(root: string, identities: Iterable<string>): { found: Set<string>; unreadable: string[] } {
+  const wanted = new Set(identities);
+  const found = new Set<string>();
+  const unreadable: string[] = [];
+  const modules = join(root, 'modules');
+  const read = (path: string, work: () => void): void => {
+    try {
+      work();
+    } catch {
+      unreadable.push(relative(root, path).split(sep).join('/'));
+    }
+  };
+  read(modules, () => {
+    if (statSync(modules, { throwIfNoEntry: false })?.isDirectory() !== true) return;
+    for (const name of readdirSync(modules)) {
+      const migrations = join(modules, name, 'migrations');
+      read(migrations, () => {
+        if (statSync(join(modules, name), { throwIfNoEntry: false })?.isDirectory() !== true) return;
+        if (statSync(migrations, { throwIfNoEntry: false })?.isDirectory() !== true) return;
+        for (const file of readdirSync(migrations)) {
+          const identity = MIGRATION_FILE.exec(file)?.[1];
+          if (identity !== undefined && wanted.has(identity)) found.add(identity);
+        }
+      });
+    }
+  });
+  return { found, unreadable };
+}
+
+/**
+ * Which template migrations to write and which to keep and compare. `present` holds the identities in `modules/auth/migrations`,
+ * `elsewhere` those of the old migrations of {@link REPLACED_MIGRATIONS} in any module. An old template is never written; a
+ * new one is written only when the app has neither it nor the old one.
+ * @internal
+ */
+export function planKitMigrations(templateFiles: readonly string[], present: ReadonlySet<string>, elsewhere: ReadonlySet<string>): { write: string[]; keep: string[] } {
+  const replacing = new Map([...REPLACED_MIGRATIONS].map(([old, replacement]) => [replacement, old]));
+  const write: string[] = [];
+  const keep: string[] = [];
+  for (const file of templateFiles) {
+    const identity = MIGRATION_FILE.exec(file)?.[1];
+    if (identity !== undefined && present.has(identity)) keep.push(file);
+    else if (identity !== undefined && REPLACED_MIGRATIONS.has(identity)) continue;
+    else if (identity !== undefined && elsewhere.has(replacing.get(identity) ?? '')) continue;
+    else write.push(file);
+  }
+  return { write, keep };
+}
+
+type MigrationPlan = { ok: true; write: string[]; keep: string[]; present: Map<string, string> } | { ok: false; message: string };
+
+/** The plan of {@link copyMigrations}: what `modules/auth/migrations` holds, what the other modules hold of the replaced migrations, and what follows. */
+function planMigrations(templates: string, target: string, root: string): MigrationPlan {
   const present = new Map<string, string>();
   for (const file of existsSync(target) ? readdirSync(target) : []) {
     const identity = MIGRATION_FILE.exec(file)?.[1];
     if (identity !== undefined) present.set(identity, file);
   }
+  const elsewhere = presentAnywhere(root, REPLACED_MIGRATIONS.keys());
+  // A path that cannot be read matters only while it could still change the plan: when the app has a replaced migration, or its replacement, in a place we can read, it cannot.
+  const undecided = [...REPLACED_MIGRATIONS].some(([old, replacement]) => !present.has(old) && !present.has(replacement) && !elsewhere.found.has(old));
+  if (undecided && elsewhere.unreadable.length > 0) {
+    return { ok: false, message: `${elsewhere.unreadable.join(', ')} cannot be read, so make:auth cannot tell whether the app has the migration create_passkeys_table. Fix or remove it, then run marmeon make:auth --force again. Nothing was written.` };
+  }
+  const plan = planKitMigrations(readdirSync(templates).sort(), new Set(present.keys()), elsewhere.found);
+  return { ok: true, ...plan, present };
+}
+
+/**
+ * Writes the migrations of the templates the app lacks and leaves every other file as it is. A migration counts as present when
+ * the app has a file of the same name apart from timestamp and extension; `differs` lists the kept files whose content is not the template's.
+ * {@link planKitMigrations} decides which templates are written.
+ */
+function copyMigrations(templates: string, target: string, plan: Extract<MigrationPlan, { ok: true }>): { kept: number; differs: string[]; odd: string[]; raced: string[] } {
+  const { present } = plan;
   mkdirSync(target, { recursive: true });
   let kept = 0;
   const differs: string[] = [];
   const odd: string[] = [];
   const raced: string[] = [];
-  for (const file of readdirSync(templates).sort()) {
-    const identity = MIGRATION_FILE.exec(file)?.[1];
-    const bytes = readFileSync(join(templates, file));
-    const existing = identity === undefined ? undefined : present.get(identity);
-    if (existing === undefined) {
-      try {
-        writeFileSync(join(target, file), bytes, { flag: 'wx' });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        raced.push(file);
-      }
-      continue;
+  for (const file of plan.write) {
+    try {
+      writeFileSync(join(target, file), readFileSync(join(templates, file)), { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      raced.push(file);
     }
+  }
+  for (const file of plan.keep) {
+    const existing = present.get(MIGRATION_FILE.exec(file)![1]!)!;
     kept++;
     // A link or a directory is never read: it stands for the migration, and the app looks at it.
     if (!lstatSync(join(target, existing)).isFile()) odd.push(existing);
-    else if (stubHash(readFileSync(join(target, existing))) !== stubHash(bytes)) differs.push(existing);
+    else if (stubHash(readFileSync(join(target, existing))) !== stubHash(readFileSync(join(templates, file)))) differs.push(existing);
   }
   return { kept, differs, odd, raced };
 }

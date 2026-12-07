@@ -16,11 +16,7 @@ export const PASSKEYS_TABLE = 'passkeys';
  * The columns {@link PasskeyStore} needs on `passkeys`. The public key is public: stored as it is, not `.secret()`.
  * `user_handle` is the account's random handle, the same in every row of the account.
  *
- * A table made by the kit's `create_passkeys_with_id_hash_table` migration has the column `credential_id_hash`: in every row the lower-case hex
- * SHA-256 of the credential id, with a unique index of its own. The store then writes and finds by the hash and compares the id itself. A
- * table without the column works as before, and readiness does not wait for it. When you add the column to an existing table by hand, fill
- * it in every row first (in JavaScript, also for the rows the previous release writes during a rollout): the store cannot find a row
- * without it, and the unique index on `credential_id` stays until then.
+ * A table with the column `credential_id_hash` is written and found by the hash; one without it by `credential_id`: docs/passkeys.md#the-credential-id-hash.
  */
 export interface PasskeyTable {
   id: Generated<number>;

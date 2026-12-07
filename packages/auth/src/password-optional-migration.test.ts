@@ -3,8 +3,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { Migrator, sql } from '@marmeon/database';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { newAppKit } from './__fixtures__/kit.ts';
 import { kinds, open } from './__fixtures__/schema-compare.ts';
 
 // The starter kit's migration that lets `users.password` hold NULL, on a database that already has accounts: SQLite cannot change the
@@ -14,6 +15,11 @@ const repo = new URL('../../../', import.meta.url);
 const AUTH = new URL('../stubs/react/modules/auth/migrations/', import.meta.url);
 const OPTIONAL = 'make_users_password_optional';
 const isOptional = (file: string) => file.includes(OPTIONAL);
+/** The other kit migrations of a new app (one passkeys table), made in `beforeAll`. */
+let newApp: URL;
+beforeAll(() => {
+  newApp = newAppKit();
+});
 
 describe('the migration that makes users.password optional', () => {
   it('is the same file in the kit and in the web app, whatever its name', () => {
@@ -31,7 +37,7 @@ describe('the migration that makes users.password optional', () => {
       symlinkSync(fileURLToPath(new URL('apps/web-app/node_modules', repo)), join(root, 'node_modules'), 'dir');
       const directory = join(root, 'modules/auth/migrations');
       mkdirSync(directory, { recursive: true });
-      for (const file of readdirSync(AUTH).filter((name) => name.endsWith('.ts') && !isOptional(name))) copyFileSync(new URL(file, AUTH), join(directory, file));
+      for (const file of readdirSync(newApp).filter((name) => name.endsWith('.ts') && !isOptional(name))) copyFileSync(new URL(file, newApp), join(directory, file));
       const app = { root, modules: [{ name: 'auth', migrations: directory }] as ModuleDefinition[], container: { has: () => false, make: () => ({}) } } as unknown as Application;
       const { connections, drop } = await open(kind, true);
       try {

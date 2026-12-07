@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url';
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { Migrator, type Connections, type ProjectedTable } from '@marmeon/database';
 import { projectApp, TypeGenerator } from '@marmeon/database/internal';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
+import { newAppKit } from './__fixtures__/kit.ts';
+import { REPLACED_MIGRATIONS } from './make-auth.ts';
 import { describeTable, kinds, open } from './__fixtures__/schema-compare.ts';
 
 // The framework's tables as a new app gets them (the starter's auth migrations, and the migration of each `make:*-table` command) against
@@ -13,8 +15,11 @@ import { describeTable, kinds, open } from './__fixtures__/schema-compare.ts';
 // compare less.
 
 const repo = new URL('../../../', import.meta.url);
-/** The migrations of the starter kit, which `make:auth` copies into `modules/auth`. */
-const AUTH = new URL('../stubs/react/modules/auth/migrations/', import.meta.url);
+/** The migrations of the starter kit of a new app, which `make:auth` copies into `modules/auth`; made in `beforeAll`. */
+let AUTH: URL;
+beforeAll(() => {
+  AUTH = newAppKit();
+});
 /**
  * The files each `make:*-table` command copies into `modules/system`, found in the stubs of its package (these packages are no dependency of
  * this one), in the order of their stamps: a package ships one or more.
@@ -97,7 +102,19 @@ async function declarationsOf(app: Application, driver: 'sqlite' | 'pgsql') {
 /** What `users` is in a new app: the web app has columns of its own (`avatar_path`) besides these. */
 const OWN_TO_WEB_APP = ['users'];
 
+/**
+ * `passkeys` of the web app is upgrade history, the table of an existing app: a unique `credential_id`. A new app has the migration with
+ * `credential_id_hash`, which is unique instead. Every other column, index and key is the same, and these tests assert exactly that difference.
+ */
+const HASHED = 'passkeys';
+const UNIQUE_ID = 'passkeys_credential_id_unique';
+const UNIQUE_HASH = 'passkeys_credential_id_hash_unique';
+
 describe('the framework tables of a new app and of the web app', () => {
+  it('differ by one replaced kit migration only', () => {
+    expect([...REPLACED_MIGRATIONS], 'a new pair of REPLACED_MIGRATIONS is an exception to CONTRIBUTING rule 6 (an updated database is identical to a new one): pin its exact difference here, then extend this list').toEqual([['create_passkeys_table', 'create_passkeys_with_id_hash_table']]);
+  });
+
   it('have the same columns, indexes, keys and secret marks in the projection', async () => {
     const [web, fresh] = [await tablesOf(webApp()), await tablesOf(newApp())];
     expect(Object.keys(fresh)).toEqual(expect.arrayContaining(['users', 'email_changes', 'sign_ins', 'passkeys', 'personal_access_tokens', 'cache', 'sessions', 'jobs', 'job_batches', 'job_batch_members', 'job_results', 'notifications', 'temporary_uploads']));
@@ -110,6 +127,17 @@ describe('the framework tables of a new app and of the web app', () => {
         expect(web[name]!.columns.map((column) => column.name)).toEqual(expect.arrayContaining(['locale', 'avatar_path']));
         continue;
       }
+      if (name === HASHED) {
+        const hash = table.columns.filter((column) => column.name === 'credential_id_hash');
+        expect(hash).toEqual([expect.objectContaining({ nullable: false, secret: false, type: { sqlite: 'varchar(64)', pgsql: 'varchar(64)', mysql: 'varchar(64)' } })]);
+        expect(table.indexes).toEqual([{ name: UNIQUE_HASH, columns: ['credential_id_hash'], unique: true }]);
+        expect(web[name]!.indexes).toEqual([{ name: UNIQUE_ID, columns: ['credential_id'], unique: true }]);
+        expect(table.uniques).toEqual([['id'], ['credential_id_hash']]);
+        expect(web[name]!.uniques).toEqual([['id'], ['credential_id']]);
+        // `credential_id` itself is a plain column in the new app.
+        expect({ ...table, columns: table.columns.filter((column) => column.name !== 'credential_id_hash'), indexes: web[name]!.indexes, uniques: web[name]!.uniques }, name).toEqual(web[name]);
+        continue;
+      }
       expect(web[name], name).toEqual(table);
     }
   });
@@ -119,6 +147,13 @@ describe('the framework tables of a new app and of the web app', () => {
     expect(fresh.tables.size).toBeGreaterThan(10);
     for (const [name, text] of fresh.tables) {
       if (OWN_TO_WEB_APP.includes(name)) continue;
+      if (name === HASHED) {
+        const [ours, theirs] = [text.split('\n'), web.tables.get(name)!.split('\n')];
+        expect(ours.filter((line) => !theirs.includes(line)), name).toEqual(['     * Unique: credential_id_hash.', '      credential_id_hash: string;']);
+        expect(theirs.filter((line) => !ours.includes(line)), name).toEqual(['     * Unique: credential_id.']);
+        expect(ours, name).toHaveLength(theirs.length + 1);
+        continue;
+      }
       expect(web.tables.get(name), name).toBe(text);
     }
     expect([...fresh.relations.keys()]).toEqual(expect.arrayContaining(['users', 'sign_ins']));
@@ -154,6 +189,13 @@ describe('the framework tables of a new app and of the web app', () => {
           if (OWN_TO_WEB_APP.includes(name)) {
             // Every column of the new app is in the web app, which has its own besides.
             for (const column of ours.columns) expect(theirs.columns, `${name}: ${column}`).toContain(column);
+            continue;
+          }
+          if (name === HASHED) {
+            // Postgres also names the `not null` of the new column among the constraints.
+            const swapped = (names?: string[], more: string[] = []) => names && [...names.map((entry) => (entry === UNIQUE_ID ? UNIQUE_HASH : entry)), ...more].sort();
+            expect(ours.columns.filter((column) => column.startsWith('credential_id_hash:'))).toHaveLength(1);
+            expect({ ...ours, columns: ours.columns.filter((column) => !column.startsWith('credential_id_hash:')) }, name).toEqual({ ...theirs, indexes: swapped(theirs.indexes), constraints: swapped(theirs.constraints, ['passkeys_credential_id_hash_not_null']) });
             continue;
           }
           expect(theirs, name).toEqual(ours);

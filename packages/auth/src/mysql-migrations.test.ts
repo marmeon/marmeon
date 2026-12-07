@@ -3,14 +3,14 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ConsoleLogger, type Application, type Logger } from '@marmeon/core';
 import { Connections, Migrator, sql } from '@marmeon/database';
-import { expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import { freshMysqlDatabase, withMysql } from './__fixtures__/databases.ts';
+import { existingAppKit, newAppKit } from './__fixtures__/kit.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
 const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 
 const FIXTURES = new URL('./__fixtures__/', import.meta.url);
-const KIT = new URL('../stubs/react/modules/auth/migrations/', import.meta.url);
 const AUTH_TABLES = ['email_changes', 'passkeys', 'password_reset_tokens', 'personal_access_tokens', 'sign_ins', 'two_factor_authentications', 'two_factor_recovery_codes', 'users'];
 
 /** The files of `source` except those whose name has `skip` in it, linked into a directory of their own (the files still import from where they are). */
@@ -46,6 +46,13 @@ const SETS = [
 ] as const;
 
 withMysql('the auth migrations on MySQL', () => {
+  let newKit: URL;
+  let existingKit: URL;
+  beforeAll(() => {
+    newKit = newAppKit();
+    existingKit = existingAppKit();
+  });
+
   it.each(SETS)('runs $name up and down through the Migrator, and leaves exactly its tables', { timeout: 120_000 }, async ({ modules, tables, before }) => {
     await onFreshDatabase(async (connections, present) => {
       for (const statement of before) await sql.raw(statement).execute(connections.get<any>());
@@ -76,21 +83,23 @@ withMysql('the auth migrations on MySQL', () => {
     });
   });
 
-  // What `make:auth` writes for an app: all of it but the passkeys runs on MySQL, up and down.
-  it('runs the starter kit migrations other than the passkeys ones, up and down', { timeout: 120_000 }, async () => {
+  // What `make:auth` writes for a new app: all of it, the passkeys table with the hash of the credential id included.
+  it('runs the starter kit migrations of a new app, up and down', { timeout: 120_000 }, async () => {
     await onFreshDatabase(async (connections, present) => {
-      const migrator = migratorOf(connections, [{ name: 'kit', migrations: without(KIT, 'passkeys') }]);
+      const migrator = migratorOf(connections, [{ name: 'kit', migrations: newKit }]);
       await migrator.migrate();
-      expect(await present()).toEqual(['email_changes', 'password_reset_tokens', 'personal_access_tokens', 'sign_ins', 'two_factor_authentications', 'two_factor_recovery_codes', 'users']);
+      expect(await present()).toEqual(AUTH_TABLES);
       await migrator.rollback();
       expect(await present()).toEqual([]);
+      await migrator.migrate();
+      expect(await present()).toEqual(AUTH_TABLES);
     });
   });
 
-  // The column of the starter kit is longer than a unique index may be on MySQL: Marmeon refuses it by name instead of leaving the choice to the server.
-  it('refuses the passkeys migration of the starter kit', { timeout: 120_000 }, async () => {
+  // The column of an app made earlier is longer than a unique index may be on MySQL: Marmeon refuses it by name instead of leaving the choice to the server.
+  it('refuses the passkeys migration of the starter kit that an app made earlier has', { timeout: 120_000 }, async () => {
     await onFreshDatabase(async (connections) => {
-      const migrator = migratorOf(connections, [{ name: 'kit', migrations: KIT }]);
+      const migrator = migratorOf(connections, [{ name: 'kit', migrations: existingKit }]);
       await expect(migrator.migrate()).rejects.toThrow(/^\[marmeon:D18\] /);
     });
   });

@@ -1,10 +1,11 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readStubManifest, recordStubSet, stubHash } from '@marmeon/core/internal';
 import { Router } from '@marmeon/router';
 import { formatAccessProblems } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
+import { projectApp } from '@marmeon/database/internal';
 import { AUTH_STYLES_IMPORT, MakeAuthCommand, NEEDED, NEEDED_FOR_TESTS, STUBS } from './make-auth.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -43,6 +44,18 @@ function fakeInput(root: string, options: Record<string, unknown> = {}) {
   return { input: { root, args: [], options, output, spawn } as never, lines, spawned };
 }
 
+/** Every file below `directory`, as relative path and content. */
+function snapshot(directory: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(directory, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [relative(directory, path), readFileSync(path, 'utf8')];
+      }),
+  );
+}
+
 describe('make:auth', () => {
   it('writes the module, registers it, generates its route types, and reports what the app still needs', async () => {
     const root = blankApp();
@@ -60,9 +73,10 @@ describe('make:auth', () => {
     // Passkeys: the page (the browser code comes from the package), and the table (a foreign key that cascades, and the mark of a suspended passkey).
     expect(existsSync(join(root, 'modules/auth/views/Passkeys.tsx'))).toBe(true);
     expect(existsSync(join(root, 'modules/auth/passkeys.ts'))).toBe(false);
-    const passkeyTable = readFileSync(join(root, 'modules/auth/migrations/0001_01_01_000005_create_passkeys_table.ts'), 'utf8');
+    const passkeyTable = readFileSync(join(root, 'modules/auth/migrations/0001_01_01_000009_create_passkeys_with_id_hash_table.ts'), 'utf8');
     expect(passkeyTable).toContain("foreignId('user_id').constrained().cascadeOnDelete()");
     expect(passkeyTable).toContain('suspended_at');
+    expect(passkeyTable).toContain("table.string('credential_id_hash', 64).unique();");
     expect(readFileSync(join(root, 'modules/auth/AuthServiceProvider.ts'), 'utf8')).toContain('combineFactors(c.make(TwoFactorStore), c.make(PasskeyStore))');
     // The sign-ins list: opt-in by the binding of its store, the table of it, and the route that ends one.
     expect(readFileSync(join(root, 'modules/auth/AuthServiceProvider.ts'), 'utf8')).not.toContain('SignInStore');
@@ -182,18 +196,6 @@ describe('make:auth', () => {
     const users = 'modules/auth/migrations/0001_01_01_000000_create_users_table.ts';
     const REFUSED = '✗ modules/auth/migrations is a link or a file, not a directory of the app. Replace it with the directory, then run marmeon make:auth --force again. Nothing was written.';
     const advice = 'a migration that ran never changes; a change of a kit table comes as a new migration.';
-
-    /** Every file below `directory`, as relative path and content. */
-    function snapshot(directory: string): Record<string, string> {
-      return Object.fromEntries(
-        readdirSync(directory, { recursive: true, withFileTypes: true })
-          .filter((entry) => entry.isFile())
-          .map((entry) => {
-            const path = join(entry.parentPath, entry.name);
-            return [relative(directory, path), readFileSync(path, 'utf8')];
-          }),
-      );
-    }
 
     it('leaves a migration of the app byte for byte and says so when it differs from the template', async () => {
       const root = blankApp();
@@ -530,6 +532,165 @@ describe('make:auth', () => {
       expect(await new MakeAuthCommand().handle(fakeInput(root, { force: true }).input)).toBe(0);
       expect(existsSync(join(root, old))).toBe(true);
     });
+  });
+
+  describe('the passkeys migration with the id hash', () => {
+    const migrations = 'modules/auth/migrations';
+    const OLD = '0001_01_01_000005_create_passkeys_table.ts';
+    const NEW = '0001_01_01_000009_create_passkeys_with_id_hash_table.ts';
+    const templates = join(STUBS, 'react', migrations);
+    const kitFiles = (): string[] => readdirSync(templates).filter((file) => file !== NEW).sort();
+
+    /** An app with the module made, registered and styled, whose migrations are the eight an earlier release wrote (with the old passkeys migration). */
+    async function existingApp(): Promise<string> {
+      const root = blankApp();
+      await new MakeAuthCommand().handle(fakeInput(root).input);
+      rmSync(join(root, migrations, NEW));
+      copyFileSync(join(templates, OLD), join(root, migrations, OLD));
+      return root;
+    }
+
+    // The output of `--force` on an app whose eight kit migrations are untouched: no "differs" line and no notice about the passkeys migration.
+    const PINNED_FORCE_OUTPUT = (version: string): string[] => [
+      expect.stringMatching(/^✓ Created modules\/auth \(\d+ files\)$/) as unknown as string,
+      `Kept 8 migrations in modules/auth/migrations: a migration that ran never changes; a change of a kit table comes as a new migration.`,
+      `✓ Recorded the module's files in marmeon-stubs.json (version ${version})`,
+      '',
+      'Then: marmeon migrate (with NODE_ENV=development — .env.example sets it — it writes the table types) — and set MAIL_* in .env (development writes mails to the log).',
+      'Its mails go through the queue, on its "mail" queue: a jobs table (`marmeon add queue` copies its migration; otherwise marmeon make:queue-table, once) and a worker (marmeon dev starts one; in production: marmeon queue:work, which takes every queue).',
+      'Expired tokens are pruned at night by the scheduler (marmeon dev starts it; in production: marmeon schedule:work or schedule:run from cron).',
+      'Accounts whose address was never confirmed stay until your app decides: marmeon auth:prune-unverified deletes them after AUTH_UNVERIFIED_DAYS — its line in modules/auth/schedule.ts is commented out.',
+      'Registration and the change of address are private: they never tell whether an address has an account (AUTH_PRIVATE_REGISTRATION=false makes them say "taken").',
+      'Tests: modules/auth/auth.test.ts',
+    ];
+    const packageVersion = (): string => (JSON.parse(readFileSync(join(import.meta.dirname, '../package.json'), 'utf8')) as { version: string }).version;
+
+    it('gives a new app the migration with the hash and not the old one, and every other kit file as it is', async () => {
+      const root = blankApp();
+      expect(await new MakeAuthCommand().handle(fakeInput(root).input)).toBe(0);
+      const files = readdirSync(join(root, migrations)).sort();
+      expect(files).toContain(NEW);
+      expect(files).not.toContain(OLD);
+      expect(files).toEqual(readdirSync(templates).filter((file) => file !== OLD).sort());
+      for (const file of files) expect(readFileSync(join(root, migrations, file)).equals(readFileSync(join(templates, file))), file).toBe(true);
+    });
+
+    it('leaves an app with the old migration as it is under --force, and prints no notice about it', async () => {
+      const root = await existingApp();
+      const before = snapshot(join(root, migrations));
+      const { input, lines } = fakeInput(root, { force: true });
+      expect(await new MakeAuthCommand().handle(input)).toBe(0);
+      expect(readdirSync(join(root, migrations)).sort()).toEqual(kitFiles());
+      expect(snapshot(join(root, migrations))).toEqual(before);
+      expect(lines).toEqual(PINNED_FORCE_OUTPUT(packageVersion()));
+      expect(lines.some((line) => line.includes('differs'))).toBe(false);
+    });
+
+    it('counts the old migration in another module as the app having it, under any timestamp', async () => {
+      const root = await existingApp();
+      rmSync(join(root, migrations, OLD));
+      mkdirSync(join(root, 'modules/accounts/migrations'), { recursive: true });
+      writeFileSync(join(root, 'modules/accounts/migrations/2026_02_03_040506_create_passkeys_table.js'), '// the app\'s own\n');
+      expect(await new MakeAuthCommand().handle(fakeInput(root, { force: true }).input)).toBe(0);
+      expect(existsSync(join(root, migrations, NEW))).toBe(false);
+      expect(existsSync(join(root, migrations, OLD))).toBe(false);
+    });
+
+    it('keeps the migration with the hash that an app has, without a notice', async () => {
+      const root = blankApp();
+      await new MakeAuthCommand().handle(fakeInput(root).input);
+      const { input, lines } = fakeInput(root, { force: true });
+      expect(await new MakeAuthCommand().handle(input)).toBe(0);
+      expect(readdirSync(join(root, migrations))).toContain(NEW);
+      expect(lines.filter((line) => line.includes(NEW) || line.includes('differs'))).toEqual([]);
+      expect(lines).toContain(`Kept 8 migrations in modules/auth/migrations: a migration that ran never changes; a change of a kit table comes as a new migration.`);
+    });
+
+    it('writes the migration with the hash when the app has neither', async () => {
+      const root = await existingApp();
+      rmSync(join(root, migrations, OLD));
+      expect(await new MakeAuthCommand().handle(fakeInput(root, { force: true }).input)).toBe(0);
+      expect(existsSync(join(root, migrations, NEW))).toBe(true);
+      expect(existsSync(join(root, migrations, OLD))).toBe(false);
+    });
+
+    const accountsOld = '2026_02_03_040506_create_passkeys_table.ts';
+
+    /** The migration directory of a module the app keeps elsewhere, with the old passkeys migration in it. */
+    function oldMigrationOutside(): string {
+      const outside = tempDir('marmeon-make-auth-outside-');
+      mkdirSync(join(outside, 'migrations'), { recursive: true });
+      writeFileSync(join(outside, 'migrations', accountsOld), '// the app\'s own\n');
+      return outside;
+    }
+
+    it('counts the old migration in a linked module, or behind a linked migrations directory, as the app having it', async () => {
+      for (const link of ['module', 'migrations'] as const) {
+        const root = await existingApp();
+        rmSync(join(root, migrations, OLD));
+        const outside = oldMigrationOutside();
+        if (link === 'module') {
+          symlinkSync(outside, join(root, 'modules/accounts'), 'dir');
+        } else {
+          mkdirSync(join(root, 'modules/accounts'), { recursive: true });
+          symlinkSync(join(outside, 'migrations'), join(root, 'modules/accounts/migrations'), 'dir');
+        }
+        const { input, lines } = fakeInput(root, { force: true });
+        expect(await new MakeAuthCommand().handle(input), link).toBe(0);
+        expect(existsSync(join(root, migrations, NEW)), link).toBe(false);
+        // The pinned output, but for the old migration the app does not keep in `modules/auth`: seven kept.
+        expect(lines, link).toEqual(PINNED_FORCE_OUTPUT(packageVersion()).map((line) => (typeof line === 'string' ? line.replace('Kept 8 migrations', 'Kept 7 migrations') : line)));
+      }
+    });
+
+    it('skips a file in place of a migrations directory and a link that leads nowhere, and writes the migration with the hash', async () => {
+      const root = await existingApp();
+      rmSync(join(root, migrations, OLD));
+      mkdirSync(join(root, 'modules/plain'), { recursive: true });
+      writeFileSync(join(root, 'modules/plain/migrations'), 'x');
+      symlinkSync(join(root, 'modules/gone'), join(root, 'modules/dangling'));
+      mkdirSync(join(root, 'modules/hollow'), { recursive: true });
+      symlinkSync(join(root, 'modules/hollow/gone'), join(root, 'modules/hollow/migrations'));
+      const { input, lines } = fakeInput(root, { force: true });
+      expect(await new MakeAuthCommand().handle(input)).toBe(0);
+      expect(lines.some((line) => line.startsWith('✗'))).toBe(false);
+      expect(existsSync(join(root, migrations, NEW))).toBe(true);
+    });
+
+    it('refuses before the first write when a module cannot be read and the plan depends on it', async () => {
+      const root = await existingApp();
+      rmSync(join(root, migrations, OLD));
+      mkdirSync(join(root, 'modules/loop'), { recursive: true });
+      symlinkSync(join(root, 'modules/loop/migrations'), join(root, 'modules/loop/migrations'));
+      writeFileSync(join(root, 'modules/auth/routes.ts'), '// changed by the app\n');
+      const before = { auth: snapshot(join(root, 'modules/auth')), stubs: readFileSync(join(root, 'marmeon-stubs.json'), 'utf8') };
+      const { input, lines } = fakeInput(root, { force: true });
+      expect(await new MakeAuthCommand().handle(input)).toBe(1);
+      expect(lines).toEqual(['✗ modules/loop/migrations cannot be read, so make:auth cannot tell whether the app has the migration create_passkeys_table. Fix or remove it, then run marmeon make:auth --force again. Nothing was written.']);
+      expect({ auth: snapshot(join(root, 'modules/auth')), stubs: readFileSync(join(root, 'marmeon-stubs.json'), 'utf8') }).toEqual(before);
+    });
+
+    it('does not refuse for an unreadable module when a readable one already has the old migration', async () => {
+      const root = await existingApp();
+      mkdirSync(join(root, 'modules/loop'), { recursive: true });
+      symlinkSync(join(root, 'modules/loop/migrations'), join(root, 'modules/loop/migrations'));
+      expect(await new MakeAuthCommand().handle(fakeInput(root, { force: true }).input)).toBe(0);
+      expect(existsSync(join(root, migrations, NEW))).toBe(false);
+    });
+
+    it('writes nothing next to both and leaves the refusal to the projection: one passkeys table only', async () => {
+      const root = await existingApp();
+      copyFileSync(join(templates, NEW), join(root, migrations, NEW));
+      const before = snapshot(join(root, migrations));
+      expect(await new MakeAuthCommand().handle(fakeInput(root, { force: true }).input)).toBe(0);
+      expect(snapshot(join(root, migrations))).toEqual(before);
+      const app = {
+        root,
+        modules: [{ name: 'auth', migrations: join(root, migrations) }],
+        container: { has: () => false, make: () => ({}) },
+      } as never;
+      await expect(projectApp(app)).rejects.toThrow(/^\[marmeon:D19\] .*creates table "passkeys", which an earlier migration created/s);
+    }, 30_000);
   });
 
   it('records every copied file but the migrations in marmeon-stubs.json, with the package version and the hash of what was written', async () => {

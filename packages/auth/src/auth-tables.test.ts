@@ -6,8 +6,9 @@ import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
 import { ServerServiceProvider } from '@marmeon/server';
 import { SessionServiceProvider } from '@marmeon/session';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
+import { existingAppKit, newAppKit } from './__fixtures__/kit.ts';
 import { PASSKEY_COLUMNS, PASSKEYS_TABLE } from './passkeys/store.ts';
 import { PasskeyServiceProvider } from './passkeys/provider.ts';
 import { AuthServiceProvider, AccessTokenStore, combineFactors, DatabaseEmailChanges, DatabasePasswordResetTokens, DatabaseSignIns, EmailChangeStore, PasswordResetTokenStore, SignInStore, TwoFactorState, TwoFactorStore, UserProvider } from './index.ts';
@@ -17,8 +18,13 @@ const silent: LoggerType = Object.assign(new ConsoleLogger(), { debug() {}, info
 
 /** The migrations the first stubs wrote (and the users table they point at), as apps have them. */
 const LEGACY = new URL('./__fixtures__/legacy/', import.meta.url);
-/** The migrations of the starter kit as `make:auth` writes them now. */
-const KIT = new URL('../stubs/react/modules/auth/migrations/', import.meta.url);
+/** The migrations of the starter kit as `make:auth` writes them into a new app, and as an app made earlier has them (the old passkeys migration); made in `beforeAll`. */
+let KIT: URL;
+let EXISTING_KIT: URL;
+beforeAll(() => {
+  KIT = newAppKit();
+  EXISTING_KIT = existingAppKit();
+});
 
 describe('a database that lacks the auth tables', () => {
   const env = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory' };
@@ -53,7 +59,10 @@ describe('a database that lacks the auth tables', () => {
     expect(messages.join('\n')).toMatch(/a migration is missing: marmeon publish writes the ones of your packages, then marmeon migrate$/);
   });
 
-  it("is green once the kit's migrations ran", async () => {
+  it.each([
+    ['of a new app', () => KIT],
+    ['of an app made earlier, with the old passkeys migration', () => EXISTING_KIT],
+  ])("is green once the kit's migrations %s ran", async (_, kit) => {
     await using application = await open(
       {},
       (container) => {
@@ -61,7 +70,7 @@ describe('a database that lacks the auth tables', () => {
         container.bind(TwoFactorState, (c) => combineFactors(c.make(TwoFactorStore)));
       },
       [],
-      [{ name: 'kit', migrations: KIT }],
+      [{ name: 'kit', migrations: kit() }],
     );
     await application.container.make(Migrator).migrate();
     const report = await application.container.make(HealthChecks).run(application.container);

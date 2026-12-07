@@ -317,7 +317,7 @@ describe.each(driversWithMysql)('PasskeyStore on tables of its own on %s', (driv
   });
 });
 
-// A passkeys table with `credential_id_hash` (the shape of the kit's `create_passkeys_with_id_hash_table` migration) is written and read by the hash; one without it, as before.
+// A passkeys table with `credential_id_hash` (the shape of the kit's `create_passkeys_with_id_hash_table` migration) is written and read by the hash; one without it by `credential_id`.
 describe.each(driversWithMysql)('PasskeyStore on %s, on a table with credential_id_hash', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
