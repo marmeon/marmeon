@@ -114,7 +114,7 @@ the other devices, as the first authenticator app does.
 
 An app made with `make:auth` gets the migration above. An app made earlier has `create_passkeys_table`, with a unique `credential_id` and no hash, and keeps it. `PasskeyStore` serves both shapes and decides by whether the table has `credential_id_hash`.
 
-`make:auth` looks for `create_passkeys_table` in `modules/*/migrations` of your app, following links. A module whose `migrations` option points elsewhere is not seen. When it finds the migration, `make:auth --force` does not write the new one, and never writes the old one. If both files end up in your app, error D19 stops `migrate`: delete the new file.
+`make:auth` looks for either passkeys migration, `create_passkeys_table` or `create_passkeys_with_id_hash_table`, in `modules/*/migrations` of your app, following links. A module whose `migrations` option points elsewhere is not seen. When it finds one of them, `make:auth --force` does not write the new one, and never writes the old one. If both files end up in your app, error D19 stops `migrate`: delete the new file.
 
 You have not run the old migration yet, and the app will run on MySQL? MySQL refuses the old file with error D18. Delete it and add the new file from `node_modules/@marmeon/auth/stubs/react/modules/auth/migrations/0001_01_01_000009_create_passkeys_with_id_hash_table.ts` under a dated name. Nothing happens on the database, because the old one never ran. `make:auth --force` then keeps your file.
 

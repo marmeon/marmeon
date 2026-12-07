@@ -215,13 +215,13 @@ const MIGRATION_FILE = /^\d{4}_\d{2}_\d{2}_\d{6}_([a-z][a-z0-9_]*)\.(?:ts|js|mts
 
 /**
  * Kit migrations that a newer one replaces for new apps: the identity of the old one, then of the new one. An app that has the old
- * one anywhere is complete, and the old one is never written again.
+ * one or the new one anywhere is complete, and the old one is never written again.
  * @internal
  */
 export const REPLACED_MIGRATIONS = new Map([['create_passkeys_table', 'create_passkeys_with_id_hash_table']]);
 
 /**
- * Which of `identities` the `migrations` directory of some module of the app holds, under any timestamp and extension, and the paths
+ * Which of `identities` (for {@link REPLACED_MIGRATIONS}: the old or the new one) the `migrations` directory of some module of the app holds, under any timestamp and extension, and the paths
  * it could not read. Links are followed to list the names (as the migrator walks them); one that leads nowhere, and a file in place of
  * a directory, count as absent. Only the listing follows links: what is written keeps its guards.
  */
@@ -256,7 +256,7 @@ function presentAnywhere(root: string, identities: Iterable<string>): { found: S
 
 /**
  * Which template migrations to write and which to keep and compare. `present` holds the identities in `modules/auth/migrations`,
- * `elsewhere` those of the old migrations of {@link REPLACED_MIGRATIONS} in any module. An old template is never written; a
+ * `elsewhere` those of the old or the new migrations of {@link REPLACED_MIGRATIONS} in any module. An old template is never written; a
  * new one is written only when the app has neither it nor the old one.
  * @internal
  */
@@ -268,7 +268,7 @@ export function planKitMigrations(templateFiles: readonly string[], present: Rea
     const identity = MIGRATION_FILE.exec(file)?.[1];
     if (identity !== undefined && present.has(identity)) keep.push(file);
     else if (identity !== undefined && REPLACED_MIGRATIONS.has(identity)) continue;
-    else if (identity !== undefined && elsewhere.has(replacing.get(identity) ?? '')) continue;
+    else if (identity !== undefined && replacing.has(identity) && (elsewhere.has(identity) || elsewhere.has(replacing.get(identity) ?? ''))) continue;
     else write.push(file);
   }
   return { write, keep };
@@ -283,11 +283,11 @@ function planMigrations(templates: string, target: string, root: string): Migrat
     const identity = MIGRATION_FILE.exec(file)?.[1];
     if (identity !== undefined) present.set(identity, file);
   }
-  const elsewhere = presentAnywhere(root, REPLACED_MIGRATIONS.keys());
+  const elsewhere = presentAnywhere(root, [...REPLACED_MIGRATIONS.entries()].flat());
   // A path that cannot be read matters only while it could still change the plan: when the app has a replaced migration, or its replacement, in a place we can read, it cannot.
-  const undecided = [...REPLACED_MIGRATIONS].some(([old, replacement]) => !present.has(old) && !present.has(replacement) && !elsewhere.found.has(old));
+  const undecided = [...REPLACED_MIGRATIONS].some(([old, replacement]) => !present.has(old) && !present.has(replacement) && !elsewhere.found.has(old) && !elsewhere.found.has(replacement));
   if (undecided && elsewhere.unreadable.length > 0) {
-    return { ok: false, message: `${elsewhere.unreadable.join(', ')} cannot be read, so make:auth cannot tell whether the app has the migration create_passkeys_table. Fix or remove it, then run marmeon make:auth --force again. Nothing was written.` };
+    return { ok: false, message: `${elsewhere.unreadable.join(', ')} cannot be read, so make:auth cannot tell whether the app has the migration create_passkeys_table or create_passkeys_with_id_hash_table. Fix or remove it, then run marmeon make:auth --force again. Nothing was written.` };
   }
   const plan = planKitMigrations(readdirSync(templates).sort(), new Set(present.keys()), elsewhere.found);
   return { ok: true, ...plan, present };

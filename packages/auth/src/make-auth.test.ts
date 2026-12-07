@@ -6,7 +6,7 @@ import { Router } from '@marmeon/router';
 import { formatAccessProblems } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { projectApp } from '@marmeon/database/internal';
-import { AUTH_STYLES_IMPORT, MakeAuthCommand, NEEDED, NEEDED_FOR_TESTS, STUBS } from './make-auth.ts';
+import { AUTH_STYLES_IMPORT, MakeAuthCommand, NEEDED, NEEDED_FOR_TESTS, planKitMigrations, STUBS } from './make-auth.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
@@ -657,6 +657,59 @@ describe('make:auth', () => {
       expect(existsSync(join(root, migrations, NEW))).toBe(true);
     });
 
+    const accountsNew = '2026_02_03_040506_create_passkeys_with_id_hash_table.ts';
+
+    it('counts the migration with the hash in another module as the app having it, under any timestamp and extension', async () => {
+      for (const file of [accountsNew, '2027_05_06_070809_create_passkeys_with_id_hash_table.mjs']) {
+        const root = await existingApp();
+        rmSync(join(root, migrations, OLD));
+        mkdirSync(join(root, 'modules/accounts/migrations'), { recursive: true });
+        writeFileSync(join(root, 'modules/accounts/migrations', file), '// the app\'s own\n');
+        const { input, lines } = fakeInput(root, { force: true });
+        expect(await new MakeAuthCommand().handle(input), file).toBe(0);
+        expect(lines.some((line) => line.startsWith('✗')), file).toBe(false);
+        expect(existsSync(join(root, migrations, NEW)), file).toBe(false);
+        expect(existsSync(join(root, migrations, OLD)), file).toBe(false);
+      }
+    });
+
+    it('counts the migration with the hash in a linked module, or behind a linked migrations directory, as the app having it', async () => {
+      for (const link of ['module', 'migrations'] as const) {
+        const root = await existingApp();
+        rmSync(join(root, migrations, OLD));
+        const outside = tempDir('marmeon-make-auth-outside-');
+        mkdirSync(join(outside, 'migrations'), { recursive: true });
+        writeFileSync(join(outside, 'migrations', accountsNew), '// the app\'s own\n');
+        if (link === 'module') {
+          symlinkSync(outside, join(root, 'modules/accounts'), 'dir');
+        } else {
+          mkdirSync(join(root, 'modules/accounts'), { recursive: true });
+          symlinkSync(join(outside, 'migrations'), join(root, 'modules/accounts/migrations'), 'dir');
+        }
+        expect(await new MakeAuthCommand().handle(fakeInput(root, { force: true }).input), link).toBe(0);
+        expect(existsSync(join(root, migrations, NEW)), link).toBe(false);
+      }
+    });
+
+    it('does not refuse for an unreadable module when a readable one already has the migration with the hash', async () => {
+      const root = await existingApp();
+      rmSync(join(root, migrations, OLD));
+      mkdirSync(join(root, 'modules/accounts/migrations'), { recursive: true });
+      writeFileSync(join(root, 'modules/accounts/migrations', accountsNew), '// the app\'s own\n');
+      mkdirSync(join(root, 'modules/loop'), { recursive: true });
+      symlinkSync(join(root, 'modules/loop/migrations'), join(root, 'modules/loop/migrations'));
+      const { input, lines } = fakeInput(root, { force: true });
+      expect(await new MakeAuthCommand().handle(input)).toBe(0);
+      expect(lines.some((line) => line.startsWith('✗'))).toBe(false);
+      expect(existsSync(join(root, migrations, NEW))).toBe(false);
+    });
+
+    it('plans neither to write nor to keep a template whose replacement is only in another module', () => {
+      const templateFiles = [OLD, NEW, '0001_01_01_000001_create_users_table.ts'];
+      expect(planKitMigrations(templateFiles, new Set(), new Set(['create_passkeys_with_id_hash_table']))).toEqual({ write: ['0001_01_01_000001_create_users_table.ts'], keep: [] });
+      expect(planKitMigrations(templateFiles, new Set(), new Set(['create_passkeys_table']))).toEqual({ write: ['0001_01_01_000001_create_users_table.ts'], keep: [] });
+    });
+
     it('refuses before the first write when a module cannot be read and the plan depends on it', async () => {
       const root = await existingApp();
       rmSync(join(root, migrations, OLD));
@@ -666,7 +719,7 @@ describe('make:auth', () => {
       const before = { auth: snapshot(join(root, 'modules/auth')), stubs: readFileSync(join(root, 'marmeon-stubs.json'), 'utf8') };
       const { input, lines } = fakeInput(root, { force: true });
       expect(await new MakeAuthCommand().handle(input)).toBe(1);
-      expect(lines).toEqual(['✗ modules/loop/migrations cannot be read, so make:auth cannot tell whether the app has the migration create_passkeys_table. Fix or remove it, then run marmeon make:auth --force again. Nothing was written.']);
+      expect(lines).toEqual(['✗ modules/loop/migrations cannot be read, so make:auth cannot tell whether the app has the migration create_passkeys_table or create_passkeys_with_id_hash_table. Fix or remove it, then run marmeon make:auth --force again. Nothing was written.']);
       expect({ auth: snapshot(join(root, 'modules/auth')), stubs: readFileSync(join(root, 'marmeon-stubs.json'), 'utf8') }).toEqual(before);
     });
 
