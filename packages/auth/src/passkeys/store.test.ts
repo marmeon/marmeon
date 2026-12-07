@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connections } from '@marmeon/database';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { driversWithMysql, hashShapeMigrations, migratedConnections, migrationsWith, officeHashShapeMigrations } from '../__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from '../__fixtures__/table-sets.ts';
 import { combineFactors } from '../two-factor/state.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from '../two-factor/store.ts';
@@ -313,5 +314,239 @@ describe.each(driversWithMysql)('PasskeyStore on tables of its own on %s', (driv
     expect(() => new PasskeyStore(connections, new SystemClock(), { tables: { passkeys: 'x;drop' } })).toThrow(TypeError);
     expect(() => new PasskeyStore(connections, new SystemClock(), { tables: { twoFactor: 'a.b' } })).toThrow(TypeError);
     expect(() => new PasskeyStore(connections, new SystemClock(), { tables: { recoveryCodes: '' } })).toThrow(TypeError);
+  });
+});
+
+// A passkeys table with `credential_id_hash` (the shape of the kit's `create_passkeys_with_id_hash_table` migration) is written and read by the hash; one without it by `credential_id`.
+describe.each(driversWithMysql)('PasskeyStore on %s, on a table with credential_id_hash', (driver) => {
+  let connections: Connections;
+  let close: () => Promise<void>;
+  let store: PasskeyStore;
+  let plainConnections: Connections;
+  let plainClose: () => Promise<void>;
+  const sha256 = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex');
+
+  beforeAll(async () => {
+    ({ connections, close } = await migratedConnections(driver, hashShapeMigrations()));
+    ({ connections: plainConnections, close: plainClose } = await migratedConnections(driver));
+    store = new PasskeyStore(connections, new SystemClock());
+  }, 120_000);
+  afterAll(async () => {
+    await close();
+    await plainClose();
+  }, 60_000);
+  beforeEach(async () => {
+    await connections.get<any>().deleteFrom(PASSKEYS_TABLE).execute();
+    await plainConnections.get<any>().deleteFrom(PASSKEYS_TABLE).execute();
+  });
+
+  const passkey = (overrides: Partial<NewPasskey> = {}): NewPasskey => ({
+    userId: 1,
+    userHandle: 'handle-1',
+    credentialId: 'cred-1',
+    publicKey: 'key-1',
+    algorithm: -7,
+    signCount: 0,
+    transports: ['internal'],
+    aaguid: '00000000-0000-0000-0000-000000000000',
+    backupEligible: true,
+    backedUp: false,
+    name: 'Laptop',
+    ...overrides,
+  });
+
+  it('writes the SHA-256 of the credential id as lower-case hex, next to the id itself', async () => {
+    const created = await store.create(passkey({ credentialId: 'Abc_-9' }));
+    expect(created.ok).toBe(true);
+    const row = await connections.get<any>().selectFrom(PASSKEYS_TABLE).selectAll().executeTakeFirstOrThrow();
+    expect(row.credential_id_hash).toBe(sha256('Abc_-9'));
+    expect(row.credential_id).toBe('Abc_-9');
+  });
+
+  it('finds a passkey by its credential id, and not a suspended one', async () => {
+    const created = await store.create(passkey());
+    if (!created.ok) throw new Error('duplicate');
+    expect(await store.findByCredentialId('cred-1')).toEqual(created.value);
+    expect(await store.findByCredentialId('cred-2')).toBeUndefined();
+    await store.suspend(created.value.id);
+    expect(await store.findByCredentialId('cred-1')).toBeUndefined();
+  });
+
+  it('answers a credential id that is already registered as the table without the hash does', async () => {
+    const plain = new PasskeyStore(plainConnections, new SystemClock());
+    await plain.create(passkey());
+    const expected = await plain.create(passkey({ userId: 2, userHandle: 'handle-2' }));
+    expect(expected).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+    await store.create(passkey());
+    expect(await store.create(passkey({ userId: 2, userHandle: 'handle-2' }))).toEqual(expected);
+    expect(await store.findByCredentialId('cred-1')).toMatchObject({ userId: 1 });
+  });
+
+  it('compares the credential id exactly: a row whose hash is that of another id is not found', async () => {
+    const now = new Date();
+    await connections.get<any>().insertInto(PASSKEYS_TABLE).values({ user_id: 1, user_handle: 'h', credential_id: 'B', credential_id_hash: sha256('A'), public_key: 'k', algorithm: -7, sign_count: 0, transports: '[]', aaguid: 'a', backup_eligible: true, backed_up: false, name: 'n', last_used_at: null, suspended_at: null, created_at: now, updated_at: now }).execute();
+    expect(await store.findByCredentialId('A')).toBeUndefined();
+    expect(await store.findByCredentialId('B')).toBeUndefined();
+  });
+
+  it('keeps to the old statements on a table without the hash', async () => {
+    const plain = new PasskeyStore(plainConnections, new SystemClock());
+    const queries: string[] = [];
+    const stop = plainConnections.onQuery((query) => queries.push(query.sql));
+    const created = await plain.create(passkey());
+    expect(await plain.findByCredentialId('cred-1')).toEqual(created.ok ? created.value : undefined);
+    stop();
+    expect(queries.length).toBeGreaterThan(1);
+    expect(queries.join('\n')).not.toContain('credential_id_hash');
+  });
+
+  it('asks the schema again for as long as its answer is not settled, and stops once it is', async () => {
+    const asked: string[] = [];
+    const stop = connections.onQuery((query) => asked.push(query.sql));
+    const fresh = vi.spyOn(connections.metadata('default'), 'fresh', 'get').mockReturnValue(false);
+    try {
+      const unsettled = new PasskeyStore(connections, new SystemClock());
+      await unsettled.findByCredentialId('x');
+      await unsettled.findByCredentialId('x');
+      // Each call that could not remember the answer runs the load statement of the check again.
+      expect(asked.filter((sql) => /^select 1$/i.test(sql))).toHaveLength(2);
+      fresh.mockRestore();
+      await unsettled.findByCredentialId('x'); // settled: the answer is remembered from here on
+      const before = asked.length;
+      const again = vi.spyOn(connections.metadata('default'), 'fresh', 'get').mockReturnValue(false);
+      await unsettled.findByCredentialId('x');
+      again.mockRestore();
+      expect(asked.slice(before).filter((sql) => /^select 1$/i.test(sql))).toHaveLength(0);
+    } finally {
+      fresh.mockRestore();
+      stop();
+    }
+  });
+
+  describe('under a table name of its own', () => {
+    let named: Connections;
+    let closeNamed: () => Promise<void>;
+    beforeAll(async () => {
+      ({ connections: named, close: closeNamed } = await migratedConnections(driver, migrationsWith(new URL('../__fixtures__/passkeys-named/', import.meta.url))));
+    }, 120_000);
+    afterAll(() => closeNamed(), 60_000);
+
+    // `passkeys` of this database has no hash column: a store that asked about that name would write the old shape into `staff_passkeys`.
+    it('writes and finds by the hash of the table it is given', async () => {
+      const staff = new PasskeyStore(named, new SystemClock(), { tables: { passkeys: 'staff_passkeys' } });
+      const created = await staff.create(passkey());
+      expect(created.ok).toBe(true);
+      const row = await named.get<any>().selectFrom('staff_passkeys').selectAll().executeTakeFirstOrThrow();
+      expect(row.credential_id_hash).toBe(sha256('cred-1'));
+      expect(await staff.findByCredentialId('cred-1')).toMatchObject({ credentialId: 'cred-1' });
+    });
+  });
+});
+
+const LONGEST_ID = `${'Ab_-9'.repeat(272)}Ab_-`; // 1364 base64url characters, the longest a credential id is
+const BACK_OFFICE_STUBS = new URL('../../../../fixtures/back-office/stubs/migrations/', import.meta.url);
+
+// The guard of a package keeps its passkeys in `office_passkeys`, in the shape of the old kit table or with `credential_id_hash`. The app's own table has the hash shape in the
+// old-shape case, so a store that asked about the wrong table would write the hash into a column that is not there.
+describe.each(driversWithMysql)('PasskeyStore on the office_passkeys table of a guard on %s', (driver) => {
+  const sha256 = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex');
+  const tables = { passkeys: 'office_passkeys', twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' };
+  const passkey = (overrides: Partial<NewPasskey> = {}): NewPasskey => ({
+    userId: 1,
+    userHandle: 'handle-1',
+    credentialId: 'cred-1',
+    publicKey: 'key-1',
+    algorithm: -7,
+    signCount: 0,
+    transports: ['internal'],
+    aaguid: '00000000-0000-0000-0000-000000000000',
+    backupEligible: true,
+    backedUp: false,
+    name: 'Laptop',
+    ...overrides,
+  });
+  const rawRow = (credentialId: string, hash: string | undefined) => {
+    const now = new Date();
+    return { user_id: 1, user_handle: 'h', credential_id: credentialId, ...(hash === undefined ? {} : { credential_id_hash: hash }), public_key: 'k', algorithm: -7, sign_count: 0, transports: '[]', aaguid: 'a', backup_eligible: true, backed_up: false, name: 'n', last_used_at: null, suspended_at: null, created_at: now, updated_at: now };
+  };
+
+  describe('with credential_id_hash', () => {
+    let connections: Connections;
+    let close: () => Promise<void>;
+    let store: PasskeyStore;
+    beforeAll(async () => {
+      ({ connections, close } = await migratedConnections(driver, undefined, undefined, officeHashShapeMigrations()));
+      store = new PasskeyStore(connections, new SystemClock(), { tables });
+    }, 120_000);
+    afterAll(() => close(), 60_000);
+    beforeEach(async () => {
+      await connections.get<any>().deleteFrom('office_passkeys').execute();
+    });
+
+    it('writes the hash of a 1364-character credential id, finds the passkey and refuses a duplicate', async () => {
+      expect((await store.create(passkey({ credentialId: LONGEST_ID }))).ok).toBe(true);
+      const row = await connections.get<any>().selectFrom('office_passkeys').selectAll().executeTakeFirstOrThrow();
+      expect(row.credential_id_hash).toBe(sha256(LONGEST_ID));
+      expect(await store.findByCredentialId(LONGEST_ID)).toMatchObject({ credentialId: LONGEST_ID, userId: 1 });
+      expect(await store.create(passkey({ userId: 2, userHandle: 'handle-2', credentialId: LONGEST_ID }))).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().execute()).toHaveLength(1);
+    });
+
+    it('compares the credential id itself: a row whose hash is that of "A" and whose id is "B" is found by neither', async () => {
+      await connections.get<any>().insertInto('office_passkeys').values(rawRow('B', sha256('A'))).execute();
+      expect(await store.findByCredentialId('A')).toBeUndefined();
+      expect(await store.findByCredentialId('B')).toBeUndefined();
+    });
+  });
+
+  describe('without credential_id_hash, next to an app table that has it', () => {
+    let connections: Connections;
+    let close: () => Promise<void>;
+    let store: PasskeyStore;
+    beforeAll(async () => {
+      ({ connections, close } = await migratedConnections(driver, hashShapeMigrations(), undefined, true));
+      store = new PasskeyStore(connections, new SystemClock(), { tables });
+    }, 120_000);
+    afterAll(() => close(), 60_000);
+    beforeEach(async () => {
+      for (const table of [PASSKEYS_TABLE, 'office_passkeys']) await connections.get<any>().deleteFrom(table).execute();
+    });
+
+    it('writes and finds by the credential id and refuses a duplicate, without a hash', async () => {
+      expect((await store.create(passkey({ credentialId: 'Abc_-9' }))).ok).toBe(true);
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().executeTakeFirstOrThrow()).not.toHaveProperty('credential_id_hash');
+      expect(await connections.get<any>().selectFrom(PASSKEYS_TABLE).selectAll().execute()).toHaveLength(0);
+      expect(await store.findByCredentialId('Abc_-9')).toMatchObject({ credentialId: 'Abc_-9', userId: 1 });
+      expect(await store.create(passkey({ userId: 2, userHandle: 'handle-2', credentialId: 'Abc_-9' }))).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+    });
+
+    // SQLite does not enforce the length of a varchar.
+    it.skipIf(driver === 'sqlite')('refuses a 1364-character credential id, which the 768-character column cannot hold', async () => {
+      await expect(store.create(passkey({ credentialId: LONGEST_ID }))).rejects.toThrow();
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().execute()).toHaveLength(0);
+    });
+  });
+
+  describe('as the back-office package ships it', () => {
+    let connections: Connections;
+    let close: () => Promise<void>;
+    let store: PasskeyStore;
+    beforeAll(async () => {
+      ({ connections, close } = await migratedConnections(driver, BACK_OFFICE_STUBS));
+      const now = new Date();
+      await connections.get<any>().insertInto('office_users').values([{ id: 1, name: 'A', email: 'a@example.com', password: 'x', created_at: now, updated_at: now }, { id: 2, name: 'B', email: 'b@example.com', password: 'x', created_at: now, updated_at: now }]).execute();
+      store = new PasskeyStore(connections, new SystemClock(), { tables });
+    }, 120_000);
+    afterAll(() => close(), 60_000);
+
+    it('keeps a 1364-character credential id: create, find, a duplicate refused, the hash read raw', async () => {
+      expect((await store.create(passkey({ credentialId: LONGEST_ID }))).ok).toBe(true);
+      const row = await connections.get<any>().selectFrom('office_passkeys').selectAll().executeTakeFirstOrThrow();
+      expect(row.credential_id_hash).toBe(sha256(LONGEST_ID));
+      expect(row.credential_id).toBe(LONGEST_ID);
+      expect(await store.findByCredentialId(LONGEST_ID)).toMatchObject({ credentialId: LONGEST_ID, userId: 1 });
+      expect(await store.create(passkey({ userId: 2, userHandle: 'handle-2', credentialId: LONGEST_ID }))).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().execute()).toHaveLength(1);
+    });
   });
 });

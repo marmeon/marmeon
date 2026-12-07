@@ -1,5 +1,6 @@
 import { cookieNames } from '@marmeon/auth/testing';
 import { Auth } from '@marmeon/auth';
+import { PasskeyStore } from '@marmeon/auth/passkeys';
 import { defineModule, err, Clock, Logger } from '@marmeon/core';
 import { Connections } from '@marmeon/database';
 import { Controller, defineRoutes, everyone } from '@marmeon/http';
@@ -324,11 +325,9 @@ describe('the connected accounts', { timeout: 30_000 }, () => {
     await seed(ada, 'github', '42');
     const db = app.make(Connections).get<any>();
     await db.updateTable('users').set({ password: null }).where('id', '=', ada.id).execute();
-    const now = new Date().toISOString();
-    await db
-      .insertInto('passkeys')
-      .values({ user_id: ada.id, user_handle: 'handle', credential_id: 'credential-1', public_key: 'key', algorithm: -7, sign_count: 0, transports: '[]', aaguid: '00000000-0000-0000-0000-000000000000', backup_eligible: false, backed_up: false, name: 'Laptop', created_at: now, updated_at: now })
-      .execute();
+    // Through the store, which writes the table in either of its shapes (with or without `credential_id_hash`).
+    const passkey = await app.make(PasskeyStore).create({ userId: ada.id, userHandle: 'handle', credentialId: 'credential-1', publicKey: 'key', algorithm: -7, signCount: 0, transports: [], aaguid: '00000000-0000-0000-0000-000000000000', backupEligible: false, backedUp: false, name: 'Laptop' });
+    expect(passkey.ok).toBe(true);
     await app.actingAs(ada).islanding().get('/oauth/accounts').assertIsland<ShowConnectedAccountsController>('oauth/ConnectedAccounts', (props) => {
       expect(props).toMatchObject({ hasPassword: false, hasPasskey: true });
     });
