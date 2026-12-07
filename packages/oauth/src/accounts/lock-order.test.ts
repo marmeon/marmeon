@@ -121,8 +121,9 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
     expect(answers.filter((answer) => !answer.ok).map((answer) => (answer as { error: { kind: string } }).error.kind)).toEqual(['taken']);
   }, 30_000);
 
-  // The sign-in that registers a user opens its own transaction: two first sign-ins of one provider account queue behind a writer of the key, and when it rolls back both want the exclusive lock.
-  it('answers signed-in to one and account-exists to the other of two first sign-ins of one provider account, whose first writer rolls back only after both are waiting', async () => {
+  // The sign-in that registers a user opens its own transaction: two first sign-ins of one provider account queue behind a writer of the key, and when it rolls back both want the
+  // exclusive lock. That transaction runs the app's `SocialUserProvider.create()` (and the listeners of `Registered`), so it runs once: the victim's deadlock reaches the caller.
+  it('runs the registration of each of two first sign-ins of one provider account once, whose first writer rolls back only after both are waiting: the deadlock reaches the loser', async () => {
     class Abandon extends Error {}
     let written!: () => void;
     const holding = new Promise<void>((resolve) => (written = resolve));
@@ -141,25 +142,29 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
       });
     await holding;
     const visitor = world(connections); // nobody is signed in there
-    const signingIn = Promise.all([
+    const signingIn = [
       visitor.accounts.signIn(marked('sign-in', { id: 'gh-5', email: 'first@example.com' })),
       visitor.accounts.signIn(marked('sign-in', { id: 'gh-5', email: 'second@example.com' })),
-    ]);
+    ];
     try {
       await untilLockWait(2);
     } catch (error) {
       release();
-      await Promise.allSettled([writing, signingIn]);
+      await Promise.allSettled([writing, ...signingIn]);
       throw error;
     }
     release();
     await writing;
-    const answers = await signingIn;
-    expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
-    expect(answers.filter((answer) => !answer.ok).map((answer) => (answer as { error: { kind: string } }).error.kind)).toEqual(['account-exists']);
+    const settled = await Promise.allSettled(signingIn);
+    // A rerun would call the provider's `create()` a third time.
+    expect(visitor.state.createCalls).toBe(2);
+    const answers = settled.filter((outcome) => outcome.status === 'fulfilled').map((outcome) => outcome.value);
+    const failures = settled.filter((outcome) => outcome.status === 'rejected').map((outcome) => outcome.reason as { errno?: number });
+    expect(answers.map((answer) => answer.ok && answer.value.kind)).toEqual(['signed-in']);
+    expect(failures.map((reason) => reason.errno), String(failures[0])).toEqual([1213]);
     expect(await connections.get<any>().selectFrom('social_accounts').select('id').where('provider_id', '=', 'gh-5').execute()).toHaveLength(1);
     // The loser's new user went with its rolled-back transaction: the table holds the baseline user and the winner's, and the account belongs to the winner.
-    const winner = answers.find((answer) => answer.ok) as { value: { kind: 'signed-in'; user: Parameters<typeof idOf>[0] } };
+    const winner = answers[0] as { value: { kind: 'signed-in'; user: Parameters<typeof idOf>[0] } };
     const ids = (await connections.get<any>().selectFrom('users').select('id').execute()).map((row: { id: number | string }) => Number(row.id)).sort((x: number, y: number) => x - y);
     expect(ids).toEqual([1, idOf(winner.value.user)].sort((x, y) => x - y));
     expect((await connections.get<any>().selectFrom('social_accounts').select('user_id').where('provider_id', '=', 'gh-5').executeTakeFirstOrThrow()).user_id).toBe(idOf(winner.value.user));

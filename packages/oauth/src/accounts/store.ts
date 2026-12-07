@@ -163,7 +163,7 @@ export class SocialAccountStore {
    * it is never moved), `provider-linked` when this user already has an account at the provider. Throws a `TypeError` when the provider or
    * the provider's id of `user` is empty, the id is not well-formed text, or it is longer than 255 characters, and a plain `Error` (rolling the
    * insert back) when the row it wrote is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column
-   * does not store the provider ID as given (docs/oauth.md#storing-tokens). On MySQL, a deadlock inside `create()` (with a parallel `create()` or an unlink of the account) runs it again, at most three times in all, when it is called outside any transaction; inside one (yours, or the one `link()` and the sign-in open, which run themselves again) the deadlock goes to the caller.
+   * does not store the provider ID as given (docs/oauth.md#storing-tokens). On MySQL, a deadlock inside `create()` (with a parallel `create()` or an unlink of the account) runs it again, at most three times in all, when it is called outside any transaction; inside one (yours, or one that `link()` or the sign-in opens) the deadlock goes to the caller, and only `link()`'s claim runs itself again.
    */
   async create(userId: AuthUserId, user: SocialUser): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> {
     checkName(user.provider, user.id);
