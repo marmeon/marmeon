@@ -534,9 +534,25 @@ export class MarmeonDriver implements Driver {
     const acquired = await this.#connecting(() => this.#driver.acquireConnection());
     // Not the cached one: this isolation's own object tells its late releases from those of whoever gets the client next.
     const connection = this.#serialOf(acquired, false);
-    await this.#driver.beginTransaction(this.#beginControls(connection), {});
+    try {
+      await this.#driver.beginTransaction(this.#beginControls(connection), {});
+    } catch (error) {
+      await this.#driver.releaseConnection(acquired);
+      throw error;
+    }
     this.#depth.set(connection, 1);
     this.#tainted.delete(connection);
+    if (this.#checksOwnTransaction()) {
+      try {
+        await connection.executeQuery(control(`savepoint ${ISOLATION_SAVEPOINT}`));
+      } catch (error) {
+        // Not isolated yet: the connection goes back without the transaction it began.
+        this.#depth.delete(connection);
+        await this.#driver.rollbackTransaction(this.#controls(connection)).catch(() => undefined);
+        await this.#driver.releaseConnection(acquired);
+        throw error;
+      }
+    }
     this.#pinned = connection;
     this.#warnedOfTurns = false;
     return {
@@ -550,10 +566,13 @@ export class MarmeonDriver implements Driver {
         // The retired wrapper is discarded, never unsealed: what outlived the test is refused instead of running on a client the pool may have handed on.
         this.#sealed.set(connection, 'retired');
         // `ended`: the server ended the transaction before this rollback (MySQL: a schema change, commit or begin written as SQL, a deadlock
-        // or lock timeout, or a statement that the probe found to have ended it), so what the test wrote may be committed.
+        // or lock timeout, or a statement that the probe found to have ended it; Postgres and SQLite: a commit or rollback written as SQL, which
+        // `rollback to savepoint` of the isolation's own savepoint finds even when a new transaction began), so what the test wrote may be committed.
         let ended = false;
+        let own = false;
         try {
-          await this.#driver.rollbackTransaction(this.#controls(connection, () => void (ended = true)));
+          if (this.#checksOwnTransaction()) own = ended = await this.#ownEnded(connection);
+          await this.#rollbackAfterCheck(this.#controls(connection, () => void (ended = true)), own);
         } finally {
           await this.#driver.releaseConnection(acquired);
         }
@@ -673,7 +692,8 @@ export class MarmeonDriver implements Driver {
     }
   }
 
-  savepoint(...args: Parameters<NonNullable<Driver['savepoint']>>): Promise<void> {
+  async savepoint(...args: Parameters<NonNullable<Driver['savepoint']>>): Promise<void> {
+    if (String(args[1]).toLowerCase() === ISOLATION_SAVEPOINT) throw new TransactionError(`The savepoint name "${ISOLATION_SAVEPOINT}" is the one the test isolation keeps for itself; choose another name.`);
     this.#refuseEnded_(args[0]);
     args[0] = this.#canonical(args[0]);
     return this.#driver.savepoint!(...args);
@@ -708,7 +728,7 @@ export class MarmeonDriver implements Driver {
   }
 
   #closed = false;
-  /** Isolated connections that were closed after the server had ended their transaction: their `rollback()` still says so. */
+  /** Isolated connections that were closed after the server had ended their transaction, or when the close could not tell: their `rollback()` still reports ended. */
   readonly #endedPinned = new WeakSet<DatabaseConnection>();
 
   #closedError(): Error {
@@ -728,18 +748,44 @@ export class MarmeonDriver implements Driver {
       this.#tainted.delete(pinned);
       this.#context.metadata?.release(pinned);
       this.#sealed.set(pinned, 'closed');
-      // Marked first: a rollback() that comes while this one runs, or one the session refuses, still finds it. Cleared only after a rollback
-      // that went through without a report.
-      if (this.#context.driver === 'mysql') this.#endedPinned.add(pinned);
+      // Marked first: a rollback() that comes while this one runs, or one the session refuses, still finds it. Cleared only after a check that
+      // found the transaction open and a rollback that went through without a report.
+      this.#endedPinned.add(pinned);
       let reported = false;
+      let own = false;
       try {
-        await this.#driver.rollbackTransaction(this.#controls(pinned, () => void (reported = true)));
-        if (!reported) this.#endedPinned.delete(pinned);
+        if (this.#checksOwnTransaction()) own = await this.#ownEnded(pinned);
+        await this.#rollbackAfterCheck(this.#controls(pinned, () => void (reported = true)), own);
+        if (!own && !reported) this.#endedPinned.delete(pinned);
       } finally {
         await this.#driver.releaseConnection(pinned);
       }
     }
     return this.#driver.destroy(options);
+  }
+
+  /** Postgres and SQLite check by the isolation's own savepoint; MySQL drops savepoints at an implicit commit, and has its own probe. */
+  #checksOwnTransaction(): boolean {
+    return this.#context.driver === 'pgsql' || this.#context.driver === 'sqlite';
+  }
+
+  /**
+   * Whether the isolation's transaction ended before now: `rollback to savepoint` of the savepoint `isolate()` made succeeds only in that transaction, an aborted one
+   * included. Any error (no transaction, a new one without the savepoint, anything else) counts as ended: the caller empties the database.
+   */
+  async #ownEnded(connection: DatabaseConnection): Promise<boolean> {
+    try {
+      await connection.executeQuery(control(`rollback to savepoint ${ISOLATION_SAVEPOINT}`));
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  /** The final rollback. After a check that found the transaction ended, SQLite's own state says whether one is open: none, and its rollback would only refuse. */
+  async #rollbackAfterCheck(connection: DatabaseConnection, ended: boolean): Promise<void> {
+    if (ended && this.#transactionOpen?.() === false) return;
+    await this.#driver.rollbackTransaction(connection);
   }
 
   /** Leaves one level and returns the level that remains (0 = the real transaction ends now). */
@@ -1039,6 +1085,9 @@ export const LATE_FAILURE =
 const MYSQL_COMMITS: ReadonlySet<string> = new Set([
   'CreateTableNode', 'AlterTableNode', 'DropTableNode', 'CreateIndexNode', 'DropIndexNode', 'CreateViewNode', 'DropViewNode', 'CreateSchemaNode', 'DropSchemaNode',
 ]);
+
+/** The savepoint `isolate()` makes on Postgres and SQLite: no `marmeon_savepoint_<depth>` can equal it, and nothing of the driver releases it. */
+const ISOLATION_SAVEPOINT = 'marmeon_isolation';
 
 const savepoint = (depth: number) => `marmeon_savepoint_${depth}`;
 

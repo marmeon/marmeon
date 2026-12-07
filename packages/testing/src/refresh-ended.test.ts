@@ -3,6 +3,7 @@ import { defineModule, type ApplicationDefinition } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
+import { workerDatabase } from './database.ts';
 import { createTestApp, type TestApp } from './index.ts';
 
 // A refreshed test whose transaction the server ended (MySQL, after a schema change written as SQL) leaves what it wrote committed.
@@ -82,6 +83,60 @@ describe('a refreshed app after one whose transaction the server ended', () => {
       await next.close();
       // The worker's database is shared with the files after this one: an isolated app empties it at its start and its end.
       await (await createTestApp(definition, { env, database: 'isolated' })).close();
+    }
+  });
+});
+
+// A raw `commit` on Postgres ends the isolation transaction itself: the rows before it are committed, and the next app must not see them.
+describe.skipIf(!process.env.MARMEON_TEST_PGSQL_URL)('a refreshed app on Postgres after a test that ran a raw commit', () => {
+  const pgsqlEnv = { APP_KEY: generateKey(), DB_DRIVER: 'pgsql', DB_URL: process.env.MARMEON_TEST_PGSQL_URL };
+  const pgsqlOpen = (): Promise<TestApp> => createTestApp(definition, { env: pgsqlEnv, database: 'refresh' });
+
+  it('empties the worker’s database before it isolates itself', async () => {
+    const marker = `raw commit ${crypto.randomUUID()}`;
+    const first = await pgsqlOpen();
+    try {
+      await sql`insert into notes (title) values (${marker})`.execute(first.make(Connections).get());
+      await sql`commit`.execute(first.make(Connections).get());
+      // The precondition: the row is committed, visible to a connection of its own.
+      const worker = await workerDatabase(definition.root, pgsqlEnv);
+      const other = new Connections({ connections: { default: { driver: 'pgsql', url: worker.env.DB_URL!, poolMax: 1 } }, root: '/', logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
+      try {
+        expect((await sql`select id from notes where title = ${marker}`.execute(other.get())).rows).toHaveLength(1);
+      } finally {
+        await other.destroy();
+      }
+    } finally {
+      await first.close();
+    }
+    const next = await pgsqlOpen();
+    try {
+      const found = await sql`select id from notes where title = ${marker}`.execute(next.make(Connections).get());
+      expect(found.rows).toHaveLength(0);
+    } finally {
+      await next.close();
+    }
+  });
+});
+
+// SQLite: the worker's database is one file that outlives the app, so a raw `commit` and `begin` leave committed rows to the next app.
+describe('a refreshed app on SQLite after a test that ran a raw commit and a begin', () => {
+  it('empties the worker’s database before it isolates itself', async () => {
+    const marker = `raw commit ${crypto.randomUUID()}`;
+    const first = await open();
+    try {
+      await sql`insert into notes (title) values (${marker})`.execute(first.make(Connections).get());
+      await sql`commit`.execute(first.make(Connections).get());
+      await sql`begin`.execute(first.make(Connections).get());
+      await sql`insert into notes (title) values ('after the begin')`.execute(first.make(Connections).get());
+    } finally {
+      await first.close();
+    }
+    const next = await open();
+    try {
+      expect(await notes(next)).toBe(0);
+    } finally {
+      await next.close();
     }
   });
 });

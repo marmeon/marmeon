@@ -237,7 +237,7 @@ export class Connections {
    * @internal — runs every query of a connection inside one transaction until `rollback()` undoes all of it;
    * transactions opened meanwhile become savepoints. The basis of per-test isolation (`createTestApp({ database: 'refresh' })`).
    * `rollback()` says whether the server ended the transaction before it ran (MySQL: a schema change, commit or begin written as SQL, a
-   * deadlock or lock timeout, or a statement that the probe found to have ended it), so that what the test wrote may be committed, not undone. It says so
+   * deadlock or lock timeout, or a statement that the probe found to have ended it; Postgres and SQLite: a commit or rollback written as SQL, also when a new transaction began after it), so that what the test wrote may be committed, not undone. It says so
    * after the connections were closed too.
    */
   isolate(name = 'default'): Promise<{ rollback(): Promise<{ readonly ended: boolean }> }> {
