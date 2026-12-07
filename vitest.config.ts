@@ -52,7 +52,7 @@ export default defineConfig({
     // Console output of passing tests (the default logger prints every query) stays out of the CI log; a failing test still shows its own.
     silent: 'passed-only',
     // A temporary directory per run (TMPDIR for every worker and process), and a red run when a test leaves a `marmeon-*` entry in it.
-    // With Postgres or MySQL: drops the test databases the run left behind (only this checkout's `<database>_test_<tag>_*` ones on the server of MARMEON_TEST_PGSQL_URL or the MySQL URL; another checkout's run keeps its own).
+    // With Postgres or MySQL: drops the test databases the run left behind (this run's `_<tag>_` ones, then those of dead runs of this host, on the server of MARMEON_TEST_PGSQL_URL or the MySQL URL; a run that still lives on this host keeps its own).
     globalSetup: ['scripts/test/temp-hygiene.ts', 'scripts/test/ship-docs.ts', 'packages/database/src/__fixtures__/test-databases.ts'],
     projects: [...projects, timing],
   },

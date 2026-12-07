@@ -631,7 +631,7 @@ withMysql('the MySQL lock', () => {
     const options = connections.options();
     if (options.driver !== 'mysql') throw new Error('a MySQL connection');
     const database = decodeURIComponent(new URL(options.url).pathname.slice(1));
-    // An account of the whole server, not of the test database: named with the tag of this checkout like its databases, so a run that was cut off shows what it left.
+    // An account of the whole server, not of the test database: named with the tag of this run like its databases, so a run that was cut off shows what it left.
     const account = `mlim_${(process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged').slice(0, 12)}_${Math.random().toString(36).slice(2, 8)}`; // at most 32 characters
     const password = ['limited', Math.random().toString(36).slice(2)].join('-');
     await sql.raw(`create user '${account}'@'%' identified by '${password}'`).execute(db());

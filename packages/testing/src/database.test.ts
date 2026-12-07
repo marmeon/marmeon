@@ -240,7 +240,7 @@ describe('where the worker databases live', () => {
     }
   });
 
-  it('puts the checkout’s tag of a run of the repository’s tests in front of the root’s hash', async () => {
+  it('puts the tag of a run of the repository’s tests in front of the root’s hash', async () => {
     vi.stubEnv('MARMEON_TEST_DATABASE_TAG', 'abcd1234');
     try {
       const worker = await workerDatabase('/some/app', { ...env, ...pgsql });
@@ -354,7 +354,7 @@ describe.skipIf(!PGSQL_URL)('a configured database that does not exist on Postgr
 
 describe.skipIf(!PGSQL_URL)('a database name with non-ASCII characters on Postgres', () => {
   it('creates the worker database under the decoded name the driver connects to', async () => {
-    // Short enough for the worker name to keep it whole next to the checkout tag, the root hash and two 10-digit ids (the name is cut to 63 bytes).
+    // Short enough for the worker name to keep it whole next to the run tag, the root hash and two 10-digit ids (the name is cut to 63 bytes).
     const configured = `caf\u00e9_${Math.random().toString(36).slice(2, 10)}`;
     expect(Buffer.byteLength(configured)).toBeLessThanOrEqual(14);
     const admin = new Connections({ connections: { default: { driver: 'pgsql', url: new URL(PGSQL_URL!).href, poolMax: 1 } }, root: '/', logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
