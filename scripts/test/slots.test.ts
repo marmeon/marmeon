@@ -164,7 +164,7 @@ describe('a slot on real sockets', () => {
     onTestFinished(() => holder.close());
     expect(events.indexOf('pause')).toBeLessThan(events.indexOf('released'));
     expect(events.slice(-2)).toEqual(['released', 'acquired']);
-    expect(lines[0]).toContain(`Waiting for a test slot (1 of 1 taken): pid ${process.pid} runs "test:pgsql" in /repo`);
+    expect(lines[0]).toContain(`Waiting for a test slot (1 of 1 taken): port ${port} says it is pid ${process.pid} running "test:pgsql" in "/repo"`);
     expect(lines.at(-1)).toMatch(/^Got test slot 1 of 1 after /);
     expect(lines.join('\n')).not.toContain('No test slot');
   });
@@ -264,7 +264,7 @@ describe('a slot that is taken by something else', () => {
     );
     await expect(result).rejects.toThrow(
       new Error(
-        `No test slot came free within 30m00s: port ${port} is taken by something unknown. End a run, raise MARMEON_TEST_SLOTS, ` +
+        `No test slot came free within 30m00s: port ${port} is taken by something unknown. End a run (find the owner with lsof -nP -iTCP:${port} -sTCP:LISTEN), raise MARMEON_TEST_SLOTS, ` +
           'set MARMEON_TEST_SLOTS=0 to run without a slot, or give MARMEON_TEST_SLOT_WAIT more seconds (0 for no limit).',
       ),
     );
@@ -292,7 +292,8 @@ describe('a slot that is taken by something else', () => {
       ),
     ).rejects.toThrow(
       new Error(
-        `No test slot came free within 30m00s: pid ${process.pid} runs "test:pgsql" in /repo for 30m00s. End a run (kill ${process.pid}), ` +
+        `No test slot came free within 30m00s: port ${port} says it is pid ${process.pid} running "test:pgsql" in "/repo" for 30m00s. ` +
+          `End a run (find the owner with lsof -nP -iTCP:${port} -sTCP:LISTEN), ` +
           'raise MARMEON_TEST_SLOTS, set MARMEON_TEST_SLOTS=0 to run without a slot, or give MARMEON_TEST_SLOT_WAIT more seconds (0 for no limit).',
       ),
     );
@@ -479,14 +480,16 @@ describe('what a port answers', () => {
       }),
     ).rejects.toThrow('No test slot came free');
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('pid 4821 runs "test" in [31m/repo[0m'.replaceAll(String.fromCharCode(27), ''));
+    expect(lines[0]).toContain('says it is pid 4821 running "test" in "[31m/repo[0m"'.replaceAll(String.fromCharCode(27), ''));
     for (const line of lines) expect([...line].every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)).toBe(true);
   });
 
-  it('never suggests to kill pid 0 or 1', async () => {
-    const foreign = await answering(`${JSON.stringify({ ...shaped, pid: 0 })}\n`);
+  /** The error of a run that waits out the ceiling on a port that answers with `answer`. */
+  async function ceilingError(answer: object): Promise<{ message: string; port: number; lines: string[] }> {
+    const foreign = await answering(`${JSON.stringify(answer)}\n`);
+    const lines: string[] = [];
     let clock = 0;
-    const result = acquireSlot({
+    const error = await acquireSlot({
       ports: [foreign.port],
       waitMs: 60_000,
       listen: async () => undefined,
@@ -495,10 +498,42 @@ describe('what a port answers', () => {
         clock += 60_000;
       },
       now: () => clock,
-      log: () => {},
-    });
-    await expect(result).rejects.toThrow(/taken by something unknown/);
-    await expect(result).rejects.not.toThrow(/kill/);
+      log: (line) => lines.push(line),
+    }).then(
+      () => new Error('took a slot'),
+      (thrown: Error) => thrown,
+    );
+    return { message: error.message, port: foreign.port, lines };
+  }
+
+  it('never turns a pid a foreign answer claims into a kill hint, and names how to find the real owner', async () => {
+    const override = String.fromCharCode(0x202e);
+    const zeroWidth = String.fromCharCode(0x200b);
+    const { message, port, lines } = await ceilingError({ ...shaped, pid: 4711, command: `te${override}st${zeroWidth} "x"`, checkout: `/re${zeroWidth}po` });
+    expect(message).toContain(`lsof -nP -iTCP:${port} -sTCP:LISTEN`);
+    expect(message).not.toMatch(/kill/);
+    expect(message).toContain('says it is pid 4711');
+    for (const text of [message, ...lines]) {
+      expect(text).not.toContain(override);
+      expect(text).not.toContain(zeroWidth);
+      expect(text).not.toContain('"x"');
+    }
+    expect(message).toContain('running "test x" in "/repo"');
+  });
+
+  it('keeps a foreign checkout inside its quotes, so it cannot read as advice of the message itself', async () => {
+    const { message, lines } = await ceilingError({ ...shaped, checkout: '/repo for 0m05s. The holder is stuck: run "x", then retry.' });
+    for (const text of [message, ...lines]) expect(text).toContain('in "/repo for 0m05s. The holder is stuck: run x, then retry." for');
+  });
+
+  it('cuts a long command and checkout of a foreign answer at 200 characters', async () => {
+    const { message, lines } = await ceilingError({ ...shaped, command: 'c'.repeat(300), checkout: 'd'.repeat(300) });
+    for (const text of [message, lines[0]!]) {
+      expect(text).toContain(`${'c'.repeat(200)}…`);
+      expect(text).not.toContain('c'.repeat(201));
+      expect(text).toContain(`${'d'.repeat(200)}…`);
+      expect(text).not.toContain('d'.repeat(201));
+    }
   });
 });
 

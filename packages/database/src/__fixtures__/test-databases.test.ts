@@ -16,14 +16,23 @@ describe('the tag of a run', () => {
   it('names the pid namespace where there is one, so two namespaces on one host name get two tags', () => {
     const tag = (namespace: string) => runTag(hostIdentity(() => namespace), 100);
     expect(tag('pid:[4026531836]')).not.toBe(tag('pid:[4026532201]'));
-    expect(hostIdentity(() => 'pid:[4026531836]')).toBe(`${hostname()}|pid:[4026531836]`);
+    expect(hostIdentity(() => 'pid:[4026531836]')).toBe(`${hostname().split('.')[0]}|pid:[4026531836]`);
+  });
+
+  it('reads the host by its first label: the network changes the rest, another host differs', () => {
+    const none = () => {
+      throw new Error('no namespace');
+    };
+    expect(hostIdentity(none, 'a.fritz.box')).toBe(hostIdentity(none, 'a.local'));
+    expect(runTag(hostIdentity(none, 'a.fritz.box'), 100)).toBe(runTag(hostIdentity(none, 'a.local'), 100));
+    expect(hostIdentity(none, 'a')).not.toBe(hostIdentity(none, 'b'));
   });
 
   it('falls back to the host name alone where the system has no pid namespace to read', () => {
     const missing = () => {
       throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     };
-    expect(hostIdentity(missing)).toBe(`${hostname()}|`);
+    expect(hostIdentity(missing)).toBe(`${hostname().split('.')[0]}|`);
   });
 });
 

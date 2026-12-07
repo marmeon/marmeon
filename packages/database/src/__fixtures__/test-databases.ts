@@ -13,17 +13,18 @@ const quiet: Logger = { debug() {}, info() {}, warn: (message) => console.warn(m
 const RUN_TAG = /_([0-9a-f]{6})p([1-9]\d{0,6})_/;
 
 /**
- * What the processes that can see each other share: the host name and, where there is one, the pid namespace (a container on the
- * host network shares the name but not the processes, so it must not judge this host's runs dead).
+ * What the processes that can see each other share: the first label of the host name (what follows the first dot changes with the
+ * network on a laptop, `….fritz.box` or `….local`) and, where there is one, the pid namespace (a container on the host network shares
+ * the name but not the processes, so it must not judge this host's runs dead).
  */
-export function hostIdentity(readLink: (path: string) => string = (path) => readlinkSync(path, 'utf8')): string {
+export function hostIdentity(readLink: (path: string) => string = (path) => readlinkSync(path, 'utf8'), host: string = hostname()): string {
   let namespace = '';
   try {
     namespace = readLink('/proc/self/ns/pid');
   } catch {
     // No such file (macOS, Windows): one pid space per host name.
   }
-  return `${hostname()}|${namespace}`;
+  return `${host.split('.')[0]}|${namespace}`;
 }
 
 /**
@@ -82,8 +83,9 @@ function taggedFor(database: string, host: string): boolean {
  * whose process is gone (a crash, a removed worktree); with MySQL (`pnpm test:mysql`) it does the same on the MySQL URL variable's
  * server. It drops only databases that start with the configured name and an underscore and carry a run tag, never the configured
  * database itself; two runs at once, in one checkout or in several, leave each other's databases alone, and the sweep leaves a run
- * that still lives on this host and pid namespace alone. What remains: two machines with one host name and pid namespace, and a
- * hash collision of two host names. A failure of the sweep is a warning.
+ * that still lives on this host and pid namespace alone. What remains: two machines that share one server and whose host names
+ * share the first label (before the first dot), with the same pid namespace or none, and a hash collision of two host names. A
+ * failure of the sweep is a warning.
  */
 export function setup(): void {
   process.env.MARMEON_TEST_DATABASE_TAG = TAG;

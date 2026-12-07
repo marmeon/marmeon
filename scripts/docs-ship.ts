@@ -9,7 +9,8 @@
  *
  * `file` is relative to the package (`docs/routing.md`, `UPGRADING.md`), `title` is the page's `#` heading.
  */
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -82,6 +83,26 @@ const processAlive = (pid: number): boolean => {
   }
 };
 
+/**
+ * What the processes that can see each other share: the first label of the host name (the rest follows the network on a laptop) and,
+ * where there is one, the pid namespace. A lock written under another identity may belong to a process this one cannot see.
+ */
+export function lockIdentity(host: string = hostname(), readLink: (path: string) => string = (path) => readlinkSync(path, 'utf8')): string {
+  let namespace = '';
+  try {
+    namespace = readLink('/proc/self/ns/pid');
+  } catch {
+    // No such file (macOS, Windows): one pid space per host name.
+  }
+  return `${host.split('.')[0]}|${namespace}`;
+}
+
+/** The locks this process holds right now (by path): its own pid in a lock it has not taken is a pid that was reused. */
+const held = new Set<string>();
+
+/** `path` as one word for a POSIX shell, so a copied command cannot delete another directory (a space or a quote in the checkout's path). */
+const shellQuoted = (path: string): string => `'${path.replaceAll("'", "'\\''")}'`;
+
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
 /**
@@ -90,7 +111,9 @@ const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
  * a fresh directory `<lock>.new-*` and renaming that onto the lock path, so the lock never exists without its pid and only one
  * rename wins. The others wait until `docs/index.json` exists — `shipDocs` writes it last and renames it into place — or the lock
  * names a process that is gone. One waiter takes such a lock over, holding `<lock>.takeover` exclusively and checking again that
- * it still names the same dead process. A lock without a readable pid is not ours to judge: waiters time out and name it.
+ * it still names the same dead process. A lock without a readable pid, or without the identity of this host and pid namespace
+ * (`lockIdentity`, written next to the pid), is not ours to judge: waiters time out and name it. A lock that names this process's
+ * own pid without this process holding it is stale: the pid was reused.
  * A lock is deleted by renaming it to `<lock>.gone-*` first, so the lock path is never an empty directory. Returns at once when
  * `docs/index.json` is already there.
  */
@@ -101,6 +124,8 @@ export async function shipOnce(target: string, ship: () => Promise<unknown>, opt
   const lock = join(target, '.docs-ship.lock');
   const takeover = `${lock}.takeover`;
   const pidFile = join(lock, 'pid');
+  const identityFile = join(lock, 'identity');
+  const identity = lockIdentity();
   const rename = options.rename ?? renameSync;
 
   /** `undefined`: no lock. `'live'`: keep waiting. Otherwise the pid of a dead holder, which the takeover checks again. */
@@ -119,6 +144,13 @@ export async function shipOnce(target: string, ship: () => Promise<unknown>, opt
     }
     const pid = Number(text);
     if (!Number.isInteger(pid) || pid <= 0) return 'live';
+    // Fail closed: a lock of another host or namespace (a checkout mounted into a container) or without an identity may be alive.
+    try {
+      if (readFileSync(identityFile, 'utf8') !== identity) return 'live';
+    } catch {
+      return 'live';
+    }
+    if (pid === process.pid && !held.has(lock)) return String(pid);
     return isAlive(pid) ? 'live' : String(pid);
   };
 
@@ -127,7 +159,9 @@ export async function shipOnce(target: string, ship: () => Promise<unknown>, opt
     const fresh = mkdtempSync(`${lock}.new-`);
     try {
       writeFileSync(join(fresh, 'pid'), String(process.pid));
+      writeFileSync(join(fresh, 'identity'), identity);
       rename(fresh, lock);
+      held.add(lock);
       return true;
     } catch (error) {
       rmSync(fresh, { recursive: true, force: true });
@@ -180,7 +214,7 @@ export async function shipOnce(target: string, ship: () => Promise<unknown>, opt
     const state = lockState();
     const owned = state === undefined ? acquire() : state === 'live' ? false : takeOver(state);
     if (!owned) {
-      if (waited >= timeoutMilliseconds) throw new Error(`docs-ship: ${lock} (or ${takeover}) is held by another run for more than ${timeoutMilliseconds / 1000} s — remove them if no run is left`);
+      if (waited >= timeoutMilliseconds) throw new Error(`docs-ship: ${lock} (or ${takeover}) is held by another run for more than ${timeoutMilliseconds / 1000} s — if its holder is gone, remove it: rm -r ${shellQuoted(lock)} ${shellQuoted(takeover)}`);
       await sleep(pollMilliseconds);
       waited += pollMilliseconds;
       continue;
@@ -189,6 +223,7 @@ export async function shipOnce(target: string, ship: () => Promise<unknown>, opt
       if (!existsSync(index)) await ship();
     } finally {
       releaseOwn();
+      held.delete(lock);
     }
     return;
   }

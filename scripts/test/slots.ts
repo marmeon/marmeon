@@ -200,16 +200,22 @@ function duration(ms: number): string {
   return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
 }
 
-/** A holder's text without control characters: a foreign program may answer with a holder-shaped line. */
+/** The longest `checkout` or `command` a line shows. */
+const SHOWN = 200;
+
+/**
+ * A holder's text as a line may show it: a foreign program can answer with a holder-shaped line, so control and format characters
+ * (an escape sequence, a bidi override, a zero-width space), line and paragraph separators and quotes go, and a long text is cut.
+ */
 function printable(text: string): string {
-  return Array.from(text, (char) => {
-    const code = char.charCodeAt(0);
-    return code < 32 || (code >= 127 && code <= 159) ? '' : char;
-  }).join('');
+  const clean = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}"]/gu, '');
+  const chars = Array.from(clean);
+  return chars.length > SHOWN ? `${chars.slice(0, SHOWN).join('')}…` : clean;
 }
 
 type Taken = { port: number; info: SlotAnswer };
 
+/** What each port says. The pid and the command are the answer's claim, nothing this run checked. */
 function describe(holders: readonly Taken[], now: number): string {
   return holders
     .map(({ port, info }) =>
@@ -217,7 +223,7 @@ function describe(holders: readonly Taken[], now: number): string {
         ? `port ${port} is taken by something unknown`
         : info === 'gone'
           ? `port ${port} cannot be bound and nobody answers`
-          : `pid ${info.pid} runs "${printable(info.command)}" in ${printable(info.checkout)} for ${duration(now - info.since)}`,
+          : `port ${port} says it is pid ${info.pid} running "${printable(info.command)}" in "${printable(info.checkout)}" for ${duration(now - info.since)}`,
     )
     .join('; ');
 }
@@ -254,10 +260,11 @@ export async function acquireSlot(options: AcquireOptions): Promise<Holder> {
     const waited = now() - start;
     if (waited >= waitMs) {
       const taken = await holders();
-      const pids = taken.flatMap(({ info }) => (info === 'unknown' || info === 'gone' ? [] : [info.pid]));
+      // Never a `kill <pid>` from an answer: any program can name any pid. The owner of the port is what the system says.
+      const owners = taken.map(({ port }) => `lsof -nP -iTCP:${port} -sTCP:LISTEN`).join(' or ');
       throw new Error(
         `No test slot came free within ${duration(waited)}: ${describe(taken, now())}. ` +
-          `End a run${pids.length > 0 ? ` (kill ${pids.join(' or ')})` : ''}, raise MARMEON_TEST_SLOTS, ` +
+          `End a run (find the owner with ${owners}), raise MARMEON_TEST_SLOTS, ` +
           'set MARMEON_TEST_SLOTS=0 to run without a slot, or give MARMEON_TEST_SLOT_WAIT more seconds (0 for no limit).',
       );
     }

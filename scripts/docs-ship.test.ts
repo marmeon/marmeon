@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { chmodSync, existsSync, mkdirSync, renameSync, symlinkSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { expectedDocs, shipDocs, shipOnce } from './docs-ship.ts';
+import { expectedDocs, lockIdentity, shipDocs, shipOnce } from './docs-ship.ts';
 import { checkDocsInTarball, checkSkillsInTarball, expectedSkills } from './pack-check.ts';
 import { tempDir } from './test/temp-dir.js';
 
@@ -235,6 +235,7 @@ describe('shipOnce', () => {
     writeFileSync(join(dir, 'docs/index.json'), '{}');
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), '4242');
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     let shipped = 0;
     await shipOnce(dir, async () => void shipped++, {
       isAlive: () => true,
@@ -260,6 +261,7 @@ describe('shipOnce', () => {
     const dir = target();
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), '999999');
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     let shipped = 0;
     await shipOnce(dir, async () => void shipped++, { isAlive: () => false, sleep: noWait });
     expect(shipped).toBe(1);
@@ -270,6 +272,7 @@ describe('shipOnce', () => {
     const dir = target();
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), '4242');
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     let polls = 0;
     let shipped = 0;
     await shipOnce(dir, async () => void shipped++, {
@@ -287,6 +290,7 @@ describe('shipOnce', () => {
     const dir = target();
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), '4242');
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     let polls = 0;
     let shipped = 0;
     await expect(
@@ -306,6 +310,7 @@ describe('shipOnce', () => {
     const dir = target();
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), '4242');
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     let shipping = 0;
     let shipped = 0;
     let peak = 0;
@@ -338,6 +343,7 @@ describe('shipOnce', () => {
     const dir = target();
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), '4242');
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     let shipped = 0;
     await shipOnce(dir, async () => void shipped++, {
       isAlive: () => {
@@ -389,6 +395,7 @@ describe('shipOnce', () => {
           if (!existsSync(to)) {
             mkdirSync(to);
             writeFileSync(join(to, 'pid'), '4242');
+            writeFileSync(join(to, 'identity'), lockIdentity());
           }
           renameSync(from, to);
         },
@@ -404,6 +411,7 @@ describe('shipOnce', () => {
     const dir = target();
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), content);
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     let shipped = 0;
     await expect(shipOnce(dir, async () => void shipped++, { isAlive: () => false, sleep: noWait, timeoutMilliseconds: 100 })).rejects.toThrow(/held by another run/);
     expect(shipped).toBe(0);
@@ -423,6 +431,7 @@ describe('shipOnce', () => {
     const dir = target();
     mkdirSync(lockOf(dir));
     writeFileSync(join(lockOf(dir), 'pid'), '4242');
+    writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
     chmodSync(join(lockOf(dir), 'pid'), 0o000);
     let polls = 0;
     let shipped = 0;
@@ -460,18 +469,18 @@ describe('shipOnce', () => {
     expect(readFileSync(join(lockOf(dir), 'pid'), 'utf8')).toBe('4242');
   });
 
-  it('asks the operating system by default: this process lives, an ended child does not, an unclear answer keeps the lock', async () => {
+  it('asks the operating system by default: an ended child does not live, an unclear answer keeps the lock', async () => {
     const child = spawnSync(process.execPath, ['-e', '']);
     expect(child.pid).toBeGreaterThan(0);
     const probe = async (pid: number) => {
       const dir = target();
       mkdirSync(lockOf(dir));
       writeFileSync(join(lockOf(dir), 'pid'), String(pid));
+      writeFileSync(join(lockOf(dir), 'identity'), lockIdentity());
       let shipped = 0;
       await shipOnce(dir, async () => void shipped++, { sleep: noWait, pollMilliseconds: 100, timeoutMilliseconds: 100 }).catch(() => {});
       return shipped;
     };
-    expect(await probe(process.pid)).toBe(0);
     expect(await probe(child.pid)).toBe(1);
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('invalid'), { code: 'EINVAL' });
@@ -481,6 +490,98 @@ describe('shipOnce', () => {
     } finally {
       kill.mockRestore();
     }
+  });
+});
+
+describe('shipOnce and a lock of another identity or with this process\'s pid', () => {
+  const dir = () => tempDir('marmeon-docs-ship-lock-');
+  const withLock = (path: string, pid: string, identity?: string) => {
+    mkdirSync(join(path, '.docs-ship.lock'), { recursive: true });
+    writeFileSync(join(path, '.docs-ship.lock', 'pid'), pid);
+    if (identity !== undefined) writeFileSync(join(path, '.docs-ship.lock', 'identity'), identity);
+  };
+  const noSleep = async () => {};
+
+  it('takes over a lock that names this process\'s own pid: the pid was reused, and this process holds nothing', async () => {
+    const path = dir();
+    mkdirSync(join(path, 'docs'));
+    withLock(path, String(process.pid), lockIdentity());
+    let shipped = 0;
+    await shipOnce(path, async () => void shipped++, { sleep: noSleep, timeoutMilliseconds: 100 });
+    expect(shipped).toBe(1);
+    expect(existsSync(join(path, '.docs-ship.lock'))).toBe(false);
+  });
+
+  it('does not take over the lock of a call of this same process that still holds it', async () => {
+    const path = dir();
+    mkdirSync(join(path, 'docs'));
+    let shipped = 0;
+    const release = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const first = shipOnce(path, async () => {
+      shipped++;
+      entered.resolve();
+      await release.promise;
+      writeFileSync(join(path, 'docs/index.json'), '{}');
+    });
+    await entered.promise;
+    let polls = 0;
+    await shipOnce(path, async () => void shipped++, {
+      sleep: async () => {
+        if (++polls === 2) release.resolve();
+      },
+    });
+    // A takeover would have shipped already, without waiting: let the first call end, then count.
+    release.resolve();
+    await first;
+    expect(shipped).toBe(1);
+    expect(polls).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps the lock of another host or pid namespace as live even when its pid is gone, and names how to remove it', async () => {
+    const path = dir();
+    withLock(path, '999999', 'another-host|pid:[4026531836]');
+    let shipped = 0;
+    await expect(shipOnce(path, async () => void shipped++, { isAlive: () => false, sleep: noSleep, timeoutMilliseconds: 100 })).rejects.toThrow(
+      new RegExp(`held by another run for more than 0\\.1 s — if its holder is gone, remove it: rm -r '${join(path, '.docs-ship.lock').replaceAll('.', '\\.')}' `),
+    );
+    expect(shipped).toBe(0);
+    expect(readFileSync(join(path, '.docs-ship.lock', 'pid'), 'utf8')).toBe('999999');
+  });
+
+  it('quotes the paths of the command it suggests, so a space or a quote in the checkout cannot point it elsewhere', async () => {
+    const path = join(dir(), "my checkout's copy");
+    mkdirSync(path);
+    withLock(path, '999999', 'another-host|');
+    const lock = join(path, '.docs-ship.lock');
+    const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+    await expect(shipOnce(path, async () => {}, { isAlive: () => false, sleep: noSleep, timeoutMilliseconds: 100 })).rejects.toThrow(
+      `rm -r ${quoted(lock)} ${quoted(`${lock}.takeover`)}`,
+    );
+  });
+
+  it('keeps a lock without an identity line as live', async () => {
+    const path = dir();
+    withLock(path, '999999');
+    let shipped = 0;
+    await expect(shipOnce(path, async () => void shipped++, { isAlive: () => false, sleep: noSleep, timeoutMilliseconds: 100 })).rejects.toThrow(/held by another run/);
+    expect(shipped).toBe(0);
+  });
+
+  it('writes its identity next to the pid, before the lock appears', async () => {
+    const path = dir();
+    let seen = '';
+    await shipOnce(path, async () => void (seen = readFileSync(join(path, '.docs-ship.lock', 'identity'), 'utf8')), { sleep: noSleep });
+    expect(seen).toBe(lockIdentity());
+  });
+
+  it('reads the host by its first label and keeps the pid namespace', () => {
+    const none = () => {
+      throw new Error('no namespace');
+    };
+    expect(lockIdentity('a.fritz.box', none)).toBe(lockIdentity('a.local', none));
+    expect(lockIdentity('a', none)).not.toBe(lockIdentity('b', none));
+    expect(lockIdentity('a', () => 'pid:[1]')).not.toBe(lockIdentity('a', () => 'pid:[2]'));
   });
 });
 

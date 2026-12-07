@@ -225,18 +225,20 @@ run below the file threshold takes no slot but gets the share. Without slots, a 
 While every slot is taken, the run prints who holds them, now and every 30 seconds:
 
 ```text
-Waiting for a test slot (2 of 2 taken): pid 4711 runs "test --configLoader native --project *pgsql*" in /work/marmeon for 3m12s; pid 4720 runs "test --configLoader native" in /work/marmeon-2 for 0m41s.
+Waiting for a test slot (2 of 2 taken): port 47130 says it is pid 4711 running "test --configLoader native --project *pgsql*" in "/work/marmeon" for 3m12s; port 47131 says it is pid 4720 running "test --configLoader native" in "/work/marmeon-2" for 0m41s.
 ```
 
 A port that is taken by something that is not a run shows as "taken by something unknown", and a port that cannot be bound while
 nobody answers shows as "cannot be bound and nobody answers". On Linux the default port 47130 lies in the range of ephemeral
 ports (32768–60999), where any outgoing connection may hold it; set `MARMEON_TEST_SLOT_PORT` to a free range there. When no slot
-comes free within the wait, the run fails with the same list and the advice: end a run (the message names the pids to `kill`),
+comes free within the wait, the run fails with the same list and the advice: end a run (the pid in a line is what the answer on
+the port claims, so the message names `lsof -nP -iTCP:<port> -sTCP:LISTEN` to find the real owner, never a `kill` command),
 raise `MARMEON_TEST_SLOTS`, set `MARMEON_TEST_SLOTS=0` to run without a slot, or give `MARMEON_TEST_SLOT_WAIT` more seconds (`0` for
 no limit).
 
 A run makes the docs copy of the CLI (`packages/cli/docs`) when it is missing, under a lock (`packages/cli/.docs-ship.lock`), so two runs that start
-together do not write it at the same time. `pnpm build` and `pnpm pack:check` do not take the lock.
+together do not write it at the same time. `pnpm build` and `pnpm pack:check` do not take the lock. A lock written on another host or in another pid namespace (a checkout mounted into a container), and a lock without that
+identity, is never taken over; a run that waits for one names the path to remove by hand once you know its holder is gone.
 
 ### Benchmarks
 
