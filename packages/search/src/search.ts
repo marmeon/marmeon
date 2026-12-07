@@ -321,7 +321,7 @@ function earlierText(failed: readonly { readonly key: SearchKey }[], tooLong: re
  */
 export async function readsSnapshot(connections: Connections): Promise<boolean> {
   if (lockStyle(connections) !== 'slots' || !connections.inTransaction()) return false;
-  const { rows } = await sql<{ level: string }>`select current_setting('transaction_isolation') as level`.execute(connections.get('default'));
+  const { rows } = await sql<{ level: string }>`select pg_catalog.current_setting('transaction_isolation') as level`.execute(connections.get('default'));
   const level = rows[0]?.level;
   return level !== 'read committed' && level !== 'read uncommitted';
 }
