@@ -11,7 +11,7 @@ import { searchOptions } from './config.ts';
 import { SearchDriver, type SearchKey, type StoredDocument } from './driver.ts';
 import { MeilisearchClient } from './drivers/meilisearch/client.ts';
 import { documentId, MeilisearchDriver } from './drivers/meilisearch/driver.ts';
-import { Rebuilder, rebuildTarget, type RebuildHooks, type RebuildOptions } from './rebuild.ts';
+import { LOCK_MILLISECONDS, Rebuilder, rebuildTarget, type RebuildHooks, type RebuildOptions } from './rebuild.ts';
 import { SearchIndexes, type IndexInfo } from './registry.ts';
 import { IndexReader, lockDocuments, Search } from './search.ts';
 import { SearchIndex, type SearchDocument } from './search-index.ts';
@@ -601,6 +601,48 @@ describe.skipIf(!PGSQL_URL)('Rebuilder and Search on Postgres: the lock slots', 
     }
     expect(retries).toEqual([1, 2]);
     expect(await rebuildRows(db)).toEqual([{ phase: 'copy', after: '2', target: null, holder: null }]);
+  });
+
+  it.each(['taken over', 'ran out'] as const)('does not try again once the lock was %s while the batch gave way', async (loss) => {
+    const { app, db } = await start('pgsql');
+    await insertPages(db, 1, 4);
+    const connections = app.container.make(Connections);
+    let time = Date.now();
+    let holding!: () => void;
+    const holds = new Promise<void>((resolve) => (holding = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const appWrites = connections.transaction(async () => {
+      await app.container.make(Search).index(PageIndex, 3);
+      holding();
+      await gate;
+    });
+    await holds;
+    const retries: number[] = [];
+    try {
+      const outcome = rebuilder(app, {
+        clock: { now: () => time },
+        hooks: {
+          lockAttempts: 2,
+          beforeRetry: async (attempt) => {
+            retries.push(attempt);
+            if (loss === 'taken over') await sql`update search_rebuilds set holder = 'thief' where index_name = 'pages'`.execute(db);
+            else time += LOCK_MILLISECONDS + 1;
+          },
+        },
+      }).rebuild(PageIndex, run(2));
+      if (loss === 'taken over') {
+        await expect(outcome).resolves.toEqual({ status: 'lost' });
+        expect((await rebuildRows(db))[0]).toMatchObject({ after: '2', holder: 'thief' });
+      } else {
+        await expect(outcome).rejects.toThrow(/ran out before the next try of a batch/);
+        expect((await rebuildRows(db))[0]).toMatchObject({ after: '2', holder: null });
+      }
+    } finally {
+      release();
+      await appWrites;
+    }
+    expect(retries).toEqual([1]);
   });
 
   it('never waits for the migration lock, even for a key whose 64-bit hash is its key', async () => {

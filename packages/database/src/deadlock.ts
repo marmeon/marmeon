@@ -9,6 +9,17 @@ export function isDeadlock(error: unknown): boolean {
 }
 
 /**
+ * Whether `error` is MySQL's refusal to wait for a row lock: `nowait` found the row held (errno 3572), or the wait for it ran out
+ * (errno 1205, `innodb_lock_wait_timeout`). Both carry SQLSTATE HY000, which is checked too. With 3572, and with 1205 unless `innodb_rollback_on_timeout` is on, only the
+ * statement failed, not the transaction; the caller that owns the transaction rolls it back and tries again later.
+ */
+export function isLockUnavailable(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { errno, sqlState } = error as { errno?: unknown; sqlState?: unknown };
+  return (errno === 3572 || errno === 1205) && sqlState === 'HY000';
+}
+
+/**
  * Runs `run` again, at most {@link DEADLOCK_ATTEMPTS} times in all, while InnoDB picks it as a deadlock victim; any other error, and the
  * last deadlock, is thrown. Only for work that owns its transaction (or is one statement outside any): InnoDB rolls the whole transaction
  * back for a victim, so inside a transaction of the app a retry of the one statement would run on a transaction that no longer exists.

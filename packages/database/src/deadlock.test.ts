@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEADLOCK_ATTEMPTS, isDeadlock, retryDeadlock } from './deadlock.ts';
+import { DEADLOCK_ATTEMPTS, isDeadlock, isLockUnavailable, retryDeadlock } from './deadlock.ts';
 
 const deadlock = () => Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), { errno: 1213, sqlState: '40001' });
 
@@ -21,6 +21,17 @@ describe('isDeadlock', () => {
     expect(isDeadlock(deadlock())).toBe(true);
     for (const other of [Object.assign(new Error('x'), { errno: 1213 }), Object.assign(new Error('x'), { errno: 1205, sqlState: 'HY000' }), Object.assign(new Error('x'), { sqlState: '40001' }), new Error('x'), null, 'deadlock', undefined]) {
       expect(isDeadlock(other)).toBe(false);
+    }
+  });
+});
+
+describe('isLockUnavailable', () => {
+  it('knows a held row (3572) and a lock wait that ran out (1205) by errno and SQLSTATE together, and nothing else', () => {
+    const error = (errno: number, sqlState?: string) => Object.assign(new Error('Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'), { errno, sqlState });
+    expect(isLockUnavailable(error(3572, 'HY000'))).toBe(true);
+    expect(isLockUnavailable(error(1205, 'HY000'))).toBe(true);
+    for (const other of [error(3572), error(3572, '40001'), error(1205, '40001'), error(1213, '40001'), error(1213, 'HY000'), new Error('NOWAIT is set'), null, 'HY000', undefined]) {
+      expect(isLockUnavailable(other)).toBe(false);
     }
   });
 });

@@ -589,14 +589,50 @@ started, the next run starts over by itself and says why. A change to the code o
 `toDocument()`, and a change to rows behind the back of search are invisible to that check: run `search:rebuild --fresh` after
 them.
 
-One run at a time rebuilds an index. A run holds a lock on it, renews it after each batch and releases it at the end. A second run
-of the same index exits with code 1 and says until when the lock holds. A run that stops without releasing its lock frees the index
+One run at a time rebuilds an index. A run holds a lock on it, renews it after each batch and before each new try of a batch, and
+releases it at the end. A try that fails after the lock ran out stops the run with exit code 1 and the message to run `marmeon search:rebuild`
+again. A second run of the same index exits with code 1 and says until when the lock holds. A run that stops without releasing its lock frees the index
 60 seconds after its last batch. When another run took the lock over in the meantime, the first run stops with exit code 1 at its
-next batch, and the other one goes on from the last saved batch. Without a name, a held index does not stop the rebuild of the
+next batch or try, and the other one goes on from the last saved batch. Without a name, a held index does not stop the rebuild of the
 others, but the command still exits with code 1.
 
 A rebuild keeps its lock and checkpoints in `search_rebuilds` on MySQL as on every other database. On MySQL, `search:rebuild` and
 `search:flush` refuse to run inside a transaction, because their lock must be visible to other runs at once.
+
+With a provider driver that writes in the transaction, a batch of the rebuild gives way to your app on MySQL, as it does on Postgres.
+The batch runs at `REPEATABLE READ`, which it asks for whatever the server defaults to. It locks and reads each of its keys with its
+own `select … where key = ? for update nowait`, one statement per key in key order. The rows are the answers of those statements, the
+newest committed versions, and a subquery or relation in the select list is read from the transaction's snapshot. For the rows the
+batch locks, a write of your app waits for the batch, and a document of an older row never overwrites a newer one. A key that has no
+row is locked too: an insert of that key, or into its gap, waits until the batch commits, so a row your app inserts again cannot lose
+its document to the batch. A row that your app holds makes the batch roll back at once, wait a little longer after each try and try
+again, up to 30 tries (about 20 seconds in all); then the run stops with exit code 1 and the message to run `marmeon search:rebuild`
+again, and the next run resumes at that batch. The batch never waits for a row of yours while it holds others, so it starts no
+deadlock with your transaction over those rows. Some limits:
+
+- Make the key column a primary key or give it a unique index. A non-unique index also locks the gaps between the keys of a batch,
+  so an insert of a new key in that range waits for the batch. Without an index on the key, a statement locks every row it scans, so
+  your writes and inserts to the table wait for each batch, and a held row of any other key makes the batch give way.
+- `source()` returns a select of the query chain, built on the `Database` it receives. The rebuild adds `forUpdate().noWait()` itself,
+  so do not add them in `source()`: MySQL refuses the doubled clause, and `index()`, the sync job and the rebuild's other reads
+  would then lock their rows on Postgres and MySQL too. Read through that `Database` and no other connection: a select on another connection locks and releases its
+  rows at once, and the batch is not protected. The rebuild cannot tell the two apart. A derived table that reads a table is
+  refused with [D29](errors.md#server-error-codes) unless its subquery locks every table it reads itself. A raw source and a union are
+  always refused (see [Pages and row locks on MySQL](queries.md#pages-and-row-locks-on-mysql)). A joined table is locked with the
+  rows, so a held joined row makes the batch give way too.
+- A row that the lock does not reach, such as a view, a subquery in the select list or a relation added with `with()`, can change
+  between the read and the write of the batch. The batch can then write an older document over a newer one.
+- When a missing key is larger than every key in the table, an insert with a key above the largest one waits until the batch
+  commits. With a key that rises with each row, that is every new row. Such an insert can be part of the deadlock in the next item.
+- The writes of the provider driver are the driver's own: they can still wait for or deadlock with your transaction. The batch is run
+  again at most three times in all after a deadlock, and gives way as above when such a wait times out. That wait lasts as long as
+  `innodb_lock_wait_timeout` (50 seconds by default) on each try, so the figure of 20 seconds does not hold for it. With a timeout of
+  about 60 seconds or more, one try can outlast the rebuild lock of 60 seconds. The run then stops with exit code 1 and the message
+  to run `marmeon search:rebuild` again. A run that took the lock over in the meantime gives way to the rows of that try and can
+  stop with the "held rows" message.
+- This lock is the rebuild's alone. On MySQL, `search.index()` and `search.remove()` take no lock in your transaction, so two writes
+  of one document can interleave: an older read can overwrite a newer document, for example a row that `includes()` now refuses can
+  come back.
 
 On the `database` driver, a batch and its checkpoint are written in one transaction. After the rows, the rebuild sweeps the stored
 documents of the index and removes each one whose row is gone or no longer belongs. A document that your app writes again while

@@ -2,13 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Clock, Resolver } from '@marmeon/core';
 import { Database, isUniqueViolation, sql, type Connection, type Connections, type InfrastructureUsage } from '@marmeon/database';
-import { retryDeadlock } from '@marmeon/database/internal';
+import { isLockUnavailable, retryDeadlock } from '@marmeon/database/internal';
 import { searchOptions } from './config.ts';
 import type { SearchDriver, SearchKey } from './driver.ts';
 import { DatabaseSearchDriver } from './drivers/database/index.ts';
 import { DocumentsTooLongError } from './errors.ts';
 import { WEIGHT_LEVELS, type IndexInfo, type SearchIndexes } from './registry.ts';
-import { BATCH_SIZE, checkKey, keyId, lockDocuments, write, type IndexReader, type ReadResult } from './search.ts';
+import { BATCH_SIZE, checkKey, keyId, lockDocuments, lockStyle, write, type IndexReader, type ReadResult } from './search.ts';
 import { MAX_WRITES, reconcile } from './reconcile.ts';
 import type { SearchIndex, SearchIndexClass } from './search-index.ts';
 
@@ -365,6 +365,19 @@ export class Rebuilder {
     if (Number(result.numAffectedRows ?? 0n) !== 1) throw new LockLost();
   }
 
+  /**
+   * Extends the lock of this run when it still holds it and has not run out. Another holder makes the run lost; a lock that ran out with
+   * this run still named as its holder is an error of the run, which the caller releases.
+   */
+  async #renew(name: string, me: string): Promise<void> {
+    const now = this.#parts.clock.now();
+    const result = await sql`update search_rebuilds set held_until = ${now + LOCK_MILLISECONDS} where index_name = ${name} and holder = ${me} and held_until > ${now}`.execute(this.#db);
+    if (Number(result.numAffectedRows ?? 0n) === 1) return;
+    const { rows } = await sql<{ holder: string | null }>`select holder from search_rebuilds where index_name = ${name}`.execute(this.#db);
+    if (rows[0]?.holder !== me) throw new LockLost();
+    throw new Error(`The lock of "${name}" ran out before the next try of a batch (on MySQL, innodb_lock_wait_timeout may be longer than the ${LOCK_MILLISECONDS / 1000} s of the lock); run marmeon search:rebuild ${name} again to resume.`);
+  }
+
   /** Deletes the target of a run that cannot go on, or empties it when the driver cannot delete one. */
   /** Deletes the target of a run that cannot go on, or empties it; returns a line to print when the target may still hold documents. */
   async #discard(driver: SearchDriver, info: IndexInfo, target: string): Promise<string | undefined> {
@@ -424,8 +437,8 @@ export class Rebuilder {
       let found: ReadResult;
       let tooLong: DocumentsTooLongError | undefined;
       if (driver.writes === 'transaction') {
-        ({ found, tooLong } = await this.#lockedBatch(info.name, keys, async () => {
-          const read = await reader.read(Index, keys);
+        ({ found, tooLong } = await this.#lockedBatch(info.name, me, keys, async () => {
+          const read = await reader.read(Index, keys, { lock: lockStyle(this.#parts.connections()) === 'rows' });
           let failed: DocumentsTooLongError | undefined;
           try {
             await write(driver, into, read);
@@ -461,25 +474,45 @@ export class Rebuilder {
   }
 
   /**
-   * Runs one batch in a transaction with its checkpoint, so a run that stops never skips or repeats a written batch, after it took the
-   * lock slots of its documents (`lockDocuments`). It queues for each slot like any writer, so slots that app transactions hold briefly
+   * Runs one batch in a transaction with its checkpoint, so a run that stops never skips or repeats a written batch. On Postgres it
+   * first takes the lock slots of its documents (`lockDocuments`). It queues for each slot like any writer, so slots that app transactions hold briefly
    * are taken one after another, but it gives them all up before the deadlock detector could pick an app transaction (see
    * `lockDocuments` for the bound): the batch gives way. A wait that ran out rolls the batch back; it tries again after a pause that grows to a second, and stops the run after
    * `LOCK_ATTEMPTS` tries.
+   *
+   * On MySQL the batch runs at REPEATABLE READ, pinned, and `work` locks and reads each key with `for update nowait`, one at a time in
+   * the order of the key (`IndexReader.read` with `lock`). The rows are the answers of those statements, the newest committed
+   * versions, and a key with a row is record-locked and a key without one is gap-locked, so an app can neither commit a newer row nor
+   * insert a missing key between the read and the write until the batch commits. A key that is held makes the batch give way as above,
+   * at once, and so does a lock wait that ran out inside the batch (a write of the driver). A batch that InnoDB still picks as a
+   * deadlock victim, through the writes of the driver, runs again, at most `DEADLOCK_ATTEMPTS` times in all: the batch owns its
+   * transaction. Before each new try, after giving way or after a deadlock, the run renews its lock outside the batch: a failed try
+   * rolled its own heartbeat back, and a lock wait of the server can last as long as the lock. When another run holds the lock the run
+   * is lost; when the lock ran out and nobody took it, the run stops with an error and releases it.
    */
-  async #lockedBatch<T>(index: string, keys: readonly SearchKey[], work: () => Promise<T>): Promise<T> {
+  async #lockedBatch<T>(index: string, me: string, keys: readonly SearchKey[], work: () => Promise<T>): Promise<T> {
     const connections = this.#parts.connections();
     const attempts = this.#parts.hooks?.lockAttempts ?? LOCK_ATTEMPTS;
+    // Every try of the batch but the first, whether after giving way or after a deadlock, renews the lock first.
+    let tries = 0;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await connections.transaction(async () => {
-          if (!(await lockDocuments(connections, index, keys, { brief: true }))) throw new SlotsBusy();
-          return work();
+        return await retryDeadlock(async () => {
+          if (tries++ > 0) await this.#renew(index, me);
+          return connections.transaction(
+            async () => {
+              if (!(await lockDocuments(connections, index, keys, { brief: true }))) throw new SlotsBusy();
+              return work();
+            },
+            // The gap lock of a key without a row, which keeps an insert of it out, exists only at REPEATABLE READ: a server or session
+            // that defaults to another level must not change that.
+            lockStyle(connections) === 'rows' ? { isolationLevel: 'repeatable read' } : {},
+          );
         });
       } catch (error) {
-        if (!(error instanceof SlotsBusy)) throw error;
+        if (!(error instanceof SlotsBusy) && !isLockUnavailable(error)) throw error;
         if (attempt >= attempts) {
-          throw new Error(`Other writes of search held documents of a batch of "${index}" at each of ${attempts} tries; run marmeon search:rebuild ${index} again to resume.`);
+          throw new Error(`Other writes of search held ${lockStyle(connections) === 'rows' ? 'rows' : 'documents'} of a batch of "${index}" at each of ${attempts} tries; run marmeon search:rebuild ${index} again to resume.`);
         }
         await this.#parts.hooks?.beforeRetry?.(attempt);
         await sleep(Math.min(50 * attempt, 1000));
