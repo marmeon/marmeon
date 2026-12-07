@@ -4,7 +4,8 @@ import * as v from 'valibot';
 import type { SearchDriver } from './driver.ts';
 import { SearchSyncError } from './drivers/meilisearch/client.ts';
 import type { IndexInfo, SearchIndexes } from './registry.ts';
-import { BATCH_SIZE, MAX_KEY_LENGTH, MAX_WRITES, sameRead, write, type IndexReader, type ReadResult, type SyncPayload } from './search.ts';
+import { BATCH_SIZE, MAX_KEY_LENGTH, write, type IndexReader, type ReadResult, type SyncPayload } from './search.ts';
+import { MAX_WRITES, reconcile } from './reconcile.ts';
 
 const key = v.union([
   v.pipe(v.string(), v.minLength(1), v.maxLength(MAX_KEY_LENGTH), v.check((text) => text.isWellFormed() && !text.includes('\u0000'), 'must be well-formed text without NUL')),
@@ -77,31 +78,34 @@ export class SyncSearchDocuments {
     const ranOut = () => new Error(`The job for "${payload.index}" ran out of time after writing its rows; it tries again.`);
     const started = this.#clock.now();
     let roundStarted = started;
-    let found = await this.#reader.read(Index, payload.keys, { tolerant: true });
     // The first failed write to the target: kept until the rounds are done, so the index still ends with the newest state.
     let targetFailure: unknown;
-    for (let round = 1; ; round++) {
-      // The target first, then the index itself: a swap that lands before, between or after the two writes leaves the change in
-      // the index that is live afterwards.
-      const failed = targetInfo === undefined ? undefined : await this.#writeTarget(targetInfo, found);
-      targetFailure ??= failed;
-      await write(this.#driver, info, found);
-      // A job past its timeout stops here rather than read and write again; the worker would end it soon after.
-      if (job.signal.aborted) throw ranOut();
-      const now = this.#clock.now();
-      const lasted = now - roundStarted;
-      roundStarted = now;
+    let now = started;
+    let lasted = 0;
+    const found = await reconcile(await this.#reader.read(Index, payload.keys, { tolerant: true }), {
+      write: async (read) => {
+        // The target first, then the index itself: a swap that lands before, between or after the two writes leaves the change in
+        // the index that is live afterwards.
+        const failed = targetInfo === undefined ? undefined : await this.#writeTarget(targetInfo, read);
+        targetFailure ??= failed;
+        await write(this.#driver, info, read);
+      },
+      afterWrite: () => {
+        // A job past its timeout stops here rather than read and write again; the worker would end it soon after.
+        if (job.signal.aborted) throw ranOut();
+        now = this.#clock.now();
+        lasted = now - roundStarted;
+        roundStarted = now;
+      },
       // Another job of the same rows may have read an older state and written it after this one: reading again after the write, and
       // writing again while the rows changed, leaves the state of the last write in the index.
-      const again = await this.#reader.read(Index, payload.keys, { tolerant: true });
-      if (sameRead(found, again)) break;
-      if (round === MAX_WRITES) {
-        throw new Error(`The rows of "${payload.index}" changed each of the ${MAX_WRITES} times this job wrote them; the attempt fails, and the job tries again.`);
-      }
+      read: () => this.#reader.read(Index, payload.keys, { tolerant: true }),
       // Another round that would outlast the timeout is not started: a worker ends a job that runs well past it, and every job it holds.
-      if (now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
-      found = again;
-    }
+      beforeRewrite: () => {
+        if (now - started + lasted > SyncSearchDocuments.timeout * 1000) throw ranOut();
+      },
+      exhausted: () => new Error(`The rows of "${payload.index}" changed each of the ${MAX_WRITES} times this job wrote them; the attempt fails, and the job tries again.`),
+    });
     // The index holds the newest state; the attempt still fails, so it tries again and reads the target anew.
     if (targetFailure !== undefined) throw targetFailure;
     // The rest of the batch is written, the broken rows are out of the index; the attempt still fails, so it shows in the failed jobs.
