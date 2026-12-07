@@ -19,11 +19,15 @@ export function mysqlTransaction<R>(connections: Connections, work: () => Promis
 
 /**
  * The transaction in which a package stores something for the signed-in account: `work` claims the account first (`CLAIM_ACCOUNT`), then writes.
- * On MySQL it is the outermost transaction and runs at READ COMMITTED, so that the claim's re-read of the account is a fresh read, never the
- * snapshot an earlier read of a REPEATABLE READ transaction took. The methods that call it refuse inside a transaction before they do anything; this check is the backstop. On the other drivers it is `Connections.transaction()`.
+ * As the outermost transaction it runs at READ COMMITTED on Postgres and MySQL (SQLite has one writer and ignores levels), so that the claim's re-read of the account is a fresh read, never the
+ * snapshot an earlier read of a REPEATABLE READ (or SERIALIZABLE) transaction took. On MySQL the methods that call it refuse inside a transaction before they do anything, and this
+ * function refuses as well, as the backstop. On the other drivers, inside an open transaction the work joins it as a savepoint at that transaction's level (so a claim inside a
+ * repeatable-read or serializable transaction of the app reads that snapshot); only `SocialAccounts.link()` refuses there too.
  */
 export async function claimTransaction<R>(connections: Connections, work: () => Promise<R>): Promise<R> {
-  if (!onMysql(connections)) return connections.transaction(work);
+  if (!onMysql(connections)) {
+    return connections.inTransaction() ? connections.transaction(work) : connections.transaction(work, { isolationLevel: 'read committed' });
+  }
   refuseInTransaction(connections, 'Storing something for the signed-in account');
   return connections.transaction(work, { isolationLevel: 'read committed' });
 }
