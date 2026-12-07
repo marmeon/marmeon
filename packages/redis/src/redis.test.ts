@@ -559,11 +559,12 @@ describe.runIf(REDIS_URL)('RedisConnections on Redis', () => {
     await expect(connection.command(['PING'])).rejects.toThrow(/closed/);
   });
 
-  it('runs named scripts by hash — and loads them when Redis does not know them (after a restart, SCRIPT FLUSH)', async () => {
+  it('runs named scripts by hash — and loads them when Redis does not know them (after a restart or a flush)', async () => {
     const redis = connections();
     const connection = redis.get();
-    const double = defineRedisScript('test.double', `return tonumber(ARGV[1]) * 2 + #KEYS`);
-    await connection.command(['SCRIPT', 'FLUSH']);
+    // A body of its own has a hash the server has never seen, so the NOSCRIPT path runs without flushing the shared script cache.
+    const double = defineRedisScript('test.double', `-- ${crypto.randomUUID()}\nreturn tonumber(ARGV[1]) * 2 + #KEYS`);
+    expect(await connection.command(['SCRIPT', 'EXISTS', double.sha])).toEqual([0]);
     expect(await connection.run(double, [connection.key('a')], [20])).toBe(41); // NOSCRIPT → EVAL
     expect(await connection.command(['SCRIPT', 'EXISTS', double.sha])).toEqual([1]);
     expect(await connection.run(double, [], [5])).toBe(10); // EVALSHA

@@ -500,7 +500,7 @@ withMysql('the MySQL lock', () => {
 
   /** The connection ids of the locks that wait or hold on this server, by the owner they announced. */
   const holders = async (owner: string) =>
-    (await sql<{ id: string }>`select processlist_id as id from performance_schema.session_connect_attrs where attr_name = 'program_name' and attr_value = ${`marmeon-migrate:${owner}`}`.execute(db())).rows.map((row) => Number(row.id));
+    (await sql<{ id: string }>`select a.processlist_id as id from performance_schema.session_connect_attrs a join information_schema.processlist p on p.id = a.processlist_id where a.attr_name = 'program_name' and a.attr_value = ${`marmeon-migrate:${owner}`} and p.db = database()`.execute(db())).rows.map((row) => Number(row.id));
 
   beforeAll(async () => ({ connections, close } = await freshConnections('mysql')));
   afterAll(() => close());
@@ -571,27 +571,46 @@ withMysql('the MySQL lock', () => {
   });
 
   it('throws D22 at the next heartbeat when the connection that holds the lock was killed, and lets go without a fuss', async () => {
-    const held = await acquire({ owner: 'doomed:9' });
-    await held.heartbeat();
-    const [id] = await holders('doomed:9');
-    expect(id).toBeGreaterThan(0);
-    await sql.raw(`kill ${id}`).execute(db());
-    const error = await held.heartbeat().catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(MigrationLockLostError);
-    expect((error as Error).message).toMatch(/^\[marmeon:D22\] The migration lock was lost: its database connection ended/);
-    await held.release();
-    // The server let the lock go with the connection.
-    await (await acquire({ waitSeconds: 0 })).release();
+    // The same owner holds a lock on another database of the server; killing must find and end only this database's connection.
+    const other = await freshConnections('mysql');
+    const foreign = await lockOf(other.connections)({ waitSeconds: 0, owner: 'doomed:9' });
+    try {
+      const held = await acquire({ owner: 'doomed:9' });
+      await held.heartbeat();
+      const ids = await holders('doomed:9');
+      expect(ids).toHaveLength(1);
+      expect(ids[0]).toBeGreaterThan(0);
+      await sql.raw(`kill ${ids[0]}`).execute(db());
+      const error = await held.heartbeat().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(MigrationLockLostError);
+      expect((error as Error).message).toMatch(/^\[marmeon:D22\] The migration lock was lost: its database connection ended/);
+      await held.release();
+      // The server let the lock go with the connection.
+      await (await acquire({ waitSeconds: 0 })).release();
+      await foreign.heartbeat(); // the lock of the other database is still held
+    } finally {
+      await foreign.release();
+      await other.close();
+    }
   });
 
   it('is free again when the connection that holds it ends without a release', async () => {
-    const crashed = await acquire({ owner: 'crashed:5' });
-    const [id] = await holders('crashed:5');
-    await expect(acquire({ waitSeconds: 0 })).rejects.toThrow('crashed:5');
-    await sql.raw(`kill ${id}`).execute(db());
-    const next = await acquire({ waitSeconds: 5 });
-    await next.release();
-    await crashed.release();
+    const other = await freshConnections('mysql');
+    const foreign = await lockOf(other.connections)({ waitSeconds: 0, owner: 'crashed:5' });
+    try {
+      const crashed = await acquire({ owner: 'crashed:5' });
+      const ids = await holders('crashed:5');
+      expect(ids).toHaveLength(1);
+      await expect(acquire({ waitSeconds: 0 })).rejects.toThrow('crashed:5');
+      await sql.raw(`kill ${ids[0]}`).execute(db());
+      const next = await acquire({ waitSeconds: 5 });
+      await next.release();
+      await crashed.release();
+      await foreign.heartbeat(); // the lock of the other database is still held
+    } finally {
+      await foreign.release();
+      await other.close();
+    }
   });
 
   it('stops a run whose lock was lost, records nothing for the migration that was running and says why', async () => {
