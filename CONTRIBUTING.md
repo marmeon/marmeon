@@ -59,6 +59,12 @@ pnpm dev               # the web app (apps/web-app) on http://localhost:3000 —
 
 Optional: [zizmor](https://docs.zizmor.sh) (`brew install zizmor` or `uv tool install zizmor==<version>`), so that `pnpm run ci` can check the workflows ([The workflows: zizmor](#the-workflows-zizmor)).
 
+### Cloud sessions
+
+The `SessionStart` hook `.claude/hooks/cloud-session-start.sh` prepares a Claude Code cloud session. It runs only when `CLAUDE_CODE_REMOTE` is `true` on Linux x64. A normal local session does not set that variable, so there the hook does nothing. A self-hosted environment sets it too: on Linux x64 the hook runs there, elsewhere it skips with a message. It installs the Node version of `.nvmrc`, checks the download against `.claude/hooks/node-linux-x64.sha256`, and installs the pnpm version of `packageManager`. It starts the Docker daemon if none is running, then runs `pnpm install --frozen-lockfile`. Docker is optional. When the daemon does not start, the hook warns; when Docker is not installed, the status line says `Docker no`. Either way the database suites are unavailable. The hook needs an exact version in `.nvmrc`, `pnpm@X.Y.Z` in `packageManager` and a checksum file that matches `.nvmrc`. When you bump `.nvmrc`, update that file, or the hook refuses to run. Test services still start with `docker compose up -d --wait <service>`. Docker Hub can throttle anonymous pulls with a `429`, so run the command again after a few seconds.
+
+Keep personal Claude Code settings in `.claude/settings.local.json`. Move them out of `.claude/settings.json` before you pull, because git replaces an ignored file with the tracked one without asking.
+
 ## Before you open a pull request
 
 ```sh

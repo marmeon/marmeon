@@ -19,6 +19,9 @@ storage/
 # The project's Claude Code subagents and the skill they preload, so every worktree has them.
 !.claude/agents/
 !.claude/skills/
+# The SessionStart hook that sets up a Claude Code cloud session (CONTRIBUTING.md › Set up).
+!.claude/settings.json
+!.claude/hooks/
 CLAUDE.local.md
 # The documentation of a version, copied into the marmeon package by `pnpm build` (scripts/docs-ship.ts).
 /packages/cli/docs/
