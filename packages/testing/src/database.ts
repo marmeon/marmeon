@@ -123,22 +123,27 @@ export function assertWorkerConnection(
   return driver;
 }
 
+/** The URL, or `undefined` for text that is none (a SQLite worker's file). */
+function parseUrl(text: string): URL | undefined {
+  return URL.canParse(text) ? new URL(text) : undefined;
+}
+
 /** Whether the connection is the worker's own database; another driver throws (fail closed), and adding one to the list fails to compile here. */
 function sameDatabase(options: ReturnType<InstanceType<DatabaseModule['Connections']>['options']>, worker: WorkerDatabase): boolean {
   switch (options.driver) {
     case 'sqlite':
       return options.database === worker.key;
-    case 'pgsql': {
-      // The query string too: the driver lets `?host=` and `?port=` override the authority, so it can reach another server.
-      const own = new URL(options.url);
-      const named = new URL(worker.key);
-      return own.host === named.host && own.pathname === named.pathname && own.search === named.search;
-    }
+    case 'pgsql':
     case 'mysql': {
-      // The query string too: a `socket` there reaches another server under the same host and path.
-      const own = new URL(options.url);
-      const named = new URL(worker.key);
-      return own.hostname === named.hostname && own.port === named.port && own.pathname === named.pathname && own.search === named.search;
+      // The protocol too: `postgres://db:5432/x` and `mysql://db:5432/x` share host, port and path and are two servers.
+      // The query string too: the driver lets `?host=` and `?port=` (MySQL: `?socket=`) override the authority, so it can reach another server.
+      const own = parseUrl(options.url);
+      const named = parseUrl(worker.key);
+      if (!own || !named) return false;
+      const protocols: readonly string[] = options.driver === 'pgsql' ? ['postgres:', 'postgresql:'] : ['mysql:'];
+      return (
+        protocols.includes(own.protocol) && own.protocol === named.protocol && own.host === named.host && own.pathname === named.pathname && own.search === named.search
+      );
     }
     default:
       throw new Error(`A test app with a database cannot compare its connection on the ${String(options satisfies never)} driver.`);

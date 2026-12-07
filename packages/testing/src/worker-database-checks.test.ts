@@ -182,3 +182,28 @@ describe('recreateMysqlDatabase() on a connection that is not MySQL', () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe('assertWorkerConnection() compares the driver too', () => {
+  const refusal = "must use the worker's own test database";
+  const check = (driver: string, own: Record<string, string>, worker: string) =>
+    assertWorkerConnection({ Connections: class {}, requireDriver } as never, { container: { make: () => ({ options: () => ({ driver, ...own }) }) } } as unknown as Application, { key: worker, env: {} });
+
+  it.each([
+    ['a mysql connection on a Postgres worker, same host, port and path', 'mysql', { url: 'mysql://u:p@db:5432/app_test_h_1_2' }, 'postgres://u:p@db:5432/app_test_h_1_2'],
+    ['a mysql connection on a Postgres worker, both without a port', 'mysql', { url: 'mysql://u:p@localhost/x' }, 'postgres://u:p@localhost/x'],
+    ['a pgsql connection on a MySQL worker', 'pgsql', { url: 'postgres://u:p@db:3306/app_test_h_1_2' }, 'mysql://u:p@db:3306/app_test_h_1_2'],
+    ['a pgsql connection on a SQLite worker', 'pgsql', { url: 'postgres://u:p@db:5432/app_test_h_1_2' }, '/app/storage/framework/testing/database-1-2.sqlite'],
+    ['a mysql connection on a SQLite worker', 'mysql', { url: 'mysql://u:p@db:3306/app_test_h_1_2' }, '/app/storage/framework/testing/database-1-2.sqlite'],
+    ['a pgsql connection whose URL names mysql, on a mysql worker with the same URL', 'pgsql', { url: 'mysql://u:p@db:3306/x' }, 'mysql://u:p@db:3306/x'],
+    ['a mysql connection whose URL names postgres, on a Postgres worker with the same URL', 'mysql', { url: 'postgres://u:p@db:5432/x' }, 'postgres://u:p@db:5432/x'],
+  ])('refuses %s', (_label, driver, own, worker) => {
+    expect(() => check(driver, own, worker)).toThrow(refusal);
+  });
+
+  it('still accepts the identical URL of each driver, and the identical SQLite file', () => {
+    expect(check('pgsql', { url: 'postgres://u:p@db:5432/app_test_h_1_2' }, 'postgres://u:p@db:5432/app_test_h_1_2')).toBe('pgsql');
+    expect(check('pgsql', { url: 'postgresql://u:p@db:5432/app_test_h_1_2' }, 'postgresql://u:p@db:5432/app_test_h_1_2')).toBe('pgsql');
+    expect(check('mysql', { url: 'mysql://u:p@db:3306/app_test_h_1_2' }, 'mysql://u:p@db:3306/app_test_h_1_2')).toBe('mysql');
+    expect(check('sqlite', { database: '/a/b.sqlite' }, '/a/b.sqlite')).toBe('sqlite');
+  });
+});

@@ -4,7 +4,7 @@ import { withCode } from '@marmeon/core/internal';
 import type { MysqlPool, MysqlPoolConnection } from 'kysely';
 import { DatabaseConnectionError } from './driver.ts';
 import { leadingReadings, leadingWords } from './metadata.ts';
-import { controlOf, type Control } from './mysql-transaction-control.ts';
+import { asksEnded, controlOf, reportEnded, type Control } from './mysql-transaction-control.ts';
 import { mysqlServerProblem } from './mysql-server.ts';
 
 /**
@@ -325,7 +325,8 @@ export function guardedPool(pool: MysqlPool, options: GuardedPoolOptions): Mysql
           resolve();
         });
       });
-    const needsProbe = (control: Control | undefined) => control !== 'rollback' && open && lost === undefined && unknown;
+    /** A `rollback` is not asked first, unless its caller wants to hear whether the server had ended the transaction. */
+    const needsProbe = (control: Control | undefined, parameters?: unknown) => (control !== 'rollback' || asksEnded(parameters)) && open && lost === undefined && unknown;
     /** The refusal for a statement of a transaction that MySQL ended, which nothing may follow but its rollback. */
     const ended = (): TransactionError | undefined => {
       if (lost === undefined) return undefined;
@@ -410,10 +411,16 @@ export function guardedPool(pool: MysqlPool, options: GuardedPoolOptions): Mysql
     (raw as { query: Query }).query = (sql, parameters, callback) => {
       const values = bind(parameters as Parameters, options.integer);
       if (callback === undefined) return { stream: (streamOptions: unknown) => stream(sql, values, streamOptions) };
+      const control = controlOf(parameters);
+      // Before any refusal: it only notifies, and a lease that refuses the rollback has still lost the transaction.
+      const notify = () => {
+        if (control === 'rollback' && lost !== undefined) reportEnded(parameters);
+      };
+      notify();
       const stop = refused();
       if (stop) return void callback(stop, undefined);
-      const control = controlOf(parameters);
       const send = () => {
+        notify();
         // The probe's answer is read like any other: it may have changed the session.
         const changedNow = refused();
         if (changedNow) return void callback(changedNow, undefined);
@@ -423,7 +430,7 @@ export function guardedPool(pool: MysqlPool, options: GuardedPoolOptions): Mysql
         if (control === undefined && transactionStatement(sql, version) === 'rollback to') callback(null, []);
         else callback(ended(), undefined);
       };
-      if (needsProbe(control)) void probe().then(send);
+      if (needsProbe(control, parameters)) void probe().then(send);
       else send();
       return undefined;
     };

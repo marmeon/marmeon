@@ -1020,11 +1020,14 @@ describe('a transaction that MySQL ended', () => {
   const run = (connection: MysqlPoolConnection, sql: string, parameters: unknown[] = []) =>
     new Promise<{ error: unknown; result: unknown }>((resolve) => connection.query(sql, parameters, (failure, result) => resolve({ error: failure, result })));
   /** What Kysely's driver does for `begin`, `commit` and `rollback`: the statements of the transaction, marked as the driver's own. */
-  const driverOf = (connection: MysqlPoolConnection) =>
-    transactionControls({
-      executeQuery: (query: CompiledQuery) =>
-        new Promise((resolve, reject) => connection.query(query.sql, query.parameters as unknown[], (failure, result) => (failure ? reject(failure) : resolve({ rows: [], result })))),
-    } as unknown as DatabaseConnection);
+  const driverOf = (connection: MysqlPoolConnection, onEnded?: () => void) =>
+    transactionControls(
+      {
+        executeQuery: (query: CompiledQuery) =>
+          new Promise((resolve, reject) => connection.query(query.sql, query.parameters as unknown[], (failure, result) => (failure ? reject(failure) : resolve({ rows: [], result })))),
+      } as unknown as DatabaseConnection,
+      onEnded,
+    );
   const control = (connection: MysqlPoolConnection, sql: 'begin' | 'commit' | 'rollback') => driverOf(connection).executeQuery(CompiledQuery.raw(sql));
   const lease = async () => {
     const raw = stubConnection();
@@ -1544,5 +1547,54 @@ describe('a transaction that MySQL ended', () => {
     expect((await run(next, 'update t set a = 1')).error).toBeNull();
     await control(next, 'commit');
     expect(raw.sent).toEqual(['select 1', 'begin', 'update t set a = 1', 'commit']);
+  });
+
+  describe('the rollback that reports whether the server had ended the transaction', () => {
+    /** Runs the statements of a transaction, then its marked rollback, and says whether the rollback reported an ended transaction. */
+    const rolledBack = async (setup: (raw: ReturnType<typeof stubConnection>) => void, statements: string[]) => {
+      const { raw, connection } = await lease();
+      setup(raw);
+      await control(connection, 'begin');
+      for (const statement of statements) await run(connection, statement);
+      raw.sent.length = 0;
+      let ended = false;
+      // A refused rollback rejects; whether it reported is what is asked.
+      await driverOf(connection, () => void (ended = true)).executeQuery(CompiledQuery.raw('rollback')).catch(() => undefined);
+      return { ended, sent: [...raw.sent] };
+    };
+
+    it.each([
+      ['a failed create table (error 1050)', 'create table exists (id int)', { error: error(1050) }],
+      ['an analyze that answered with rows', 'analyze table t', { result: rows('t') }],
+    ] as const)('reports ended after %s when the server says the transaction is gone — asking first, and failing closed on the answer', async (_name, statement, answer) => {
+      const gone = await rolledBack((raw) => (raw.answers.set(/^(analyze table|create table exists)/, answer), probeAnswer(raw, { result: ok(AUTOCOMMIT) })), [statement]);
+      expect(gone).toEqual({ ended: true, sent: ['do 0', 'rollback'] });
+      const failed = await rolledBack((raw) => (raw.answers.set(/^(analyze table|create table exists)/, answer), probeAnswer(raw, { error: error(2013) })), [statement]);
+      expect(failed.ended).toBe(true);
+    });
+
+    it('reports not ended when the probe finds the transaction still open', async () => {
+      const open = await rolledBack((raw) => raw.answers.set(/^create table exists/, { error: error(1050) }), ['create table exists (id int)']);
+      expect(open).toEqual({ ended: false, sent: ['do 0', 'rollback'] });
+    });
+
+    it('reports ended even when the lease refuses the rollback because its session changed', async () => {
+      // One answer ends the transaction and turns on NO_BACKSLASH_ESCAPES: the lease is spoiled, and its rollback never reaches the server.
+      const { ended, sent } = await rolledBack((raw) => raw.answers.set(/^set session /, { result: ok(0x202) }), ['set session sql_mode = x']);
+      expect(ended).toBe(true);
+      expect(sent).toEqual([]);
+    });
+
+    it('reports not ended after plain statements, without asking', async () => {
+      expect(await rolledBack(() => {}, ['insert into t values (1)', 'select 1'])).toEqual({ ended: false, sent: ['rollback'] });
+    });
+
+    it.each([
+      ['a rollback written as SQL', 'rollback', {}],
+      ['a deadlock', 'update locked set a = 1', { error: error(1213) }],
+    ] as const)('reports every cause the server ended the transaction by — %s — as ended, though a rollback undid the rows', async (_name, statement, answer) => {
+      const { ended } = await rolledBack((raw) => raw.answers.set(/^update locked/, answer), [statement]);
+      expect(ended).toBe(true);
+    });
   });
 });
