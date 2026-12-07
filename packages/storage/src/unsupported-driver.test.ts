@@ -8,12 +8,12 @@ import { StorageServiceProvider } from './index.ts';
 import { TemporaryUploads } from './uploads/service.ts';
 
 /** Makes the named connection answer with a driver the packages have no SQL for, and records every connection taken from it. */
-function onMysql(connection: string): { taken: string[]; restore: () => void } {
+function onOtherDriver(connection: string): { taken: string[]; restore: () => void } {
   const taken: string[] = [];
   const options = Connections.prototype.options;
   const spies = [
     vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === connection ? ({ driver: 'mysql', url: 'mysql://x@127.0.0.1/db' } as never) : options.call(this, name);
+      return (name ?? 'default') === connection ? ({ driver: 'oracle', url: 'oracle://x@127.0.0.1/db' } as never) : options.call(this, name);
     }),
     vi.spyOn(Connections.prototype, 'get').mockImplementation((name?: string) => {
       taken.push(`get ${name ?? ''}`);
@@ -37,26 +37,26 @@ describe('uploads on a driver they have no SQL for', () => {
   afterAll(() => removeDirectories());
 
   it('refuse at the first use (D29) before a connection is taken', async () => {
-    const mysql = onMysql('reporting');
+    const other = onOtherDriver('reporting');
     try {
       await using app = await boot('reporting');
       await expect(
         app.container.make(TemporaryUploads).target({ route: 'avatar.update', field: 'avatar', rule: { maxBytes: 100, mime: undefined }, session: 's', name: 'a.png', size: 10 }),
-      ).rejects.toThrow(/\[marmeon:D29\] The uploads table needs a sqlite or pgsql connection, not "mysql"; point UPLOADS_CONNECTION at one\./);
-      expect(mysql.taken).toEqual([]);
+      ).rejects.toThrow(/\[marmeon:D29\] The uploads table needs a sqlite or pgsql or mysql connection, not "oracle"; point UPLOADS_CONNECTION at one\./);
+      expect(other.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      other.restore();
     }
   });
 
   it('leave the start of an app that makes no use of them alone, on the default connection', async () => {
-    const mysql = onMysql('default');
+    const other = onOtherDriver('default');
     try {
       await using app = await boot('default');
       expect(app.container.make(TemporaryUploads)).toBeDefined();
-      expect(mysql.taken).toEqual([]);
+      expect(other.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      other.restore();
     }
   });
 });

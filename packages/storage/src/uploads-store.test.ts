@@ -1,20 +1,17 @@
 import { rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { ConsoleLogger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
-import { Connections, sql } from '@marmeon/database';
+import { sql } from '@marmeon/database';
 import { ValidationError } from '@marmeon/router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { InvalidKeyError } from './errors.ts';
 import { MemoryDisk } from './drivers/memory.ts';
 import type { FileContents, PutOptions } from './disk.ts';
-import { UPLOADS_TABLE } from './index.ts';
 import { NO_TEMPORARY_URLS } from './temporary.ts';
 import { TemporaryUploads } from './uploads/service.ts';
 import { RejectedUpload, TemporaryUpload } from './uploads/temporary-upload.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
+import { uploadDrivers, uploadsDatabase, type UploadsDatabase } from './__fixtures__/uploads-db.ts';
 
-const silent = Object.assign(new ConsoleLogger(), { debug() {}, info() {}, warn() {}, error() {} });
 const HOUR = 3_600_000;
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 const SCOPE = { session: 's', route: 'avatar.update', field: 'avatar' };
@@ -25,9 +22,10 @@ class BrokenDisk extends MemoryDisk {
   }
 }
 
-describe('store() checks its target before it uses the upload up', () => {
+// Runs on Postgres when MARMEON_TEST_PGSQL_URL is set (`pnpm test:pgsql`) and on MySQL when MARMEON_TEST_MYSQL_URL is (`pnpm test:mysql`).
+describe.each(uploadDrivers)('store() checks its target before it uses the upload up, on %s', (driver) => {
   let directory: string;
-  let connections: Connections;
+  let database: UploadsDatabase;
   let clock: TestClock;
   let uploadsDisk: MemoryDisk;
   let uploads: TemporaryUploads;
@@ -39,17 +37,10 @@ describe('store() checks its target before it uses the upload up', () => {
     clock = new TestClock();
     clock.freeze();
     uploadsDisk = memory('uploads');
-    connections = new Connections({ connections: { default: { driver: 'sqlite', database: join(directory, 'uploads.sqlite'), managed: false } }, root: directory, logger: silent });
-    await sql`
-      create table ${sql.table(UPLOADS_TABLE)} (
-        id varchar(36) primary key, session varchar(64) not null, route varchar(200) not null, field varchar(200) not null,
-        disk varchar(100) not null, key varchar(255) not null, name varchar(255) not null, max_bytes bigint not null, size bigint,
-        created_at bigint not null, expires_at bigint not null, started_at bigint, uploaded_at bigint, consumed_at bigint
-      )
-    `.execute(connections.get());
+    database = await uploadsDatabase(driver, directory);
     uploads = new TemporaryUploads({
       sql,
-      db: (() => connections.get()) as never,
+      db: database.db as never,
       disk: () => uploadsDisk,
       clock,
       keys: [new Uint8Array(32).fill(7)],
@@ -62,7 +53,7 @@ describe('store() checks its target before it uses the upload up', () => {
     });
   });
   afterEach(async () => {
-    await connections.destroy();
+    await database.close();
     rmSync(directory, { recursive: true, force: true });
   });
 

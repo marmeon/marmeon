@@ -52,7 +52,7 @@ describe('an upload kept for later requests of its session', () => {
   const service = (limits: { maxOpen?: number } = {}, on: () => Disk = () => disk) =>
     new TemporaryUploads({
       sql,
-      db: (() => connections.get()) as never,
+      db: (() => ({ db: connections.get(), driver: 'sqlite' })) as never,
       disk: on,
       clock,
       keys: [new Uint8Array(32).fill(7)],
@@ -277,7 +277,7 @@ describe('a kept upload on S3', () => {
     vi.spyOn(disk, 'presignedPost').mockResolvedValue({ url: 'http://store-a.test/uploads', fields: {} });
     const uploads = new TemporaryUploads({
       sql,
-      db: (() => connections.get()) as never,
+      db: (() => ({ db: connections.get(), driver: 'sqlite' })) as never,
       disk: () => disk,
       clock,
       keys: [new Uint8Array(32).fill(7)],

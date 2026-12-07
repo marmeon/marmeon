@@ -367,6 +367,20 @@ export const schedule = defineSchedule((s) => {
 });
 ```
 
+### MySQL
+
+MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` channel and the inbox work once it can. A notification's
+`id` is the table's primary key, so a delivery that runs twice stores no second row: the second run finds the row and stops, and when two runs
+race, the second insert fails on the duplicate key and the job runs again. The inbox pages by `created_at` and `id`, so notifications that came in
+the same millisecond keep one order from page to page.
+
+A recipient's `type` must be a string: MySQL compares a number with text as numbers, so the store refuses anything else with a `NotificationError`.
+
+The table must be exactly what the migration of `make:notifications-table` creates: the same columns and types, text columns that compare byte
+by byte (the recipients `Ab` and `ab` stay two recipients, and one never reads the other's notifications), one unique index on `id`, the same
+other indexes, no foreign keys, no triggers (a trigger is only visible to a role with the `TRIGGER` privilege on the table, see [MySQL](database.md#the-catalog-of-mysql)) and the InnoDB engine. On first use the store compares them and refuses a table that differs, before it
+writes anything, with error [D6](errors.md#server-error-codes) that names the first difference and the statement that fixes it.
+
 ## Testing
 
 A test app replaces `Notifications` with a fake. A send is checked as for real and recorded, and `deliver()` delivers what was

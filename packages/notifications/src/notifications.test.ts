@@ -1,11 +1,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { createApplication, Logger } from '@marmeon/core';
-import { Connections, DatabaseServiceProvider, InvalidCursorError, sql } from '@marmeon/database';
+import { Connections, DatabaseServiceProvider, InvalidCursorError, isUniqueViolation, sql } from '@marmeon/database';
 import { Encrypter } from '@marmeon/encryption';
 import { Queue } from '@marmeon/queue';
 import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { drivers, Faxed, KEY, Members, notificationApp, OrderShipped, ShippedMail, silent, Welcome, type TestApp } from './__fixtures__/app.ts';
+import { drivers, driversWithMysql, Faxed, KEY, Members, notificationApp, OrderShipped, ShippedMail, silent, Welcome, type TestApp } from './__fixtures__/app.ts';
 import { Inbox, notificationData } from './inbox.ts';
 import { NotificationChannels } from './channels.ts';
 import { NotificationFake } from './fake.ts';
@@ -47,7 +47,8 @@ const output = () => {
   return { lines, output: { line: push, success: push, error: push, warn: push, info: push } as never };
 };
 
-describe.each(drivers)('notifications on %s', (driver) => {
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
+describe.each(driversWithMysql)('notifications on %s', (driver) => {
   describe('send → marmeon.notification → channels', () => {
     it('queues one encrypted job per recipient, then a worker writes the row and queues the mail in the recipient\'s language', async () => {
       const application = await app(driver);
@@ -197,7 +198,8 @@ describe.each(drivers)('notifications on %s', (driver) => {
       application.mail.assertQueuedCount(ShippedMail, 1);
     });
 
-    it('is queued with the transaction around it — gone after a rollback', async () => {
+    // A database queue is not selectable on MySQL by an app yet: the queue's own suites cover it there.
+    it.skipIf(driver === 'mysql')('is queued with the transaction around it — gone after a rollback', async () => {
       const application = await app(driver, { queue: 'database' });
       const connections = application.container.make(Connections);
       await expect(
@@ -210,7 +212,7 @@ describe.each(drivers)('notifications on %s', (driver) => {
       expect(jobs).toEqual([]);
     });
 
-    it('keeps the data out of the jobs table in plain text (encrypted)', async () => {
+    it.skipIf(driver === 'mysql')('keeps the data out of the jobs table in plain text (encrypted)', async () => {
       const application = await app(driver, { queue: 'database' });
       await application.container.make(Notifications).send(ada, OrderShipped, { orderId: 'o-plain-text-7', carrier: 'secret-carrier' });
       const { rows: jobs } = await sql<{ payload: string }>`select payload from jobs`.execute(application.connections.get());
@@ -384,6 +386,54 @@ describe.each(drivers)('notifications on %s', (driver) => {
     it('takes an id that is no notification\'s for none (no database error on Postgres\'s uuid column)', async () => {
       const { inbox } = await seeded();
       for (const id of ['1', 'not-a-uuid', "' or 1=1 --", '']) expect(await inbox.markRead(ada, id)).toBe(false);
+    });
+
+    it('pages over rows that share one created_at by (created_at, id), newest first — no row twice, none skipped', async () => {
+      const application = await app(driver);
+      application.clock.freeze();
+      const store = application.container.make(NotificationStore);
+      const encrypter = application.container.make(Encrypter);
+      const ids = Array.from({ length: 7 }, () => crypto.randomUUID());
+      for (const id of ids) await store.insert({ id, recipient: ada, type: 'shop.welcome', data: { code: id } });
+      const seen: string[] = [];
+      for (let cursor: string | null = null, pages = 0; pages < 10; pages++) {
+        const page = await store.page(ada, { perPage: 3, cursor, encrypter });
+        seen.push(...page.data.map((row) => row.id));
+        if (page.meta.nextCursor === null) break;
+        cursor = page.meta.nextCursor;
+      }
+      expect(seen).toEqual([...ids].sort().reverse());
+    });
+
+    it('refuses a recipient whose type is no string, before any statement — MySQL would compare it with every kind of recipient', async () => {
+      const application = await app(driver);
+      const store = application.container.make(NotificationStore);
+      await store.insert({ id: crypto.randomUUID(), recipient: ada, type: 'shop.welcome', data: {} });
+      const number = { type: 0, id: 1 } as never;
+      const refusal = /A recipient's type is a string/;
+      await expect(store.count(number)).rejects.toThrow(refusal);
+      await expect(store.list(number)).rejects.toThrow(refusal);
+      await expect(store.markAllRead(number)).rejects.toThrow(refusal);
+      await expect(store.deleteAll(number)).rejects.toThrow(refusal);
+      await expect(store.markRead(number, crypto.randomUUID())).rejects.toThrow(refusal);
+      await expect(store.delete(number, crypto.randomUUID())).rejects.toThrow(refusal);
+      await expect(store.page(number, { encrypter: application.container.make(Encrypter) })).rejects.toThrow(refusal);
+      await expect(store.insert({ id: crypto.randomUUID(), recipient: number, type: 'shop.welcome', data: {} })).rejects.toThrow(refusal);
+      expect(await rows(application)).toHaveLength(1);
+    });
+
+    it('stores no second row when one id is delivered twice — the id is the key', async () => {
+      const application = await app(driver);
+      const store = application.container.make(NotificationStore);
+      const id = crypto.randomUUID();
+      await store.insert({ id, recipient: ada, type: 'shop.welcome', data: { code: 'first' } });
+      expect(await store.exists(id)).toBe(true);
+      const error = await store.insert({ id, recipient: ada, type: 'shop.welcome', data: { code: 'second' } }).then(() => undefined, (failure: unknown) => failure);
+      expect(error).toBeDefined();
+      expect(isUniqueViolation(error)).toBe(true);
+      const stored = await rows(application);
+      expect(stored).toHaveLength(1);
+      expect(stored[0]!.data).toEqual({ code: 'first' });
     });
 
     it('keeps a read notification read with its first time', async () => {

@@ -229,7 +229,7 @@ describe('this repository', () => {
 
   it('runs every test file that uses the MySQL helpers on MySQL: such a file names the variable itself, since the helper spells it in pieces', () => {
     // In pieces: this file would be one of the files it looks for.
-    const helpers = new RegExp(`\\b(?:drivers${'With'}Mysql|with${'Mysql'}|queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'}|set${'Cases'})\\b`);
+    const helpers = new RegExp(`\\b(?:drivers${'With'}Mysql|with${'Mysql'}|queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'}|set${'Cases'}|mysql${'Uploads'}|fresh${'Mysql'}|mysql${'Connections'}|uploads${'Migrator'}|notifications${'Migrator'}|upload${'Drivers'}|uploads${'Database'})\\b`);
     const using = candidates.filter((file) => file !== 'scripts/test/services.test.ts' && helpers.test(readFileSync(join(repo, file), 'utf8')));
     expect(using.length).toBeGreaterThan(5);
     expect(using.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);
@@ -257,6 +257,12 @@ describe('this repository', () => {
       'packages/queue/src/heartbeat-mysql.test.ts',
       'packages/queue/src/mysql-cache.test.ts',
     ]) {
+      expect(selection.get(file)!.has('mysql'), file).toBe(true);
+    }
+  });
+
+  it('runs the uploads and notifications suites that have MySQL cases on MySQL', () => {
+    for (const file of ['packages/storage/src/uploads-mysql.test.ts', 'packages/notifications/src/notifications-mysql.test.ts', 'packages/notifications/src/notifications.test.ts', 'packages/storage/src/uploads-prune.test.ts', 'packages/storage/src/uploads-store.test.ts']) {
       expect(selection.get(file)!.has('mysql'), file).toBe(true);
     }
   });

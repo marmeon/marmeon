@@ -1,12 +1,13 @@
 import type { Clock } from '@marmeon/core';
 import { cursorPaginate, sql, type Connections, type CursorEncrypter, type CursorPaginated } from '@marmeon/database';
-import { requireDriver } from '@marmeon/database/internal';
+import { requireDriver, requireMysqlTables, type MysqlTableShape } from '@marmeon/database/internal';
 import type { AnyRecipient } from './notification.ts';
+import { NotificationError } from './registry.ts';
 
 /** The table `marmeon make:notifications-table` creates (the app owns the migration; this package types it itself). */
 export const NOTIFICATIONS_TABLE = 'notifications';
 /** The database drivers the store's SQL is written for. */
-export const NOTIFICATION_STORE_DRIVERS = ['sqlite', 'pgsql'] as const;
+export const NOTIFICATION_STORE_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
 /** What the database channel says of a connection on a driver the store has no SQL for. */
 export const NOTIFICATION_STORE_FEATURE = { what: 'The database channel of notifications' };
 /** The columns the store reads and writes; readiness is red while the table lacks one. */
@@ -22,6 +23,28 @@ interface NotificationTable {
   created_at: string | Date;
 }
 type Tables = { [NOTIFICATIONS_TABLE]: NotificationTable };
+
+/**
+ * The table as the migration of `marmeon make:notifications-table` creates it on MySQL. The store refuses a table that differs, on first use (D6):
+ * a notification stays with its recipient only while `recipient_type` and `recipient_id` compare byte by byte. The test of the stub migration on MySQL
+ * compares this with the database.
+ */
+export const NOTIFICATIONS_TABLE_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: NOTIFICATIONS_TABLE,
+    columns: [
+      { name: 'id', type: 'char(36)', nullable: false, text: true },
+      { name: 'recipient_type', type: 'varchar(64)', nullable: false, text: true },
+      { name: 'recipient_id', type: 'varchar(64)', nullable: false, text: true },
+      { name: 'type', type: 'varchar(255)', nullable: false, text: true },
+      { name: 'data', type: 'json', nullable: false, text: false },
+      { name: 'read_at', type: 'datetime(3)', nullable: true, text: false },
+      { name: 'created_at', type: 'datetime(3)', nullable: false, text: false },
+    ],
+    unique: ['id'],
+    indexes: [['recipient_type', 'recipient_id', 'read_at'], ['recipient_type', 'recipient_id', 'created_at'], ['read_at'], ['created_at']],
+  },
+];
 
 /** A notification as the inbox reads it: its id, its name (`static notification`), what `toDatabase()` returned, when it was read and came (ISO-8601, UTC). */
 export interface StoredNotification {
@@ -51,6 +74,7 @@ export class NotificationStore {
   readonly #connections: Connections;
   readonly #connection: string;
   readonly #clock: Clock;
+  #tableChecked: Promise<void> | undefined;
 
   /** @internal Built by the container. */
   constructor(connections: Connections, connection: string, clock: Clock) {
@@ -65,7 +89,9 @@ export class NotificationStore {
   }
 
   async insert(row: { readonly id: string; readonly recipient: AnyRecipient; readonly type: string; readonly data: unknown }): Promise<void> {
-    await this.#db()
+    checkType(row.recipient);
+    const db = await this.#db();
+    await db
       .insertInto(NOTIFICATIONS_TABLE)
       .values({
         id: row.id,
@@ -82,12 +108,15 @@ export class NotificationStore {
   /** Whether a notification with this id was stored already — a delivery that ran before (at-least-once). */
   async exists(id: string): Promise<boolean> {
     if (!isNotificationId(id)) return false;
-    return (await this.#db().selectFrom(NOTIFICATIONS_TABLE).select('id').where('id', '=', id).executeTakeFirst()) !== undefined;
+    const db = await this.#db();
+    return (await db.selectFrom(NOTIFICATIONS_TABLE).select('id').where('id', '=', id).executeTakeFirst()) !== undefined;
   }
 
   /** The recipient's notifications, newest first — only the unread ones with `unread: true`. */
   async list(recipient: AnyRecipient, { unread = false, limit = 50 }: { unread?: boolean; limit?: number } = {}): Promise<StoredNotification[]> {
-    let query = this.#db()
+    checkType(recipient);
+    const db = await this.#db();
+    let query = db
       .selectFrom(NOTIFICATIONS_TABLE)
       .select(['id', 'type', 'data', 'read_at', 'created_at'])
       .where('recipient_type', '=', recipient.type)
@@ -102,7 +131,9 @@ export class NotificationStore {
    * "load more". A cursor that is not one of this list's answers 400.
    */
   async page(recipient: AnyRecipient, { cursor, perPage = 20, encrypter }: { cursor?: string | null | undefined; perPage?: number; encrypter: CursorEncrypter }): Promise<CursorPaginated<StoredNotification>> {
-    const query = this.#db()
+    checkType(recipient);
+    const db = await this.#db();
+    const query = db
       .selectFrom(NOTIFICATIONS_TABLE)
       .select(['id', 'type', 'data', 'read_at', 'created_at'])
       .where('recipient_type', '=', recipient.type)
@@ -115,8 +146,10 @@ export class NotificationStore {
 
   /** Deletes one of the recipient's notifications. `false` when the recipient has none with this id — someone else's is no different from none. */
   async delete(recipient: AnyRecipient, id: string): Promise<boolean> {
+    checkType(recipient);
     if (!isNotificationId(id)) return false;
-    const result = await this.#db()
+    const db = await this.#db();
+    const result = await db
       .deleteFrom(NOTIFICATIONS_TABLE)
       .where('recipient_type', '=', recipient.type)
       .where('recipient_id', '=', String(recipient.id))
@@ -127,7 +160,9 @@ export class NotificationStore {
 
   /** Deletes all of the recipient's notifications — how many. */
   async deleteAll(recipient: AnyRecipient): Promise<number> {
-    const result = await this.#db()
+    checkType(recipient);
+    const db = await this.#db();
+    const result = await db
       .deleteFrom(NOTIFICATIONS_TABLE)
       .where('recipient_type', '=', recipient.type)
       .where('recipient_id', '=', String(recipient.id))
@@ -137,7 +172,9 @@ export class NotificationStore {
 
   /** How many of the recipient's notifications are unread. */
   async count(recipient: AnyRecipient): Promise<number> {
-    const row = await this.#db()
+    checkType(recipient);
+    const db = await this.#db();
+    const row = await db
       .selectFrom(NOTIFICATIONS_TABLE)
       .select((eb) => eb.fn.countAll<number | string>().as('count'))
       .where('recipient_type', '=', recipient.type)
@@ -152,9 +189,11 @@ export class NotificationStore {
    * recipient has no notification with this id — someone else's is no different from none.
    */
   async markRead(recipient: AnyRecipient, id: string): Promise<boolean> {
+    checkType(recipient);
     if (!isNotificationId(id)) return false;
     const now = new Date(this.#clock.now());
-    const result = await this.#db()
+    const db = await this.#db();
+    const result = await db
       .updateTable(NOTIFICATIONS_TABLE)
       .set({ read_at: sql<Date>`coalesce(read_at, ${now})` })
       .where('recipient_type', '=', recipient.type)
@@ -166,7 +205,9 @@ export class NotificationStore {
 
   /** Marks all of the recipient's unread notifications read — how many. */
   async markAllRead(recipient: AnyRecipient): Promise<number> {
-    const result = await this.#db()
+    checkType(recipient);
+    const db = await this.#db();
+    const result = await db
       .updateTable(NOTIFICATIONS_TABLE)
       .set({ read_at: new Date(this.#clock.now()) })
       .where('recipient_type', '=', recipient.type)
@@ -181,7 +222,8 @@ export class NotificationStore {
    * that came before it (left alone by default: unread is unread). How many.
    */
   async prune({ readBefore, unreadBefore }: { readBefore: Date; unreadBefore?: Date | undefined }): Promise<number> {
-    const result = await this.#db()
+    const db = await this.#db();
+    const result = await db
       .deleteFrom(NOTIFICATIONS_TABLE)
       .where((eb) =>
         eb.or([
@@ -193,11 +235,25 @@ export class NotificationStore {
     return Number(result.numDeletedRows);
   }
 
-  #db() {
+  async #db() {
     // Before the connection is opened: a driver the store has no SQL for gets none.
-    requireDriver(this.#connections.options(this.#connection).driver, NOTIFICATION_STORE_DRIVERS, NOTIFICATION_STORE_FEATURE);
-    return this.#connections.get<Tables>(this.#connection);
+    const driver = requireDriver(this.#connections.options(this.#connection).driver, NOTIFICATION_STORE_DRIVERS, NOTIFICATION_STORE_FEATURE);
+    const db = this.#connections.get<Tables>(this.#connection);
+    if (driver === 'mysql') {
+      // Once, before the first statement: on MySQL a recipient is the same recipient only in a table of the shape the migration creates. A failed check runs again.
+      this.#tableChecked ??= requireMysqlTables(db, NOTIFICATIONS_TABLE_SHAPES, { what: 'the database channel of notifications', command: 'marmeon make:notifications-table' }).catch((error: unknown) => {
+        this.#tableChecked = undefined;
+        throw error;
+      });
+      await this.#tableChecked;
+    }
+    return db;
   }
+}
+
+/** A recipient's kind is a string: MySQL compares a number with text as numbers, so `0` equals every kind that does not start with a digit (`'user'`, `'member'`). */
+function checkType(recipient: AnyRecipient): void {
+  if (typeof recipient.type !== 'string') throw new NotificationError(`A recipient's type is a string — the kind of recipient, e.g. 'user' — not ${typeof recipient.type}.`);
 }
 
 function iso(value: string | Date | null): string | null {

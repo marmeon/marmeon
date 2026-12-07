@@ -151,7 +151,7 @@ describe.skipIf(!PGSQL_URL)('temporary uploads on Postgres, beside the app’s t
     const connection = app.container.make(Connections).get();
     const uploads = new TemporaryUploads({
       sql,
-      db: (() => connection) as never,
+      db: (() => ({ db: connection, driver: 'pgsql' })) as never,
       disk: () => disk,
       clock,
       keys: [new Uint8Array(32).fill(7)],
