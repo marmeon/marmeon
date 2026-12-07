@@ -7,7 +7,7 @@ Probe run on 2026-12-07 in a Claude Code cloud session, starting from commit `83
 
 | Question | Answer |
 | --- | --- |
-| Commits signed? | Yes, by default. `/root/.gitconfig` sets `commit.gpgsign=true` with `gpg.format=ssh` and `gpg.ssh.program=/tmp/code-sign` (a symlink to `/opt/env-runner/environment-manager`), so the environment's runner signs each commit. Signer and status of this commit are in step 8. |
+| Commits signed? | Yes, by default. `/root/.gitconfig` sets `commit.gpgsign=true` with `gpg.format=ssh` and `gpg.ssh.program=/tmp/code-sign` (a symlink to `/opt/env-runner/environment-manager`), so the environment's runner signs each commit (SSH, ed25519). **GitHub shows it as Verified** (`reason: valid`), attributed to the GitHub account `claude` (step 9). |
 | Git author | `Claude <noreply@anthropic.com>` (set in `/root/.gitconfig`), not Max. |
 | DCO sign-off (`-s`) | Works. The trailer uses that same identity: `Signed-off-by: Claude <noreply@anthropic.com>` (see step 8). |
 | Node 26 | Not preinstalled (the default is `/opt/node22`, v22.23.5). The official v26.10.0 tarball downloads in 0.6 s, its sha256 matches, and it unpacks in 3 s. It ships **no corepack**. |
@@ -219,3 +219,23 @@ Signed-off-by: Claude <noreply@anthropic.com>
   check that requires the sign-off to match the author passes, but the identity is Claude's, not Max's.
 - The `Co-Authored-By` and `Claude-Session` trailers come from the session's commit attribution rule.
 - GitHub's verdict on the signature (Verified or Unverified) is recorded in step 9 after the push.
+
+## 9. Push and GitHub verification
+
+`git push -u origin cloud-probe-env` succeeded on the first try and created the branch. The remote's output also
+says GitHub found 3 moderate Dependabot vulnerabilities on the default branch.
+
+`gh api repos/marmeon/marmeon/commits/dca85d0… --jq .commit.verification` for the amended commit:
+
+```
+verified=true  reason=valid  verified_at=2026-12-07T15:41:56Z
+author=Claude <noreply@anthropic.com> (GitHub login: claude)
+committer=Claude <noreply@anthropic.com> (GitHub login: claude)
+```
+
+The runner's commits pass vigilant mode as **Verified**, but they are authored, committed and signed off as the
+`claude` account, not as Max. To make commits appear as Max's, set `user.name`/`user.email`, which probably
+breaks the signature match: the runner's key belongs to `claude`, so GitHub would likely show such a commit as
+Unverified. This probe did not test that.
+
+This section was added in a follow-up commit (not an amend), so the push stays a fast-forward.
