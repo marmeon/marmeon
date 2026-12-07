@@ -165,8 +165,9 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   /**
    * MySQL: the same change, in one transaction at READ COMMITTED. The account's row of `email_changes` is locked first (`select … for update`, which makes
    * two requests for one account follow each other when a row exists), then the account is read: a plain `insert … select` when there was no row, an `update` when there was one, and the
-   * key check (`where` of the select, `exists` of the update) is part of the statement that writes, so a key that has changed writes nothing. The account's row comes
-   * second, the order in which a new password takes them. There is no `on duplicate key update`: it acts on any unique key of the table and would rewrite another account's row.
+   * key check (`where` of the select, `exists` of the update) is part of the statement that writes, so a key that has changed writes nothing. Called from `EmailChange.request()`, the claim
+   * has already locked the account's row in `users` before this locks `email_changes`; a new password takes them the other way round (`email_changes`, then `users`), so the two
+   * can deadlock, on Postgres too, and neither retries (see docs/authentication.md#mysql). There is no `on duplicate key update`: it acts on any unique key of the table and would rewrite another account's row.
    * What this call wrote is read back by the account and the hash of its own token. Two requests for an account without a row both insert: the second one fails with a
    * duplicate key, and the whole transaction runs again, three attempts in all. Each attempt is a transaction of its own, or a savepoint inside the app's, which a failed
    * attempt rolls back to, so the retry also holds when `create` runs inside another transaction.
