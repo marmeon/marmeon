@@ -1,7 +1,8 @@
 import { ConsoleLogger, ok, type Logger } from '@marmeon/core';
 import { Connections, sql } from '@marmeon/database';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { freshPgsqlDatabase, PGSQL_URL } from './__fixtures__/databases.ts';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { freshMysqlDatabase, freshPgsqlDatabase, MYSQL_URL, PGSQL_URL } from './__fixtures__/databases.ts';
+import { claimTransaction } from './mysql.ts';
 import { rotateSessionKey } from './account-sessions.ts';
 import type { AuthUser, Credentials, UserProvider } from './index.ts';
 
@@ -41,57 +42,83 @@ class Accounts implements UserProvider {
   }
 }
 
-// Postgres only (`pnpm test:pgsql`): the row lock is what makes `Auth[CLAIM_ACCOUNT]` hold an ending back until the factor is stored.
-describe.skipIf(!PGSQL_URL)('the account row while a factor is stored (pgsql)', () => {
-  let connections: Connections;
-  let drop: () => Promise<void>;
+// Postgres and MySQL (`pnpm test:pgsql`, and `pnpm test:mysql` when MARMEON_TEST_MYSQL_URL is set): the row lock is what makes `Auth[CLAIM_ACCOUNT]` hold an ending back until the factor is stored.
+const targets = [...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
 
-  beforeAll(async () => {
-    const fresh = await freshPgsqlDatabase();
-    drop = fresh.drop;
-    connections = new Connections({ connections: { default: { driver: 'pgsql', url: fresh.url, poolMax: 3, managed: false } }, root: '/', logger: silent });
-    await sql`create table accounts (id integer primary key, session_key text)`.execute(connections.get());
-    await sql`insert into accounts (id, session_key) values (1, 'first-key')`.execute(connections.get());
-  });
+describe.skipIf(targets.length === 0)('the account row while a factor is stored', () => {
+  describe.each(targets)('on %s', (driver) => {
+    let connections: Connections;
+    let other: Connections;
+    let drop: () => Promise<void>;
 
-  afterAll(async () => {
-    await connections.destroy();
-    await drop();
-  });
+    beforeAll(async () => {
+      const fresh = await (driver === 'pgsql' ? freshPgsqlDatabase() : freshMysqlDatabase());
+      drop = fresh.drop;
+      connections = new Connections({ connections: { default: { driver, url: fresh.url, poolMax: 3, managed: false } }, root: '/', logger: silent });
+      // A second pool: what it does is never part of a transaction of `connections`.
+      other = new Connections({ connections: { default: { driver, url: fresh.url, poolMax: 2, managed: false } }, root: '/', logger: silent });
+      await sql`create table accounts (id integer primary key, session_key ${sql.raw(driver === 'pgsql' ? 'text' : 'varchar(64)')})`.execute(connections.get());
+    }, 60_000);
 
-  it('holds AccountSessions.end() back until the transaction that stores the factor has committed', async () => {
-    const users = new Accounts(connections);
-    let locked!: () => void;
-    const holding = new Promise<void>((resolve) => (locked = resolve));
-    let release!: () => void;
-    const released = new Promise<void>((resolve) => (release = resolve));
-
-    const storing = connections.transaction(async () => {
-      expect(await users.updateSessionKey(1, 'first-key', 'first-key')).toBe(true); // the claim: same key, row locked until the commit
-      locked();
-      await released;
-      return ok(undefined);
+    beforeEach(async () => {
+      await sql`delete from accounts`.execute(connections.get());
+      await sql`insert into accounts (id, session_key) values (1, 'first-key')`.execute(connections.get());
     });
-    await holding;
 
-    let ended = false;
-    const ending = rotateSessionKey(users, 1, undefined, 'AccountSessions.end()').then((result) => {
-      ended = true;
-      return result;
+    afterAll(async () => {
+      await other.destroy();
+      await connections.destroy();
+      await drop();
+    }, 60_000);
+
+    it('holds AccountSessions.end() back until the transaction that stores the factor has committed', async () => {
+      const users = new Accounts(connections);
+      let locked!: () => void;
+      const holding = new Promise<void>((resolve) => (locked = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+
+      const storing = connections.transaction(async () => {
+        expect(await users.updateSessionKey(1, 'first-key', 'first-key')).toBe(true); // the claim: same key, row locked until the commit
+        locked();
+        await released;
+        return ok(undefined);
+      });
+      await holding;
+
+      let ended = false;
+      const ending = rotateSessionKey(users, 1, undefined, 'AccountSessions.end()').then((result) => {
+        ended = true;
+        return result;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(ended, 'the ending waits for the row').toBe(false);
+
+      release();
+      await storing;
+      expect((await ending).kind).toBe('rotated');
+      expect((await users.findById(1))?.sessionKey).not.toBe('first-key');
     });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(ended, 'the ending waits for the row').toBe(false);
 
-    release();
-    await storing;
-    expect((await ending).kind).toBe('rotated');
-    expect((await users.findById(1))?.sessionKey).not.toBe('first-key');
-  });
+    it('makes the claim fail when the ending came first', async () => {
+      const users = new Accounts(connections);
+      await rotateSessionKey(users, 1, undefined, 'AccountSessions.end()');
+      const claimed = await connections.transaction(async () => users.updateSessionKey(1, 'first-key', 'first-key'));
+      expect(claimed).toBe(false);
+    });
 
-  it('makes the claim fail when the ending came first', async () => {
-    const users = new Accounts(connections);
-    await rotateSessionKey(users, 1, undefined, 'AccountSessions.end()');
-    const claimed = await connections.transaction(async () => users.updateSessionKey(1, 'first-key', 'first-key'));
-    expect(claimed).toBe(false);
+    // The claim of an account without a session key takes no lock: its decision is the re-read of the account (`#fits`), which must see an ending that
+    // committed after the transaction began — on MySQL a plain read of a REPEATABLE READ transaction keeps the snapshot of the first read.
+    it.runIf(driver === 'mysql')('sees a session that ended after the claim\'s transaction began, when the account has no key to lock', async () => {
+      await sql`update accounts set session_key = null where id = 1`.execute(connections.get());
+      const users = new Accounts(connections);
+      const ending = new Accounts(other);
+      const seen = await claimTransaction(connections, async () => {
+        expect((await users.findById(1))?.sessionKey, 'the first read of the request').toBeNull();
+        expect((await rotateSessionKey(ending, 1, undefined, 'AccountSessions.end()')).kind).toBe('rotated');
+        return (await users.findById(1))?.sessionKey; // the re-read of the claim
+      });
+      expect(seen).not.toBeNull();
+    });
   });
 });

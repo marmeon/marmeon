@@ -1,9 +1,11 @@
 import { SystemClock } from '@marmeon/core';
 import { secret, type Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from '../__fixtures__/table-sets.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore, type RecoveryCodeTable, type TwoFactorTable } from './store.ts';
+
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
 // Each case runs on a set of tables (the app's, then a prefixed one) with the other set holding a factor and codes of the same account, which must come out unchanged.
 describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setName) => {
@@ -18,8 +20,8 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
     store = new TwoFactorStore(connections, new SystemClock(), optionsFor(own).twoFactor);
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     for (const table of [own.twoFactor, own.recoveryCodes, other.twoFactor, other.recoveryCodes]) await connections.get<any>().deleteFrom(table).execute();
     const others = new TwoFactorStore(connections, new SystemClock(), optionsFor(other).twoFactor);
@@ -212,7 +214,7 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
   });
 });
 
-describe.each(drivers)('TwoFactorStore on tables of its own on %s', (driver) => {
+describe.each(driversWithMysql)('TwoFactorStore on tables of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const tables = { twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' };
@@ -220,8 +222,8 @@ describe.each(drivers)('TwoFactorStore on tables of its own on %s', (driver) => 
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     for (const table of [TWO_FACTOR_TABLE, RECOVERY_CODES_TABLE, tables.twoFactor, tables.recoveryCodes]) await connections.get<any>().deleteFrom(table).execute();
   });

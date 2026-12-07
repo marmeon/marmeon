@@ -1,9 +1,11 @@
 import { TestClock } from '@marmeon/core/testing';
 import type { Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from './__fixtures__/table-sets.ts';
 import { DatabaseSignIns, SEEN_GRANULARITY_SECONDS, SIGN_INS_TABLE, type SignInsTable, type SignInWindow } from './sign-ins.ts';
+
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
 const WINDOW: SignInWindow = { idleSeconds: 3600, maxSeconds: 86_400 };
 const FINGERPRINT = 'f'.repeat(43);
@@ -26,8 +28,8 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await connections.get<any>().deleteFrom(own.signIns).execute();
     await connections.get<any>().deleteFrom(other.signIns).execute();
@@ -199,15 +201,15 @@ describe.each(setCases)('DatabaseSignIns on %s, on the %s tables', (driver, setN
   });
 });
 
-describe.each(drivers)('DatabaseSignIns on tables of its own on %s', (driver) => {
+describe.each(driversWithMysql)('DatabaseSignIns on tables of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const count = async (table: string) => (await connections.get<any>().selectFrom(table).selectAll().execute()).length;
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await connections.get<any>().deleteFrom(SIGN_INS_TABLE).execute();
     await connections.get<any>().deleteFrom('office_sign_ins').execute();

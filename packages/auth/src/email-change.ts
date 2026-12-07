@@ -3,6 +3,7 @@ import { Clock, commitAnyway, err, EventDispatcher, ok, type Result } from '@mar
 import { Connections } from '@marmeon/database';
 import { Session } from '@marmeon/session';
 import { ACCOUNT_STILL_CLAIMED, Auth, CLAIM_ACCOUNT, VERIFIED_SESSION_KEY } from './auth.ts';
+import { claimTransaction, readCommittedTransaction, refuseInTransaction } from './mysql.ts';
 import { AuthConfig } from './config.ts';
 import { EmailChangeStore } from './email-changes.ts';
 import { EmailChanged } from './events.ts';
@@ -95,8 +96,10 @@ export class EmailChange {
    * address and one another account has, which this method never asks about — and the answer is `{ pending: true }`. With
    * `AUTH_PRIVATE_REGISTRATION=false`, `apply` writes the address at once (unverified): `duplicate` is the `err`, a missing account throws.
    * Throws when the session ended while the password was checked (a new password, `AccountSessions.end()`): nothing is stored then.
+   * On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
   async request<U>(email: string, currentPassword: string, handlers: EmailChangeHandlers<U>): Promise<Result<EmailChangeRequested<U>, RequestEmailChangeError>> {
+    refuseInTransaction(this.#connections, 'EmailChange.request()');
     const user = await this.#requireUser('request');
     const userId = idOf(user);
     // Also without the route's confirmedSecondFactor(): a route added by hand must not skip the factor. A passkey alone can confirm sudo mode.
@@ -109,7 +112,7 @@ export class EmailChange {
 
     if (!this.#config.privateRegistration) {
       // The session must still fit the account when the address is written, as when a link is stored: the lock is held until the commit.
-      const applied = await this.#connections.transaction(async () => ((await this.#auth[CLAIM_ACCOUNT]()) ? handlers.apply(userId, email, null) : undefined));
+      const applied = await claimTransaction(this.#connections, async () => ((await this.#auth[CLAIM_ACCOUNT]()) ? handlers.apply(userId, email, null) : undefined));
       if (applied === undefined) return this.#sessionEnded();
       if (!applied.ok) {
         if (applied.error.kind === 'duplicate') return err({ kind: 'duplicate' });
@@ -132,7 +135,7 @@ export class EmailChange {
 
     // One transaction: the stored change and the mail, or neither. Nothing here asks whether the address has an account.
     // The pause is for a link that was sent: nothing stored or mailed gives it back, so that the retry is not answered with nothing.
-    const stored = await this.#connections.transaction(async () => {
+    const stored = await claimTransaction(this.#connections, async () => {
       const expiresAt = new Date(this.#clock.now() + this.#config.emailChangeMinutes * 60_000);
       const token = await this.#store.create(userId, email, expiresAt, this.#auth[VERIFIED_SESSION_KEY]());
       if (token === undefined) return false;
@@ -179,7 +182,8 @@ export class EmailChange {
     const userId = idOf(user);
     if (linkUserId !== String(userId)) return err({ kind: 'wrong-account' });
     let changed: string | undefined;
-    const confirmed = await this.#connections.transaction(async (): Promise<Result<U, ConfirmEmailChangeError>> => {
+    // No claim of the account here (the link is decided by locking reads), so it joins a transaction of the app; outermost on MySQL it runs at READ COMMITTED. No retry: `apply` has effects of its own.
+    const confirmed = await readCommittedTransaction(this.#connections, async (): Promise<Result<U, ConfirmEmailChangeError>> => {
       const now = new Date(this.#clock.now());
       const email = await this.#store.claim(userId, token, now);
       if (email === undefined) return err({ kind: 'invalid' });

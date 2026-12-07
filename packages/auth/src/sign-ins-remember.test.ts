@@ -5,6 +5,8 @@ import { migratedConnections } from './__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from './__fixtures__/table-sets.ts';
 import { DatabaseSignIns, SIGN_INS_TABLE, type RememberedDevice, type RememberTokenError, type SignInsTable, type SignInWindow } from './sign-ins.ts';
 
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
+
 /** Every row is alive by its session: what a test looks at is the token. */
 const LONG: SignInWindow = { idleSeconds: 365 * 86_400, maxSeconds: 365 * 86_400 };
 const NARROW: SignInWindow = { idleSeconds: 60, maxSeconds: 3600 };
@@ -35,8 +37,8 @@ describe.each(setCases)('the remember-me token of DatabaseSignIns on %s, on the 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
     signIns = new DatabaseSignIns(connections, new SystemClock(), optionsFor(own).signIns);
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await connections.get<any>().deleteFrom(own.signIns).execute();
     await connections.get<any>().deleteFrom(other.signIns).execute();
@@ -451,7 +453,7 @@ describe.each(setCases)('the remember-me token of DatabaseSignIns on %s, on the 
   });
 });
 
-/** Connections whose first delete that names `user_id` throws, once `armed()` says so: the statement that revokes a whole account. */
+/** Connections whose first delete that names `user_id` (or, on MySQL, the ids it locked) throws, once `armed()` says so: the statement that revokes a whole account. */
 function failingOnce(connections: Connections, armed: () => boolean, disarm: () => void): Connections {
   const wrap = (builder: any): any =>
     new Proxy(builder, {
@@ -460,7 +462,7 @@ function failingOnce(connections: Connections, armed: () => boolean, disarm: () 
         if (typeof value !== 'function') return value;
         if (property === 'execute' || property === 'executeTakeFirst') {
           return (...args: unknown[]) => {
-            if (armed() && String(target.compile().sql).includes('"user_id"')) {
+            if (armed() && /["`]user_id["`]|["`]id["`] in \(/.test(String(target.compile().sql))) {
               disarm();
               throw new Error('connection lost');
             }
@@ -494,7 +496,7 @@ function beforeRotation(connections: Connections, armed: () => boolean, hook: ()
         if (typeof value !== 'function') return value;
         if (property === 'execute' || property === 'executeTakeFirst') {
           return async (...args: unknown[]) => {
-            if (armed() && String(target.compile().sql).includes('"remember_previous_validator_hash"')) await hook();
+            if (armed() && /["`]remember_previous_validator_hash["`]/.test(String(target.compile().sql))) await hook();
             return value.apply(target, args);
           };
         }

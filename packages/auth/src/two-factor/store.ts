@@ -1,5 +1,6 @@
 import { Clock } from '@marmeon/core';
-import { Connections, secret, sql, type Generated, type Secret } from '@marmeon/database';
+import { Connections, isUniqueViolation, secret, sql, type Generated, type Secret } from '@marmeon/database';
+import { mysqlTransaction, onMysql } from '../mysql.ts';
 import { storeDatabase } from '../store-drivers.ts';
 import { assertTableName } from '../table-names.ts';
 import type { AuthUserId } from '../user.ts';
@@ -101,6 +102,7 @@ export class TwoFactorStore extends TwoFactorState {
   /** @internal Starts setting up an authenticator with this (encrypted) secret, replacing an unconfirmed attempt. Throws when one is already confirmed: disable it first. */
   async startSetup(userId: AuthUserId, encryptedSecret: string): Promise<void> {
     const now = this.#now();
+    if (onMysql(this.#connections)) return this.#startSetupOnMysql(userId, encryptedSecret, now);
     // One statement decides, so parallel starts (a double click) never collide: the unique index on `user_id` turns the second into an
     // update of the unconfirmed row, and a confirmed row is never touched — then nothing changes and we refuse.
     const result = await this.#db()
@@ -117,6 +119,39 @@ export class TwoFactorStore extends TwoFactorState {
   }
 
   /**
+   * MySQL: the account's row is read with a lock, then inserted (none), updated (unconfirmed) or refused (confirmed), in one transaction. A start that
+   * finds the unique index on `user_id` taken by a parallel one (the insert fails with a duplicate) reads again, at most three times in all: it then
+   * finds the row and updates it. No `on duplicate key update`: its row count cannot tell a row it wrote from one it found, and it would act on
+   * any other unique index of the table.
+   */
+  async #startSetupOnMysql(userId: AuthUserId, encryptedSecret: string, now: Date): Promise<void> {
+    const db = this.#db();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const started = await mysqlTransaction(this.#connections, async () => {
+          const row = await db.selectFrom(this.#twoFactor).select(['id', 'confirmed_at']).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+          if (row === undefined) {
+            await db.insertInto(this.#twoFactor).values({ user_id: userId, secret: encryptedSecret, confirmed_at: null, last_used_step: null, created_at: now, updated_at: now }).execute();
+            return true;
+          }
+          if (row.confirmed_at !== null) return false;
+          const updated = await db
+            .updateTable(this.#twoFactor)
+            .set({ secret: encryptedSecret, last_used_step: null, created_at: now, updated_at: now })
+            .where('id', '=', row.id)
+            .where('confirmed_at', 'is', null)
+            .executeTakeFirst();
+          return updated.numUpdatedRows > 0n;
+        });
+        if (!started) throw new Error('Two-factor authentication with an authenticator app is already on for this account: disable it first.');
+        return;
+      } catch (error) {
+        if (!isUniqueViolation(error) || attempt >= 3) throw error;
+      }
+    }
+  }
+
+  /**
    * @internal
    * Confirms a started setup: the code's `step` counts as used, the secret is stored re-encrypted, and — when this is the
    * account's first factor — its recovery code hashes are stored, all in one transaction. `false` when there is nothing
@@ -128,7 +163,7 @@ export class TwoFactorStore extends TwoFactorState {
    */
   async confirm(userId: AuthUserId, step: number, reencryptedSecret: string, codeHashes: readonly string[] | null): Promise<boolean> {
     const db = this.#db();
-    return this.#connections.transaction(async () => {
+    return this.#transaction(async () => {
       const now = this.#now();
       const result = await db
         .updateTable(this.#twoFactor)
@@ -169,13 +204,13 @@ export class TwoFactorStore extends TwoFactorState {
       .where('used_at', 'is', null)
       .executeTakeFirst();
     if (result.numUpdatedRows === 0n) return undefined;
-    return this.remainingRecoveryCodes(userId);
+    return this.#remaining(userId, onMysql(this.#connections));
   }
 
   /** @internal Replaces every recovery code of the account (spent or not) with these hashes, in one transaction. */
   async replaceRecoveryCodes(userId: AuthUserId, codeHashes: readonly string[]): Promise<void> {
     const db = this.#db();
-    await this.#connections.transaction(async () => {
+    await this.#transaction(async () => {
       // Two requests making new codes at once would interleave their deletes and inserts: the account's row is the lock.
       await db.selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).forUpdate().execute();
       await this.#replaceCodes(userId, codeHashes);
@@ -184,19 +219,23 @@ export class TwoFactorStore extends TwoFactorState {
 
   /** @internal How many recovery codes of the account are unspent; `TwoFactor.status()` reports it. */
   async remainingRecoveryCodes(userId: AuthUserId): Promise<number> {
-    const row = await this.#db()
+    return this.#remaining(userId, false);
+  }
+
+  /** `locking`: on MySQL the count after a write reads what is committed now, not the snapshot of an earlier read of the transaction. */
+  async #remaining(userId: AuthUserId, locking: boolean): Promise<number> {
+    const count = this.#db()
       .selectFrom(this.#recoveryCodes)
       .select((eb) => eb.fn.countAll<number | string>().as('remaining'))
       .where('user_id', '=', userId)
-      .where('used_at', 'is', null)
-      .executeTakeFirstOrThrow();
-    return Number(row.remaining);
+      .where('used_at', 'is', null);
+    return Number((await (locking ? count.forShare() : count).executeTakeFirstOrThrow()).remaining);
   }
 
   /** @internal Removes the authenticator; with `lastFactor` the recovery codes go in the same transaction (they belong to the account's factors, not to this one). */
   async removeTotp(userId: AuthUserId, { lastFactor }: { lastFactor: boolean }): Promise<void> {
     const db = this.#db();
-    await this.#connections.transaction(async () => {
+    await this.#transaction(async () => {
       await db.deleteFrom(this.#twoFactor).where('user_id', '=', userId).execute();
       if (lastFactor) await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
     });
@@ -216,6 +255,11 @@ export class TwoFactorStore extends TwoFactorState {
       .insertInto(this.#recoveryCodes)
       .values(codeHashes.map((hash) => ({ user_id: userId, code_hash: hash, used_at: null, created_at: now, updated_at: now })))
       .execute();
+  }
+
+  /** A transaction; on MySQL a store's own at read committed, which locks no gaps (the recovery codes are deleted and inserted by `user_id`) and runs again after a deadlock. */
+  #transaction<R>(work: () => Promise<R>): Promise<R> {
+    return onMysql(this.#connections) ? mysqlTransaction(this.#connections, work) : this.#connections.transaction(work);
   }
 
   #now(): Date {

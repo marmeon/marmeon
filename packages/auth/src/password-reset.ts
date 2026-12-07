@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Clock, commitAnyway, ContainerError, err, EventDispatcher, ok, type Result } from '@marmeon/core';
 import { Connections, secret, secretEquals, type Secret } from '@marmeon/database';
+import { mysqlTransaction, onMysql, textKey } from './mysql.ts';
 import { storeDatabase } from './store-drivers.ts';
 import { PasswordReset } from './events.ts';
 import { assertHashable, Hasher } from './hashing.ts';
@@ -72,7 +73,7 @@ export async function forgetResetLinks(store: PasswordResetTokenStore, user: obj
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
-/** The default {@link PasswordResetTokenStore}, on the app's `password_reset_tokens` table (or the one named by `table`). */
+/** The default {@link PasswordResetTokenStore}, on the app's `password_reset_tokens` table (or the one named by `table`). On MySQL an address that is not a string throws a `TypeError`: see `docs/authentication.md#mysql`. */
 export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   readonly #connections: Connections;
   readonly #clock: Clock;
@@ -94,20 +95,24 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
 
   async create(email: string, throttleSeconds: number): Promise<Result<string, { readonly kind: 'throttled' }>> {
     const db = this.#db();
+    textKey(this.#connections, email, 'The e-mail address of a reset link');
     const existing = await db.selectFrom(this.#table).select('created_at').where('email', '=', email).executeTakeFirst();
     if (existing && this.#clock.now() - new Date(existing.created_at).getTime() < throttleSeconds * 1000) return err({ kind: 'throttled' });
     const value = randomBytes(32).toString('base64url');
     // The ambient transaction: `db` joins it — and inside a caller's transaction this becomes a savepoint.
-    await this.#connections.transaction(async () => {
+    const replace = async () => {
       await db.deleteFrom(this.#table).where('email', '=', email).execute();
       await db.insertInto(this.#table).values({ email, token_hash: sha256(value), created_at: new Date(this.#clock.now()) }).execute();
-    });
+    };
+    // MySQL: read committed, so that two requests for one address do not lock the gap of a row neither has yet, and a deadlock runs again.
+    await (onMysql(this.#connections) ? mysqlTransaction(this.#connections, replace) : this.#connections.transaction(replace));
     return ok(value);
   }
 
   async consume(email: string, value: string, maxAgeSeconds: number): Promise<Result<void, { readonly kind: 'invalid-token' }>> {
     if (!TOKEN.test(value)) return err({ kind: 'invalid-token' }); // malformed: no query
     const db = this.#db();
+    textKey(this.#connections, email, 'The e-mail address of a reset link');
     const hash = sha256(value);
     const row = await db.selectFrom(this.#table).select((eb) => [secret(eb, 'token_hash'), 'created_at']).where('email', '=', email).executeTakeFirst();
     if (!row) {
@@ -127,6 +132,7 @@ export class DatabasePasswordResetTokens extends PasswordResetTokenStore {
   }
 
   async forget(email: string): Promise<void> {
+    textKey(this.#connections, email, 'The e-mail address of a reset link');
     await this.#db().deleteFrom(this.#table).where('email', '=', email).execute();
   }
 

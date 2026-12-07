@@ -1,0 +1,564 @@
+import { ConsoleLogger, type Logger } from '@marmeon/core';
+import { TestClock } from '@marmeon/core/testing';
+import { Connections, isUniqueViolation, sql } from '@marmeon/database';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { freshMysqlDatabase, migratedConnections, withMysql } from './__fixtures__/databases.ts';
+import { credentialWriter } from './credential-writer.ts';
+import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE } from './email-changes.ts';
+import { claimTransaction, mysqlTransaction } from './mysql.ts';
+import { TwoFactorDisabled } from './events.ts';
+import { NewPassword } from './new-password.ts';
+import type { PasswordHash } from './hashing.ts';
+import { guardContext } from './test-helpers/guard-context.ts';
+import { signInStore, twoFactorState } from './test-helpers/stores.ts';
+import { MemoryUsers } from './test-helpers/users.ts';
+import type { AuthUser } from './user.ts';
+import { PASSKEYS_TABLE, PasskeyStore, type NewPasskey } from './passkeys/store.ts';
+import { DatabaseAccessTokens } from './tokens.ts';
+import { DatabasePasswordResetTokens } from './password-reset.ts';
+import { DatabaseSignIns, SIGN_INS_TABLE } from './sign-ins.ts';
+import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from './two-factor/store.ts';
+import { createHash } from 'node:crypto';
+
+const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
+const HOUR = 3_600_000;
+const KEY = 'k'.repeat(40);
+
+// The cases that need a MySQL server: they run when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`). The contract the stores share is in the suites that run on every driver.
+withMysql('the auth stores on MySQL', () => {
+  let connections: Connections;
+  let other: Connections;
+  let close: () => Promise<void>;
+  const clock = new TestClock();
+  const db = () => connections.get<any>();
+
+  beforeAll(async () => {
+    ({ connections, close } = await migratedConnections('mysql', undefined, () => clock.now()));
+    // A second pool on the same database: what it does is never part of a transaction of `connections`.
+    const options = connections.options() as { url: string };
+    other = new Connections({ connections: { default: { driver: 'mysql', url: options.url, poolMax: 2 } }, root: '/', logger: silent });
+  }, 60_000);
+  afterAll(async () => {
+    await other.destroy();
+    await close();
+  }, 60_000);
+  beforeEach(() => {
+    clock.freeze(Date.parse('2026-10-05T10:00:00Z'));
+  });
+
+  describe('sign-ins', () => {
+    beforeEach(async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+    });
+
+    // The contract of `endAll`: the counts of two calls that overlap add up to the rows that there were. (The statement that decides who reports a theft is the next case.)
+    it('counts each sign-in once when two sign-outs of the same account run at once', async () => {
+      const store = new DatabaseSignIns(connections, clock);
+      for (let at = 0; at < 12; at++) await store.create({ userId: 1, userAgent: undefined });
+      await store.create({ userId: 2, userAgent: undefined });
+      const counts = await Promise.all([store.endAll(1), store.endAll(1)]);
+      expect(counts[0]! + counts[1]!).toBe(12);
+      expect(await db().selectFrom(SIGN_INS_TABLE).select('user_id').execute()).toEqual([{ user_id: 2 }]);
+    });
+
+    it('ends one sign-in for exactly one of two requests that name it', async () => {
+      const store = new DatabaseSignIns(connections, clock);
+      const id = await store.create({ userId: 1, userAgent: undefined });
+      expect((await Promise.all([store.end(1, id), store.end(1, id)])).sort()).toEqual([false, true]);
+    });
+
+    it('reports a copied remember-me cookie to exactly one of the requests that present it, and ends every sign-in of the account and none of another', async () => {
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      for (let at = 0; at < 4; at++) await store.create({ userId: 1, userAgent: undefined });
+      await store.create({ userId: 2, userAgent: undefined });
+      await store.create({ userId: 2, userAgent: undefined });
+      const copied = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const rotated = await store.consume(copied);
+      expect(rotated.ok).toBe(true);
+      clock.travel(60); // the grace for the other tab's request is over
+      const answers = await Promise.all(Array.from({ length: 4 }, () => store.consume(copied)));
+      expect(answers.filter((answer) => !answer.ok && answer.error.kind === 'stolen')).toHaveLength(1);
+      expect(answers.filter((answer) => !answer.ok && answer.error.kind === 'invalid')).toHaveLength(3);
+      expect(await db().selectFrom(SIGN_INS_TABLE).select('user_id').execute()).toEqual([{ user_id: 2 }, { user_id: 2 }]);
+    });
+  });
+
+  describe('changes of address', () => {
+    const OLD_KEY = 'the-key-the-session-was-checked-against-0123456789';
+    const NEW_KEY = 'the-key-after-the-sessions-ended-0123456789abcdef';
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    const changes = () => new DatabaseEmailChanges(connections, clock);
+    const expiry = () => new Date(clock.now() + HOUR);
+
+    beforeEach(async () => {
+      await db().deleteFrom(EMAIL_CHANGES_TABLE).execute();
+      await db().deleteFrom('users').execute();
+      await db().insertInto('users').values({ id: 1, session_key: NEW_KEY }).execute();
+    });
+
+    const held = async (userId: number) => (await sql<{ user_id: number; email: string; token_hash: string }>`select user_id, email, token_hash from email_changes where user_id = ${userId}`.execute(db())).rows;
+
+    // The key check is part of the statement that writes (an `update … where exists`): a key that has changed leaves the row it finds as it is.
+    it('leaves the row of the account alone and returns undefined for a stale session key, when it holds a change already', async () => {
+      const at = expiry();
+      await db().insertInto(EMAIL_CHANGES_TABLE).values({ user_id: 1, email: 'same@example.com', token_hash: hash('held'), session_key: OLD_KEY, expires_at: at, created_at: new Date(clock.now()) }).execute();
+      const before = await db().selectFrom(EMAIL_CHANGES_TABLE).selectAll().execute();
+      expect(await changes().create(1, 'same@example.com', at, OLD_KEY)).toBeUndefined();
+      expect(await changes().create(1, 'other@example.com', at, OLD_KEY)).toBeUndefined();
+      expect(await db().selectFrom(EMAIL_CHANGES_TABLE).selectAll().execute()).toEqual(before);
+      expect((await held(1))[0]!.token_hash).toBe(hash('held'));
+    });
+
+    // The same check in the other statement (`insert … select … where`): nothing is inserted.
+    it('stores nothing and returns undefined for a stale session key, when the account has no change yet', async () => {
+      expect(await changes().create(1, 'new@example.com', expiry(), OLD_KEY)).toBeUndefined();
+      expect(await held(1)).toEqual([]);
+    });
+
+    it('leaves exactly one row when two requests of an account that has none arrive at once, each with the link it was given or a later one', async () => {
+      const [first, second] = await Promise.all([changes().create(1, 'first@example.com', expiry(), NEW_KEY), changes().create(1, 'second@example.com', expiry(), NEW_KEY)]);
+      expect(first).toBeTypeOf('string');
+      expect(second).toBeTypeOf('string');
+      const rows = await held(1);
+      expect(rows).toHaveLength(1);
+      expect([`first@example.com:${hash(first!)}`, `second@example.com:${hash(second!)}`], 'the row is one request\'s, address and link together').toContain(`${rows[0]!.email}:${rows[0]!.token_hash}`);
+    });
+
+    // A copy of the table with a second unique key: an `on duplicate key update` would act on it and rewrite the row of the account that holds the address.
+    it('leaves the row of another account alone when a second unique key of the table is hit', async () => {
+      await db().insertInto('users').values({ id: 2, session_key: NEW_KEY }).execute();
+      const token = (await changes().create(2, 'taken@example.com', expiry(), NEW_KEY))!;
+      await sql`alter table email_changes add unique key email_only (email)`.execute(db());
+      try {
+        await expect(changes().create(1, 'taken@example.com', expiry(), NEW_KEY)).rejects.toSatisfy(isUniqueViolation);
+        expect(await held(1)).toEqual([]);
+        expect(await held(2)).toEqual([{ user_id: 2, email: 'taken@example.com', token_hash: hash(token) }]);
+      } finally {
+        await sql`alter table email_changes drop key email_only`.execute(db());
+      }
+    });
+
+    it('opens one link for exactly one of two requests that use it at once', async () => {
+      const token = (await changes().create(1, 'new@example.com', expiry(), NEW_KEY))!;
+      const answers = await Promise.all([changes().claim(1, token, new Date(clock.now())), changes().claim(1, token, new Date(clock.now()))]);
+      expect(answers.filter((answer) => answer === 'new@example.com')).toHaveLength(1);
+      expect(answers.filter((answer) => answer === undefined)).toHaveLength(1);
+    });
+
+    it('refuses a number for the address: MySQL would compare it with text as a number', async () => {
+      await expect(changes().create(1, 5 as never, expiry(), NEW_KEY)).rejects.toThrow(TypeError);
+      await expect(changes().pending(1, 5 as never, 'v'.repeat(43))).rejects.toThrow(/must be a string/);
+    });
+  });
+
+  describe('reset links', () => {
+    it('refuses a number for the address, which MySQL would compare with text as a number', async () => {
+      const store = new DatabasePasswordResetTokens(connections, clock);
+      await expect(store.create(5 as never, 60)).rejects.toThrow(/must be a string/);
+      await expect(store.consume(5 as never, 'v'.repeat(43), 60)).rejects.toThrow(/must be a string/);
+      await expect(store.forget(5 as never)).rejects.toThrow(/must be a string/);
+    });
+  });
+
+  describe('two-factor', () => {
+    beforeEach(async () => {
+      await db().deleteFrom(TWO_FACTOR_TABLE).execute();
+      await db().deleteFrom(RECOVERY_CODES_TABLE).execute();
+    });
+
+    it('starts a setup once when two starts of one account run at once, and the last secret wins', async () => {
+      const store = new TwoFactorStore(connections, clock);
+      await Promise.all([store.startSetup(1, 'first-secret'), store.startSetup(1, 'second-secret')]);
+      const rows = await db().selectFrom(TWO_FACTOR_TABLE).select('user_id').execute();
+      expect(rows).toHaveLength(1);
+      expect(['first-secret', 'second-secret']).toContain((await store.find(1))!.encryptedSecret);
+    });
+
+    it('leaves a confirmed authenticator alone and refuses the start', async () => {
+      const store = new TwoFactorStore(connections, clock);
+      await store.startSetup(1, 'the-secret');
+      expect(await store.confirm(1, 7, 'the-secret-again', null)).toBe(true);
+      await expect(store.startSetup(1, 'another-secret')).rejects.toThrow(/already on/);
+      expect(await store.find(1)).toMatchObject({ encryptedSecret: 'the-secret-again', confirmed: true, lastUsedStep: 7 });
+    });
+  });
+
+  describe('credentialWriter', () => {
+    beforeAll(async () => {
+      await sql`create table accounts (id integer primary key, password text not null, session_key varchar(64), updated_at datetime(3))`.execute(db());
+    });
+    beforeEach(async () => {
+      await sql`delete from accounts`.execute(db());
+      // Written with the time of the frozen clock: the compare-and-set below sets the very same values and changes no column.
+      await sql`insert into accounts (id, password, session_key, updated_at) values (1, 'hash', ${KEY}, ${new Date(clock.now())})`.execute(db());
+    });
+
+    it('counts a row that matched and changed no column as updated (the connection asks for found rows)', async () => {
+      const result = await db().updateTable('accounts').set({ session_key: KEY, updated_at: new Date(clock.now()) }).where('id', '=', 1).executeTakeFirst();
+      expect(result.numUpdatedRows).toBe(1n);
+    });
+
+    it('takes the row lock with a compare-and-set of the key it already has, and says true', async () => {
+      const writer = credentialWriter(db(), { table: 'accounts' });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const holding = new Promise<void>((resolve) => (locked = resolve));
+      const claiming = connections.transaction(async () => {
+        const held = await writer.updateSessionKey(1, KEY, KEY);
+        locked();
+        await released;
+        return held;
+      });
+      // A claim that fails before it holds the lock fails the test with its own message, instead of leaving `holding` pending.
+      await Promise.race([holding, claiming.then(() => Promise.reject(new Error('the claim ended before it held the lock')))]);
+      // A second connection cannot lock the row, and does not wait to learn it.
+      const nowait = await sql`select id from accounts where id = 1 for update nowait`.execute(other.get<any>()).then(() => undefined, (error: unknown) => error as { errno?: number; cause?: { errno?: number }; message?: string });
+      release();
+      expect(await claiming, 'the same key and the same time: no column changed, and the row counts as updated').toBe(true);
+      expect(nowait?.errno ?? nowait?.cause?.errno, `the row of the claim is locked until the commit (${nowait?.message})`).toBe(3572);
+      const row = (await sql<{ session_key: string }>`select session_key from accounts where id = 1`.execute(db())).rows[0]!;
+      expect(row.session_key).toBe(KEY);
+    });
+  });
+
+  describe('transactions of a claim', () => {
+    it('reads what was committed after the transaction\'s first read, where a plain transaction keeps its snapshot', async () => {
+      await sql`create table claim_reads (id integer primary key)`.execute(db());
+      const count = async () => Number((await sql<{ n: number | string }>`select count(*) as n from claim_reads`.execute(db())).rows[0]!.n);
+      const during = async (run: (work: () => Promise<number[]>) => Promise<number[]>) =>
+        run(async () => {
+          const first = await count();
+          await sql`insert into claim_reads (id) values (${first + 1})`.execute(other.get<any>());
+          return [first, await count()];
+        });
+      const [claimedFirst, claimedAgain] = await during((work) => claimTransaction(connections, work));
+      expect(claimedAgain, 'a claim sees the ending that committed since its first read').toBe(claimedFirst! + 1);
+      // The control: the same steps in a transaction at the server's default level keep the first read's snapshot.
+      const [plainFirst, plainAgain] = await during((work) => connections.transaction(work));
+      expect(plainAgain).toBe(plainFirst);
+    });
+
+    // The claim of an account would read the snapshot of the app's transaction, where a session that ended since is still valid: it refuses.
+    it('refuses to run inside a transaction that is open, and does not call the work', async () => {
+      let called = false;
+      await expect(
+        connections.transaction(() =>
+          claimTransaction(connections, async () => {
+            called = true;
+          }),
+        ),
+      ).rejects.toThrow(/must run outside a database transaction on MySQL/);
+      expect(called).toBe(false);
+    });
+  });
+
+  describe('locking reads after a lock', () => {
+    const passkey = (overrides: Partial<NewPasskey>): NewPasskey => ({
+      userId: 1,
+      userHandle: 'handle-1',
+      credentialId: 'cred-1',
+      publicKey: 'key-1',
+      algorithm: -7,
+      signCount: 0,
+      transports: [],
+      aaguid: '00000000-0000-0000-0000-000000000000',
+      backupEligible: false,
+      backedUp: false,
+      name: 'Laptop',
+      ...overrides,
+    });
+
+    beforeEach(async () => {
+      for (const table of [PASSKEYS_TABLE, TWO_FACTOR_TABLE, RECOVERY_CODES_TABLE]) await db().deleteFrom(table).execute();
+    });
+
+    // A transaction of the app that read before it called the store keeps that snapshot: a plain read after the lock would not see a passkey that was added since, and the removal would take the account's last factor with its recovery codes.
+    it('sees a passkey that another request added after the transaction took its snapshot, when removing one', async () => {
+      const store = new PasskeyStore(connections, clock);
+      const first = await store.create(passkey({}));
+      await new TwoFactorStore(connections, clock).replaceRecoveryCodes(1, ['code-hash']);
+      const removed = await connections.transaction(async () => {
+        await db().selectFrom(PASSKEYS_TABLE).select('id').execute(); // the snapshot
+        const now = new Date(clock.now());
+        await other
+          .get<any>()
+          .insertInto(PASSKEYS_TABLE)
+          .values({ user_id: 1, user_handle: 'handle-1', credential_id: 'cred-2', public_key: 'key-2', algorithm: -7, sign_count: 0, transports: '[]', aaguid: 'a', backup_eligible: false, backed_up: false, name: 'Phone', created_at: now, updated_at: now })
+          .execute();
+        return store.remove(1, first.ok ? first.value.id : -1, { lastFactorAllowed: false });
+      });
+      expect(removed).toEqual({ ok: true, value: { lastFactor: false } });
+      expect(await db().selectFrom(RECOVERY_CODES_TABLE).select('id').execute()).toHaveLength(1);
+    });
+
+    it('sees an authenticator that another request confirmed after the transaction took its snapshot, when removing the last passkey', async () => {
+      const store = new PasskeyStore(connections, clock);
+      const first = await store.create(passkey({}));
+      const totp = new TwoFactorStore(other, clock);
+      const removed = await connections.transaction(async () => {
+        await db().selectFrom(PASSKEYS_TABLE).select('id').execute(); // the snapshot
+        await totp.startSetup(1, 'secret');
+        await totp.confirm(1, 5, 'secret', null);
+        return store.remove(1, first.ok ? first.value.id : -1, { lastFactorAllowed: false });
+      });
+      expect(removed).toEqual({ ok: true, value: { lastFactor: false } });
+    });
+
+    // The other tab's request rotated the token after this transaction took its snapshot: the update of `consume` matches nothing, and its re-read must show the rotation, which makes the cookie the previous validator of the grace.
+    it('lets the cookie of the other tab in after a rotation that landed once the transaction had taken its snapshot', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const copied = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const answer = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot
+        expect((await new DatabaseSignIns(other, clock).consume(copied)).ok, 'the other tab rotates').toBe(true);
+        return store.consume(copied);
+      });
+      expect(answer).toMatchObject({ ok: true, value: { userId: 1, cookie: undefined } });
+    });
+
+    // The app's transaction took its snapshot after a rotation, and another request ended the sign-in since: the cookie of the grace period must not sign in on a row that is gone.
+    it('refuses the previous validator of the grace period when the sign-in was ended after the transaction took its snapshot', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const previous = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      expect((await store.consume(previous)).ok, 'the rotation').toBe(true);
+      const answer = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot, after the rotation
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.consume(previous);
+      });
+      expect(answer).toMatchObject({ ok: false, error: { kind: 'invalid' } });
+    });
+
+    it('says a remember-me cookie of an ended sign-in is not remembered, whatever the snapshot of the transaction', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const cookie = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const remembered = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.remembered(cookie);
+      });
+      expect(remembered).toBe(false);
+    });
+
+    // `rebind()` also decides the theft branch: a rotation by the copy's holder after the snapshot must still be reported, with every sign-in of the account ended.
+    it('reports a theft when the holder of a copy rotated the token after the transaction took its snapshot, and ends every sign-in of the account', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      await store.create({ userId: 1, userAgent: undefined });
+      const first = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const second = await store.consume(first);
+      expect(second.ok && second.value.cookie, 'the first rotation').toBeTruthy();
+      const answer = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot: the first cookie is the previous validator of the grace period
+        const third = await new DatabaseSignIns(other, clock).consume((second as { value: { cookie: string } }).value.cookie);
+        expect(third.ok, 'the copy\'s holder rotates again').toBe(true);
+        return store.rebind(1, first, 'fingerprint');
+      });
+      expect(answer).toMatchObject({ ok: false, error: { kind: 'stolen' } });
+      expect(await db().selectFrom(SIGN_INS_TABLE).select('id').execute()).toEqual([]);
+    });
+
+    it('says a sign-in that ended after the transaction took its snapshot is not seen', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const seen = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.seen(1, own, true);
+      });
+      expect(seen).toBe(false);
+    });
+
+    it('says a sign-in that ended after the snapshot is not seen, also without a touch', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const seen = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.seen(1, own, false);
+      });
+      expect(seen).toBe(false);
+    });
+
+    // Both write after they read: a share lock for both would deadlock on the upgrade.
+    it('sees a sign-in for two touching requests at once inside transactions of the app, without a deadlock', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      clock.travel(3600); // past the granularity of the touch
+      const answers = await Promise.all([connections.transaction(() => store.seen(1, own, true)), connections.transaction(() => store.seen(1, own, true))]);
+      expect(answers).toEqual([true, true]);
+    });
+
+    it('gives one rotation and one grace answer when two tabs present one cookie inside transactions of the app, without a deadlock', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const cookie = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const answers = await Promise.all([connections.transaction(() => store.consume(cookie)), connections.transaction(() => store.consume(cookie))]);
+      expect(answers.every((answer) => answer.ok)).toBe(true);
+      const cookies = answers.map((answer) => (answer.ok ? answer.value.cookie : 'failed'));
+      expect(cookies.filter((value) => value === undefined)).toHaveLength(1);
+      expect(cookies.filter((value) => typeof value === 'string')).toHaveLength(1);
+    });
+
+    it('does not open a link for an account whose key changed after the transaction took its snapshot', async () => {
+      const OLD = 'the-key-the-session-was-checked-against-0123456789';
+      await db().deleteFrom(EMAIL_CHANGES_TABLE).execute();
+      await db().deleteFrom('users').execute();
+      await db().insertInto('users').values({ id: 1, session_key: OLD }).execute();
+      const changes = new DatabaseEmailChanges(connections, clock);
+      const token = (await changes.create(1, 'new@example.com', new Date(clock.now() + HOUR), OLD))!;
+      const claimed = await connections.transaction(async () => {
+        await db().selectFrom('users').select('id').execute(); // the snapshot
+        await sql`update users set session_key = ${'a-key-written-by-the-end-of-the-sessions-0123456'} where id = 1`.execute(other.get<any>());
+        return changes.claim(1, token, new Date(clock.now()));
+      });
+      expect(claimed).toBeUndefined();
+      expect((await db().selectFrom(EMAIL_CHANGES_TABLE).select('email').execute()).map((row: { email: string }) => row.email)).toEqual(['new@example.com']);
+    });
+  });
+
+  describe('access tokens', () => {
+    // A connection that does not manage the tables has no migration metadata: the store must not depend on it for the id of a new row.
+    it('creates, finds and revokes a token on a connection that does not manage the tables', async () => {
+      // A database without the record of migrations, as another tool manages it: no projection tells the store which column is the key.
+      const fresh = await freshMysqlDatabase();
+      const unmanaged = new Connections({ connections: { default: { driver: 'mysql', url: fresh.url, poolMax: 2, managed: false } }, root: '/', logger: silent });
+      try {
+        await sql`create table personal_access_tokens (id bigint not null auto_increment primary key, user_id bigint not null, name varchar(255) not null, token_hash varchar(64) not null unique, abilities json not null, last_used_at datetime(3) null, expires_at datetime(3) null, created_at datetime(3) not null, updated_at datetime(3) not null)`.execute(unmanaged.get<any>());
+        const tokens = new DatabaseAccessTokens(unmanaged, { tokenPrefix: 'marmeon_' } as never, clock);
+        const made = await tokens.create(1, 'CI', { abilities: ['read'], expiresIn: null });
+        expect(made.token).toMatchObject({ userId: 1, name: 'CI', abilities: ['read'] });
+        expect(await tokens.find(made.plainText)).toMatchObject({ id: made.token.id, name: 'CI' });
+        expect(await tokens.revoke(1, made.token.id)).toBe(true);
+        expect(await tokens.find(made.plainText)).toBeUndefined();
+      } finally {
+        await unmanaged.destroy();
+        await fresh.drop();
+      }
+    });
+  });
+
+  describe('passkeys', () => {
+    it('refuses a number for the credential id, which MySQL would compare with text as a number', async () => {
+      await expect(new PasskeyStore(connections, clock).findByCredentialId(5 as never)).rejects.toThrow(/must be a string/);
+    });
+  });
+
+  describe('new password', () => {
+    // `removeAll()` of the factors, then the factors read again to tell whether any is left: a removal that committed after the first read must show.
+    it('reads the factors it removed afresh, so that a removal of another request is neither an error nor a missing notice', async () => {
+      await sql`create table held_factors (id integer primary key)`.execute(db());
+      await sql`insert into held_factors (id) values (1)`.execute(db());
+      let reads = 0;
+      const state = twoFactorState({
+        factors: async () => {
+          const count = Number((await sql<{ n: number | string }>`select count(*) as n from held_factors`.execute(db())).rows[0]!.n);
+          if (++reads === 1) await sql`delete from held_factors`.execute(other.get<any>()); // lands after the first read, which took the snapshot
+          return count > 0 ? ['totp'] : [];
+        },
+        removeAll: async () => {},
+      });
+      const events: object[] = [];
+      const logged: string[] = [];
+      const logger = { info() {}, warn() {}, error: (message: string) => logged.push(message) } as never;
+      const users = new MemoryUsers<AuthUser>();
+      users.add({ id: 1, name: 'Ada', email: 'ada@example.com' }, 'old' as unknown as PasswordHash, 'old-session-key-of-the-account-0123456789');
+      const newPassword = new NewPassword(
+        guardContext({
+          accessTokens: { revokeAll: async () => 0 } as never,
+          settings: { revokeTokensOnPasswordChange: false } as never,
+          signIns: signInStore({ endAll: async () => 0, dropToken: async () => {} }),
+          factors: state,
+          connections,
+          logger,
+          events: { dispatch: async (event: object) => void events.push(event) } as never,
+        }),
+      );
+      await newPassword.store(users, 1, 'hash' as unknown as PasswordHash, 'reset', { id: 1, email_verified_at: null, first_verified_at: null } as never);
+      expect(logged, 'no factor is left, so nothing is logged as left behind').toEqual([]);
+      expect(events.some((event) => event instanceof TwoFactorDisabled), 'the owner is told').toBe(true);
+    });
+  });
+
+  describe('deadlocks', () => {
+    const deadlock = () => Object.assign(new Error('Deadlock found when trying to get lock'), { errno: 1213, sqlState: '40001' });
+
+    it('runs the work of a transaction again after a deadlock', async () => {
+      let calls = 0;
+      const answer = await mysqlTransaction(connections, async () => {
+        if (++calls === 1) throw deadlock();
+        return 'done';
+      });
+      expect(answer).toBe('done');
+      expect(calls).toBe(2);
+    });
+
+    it('gives up after three attempts at a deadlock that does not go away', async () => {
+      let calls = 0;
+      const failure = deadlock();
+      await expect(
+        mysqlTransaction(connections, async () => {
+          calls++;
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      expect(calls).toBe(3);
+    });
+
+    it('does not run the work again inside a transaction of the app: the error goes to its owner', async () => {
+      let calls = 0;
+      const failure = deadlock();
+      await expect(
+        connections.transaction(() =>
+          mysqlTransaction(connections, async () => {
+            calls++;
+            throw failure;
+          }),
+        ),
+      ).rejects.toBe(failure);
+      expect(calls).toBe(1);
+    });
+
+    // `@@transaction_isolation` shows the session's level, not the one set for the next transaction: the level is read off what the transaction sees.
+    it('opens its own transaction at READ COMMITTED: a second read sees what committed after the first', async () => {
+      await sql`create table isolation_reads (id integer primary key)`.execute(db());
+      const count = async () => Number((await sql<{ n: number | string }>`select count(*) as n from isolation_reads`.execute(db())).rows[0]!.n);
+      const seen = await mysqlTransaction(connections, async () => {
+        const first = await count();
+        await sql`insert into isolation_reads (id) values (1)`.execute(other.get<any>());
+        return [first, await count()];
+      });
+      expect(seen).toEqual([0, 1]);
+    });
+
+    it('stops starting a setup after three attempts when its insert keeps failing with a duplicate key', async () => {
+      await sql`create trigger refuse_setup before insert on ${sql.id(TWO_FACTOR_TABLE)} for each row signal sqlstate '23000' set mysql_errno = 1062, message_text = 'Duplicate entry'`.execute(db());
+      const original = connections.transaction.bind(connections) as (...args: unknown[]) => Promise<unknown>;
+      let attempts = 0;
+      (connections as any).transaction = (...args: unknown[]) => {
+        attempts++;
+        return original(...args);
+      };
+      try {
+        await expect(new TwoFactorStore(connections, clock).startSetup(1, 'secret')).rejects.toSatisfy(isUniqueViolation);
+        expect(attempts).toBe(3);
+      } finally {
+        delete (connections as any).transaction;
+        await sql`drop trigger refuse_setup`.execute(db());
+      }
+    });
+  });
+});

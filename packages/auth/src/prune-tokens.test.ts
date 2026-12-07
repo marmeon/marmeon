@@ -3,19 +3,21 @@ import { TestClock } from '@marmeon/core/testing';
 import { sql, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AuthConfig } from './config.ts';
-import { drivers, migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { DatabasePasswordResetTokens, PASSWORD_RESET_TABLE } from './password-reset.ts';
 import { PruneTokensCommand } from './prune-tokens.ts';
 import { DatabaseSignIns, SIGN_INS_TABLE } from './sign-ins.ts';
 import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens } from './tokens.ts';
 
-describe.each(drivers)('auth:prune-tokens on %s', (driver) => {
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
+
+describe.each(driversWithMysql)('auth:prune-tokens on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await connections.get<any>().deleteFrom(SIGN_INS_TABLE).execute();
   });

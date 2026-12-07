@@ -2,7 +2,7 @@ import { ok, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import type { Connections } from '@marmeon/database';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { AccountSessions } from './account-sessions.ts';
 import { EndSessionsCommand } from './end-sessions.ts';
 import { AuthServiceProvider, type AuthUser } from './index.ts';
@@ -14,13 +14,14 @@ import { commandGuards, guardContext } from './test-helpers/guard-context.ts';
 
 const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
 
-describe('auth:end-sessions', () => {
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
+describe.each(driversWithMysql)('auth:end-sessions on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeAll(async () => {
-    ({ connections, close } = await migratedConnections('sqlite'));
-  });
-  afterAll(() => close());
+    ({ connections, close } = await migratedConnections(driver));
+  }, 120_000);
+  afterAll(() => close(), 60_000);
 
   async function setup(info = vi.fn()) {
     const db = connections.get<any>();

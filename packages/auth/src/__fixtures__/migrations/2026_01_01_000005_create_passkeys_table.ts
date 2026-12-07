@@ -7,7 +7,7 @@ export default defineMigration({
       table.id();
       table.bigInteger('user_id');
       table.string('user_handle', 64);
-      table.string('credential_id', 1400).unique();
+      table.string('credential_id', 768).unique(); // MySQL indexes at most 3072 bytes: 768 characters of four bytes. The starter kit's column is longer and does not migrate on MySQL yet.
       table.text('public_key');
       table.integer('algorithm');
       table.bigInteger('sign_count');

@@ -15,12 +15,12 @@ import { storeDatabase } from './store-drivers.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 
 /** Makes the named connection answer with a driver the packages have no SQL for, and records every connection or transaction taken from it. */
-function onMysql(connection: string): { taken: string[]; restore: () => void } {
+function onOracle(connection: string): { taken: string[]; restore: () => void } {
   const taken: string[] = [];
   const options = Connections.prototype.options;
   const spies = [
     vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === connection ? ({ driver: 'mysql', url: 'mysql://x@127.0.0.1/db' } as never) : options.call(this, name);
+      return (name ?? 'default') === connection ? ({ driver: 'oracle', url: 'oracle://x@127.0.0.1/db' } as never) : options.call(this, name);
     }),
     vi.spyOn(Connections.prototype, 'get').mockImplementation((name?: string) => {
       taken.push(`get ${name ?? ''}`);
@@ -72,27 +72,27 @@ const ownStores = (container: Container) => {
 
 describe('the database stores of authentication on a driver they have no SQL for', () => {
   it.each([
-    ['the stores of the app', [], signedIn, /\[marmeon:D29\] The database store of authentication needs a sqlite or pgsql connection, not "mysql"\./],
-    ['the tables of a guard, with no store of the app', [OfficeProvider], () => {}, /\[marmeon:D29\] The table of a guard needs a sqlite or pgsql connection, not "mysql"\./],
-    ['the passkeys table', [PasskeyServiceProvider], () => {}, /\[marmeon:D29\] The passkeys table needs a sqlite or pgsql connection, not "mysql"\./],
+    ['the stores of the app', [], signedIn, /\[marmeon:D29\] The database store of authentication needs a sqlite or pgsql or mysql connection, not "oracle"\./],
+    ['the tables of a guard, with no store of the app', [OfficeProvider], () => {}, /\[marmeon:D29\] The table of a guard needs a sqlite or pgsql or mysql connection, not "oracle"\./],
+    ['the passkeys table', [PasskeyServiceProvider], () => {}, /\[marmeon:D29\] The passkeys table needs a sqlite or pgsql or mysql connection, not "oracle"\./],
   ] as const)('refuses the start with %s (D29) before a connection is taken', async (_what, extra, wire, message) => {
-    const mysql = onMysql('default');
+    const oracle = onOracle('default');
     try {
       await expect(open([...extra], wire)).rejects.toThrow(message);
-      expect(mysql.taken).toEqual([]);
+      expect(oracle.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      oracle.restore();
     }
   });
 
   it('starts an app whose stores are its own, without a guard, on a connection of such a driver', async () => {
-    const mysql = onMysql('default');
+    const oracle = onOracle('default');
     try {
       await using app = await open([], ownStores);
       expect(app.container.make(UserProvider)).toBeDefined();
-      expect(mysql.taken).toEqual([]);
+      expect(oracle.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      oracle.restore();
     }
   });
 
@@ -116,24 +116,24 @@ describe('the database stores of authentication on a driver they have no SQL for
 
   it.each(stores)('refuses %s on first use when the connection changed driver after the start, before a connection or transaction is taken', async (_what, use, name) => {
     await using app = await open([PasskeyServiceProvider], signedIn);
-    const mysql = onMysql('default');
+    const oracle = onOracle('default');
     try {
-      await expect(use(app)).rejects.toThrow(new RegExp(`\\[marmeon:D29\\] ${name} needs a sqlite or pgsql connection, not "mysql"\\.`));
-      expect(mysql.taken).toEqual([]);
+      await expect(use(app)).rejects.toThrow(new RegExp(`\\[marmeon:D29\\] ${name} needs a sqlite or pgsql or mysql connection, not "oracle"\\.`));
+      expect(oracle.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      oracle.restore();
     }
   });
 
   it('storeDatabase() takes no connection on such a driver, and takes the default one otherwise', async () => {
     await using app = await open([]);
     const connections = app.container.make(Connections);
-    const mysql = onMysql('default');
+    const oracle = onOracle('default');
     try {
-      expect(() => storeDatabase(connections, 'A store')).toThrow(/\[marmeon:D29\] A store needs a sqlite or pgsql connection, not "mysql"\./);
-      expect(mysql.taken).toEqual([]);
+      expect(() => storeDatabase(connections, 'A store')).toThrow(/\[marmeon:D29\] A store needs a sqlite or pgsql or mysql connection, not "oracle"\./);
+      expect(oracle.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      oracle.restore();
     }
     expect(storeDatabase(connections, 'A store')).toBe(connections.get());
   });

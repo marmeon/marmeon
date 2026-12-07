@@ -5,15 +5,17 @@ import { SystemClock } from '@marmeon/core';
 import { secret as secretColumn, type Connections } from '@marmeon/database';
 import type { HttpContext } from '@marmeon/http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { drivers, migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { abilities, authenticate } from './middleware.ts';
 import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens, hashToken, parseAccessToken, tokenCan, type AccessTokenTable, type WithToken } from './tokens.ts';
 import type { AuthUserId } from './user.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
+
 const checksumOf = (value: string) => crc32(value).toString(16).padStart(8, '0');
 
-describe.each(drivers)('API tokens on %s', (driver) => {
+describe.each(driversWithMysql)('API tokens on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let tokens: DatabaseAccessTokens;
@@ -23,8 +25,8 @@ describe.each(drivers)('API tokens on %s', (driver) => {
     ({ connections, close } = await migratedConnections(driver));
     tokens = new DatabaseAccessTokens(connections, { tokenPrefix: 'marmeon_' } as never, new SystemClock());
     connections.onQuery((query) => queries.push(query.sql));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(() => connections.get<any>().deleteFrom(ACCESS_TOKEN_TABLE).execute());
   afterEach(() => vi.useRealTimers());
 
@@ -192,7 +194,7 @@ describe.each(drivers)('API tokens on %s', (driver) => {
     } finally {
       await own.close();
     }
-  });
+  }, 60_000);
 
   it('notes the last use at most once a minute', async () => {
     const { plainText } = await tokens.create(1, 'CLI', { abilities: ['*'], expiresIn: null });

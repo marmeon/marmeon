@@ -3,7 +3,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { secret, type Connections } from '@marmeon/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { drivers, migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from './__fixtures__/table-sets.ts';
 import { DatabasePasswordResetTokens, PASSWORD_RESET_TABLE, PasswordBroker, type PasswordResetTokenTable } from './password-reset.ts';
 import { AuthConfig } from './config.ts';
@@ -14,6 +14,8 @@ import { NO_LOGIN_LIMITS } from './test-helpers/login-limits.ts';
 import { signInStore } from './test-helpers/stores.ts';
 import type { AuthUser, AuthUserId, UserProvider } from './user.ts';
 import { guardContext } from './test-helpers/guard-context.ts';
+
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
 vi.mock('node:crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:crypto')>();
@@ -61,8 +63,8 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
     tokens = new DatabasePasswordResetTokens(connections, new SystemClock(), optionsFor(own).passwordResets);
     apiTokens = new DatabaseAccessTokens(connections, { tokenPrefix: 'marmeon_' } as never, new SystemClock());
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await connections.get<any>().deleteFrom(own.passwordResets).execute();
     await connections.get<any>().deleteFrom(other.passwordResets).execute();
@@ -370,15 +372,15 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
   });
 });
 
-describe.each(drivers)('DatabasePasswordResetTokens on a table of its own on %s', (driver) => {
+describe.each(driversWithMysql)('DatabasePasswordResetTokens on a table of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const count = async (table: string) => (await connections.get<any>().selectFrom(table).selectAll().execute()).length;
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await connections.get<any>().deleteFrom(PASSWORD_RESET_TABLE).execute();
     await connections.get<any>().deleteFrom('office_password_reset_tokens').execute();

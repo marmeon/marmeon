@@ -1,6 +1,6 @@
 import { secret, type Connections } from '@marmeon/database';
 import { expect } from 'vitest';
-import { drivers } from './databases.ts';
+import { driversWithMysql } from './databases.ts';
 
 /** The tables of one set of auth stores: the app's (the defaults) or a second sign-in circle's, named by prefix. */
 export interface TableSet {
@@ -16,7 +16,7 @@ export const APP_TABLES: TableSet = { name: 'app', signIns: 'sign_ins', password
 export const OFFICE_TABLES: TableSet = { name: 'office', signIns: 'office_sign_ins', passwordResets: 'office_password_reset_tokens', twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes', passkeys: 'office_passkeys' };
 
 /** `describe.each` rows: every driver with each set as the one under test. The suite reads the sets with {@link setsOf}. */
-export const setCases = drivers.flatMap((driver) => (['app', 'office'] as const).map((set) => [driver, set] as const));
+export const setCases = driversWithMysql.flatMap((driver) => (['app', 'office'] as const).map((set) => [driver, set] as const));
 
 export function setsOf(name: 'app' | 'office'): { readonly own: TableSet; readonly other: TableSet } {
   return name === 'app' ? { own: APP_TABLES, other: OFFICE_TABLES } : { own: OFFICE_TABLES, other: APP_TABLES };

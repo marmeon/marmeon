@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Clock, err, ok, type Result } from '@marmeon/core';
 import { Connections, Repository, type Generated, type RowOf } from '@marmeon/database';
+import { mysqlTransaction, onMysql, textKey } from '../mysql.ts';
 import { storeDatabase } from '../store-drivers.ts';
 import { TwoFactorState, type SecondFactor } from '../two-factor/state.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE } from '../two-factor/store.ts';
@@ -193,6 +194,7 @@ export class PasskeyStore extends TwoFactorState {
 
   /** @internal The usable (not suspended) passkey with this credential id, of any account — the caller checks that it belongs to the one expected. */
   async findByCredentialId(credentialId: string): Promise<PasskeyRecord | undefined> {
+    textKey(this.#connections, credentialId, 'The credential id of a passkey');
     // A suspended passkey is not found: it signs nobody in until it is released.
     const row = await this.#db().selectFrom(this.#passkeys).selectAll().where('credential_id', '=', credentialId).where('suspended_at', 'is', null).executeTakeFirst();
     return row === undefined ? undefined : recordOf(row);
@@ -249,17 +251,23 @@ export class PasskeyStore extends TwoFactorState {
    */
   async remove(userId: AuthUserId, id: number, { lastFactorAllowed }: { lastFactorAllowed: boolean }): Promise<Result<{ lastFactor: boolean }, { kind: 'not-found' } | { kind: 'last-factor' }>> {
     const db = this.#db();
-    return this.#connections.transaction(async () => {
+    const mysql = onMysql(this.#connections);
+    const work = async () => {
       await db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).forUpdate().execute();
       const result = await db.deleteFrom(this.#passkeys).where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
       if (result.numDeletedRows === 0n) return err({ kind: 'not-found' as const });
-      const otherPasskey = await db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId).executeTakeFirst();
-      const totp = await db.selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).where('confirmed_at', 'is not', null).executeTakeFirst();
+      // MySQL: both reads that decide are locking reads. A plain read sees the snapshot of the transaction's first plain read, which in a transaction of the
+      // app can predate the lock, and the factor that was added since would not be seen. The share lock on the confirmed authenticator keeps its removal back until the commit.
+      const others = db.selectFrom(this.#passkeys).select('id').where('user_id', '=', userId);
+      const otherPasskey = await (mysql ? others.forShare() : others).executeTakeFirst();
+      const confirmed = db.selectFrom(this.#twoFactor).select('id').where('user_id', '=', userId).where('confirmed_at', 'is not', null);
+      const totp = await (mysql ? confirmed.forShare() : confirmed).executeTakeFirst();
       const lastFactor = otherPasskey === undefined && totp === undefined;
       if (lastFactor && !lastFactorAllowed) return err({ kind: 'last-factor' as const }); // an err rolls the delete back
       if (lastFactor) await db.deleteFrom(this.#recoveryCodes).where('user_id', '=', userId).execute();
       return ok({ lastFactor });
-    });
+    };
+    return mysql ? mysqlTransaction(this.#connections, work) : this.#connections.transaction(work);
   }
 
   /** Removes every passkey of the account (the operator's reset); the recovery codes are the caller's. */

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { TestClock } from '@marmeon/core/testing';
 import { secret, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { AccountSessions } from './account-sessions.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE, EmailChangeStore, type EmailChangeTable } from './email-changes.ts';
 import type { PasswordHash } from './hashing.ts';
@@ -15,11 +15,13 @@ import { MemoryUsers } from './test-helpers/users.ts';
 import type { AuthUser } from './user.ts';
 import { guardContext } from './test-helpers/guard-context.ts';
 
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
+
 const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
 const grace: AuthUser = { id: 2, name: 'Grace', email: 'grace@example.com' };
 const HOUR = 3_600_000;
 
-describe.each(drivers)('changes of address on %s', (driver) => {
+describe.each(driversWithMysql)('changes of address on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let clock: TestClock;
@@ -39,8 +41,8 @@ describe.each(drivers)('changes of address on %s', (driver) => {
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await db().deleteFrom(EMAIL_CHANGES_TABLE).execute();
     const accounts = connections.get<any>();

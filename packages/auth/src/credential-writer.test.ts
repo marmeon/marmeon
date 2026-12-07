@@ -1,9 +1,11 @@
 import { TestClock } from '@marmeon/core/testing';
 import { sql, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
 import type { PasswordHash } from './hashing.ts';
+
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
 const OLD = 'old-hash' as PasswordHash;
 const NEW = 'new-hash' as PasswordHash;
@@ -11,20 +13,24 @@ const KEY = 'k'.repeat(40);
 const OTHER_KEY = 'o'.repeat(40);
 const NEXT_KEY = 'n'.repeat(40);
 
-describe.each(drivers)('credentialWriter on %s', (driver) => {
+describe.each(driversWithMysql)('credentialWriter on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const db = () => connections.get<any>();
   const row = async (id: number) => (await sql<{ password: string; session_key: string | null }>`select password, session_key from accounts where id = ${id}`.execute(db())).rows[0]!;
   const writer = () => credentialWriter(db(), { table: 'accounts' });
   const clock = new TestClock();
-  const stamped = async (id: number) => new Date((await sql<{ updated_at: string }>`select updated_at from accounts where id = ${id}`.execute(db())).rows[0]!.updated_at).getTime();
+  // The column is text: MySQL writes a date in UTC without a zone, which `Date` would read as local time.
+  const stamped = async (id: number) => {
+    const { updated_at } = (await sql<{ updated_at: string }>`select updated_at from accounts where id = ${id}`.execute(db())).rows[0]!;
+    return new Date(driver === 'mysql' ? `${updated_at.replace(' ', 'T')}Z` : updated_at).getTime();
+  };
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, () => clock.now()));
     await sql`create table accounts (id integer primary key, password text not null, session_key text, updated_at text)`.execute(db());
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     await sql`delete from accounts`.execute(db());
     await sql`insert into accounts (id, password, session_key) values (1, ${OLD}, ${KEY}), (2, ${OLD}, null)`.execute(db());

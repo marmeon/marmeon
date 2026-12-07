@@ -1,7 +1,7 @@
 import { Container, inTransaction, SystemClock } from '@marmeon/core';
 import { sql, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { drivers, migratedConnections } from './__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
 import { NewPassword } from './new-password.ts';
 import { DatabasePasswordResetTokens } from './password-reset.ts';
 import { onPasswordReset, sealPasswordResetHooks, type PasswordResetHook } from './reset-hooks.ts';
@@ -10,6 +10,8 @@ import { guardContext } from './test-helpers/guard-context.ts';
 import { signInStore } from './test-helpers/stores.ts';
 import type { AuthUser, AuthUserId, UserProvider } from './user.ts';
 import type { PasswordHash } from './hashing.ts';
+
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
 describe('claiming a password reset hook', () => {
   const hook: PasswordResetHook = async () => {};
@@ -28,7 +30,7 @@ describe('claiming a password reset hook', () => {
   });
 });
 
-describe.each(drivers)('a password reset runs the claimed hooks in its transaction on %s', (driver) => {
+describe.each(driversWithMysql)('a password reset runs the claimed hooks in its transaction on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const own = setsOf('app').own;
@@ -36,8 +38,8 @@ describe.each(drivers)('a password reset runs the claimed hooks in its transacti
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
 
   /** Runs a reset or a change for `user` with `hooks` claimed on the root of the guard (`none`: a guard without a root). */
   async function run(via: 'reset' | 'change', user: AuthUser, hooks: Record<string, PasswordResetHook>, root: 'app' | 'none' = 'app', readBack?: { readonly email_verified_at: unknown }): Promise<unknown> {
