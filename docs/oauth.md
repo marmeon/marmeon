@@ -895,12 +895,12 @@ read (a table without the (`provider`, `provider_id`) unique index, or a column 
 
 MySQL cannot be selected yet ([MySQL](database.md#mysql)), so no app runs social accounts on it today. The tests run the store on a MySQL
 connection already: the accounts store, linking and unlinking, signing in and the stub migration of the `social_accounts` table, up and
-down. The flows through a booted app's authentication (the claim of a session, a password reset, a confirmation) follow once the stores of
-`@marmeon/auth` run on MySQL.
+down. The flows through a booted app's authentication (the claim of a session, a password reset, a confirmation) run in the tests on SQLite
+and Postgres only, because a booted app cannot select MySQL yet.
 
 The store compares `provider` and the provider's ID exactly, whatever the collation of the column: a row the database hands back for another
 spelling (`gh-1` for `GH-1`) is not the account, and nothing is written into it. `create()` stores the user ID it is given as the column converts it. The stub migration creates the table in `utf8mb4_0900_bin` like every table Marmeon creates ([Migrations on MySQL](migrations.md#mysql)).
-`link()` runs its transaction at the `read committed` level, so the address it checks under the claim is the one that committed before it.
+`link()` claims the account the way the stores of [authentication](authentication.md#mysql) do: at the `read committed` level, so the address it checks under the claim is the one that committed before it.
 Inside a transaction of your own, `find()` (which the sign-in and the confirmation use) locks the account's row (`FOR UPDATE`, since the account is usually
 written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's
 repeatable-read level. A link that committed after it is not seen by `find()`, and a following `create()` answers `taken`. What your `UserProvider` and

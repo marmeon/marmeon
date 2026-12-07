@@ -50,10 +50,12 @@ describe.skipIf(targets.length === 0)('the account row while a factor is stored'
     let connections: Connections;
     let other: Connections;
     let drop: () => Promise<void>;
+    let freshUrl = '';
 
     beforeAll(async () => {
       const fresh = await (driver === 'pgsql' ? freshPgsqlDatabase() : freshMysqlDatabase());
       drop = fresh.drop;
+      freshUrl = fresh.url;
       connections = new Connections({ connections: { default: { driver, url: fresh.url, poolMax: 3, managed: false } }, root: '/', logger: silent });
       // A second pool: what it does is never part of a transaction of `connections`.
       other = new Connections({ connections: { default: { driver, url: fresh.url, poolMax: 2, managed: false } }, root: '/', logger: silent });
@@ -105,6 +107,22 @@ describe.skipIf(targets.length === 0)('the account row while a factor is stored'
       await rotateSessionKey(users, 1, undefined, 'AccountSessions.end()');
       const claimed = await connections.transaction(async () => users.updateSessionKey(1, 'first-key', 'first-key'));
       expect(claimed).toBe(false);
+    });
+
+    // The server's default is stricter than the claim needs: on Postgres the outermost claim still runs at READ COMMITTED.
+    it.runIf(driver === 'pgsql')('runs the outermost claim at read committed although the server default is repeatable read, and joins an open transaction as a savepoint', async () => {
+      const url = new URL(freshUrl);
+      url.searchParams.set('options', '-c default_transaction_isolation=repeatable\\ read');
+      const strict = new Connections({ connections: { default: { driver: 'pgsql', url: url.href, poolMax: 2, managed: false } }, root: '/', logger: silent });
+      try {
+        const level = async () => (await sql<{ level: string }>`select current_setting('transaction_isolation') as level`.execute(strict.get())).rows[0]!.level;
+        expect(await strict.transaction(level), 'the control: the server default').toBe('repeatable read');
+        expect(await claimTransaction(strict, level)).toBe('read committed');
+        const joined = await strict.transaction(() => claimTransaction(strict, async () => ({ level: await level(), depth: strict.inTransaction() })));
+        expect(joined).toEqual({ level: 'repeatable read', depth: true });
+      } finally {
+        await strict.destroy();
+      }
     });
 
     // The claim of an account without a session key takes no lock: its decision is the re-read of the account (`#fits`), which must see an ending that

@@ -1,5 +1,5 @@
 import { AccountSessions, Auth, AuthServiceProvider, Hasher, PasswordBroker, UserProvider, type AuthUserId, type PasswordHash } from '@marmeon/auth';
-import { onPasswordReset } from '@marmeon/auth/internal';
+import { CLAIM_ACCOUNT, onPasswordReset } from '@marmeon/auth/internal';
 import { CacheServiceProvider } from '@marmeon/cache';
 import { ConsoleLogger, createApplication, defineModule, EventDispatcher, type Application, type Container, type ServiceProvider } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, Migrator, sql } from '@marmeon/database';
@@ -19,6 +19,19 @@ import { SocialAccountsServiceProvider } from './provider.ts';
 import { SocialAccounts } from './social-accounts.ts';
 import { SocialAccountStore } from './store.ts';
 import { SocialUserProvider } from './users.ts';
+
+// The real `claimTransaction`, wrapped so that a test sees what link() hands it.
+const claimed = vi.hoisted(() => ({ calls: [] as unknown[][] }));
+vi.mock('@marmeon/auth/internal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@marmeon/auth/internal')>();
+  return {
+    ...actual,
+    claimTransaction: (connections: unknown, work: () => Promise<unknown>) => {
+      claimed.calls.push([connections]);
+      return actual.claimTransaction(connections as never, work);
+    },
+  };
+});
 
 // SocialAccounts.link() under the claim of the account, on a booted app with the real Auth: the session key lives in the `users` table,
 // so the compare-and-set of the claim is a real statement (on Postgres, one that waits for a lock another transaction holds).
@@ -145,7 +158,7 @@ const routes = defineRoutes((Root) => {
   Route.post('/status', Status);
 });
 
-// Not run on MySQL yet: a booted app needs the stores of the auth package, which wait for MySQL themselves.
+// Not run on MySQL yet: MySQL cannot be selected, so no booted app runs on it; the claim's own MySQL cases live in the auth package's tests.
 describe.each(drivers)('SocialAccounts.link() under the claim of the account, on a booted app on %s', (driver) => {
   let app: Application;
   let dropDatabase = async () => {};
@@ -245,6 +258,23 @@ describe.each(drivers)('SocialAccounts.link() under the claim of the account, on
     expect(await b.send('/link')).toEqual({ link: 'ok', signedIn: true });
     expect(await rows()).toBe(1);
     expect(linkedEvents()).toBe(1);
+  });
+
+  it('takes the claim of the account through claimTransaction, on the app\'s connections, with CLAIM_ACCOUNT inside it', async () => {
+    await add();
+    const b = await browser();
+    claimed.calls.length = 0;
+    const auth = Auth.prototype as unknown as Record<symbol, () => Promise<boolean>>;
+    const claim = auth[CLAIM_ACCOUNT]!;
+    let claimsInside = 0;
+    vi.spyOn(auth, CLAIM_ACCOUNT as never).mockImplementation((async function (this: Auth) {
+      if (app.container.make(Connections).inTransaction() && claimed.calls.length === 1) claimsInside += 1;
+      return claim.call(this);
+    }) as never);
+    expect(await b.send('/link')).toEqual({ link: 'ok', signedIn: true });
+    expect(claimed.calls).toHaveLength(1);
+    expect(claimed.calls[0]![0]).toBe(app.container.make(Connections));
+    expect(claimsInside, 'the claim ran inside the call of the helper').toBe(1);
   });
 
   it('links nothing when AccountSessions.end() lands after the checks and before the transaction, and the request is signed out', async () => {

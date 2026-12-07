@@ -878,6 +878,7 @@ What `EmailChange` decides, so that your controllers do not have to:
 - **Your own transaction.** `confirm()` runs in a transaction of its own. Called inside one of yours, a `taken` answer rolls the spent link
   back with it, so the link works again; return the `err` after your transaction has committed.
   On MySQL `request()` throws inside a transaction: see [MySQL](#mysql).
+- **The claim's isolation level.** `EmailChange.request()`, `TwoFactor.confirm()`, `Passkeys.register()` and [`SocialAccounts.link()`](oauth.md#linking-and-unlinking) claim the account in a transaction of their own. On Postgres and MySQL it runs at `READ COMMITTED`, whatever the server's default level (SQLite has one writer and no levels). The email-change handlers (`apply` and `deliver`) run inside it, so a uniqueness they depend on needs a unique index, not a stricter isolation level. `SocialAccounts.link()` throws inside a transaction of yours on every driver. The other three throw there on MySQL; on Postgres and SQLite they join it and read at its level, and on Postgres, for an account without a session key, a session that ends before your commit can keep what they wrote: call them outside a transaction of yours.
 
 The old address should be told. `EmailChanged` (`userId`, `previousEmail`, `email`) is dispatched once the address is written, by
 `confirm()` and by `request()` without private registration; a listener sends the note:

@@ -1,5 +1,5 @@
 import { Auth, AuthConfig, Registered, TwoFactorState, UserProvider, type AuthUser, type AuthUserId } from '@marmeon/auth';
-import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, claimRefused, CONFIRM_REAUTHENTICATED, idOf, type Reauthenticator } from '@marmeon/auth/internal';
+import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, claimRefused, claimTransaction, CONFIRM_REAUTHENTICATED, idOf, type Reauthenticator } from '@marmeon/auth/internal';
 import { err, EventDispatcher, inTransaction, ok, type Clock, type Logger, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { Connections } from '@marmeon/database';
@@ -232,9 +232,9 @@ export class SocialAccounts {
 
     // One transaction under the claim of the account, as a new passkey is stored: the claim comes first and locks the account's row until
     // the commit, so a session that ended meanwhile links nothing. An err rolls the write back. The real claim locks the users row with an
-    // UPDATE before it reads; at 'read committed' this also holds for a `UserProvider` whose claim reads before it locks (on MySQL that
-    // read would fix the snapshot of a repeatable-read transaction): every read under the claim sees what committed before it.
-    const written = await this.#connections.transaction(async () => {
+    // UPDATE before it reads; `claimTransaction` runs at 'read committed', so this also holds for a `UserProvider` whose claim reads before
+    // it locks (that read would fix the snapshot of a repeatable-read transaction): every read under the claim sees what committed before it.
+    const written = await claimTransaction(this.#connections, async () => {
       if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
       // Read again under the claim: an address that became unconfirmed and committed before the lock is seen here, not only in the cached user.
       const current = await this.#users.findById(userId as never);
@@ -251,7 +251,7 @@ export class SocialAccounts {
       const created = await this.#store.create(userId, social);
       if (!created.ok) return err(created.error);
       return ok({ record: created.value, created: true });
-    }, { isolationLevel: 'read committed' });
+    });
     if (!written.ok) {
       if (written.error.kind !== 'signed-out') return err(written.error);
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.
