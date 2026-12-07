@@ -346,6 +346,21 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
 - **`exists(Repository, column, { where?, message? })`** passes when a row holds the value. Soft-deleted rows do not count. It checks
   that the row exists, not that it belongs to the user: scope it with `where`, as above, or one user can point a record at another's.
 - `column` is typed from the repository's rows.
+- **On MySQL**, `exists` compares exactly. MySQL compares a number with text as numbers, so `'5abc'` would equal `5`. MySQL cannot
+  be selected yet, see [MySQL](database.md#mysql).
+  - On an integer column the value must be a whole number, or text of digits without a leading zero. On a text column it must be a
+    string, or a number, which counts as its canonical string. Any other value does not exist.
+  - In an app with migrations, a column of a table made by raw SQL has no kind, and `exists` compares it strictly. It can then fail
+    where SQLite and Postgres pass.
+  - On a column of a type that cannot be compared exactly (`json`, `time`, `bit`), `exists` throws an error. Check that column with
+    `custom()` and a query of your own.
+- `unique` on MySQL counts every row the server matches as taken, which is at least every row the unique index would refuse. It
+  leaves out the `ignore` row only by its exact stored value. On a column of a table made by raw SQL, the `ignoreColumn` is compared
+  strictly, as it is for `exists`: an `ignore` of `'5'` leaves out no row that stores `5`. A qualified name such as `users.id` works for
+  the repository's own table only; on MySQL a column of another table throws an error. A fractional number on an integer column is a limit: MySQL rounds
+  `5.5` to `6` when it stores it, but `unique` asks for `5.5`. It passes while `6` is taken, and the index refuses the insert.
+- **Both rules read without a lock.** Inside a transaction at REPEATABLE READ (MySQL's default, or a level you set on Postgres) they
+  see the snapshot of its first read. Check ownership again with a locking read in `handle()`.
 - **In a list, the size comes first.** `r.array(…).min()`, `.max()` and `.between()` (and `r.list()`'s) check the number of items before
   the first item is looked at, so a list that is too long is refused without one query. The items of a list whose rules are
   asynchronous, database rules and `async` `custom()` rules, are checked eight at a time per list, not all at once. Without a `max()`, a list

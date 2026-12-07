@@ -177,6 +177,11 @@ export function metadataOf(db: Pick<Kysely<any>, 'getExecutor'>): SchemaMetadata
   return db.getExecutor().plugins.find((plugin): plugin is SchemaResolver => plugin instanceof SchemaResolver)?.metadata;
 }
 
+/** The database driver of the connection `db` runs on (a transaction's too); `undefined` on a connection without Marmeon's plugins. */
+export function driverOf(db: Pick<Kysely<any>, 'getExecutor'>): 'sqlite' | 'pgsql' | 'mysql' | undefined {
+  return metadataOf(db)?.driver;
+}
+
 /**
  * The time the connection `db` runs on stamps rows with (a transaction's too): the app's `Clock`, so a test that moves it sees the
  * stamps move. The wall clock on a connection without Marmeon's plugins.

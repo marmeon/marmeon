@@ -408,6 +408,31 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     }
   }
 
+  /**
+   * @internal What `exists()` and `unique()` of @marmeon/validation compare the column `name` (`id` or `users.id`) with, for `value`. `undefined` off MySQL: compare
+   * `value` as it is. On MySQL, which compares a number with text as numbers (`'5abc' = 5`): the value in the form of the column and a
+   * check of what a row stores; `none` when no stored value can be `value`; `unsupported` (the column's type) when the column's type
+   * cannot be compared exactly. `column` is the name a row comes back under; `value` is what to ask the server for in every case.
+   */
+  async exactComparison(name: string, value: unknown): Promise<{ readonly column: string; readonly value: unknown; readonly matches?: (stored: unknown) => boolean; readonly none?: true; readonly unsupported?: string } | undefined> {
+    if (metadataOf(this.#db)?.driver !== 'mysql') return undefined;
+    // `users.id` names the column of this table: the kind and the key a row comes back under are those of `id`.
+    const dot = name.indexOf('.');
+    const column = dot < 0 ? name : name.slice(dot + 1);
+    if (dot >= 0 && name.slice(0, dot) !== this.#name) {
+      throw new TypeError(`${name} names a column of another table than ${this.#name}, which a MySQL comparison of ${this.#name} cannot judge exactly — name a column of ${this.#name}.`);
+    }
+    const kind = await this.#kind(column);
+    const type = metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '';
+    const keyClass = keyClassOf(kind, type);
+    if (keyClass === undefined) return { column, value, unsupported: type };
+    // A number on a text column is its canonical string, as `String()` writes it.
+    const given = keyClass === 'text' && typeof value === 'number' && Number.isFinite(value) ? String(value) : value;
+    const key = mysqlKey(keyClass, given);
+    if (key === undefined) return { column, value, none: true };
+    return { column, value: keyClass === 'decimal' ? this.#decimalBound(column)(key) : key, matches: (stored) => sameMysqlKey(keyClass, key, stored) };
+  }
+
   async exists(id: PrimaryKeyOf<T, DB>): Promise<boolean> {
     const key = await this.#lookup(id);
     if (key === undefined) return false;

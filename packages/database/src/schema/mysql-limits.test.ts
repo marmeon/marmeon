@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { freshConnections, withMysql } from '../__fixtures__/databases.ts';
 import type { Connections } from '../connections.ts';
+import { runMigration } from '../migrations/run.ts';
 import { Migrator } from '../migrations/migrator.ts';
 import type { Blueprint } from './blueprint.ts';
 import { executePlan, planOf } from './plan.ts';
@@ -235,17 +236,6 @@ describe('what MySQL refuses before the first statement of a plan', () => {
   });
 });
 
-/**
- * Runs `up` on the connection as a migration does on MySQL, outside a transaction (its DDL would end it), and hands the schema it leaves to the connection.
- * (`runMigration` wraps its plan in a transaction, which MySQL refuses for DDL.)
- */
-async function run(connections: Connections, up: Up): Promise<void> {
-  const before = connections.projection();
-  const steps = plan(up);
-  await executePlan(connections.get(), 'mysql', steps, undefined, listCheckOf(before, steps, file), tablesAtOf(before, steps, file));
-  connections.publish({ ...applyPlan(before, steps, file), migrations: before.migrations });
-}
-
 /** The tables, columns, indexes and constraints of the database, one line each. */
 async function catalog(connections: Connections): Promise<string[]> {
   const { rows } = await sql<{ line: string }>`
@@ -262,13 +252,13 @@ withMysql('what MySQL refuses before the first statement of a plan, on the serve
     it.each([...planRefusals, ...databaseRefusals].map(([name, setup, up, code, message]) => ({ name, setup, up, code, message })))('refuses $name with nothing sent and the database as it was', async ({ setup, up, code, message }) => {
       const own = await freshConnections('mysql');
       try {
-        for (const step of setup === undefined ? [] : Array.isArray(setup) ? setup : [setup as Up]) await run(own.connections, step);
+        for (const step of setup === undefined ? [] : Array.isArray(setup) ? setup : [setup as Up]) await runMigration(own.connections, { up: step });
         const before = await catalog(own.connections);
         const sent: string[] = [];
         const stopOwn = own.connections.onQuery((query) => {
           if (ddl.test(query.sql)) sent.push(query.sql);
         });
-        const error = await run(own.connections, up).then(
+        const error = await runMigration(own.connections, { up }).then(
           () => undefined,
           (caught: unknown) => caught,
         );
@@ -302,7 +292,7 @@ withMysql('what MySQL refuses before the first statement of a plan, on the serve
       await close();
     });
 
-    const migrate = (up: Up) => run(connections, up);
+    const migrate = (up: Up) => runMigration(connections, { up });
     const drain = () => sent.splice(0);
     const names = async (table: string) =>
       (await sql<{ name: string }>`select distinct index_name as name from information_schema.statistics where table_schema = database() and table_name = ${table} and index_name <> 'PRIMARY' order by index_name`.execute(connections.get())).rows.map((row) => row.name);
@@ -386,10 +376,10 @@ withMysql('what MySQL refuses before the first statement of a plan, on the serve
       try {
         const name = (await sql<{ name: string }>`select database() as name`.execute(own.connections.get())).rows[0]!.name;
         await sql.raw(`alter database \`${name}\` default character set latin1`).execute(own.connections.get());
-        await run(own.connections, (s) => s.create('srv_made', (t) => { t.id(); t.string('a', 768).unique(); }));
+        await runMigration(own.connections, { up: (s) => s.create('srv_made', (t) => { t.id(); t.string('a', 768).unique(); }) });
         const { rows } = await sql<{ collation: string }>`select table_collation as collation from information_schema.tables where table_schema = database() and table_name = 'srv_made'`.execute(own.connections.get());
         expect(rows.map((row) => row.collation)).toEqual(['utf8mb4_0900_bin']);
-        await expect(run(own.connections, (s) => s.create('srv_wide', (t) => { t.id(); t.string('a', 769).unique(); }))).rejects.toThrow(/3076 bytes wide/);
+        await expect(runMigration(own.connections, { up: (s) => s.create('srv_wide', (t) => { t.id(); t.string('a', 769).unique(); }) })).rejects.toThrow(/3076 bytes wide/);
       } finally {
         await own.close();
       }
