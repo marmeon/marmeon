@@ -1,6 +1,7 @@
 import { TransactionError, TransactionFinishedError } from '@marmeon/core';
 import { anyTransactionOf, leftTransactionOf, transactionOf, withCode, type TransactionFrame } from '@marmeon/core/internal';
 import { CompiledQuery, isAbortedTransactionError, type DatabaseConnection, type Dialect, type DialectAdapter, type Driver, type QueryResult, type TransactionSettings } from 'kysely';
+import { markEndedIsolation } from './deadlock.ts';
 import { changesSchema, isRawSchemaChange, type SchemaMetadata } from './metadata.ts';
 import { noteMysqlDuplicate } from './mysql-duplicates.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
@@ -783,7 +784,9 @@ export class MarmeonDriver implements Driver {
     for (const level of levels) if (level >= from) levels.delete(level);
   }
 
+  /** `isolated`: the wrapper of an isolation's pinned connection (never cached); it stays so after the isolation has rolled back. */
   #serialOf(connection: DatabaseConnection, cached = true): DatabaseConnection {
+    const isolated = !cached;
     let serial = cached ? this.#serial.get(connection) : undefined;
     if (!serial) {
       const { metadata, deferred, results } = this.#context;
@@ -801,7 +804,13 @@ export class MarmeonDriver implements Driver {
       // The schema of a managed connection is the migrations', not the catalog's: a statement that changes the catalog changes nothing there.
       if (metadata && !metadata.managed) hooks.ran = (query) => this.#ran(serial!, query, metadata);
       if (this.#context.driver === 'mysql') hooks.refuse = (query) => this.#refuse(serial!, query);
-      if (this.#context.driver === 'mysql' && metadata) hooks.failed = (error) => noteMysqlDuplicate(error, metadata);
+      if (this.#context.driver === 'mysql') {
+        // Before the error goes on, so before Kysely's rollback to the savepoint around it: a deadlock on the pinned connection rolled back the isolation itself, and one that arrives after the isolation was cleared still did.
+        hooks.failed = (error) => {
+          if (isolated) markEndedIsolation(error);
+          if (metadata) noteMysqlDuplicate(error, metadata);
+        };
+      }
       if (!this.#detached) hooks.admit = (query) => this.#admit(serial!, query);
       if (this.#context.driver === 'pgsql') {
         hooks.failed = (error) => this.#failed(serial!, error);

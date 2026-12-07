@@ -216,7 +216,7 @@ export class TemporaryUploads {
    * The connection, its driver and what the statements take from `@marmeon/database/internal` (loaded here: that package is an optional peer and must not
    * load with storage). On MySQL a table that differs from the migration is refused before any statement (the check runs once; a failed one runs again on the next call).
    */
-  async #use(): Promise<{ db: Connection<Tables>; driver: UploadDriver; isDeadlock: (error: unknown) => boolean; retryDeadlock: <R>(run: () => Promise<R>) => Promise<R> }> {
+  async #use(): Promise<{ db: Connection<Tables>; driver: UploadDriver; isRetryableDeadlock: (error: unknown) => boolean; retryDeadlock: <R>(run: () => Promise<R>) => Promise<R> }> {
     const { db, driver } = this.#options.db();
     this.#internal ??= import('@marmeon/database/internal');
     const internal = await this.#internal;
@@ -227,7 +227,7 @@ export class TemporaryUploads {
       });
       await this.#tableChecked;
     }
-    return { db, driver, isDeadlock: internal.isDeadlock, retryDeadlock: internal.retryDeadlock };
+    return { db, driver, isRetryableDeadlock: internal.isRetryableDeadlock, retryDeadlock: internal.retryDeadlock };
   }
 
   get disk(): Disk {
@@ -250,7 +250,7 @@ export class TemporaryUploads {
     const disk = this.disk;
     const id = randomUUID();
     const now = this.#options.clock.now();
-    const { db, driver, isDeadlock } = await this.#use();
+    const { db, driver, isRetryableDeadlock } = await this.#use();
     const charge = Math.max(request.size, OPEN_UPLOAD_MIN_CHARGE);
     // Counting and inserting are one statement, so requests one after another never get past a limit. On a database where statements
     // do not see each other's uncommitted rows (Postgres), requests at the very same moment may all have counted before any inserted:
@@ -274,7 +274,7 @@ export class TemporaryUploads {
           now,
         }));
       } catch (error) {
-        if (!isDeadlock(error)) throw error;
+        if (!isRetryableDeadlock(error)) throw error;
         if (attempt === SETTLE_ATTEMPTS) throw await this.#tooMany(db, driver, request.session, charge, now);
         await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
         continue;
@@ -282,7 +282,7 @@ export class TemporaryUploads {
       if (inserted !== 1n) throw await this.#tooMany(db, driver, request.session, charge, now);
       if (!(await this.#over(db, driver, request.session, 0, 0, now))) break;
       // Never a 500 from here: when the row cannot be taken back, the request is turned away like any other over a limit.
-      if (!(await this.#removeOwn(db, isDeadlock, id)) || attempt === SETTLE_ATTEMPTS) throw await this.#tooMany(db, driver, request.session, charge, now);
+      if (!(await this.#removeOwn(db, isRetryableDeadlock, id)) || attempt === SETTLE_ATTEMPTS) throw await this.#tooMany(db, driver, request.session, charge, now);
       await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
     }
     const token = `tu_${id}.${this.#sign(id)}`;
@@ -551,13 +551,13 @@ export class TemporaryUploads {
   }
 
   /** Deletes the row of this call's own upload, which has no token yet; a deadlock waits and tries again. `false` when it never went through. */
-  async #removeOwn(db: Connection<Tables>, isDeadlock: (error: unknown) => boolean, id: string): Promise<boolean> {
+  async #removeOwn(db: Connection<Tables>, isRetryableDeadlock: (error: unknown) => boolean, id: string): Promise<boolean> {
     for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt++) {
       try {
         await db.deleteFrom(UPLOADS_TABLE).where('id', '=', id).execute();
         return true;
       } catch (error) {
-        if (!isDeadlock(error)) throw error;
+        if (!isRetryableDeadlock(error)) throw error;
         await new Promise((resolve) => setTimeout(resolve, Math.random() * 20 * attempt));
       }
     }

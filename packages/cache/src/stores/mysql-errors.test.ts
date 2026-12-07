@@ -1,5 +1,6 @@
 import { TestClock } from '@marmeon/core/testing';
 import { sql } from '@marmeon/database';
+import { markEndedIsolation } from '@marmeon/database/internal';
 import { afterEach, describe, expect, it } from 'vitest';
 import { databaseConnections } from '../__fixtures__/stores.ts';
 import { intercept, shapeRows, withBinaryKeys, type Db } from '../__fixtures__/mysql-on-sqlite.ts';
@@ -112,6 +113,20 @@ describe('the database store on MySQL, when a statement fails', () => {
       // The refresh reports nothing matched, though the row of this owner is there: it is not this owner's lock to claim.
       expect(await storeOn(failingInserts(db, 100, duplicate, undefined, /^update cache_locks/).db).lock('k', 'a', future())).toBe(false);
       expect(await storeOn(failingInserts(db, 100, duplicate).db).lock('k', 'a', future())).toBe(true);
+    });
+
+    it('does not run again after a deadlock that ended the isolation of a test', async () => {
+      const ended = () => {
+        const error = deadlock();
+        markEndedIsolation(error);
+        return error;
+      };
+      const cache = failingInserts(await open(CACHE), 1, ended);
+      await expect(storeOn(cache.db).add('k', { value: 1, expires: null })).rejects.toMatchObject({ errno: 1213 });
+      expect(cache.inserts(), 'the insert was not tried again').toBe(1);
+      const locks = failingInserts(await open(LOCKS), 1, ended);
+      await expect(storeOn(locks.db).lock('k', 'a', future())).rejects.toMatchObject({ errno: 1213 });
+      expect(locks.inserts(), 'the insert was not tried again').toBe(1);
     });
 
     it('throws the deadlock when three attempts end in it', async () => {

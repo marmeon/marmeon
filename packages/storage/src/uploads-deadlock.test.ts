@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { ConsoleLogger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, sql } from '@marmeon/database';
+import { markEndedIsolation } from '@marmeon/database/internal';
 import { HttpError } from '@marmeon/router';
 import type { TemporaryUpload } from './uploads/temporary-upload.ts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -16,7 +17,7 @@ import { TemporaryUploads, type TargetRequest } from './uploads/service.ts';
 const silent = Object.assign(new ConsoleLogger(), { debug() {}, info() {}, warn() {}, error() {} });
 
 // What InnoDB does to a target that counts and inserts at the same moment as another: it picks one as a deadlock victim. The statements fail here on
-// command (the error InnoDB throws, through the real `isDeadlock`), so the cases do not depend on two requests meeting.
+// command (the error InnoDB throws, through the real `isRetryableDeadlock`), so the cases do not depend on two requests meeting.
 describe('a target InnoDB picks as a deadlock victim', () => {
   let directory: string;
   let connections: Connections;
@@ -62,17 +63,31 @@ describe('a target InnoDB picks as a deadlock victim', () => {
   const isDelete = (statement: string) => statement.startsWith('delete');
 
   /** Fails the first `times` statements `matches` accepts; `seen` counts every one of them. */
-  function failing(matches: (statement: string) => boolean, times: number, armed = true) {
+  function failing(matches: (statement: string) => boolean, times: number, armed = true, error = deadlock) {
     const seen = { count: 0, armed };
     const db = around(connections.get(), {
       before(statement) {
         if (!seen.armed || !matches(statement)) return;
         seen.count++;
-        if (seen.count <= times) throw deadlock();
+        if (seen.count <= times) throw error();
       },
     });
     return { db, seen };
   }
+
+  /** A deadlock that ended the isolation of a test: the transaction it ran in is gone, so a second try would meet a refusal. */
+  const ended = () => {
+    const error = deadlock();
+    markEndedIsolation(error);
+    return error;
+  };
+
+  it('is not tried again when the deadlock ended the isolation of a test: the deadlock is thrown after one insert', async () => {
+    const { db, seen } = failing(isInsert, Infinity, true, ended);
+    await expect(service(db).target(request('s'))).rejects.toMatchObject({ errno: 1213, sqlState: '40001' });
+    expect(seen.count).toBe(1);
+    expect(await rows()).toEqual([]);
+  });
 
   it('is tried again: two deadlocks, then the upload is stored — one row', async () => {
     const { db, seen } = failing(isInsert, 2);
@@ -106,11 +121,11 @@ describe('a target InnoDB picks as a deadlock victim', () => {
   });
 
   /** A target whose own insert is followed by another request's: the count after it finds the limit passed, and the row is taken back. */
-  function overtaken(matchesDelete: (statement: string, deletes: number) => boolean) {
+  function overtaken(matchesDelete: (statement: string, deletes: number) => boolean, error = deadlock) {
     const seen = { deletes: 0, rival: false };
     const db = around(connections.get(), {
       before(statement) {
-        if (isDelete(statement) && matchesDelete(statement, ++seen.deletes)) throw deadlock();
+        if (isDelete(statement) && matchesDelete(statement, ++seen.deletes)) throw error();
       },
       async after(statement) {
         if (!isInsert(statement) || seen.rival) return;
@@ -127,6 +142,12 @@ describe('a target InnoDB picks as a deadlock victim', () => {
     expect(error).toMatchObject({ status: 429 });
     expect(seen.deletes).toBe(3);
     expect((await rows()).map((row) => row.id)).toEqual(['rival']);
+  });
+
+  it('does not try the delete of its own row again when the deadlock ended the isolation of a test', async () => {
+    const { db, seen } = overtaken(() => true, ended);
+    await expect(service(db, 1).target(request('s'))).rejects.toMatchObject({ errno: 1213, sqlState: '40001' });
+    expect(seen.deletes).toBe(1);
   });
 
   it('answers 429, not the deadlock, when the delete of its own row deadlocks every time', async () => {

@@ -19,17 +19,31 @@ export function isLockUnavailable(error: unknown): boolean {
   return (errno === 3572 || errno === 1205) && sqlState === 'HY000';
 }
 
+/** The deadlock errors that ended the isolation transaction of a test (see {@link markEndedIsolation}). */
+const ENDED_ISOLATION = new WeakSet<object>();
+
+/** @internal Marks `error`, a deadlock a statement of an isolated connection failed with: InnoDB rolled back the transaction that isolation is, so nothing may run again on it. */
+export function markEndedIsolation(error: unknown): void {
+  if (isDeadlock(error)) ENDED_ISOLATION.add(error as object);
+}
+
+/** Whether `error` is a deadlock whose work may run again: one that did not end the isolation transaction of a test, which a retry would meet as a refusal (D24) instead of the deadlock. */
+export function isRetryableDeadlock(error: unknown): boolean {
+  return isDeadlock(error) && !ENDED_ISOLATION.has(error as object);
+}
+
 /**
  * Runs `run` again, at most {@link DEADLOCK_ATTEMPTS} times in all, while InnoDB picks it as a deadlock victim; any other error, and the
  * last deadlock, is thrown. Only for work that owns its transaction (or is one statement outside any): InnoDB rolls the whole transaction
  * back for a victim, so inside a transaction of the app a retry of the one statement would run on a transaction that no longer exists.
+ * A deadlock on an isolated connection (a refresh test) is thrown at once: it ended the test's isolation.
  */
 export async function retryDeadlock<R>(run: () => Promise<R>): Promise<R> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await run();
     } catch (error) {
-      if (!isDeadlock(error) || attempt >= DEADLOCK_ATTEMPTS) throw error;
+      if (!isRetryableDeadlock(error) || attempt >= DEADLOCK_ATTEMPTS) throw error;
     }
   }
 }

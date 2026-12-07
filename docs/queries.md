@@ -486,7 +486,7 @@ other columns are refused with D29, and every primary key value in `on` must be 
 
 `insertMissing()` can deadlock on MySQL, also when every call writes its rows in the same order. Two calls with the same keys, or one call and a
 transaction that writes one of the keys, can wait for each other. InnoDB then ends one of them with a deadlock error and rolls back everything it wrote.
-Outside a transaction, `insertMissing()` runs again, at most three times in all, and skips the rows that the other writer committed meanwhile. If the
+Outside a transaction (and outside a test with `database: 'refresh'`, [where the deadlock is thrown at once](database-testing.md#a-statement-the-database-refuses)), `insertMissing()` runs again, at most three times in all, and skips the rows that the other writer committed meanwhile. If the
 third run deadlocks too, you get the deadlock error and the call has written nothing. Inside your own transaction (`connections.transaction()` or
 `using(trx)`), the error reaches you at once, because InnoDB rolled back your whole transaction. You run the transaction again, as
 [On MySQL](transactions.md#on-mysql) describes.

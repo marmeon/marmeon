@@ -99,6 +99,10 @@ repository's `tryInsert()` does the same for a taken unique value and hands it b
 checks the `ok` of the result. Under `database: 'isolated'` every statement commits for real and a refusal stands alone, as in production, but that
 mode is slower.
 
+Under `database: 'refresh'` on MySQL ([it cannot be selected yet](database.md#mysql)), a deadlock with a writer on another connection rolls back the test's whole transaction. The test gets the
+deadlock error itself, even where Marmeon runs work again after a deadlock outside a test, and the statements that follow are refused with
+[D24](errors.md#server-error-codes). Under `database: 'isolated'` every statement commits for real, and the work runs again as in production.
+
 ### One refreshed app at a time
 
 A test works on the worker's one database, so only one test app with a `database`, `'refresh'` or `'isolated'`, may be open at a time.
