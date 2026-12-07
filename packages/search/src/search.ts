@@ -473,19 +473,37 @@ export class Search {
 
   /**
    * Takes the documents of these keys out of the index. With a driver that writes through the queue, the job reads the rows when it
-   * runs, so a row that still exists and belongs comes back. Pass each key exactly as the key column holds it: on a driver that
-   * writes in the transaction or after the commit, and once the row is deleted on any driver, `"42"` for `42` or `"About"` for
-   * `"about"` removes nothing. An unregistered index or an invalid key is a `TypeError`. See
-   * `docs/full-text-search.md#keeping-the-index-current`.
+   * runs, so a row that still exists and belongs comes back. With a driver that writes after the commit, `remove()` reads the rows
+   * again after its delete and writes such a row back too. That read throws what `index()` throws, for example a `TypeError` for a
+   * key in another spelling or a broken `toDocument()`, or the error of `source()` or the database; the delete is written by then.
+   * Rows that change at each of three writes throw an `Error`. Outside a transaction every batch is tried first, then one failure is
+   * thrown as it is and several as an `AggregateError`. Pass each key exactly as the key column holds it: on a driver that writes in
+   * the transaction, and once the row is deleted on any driver, `"42"` for `42` or `"About"` for `"about"` removes nothing. An
+   * unregistered index or an invalid key is a `TypeError`. See `docs/full-text-search.md#keeping-the-index-current`.
    */
   async remove<I extends SearchIndexClass>(Index: I, keys: KeyOf<I> | readonly KeyOf<I>[]): Promise<void> {
     const info = this.#parts.indexes.info(Index);
     const list = this.#keys(Index, info, keys, false);
     const driver = this.#parts.driver();
+    // Outside a transaction a batch that fails must not keep the deletes of the later batches from running.
+    const failures: unknown[] = [];
     for (const batch of batches(list)) {
       if (driver.writes === 'queue') await this.#queue(info, batch);
-      else if (driver.writes === 'after-commit') await afterCommit(() => driver.delete(info, batch));
-      else {
+      else if (driver.writes === 'after-commit') {
+        // Read again after the delete, as index() does: a slower delete landing after a newer index() would otherwise take out the
+        // document of a row that exists.
+        try {
+          await afterCommit(async () => {
+            await reconcile({ documents: [], removed: batch, failed: [] }, {
+              write: (found) => write(driver, info, found),
+              read: () => this.#parts.reader.read(Index, batch),
+              exhausted: () => new Error(`The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.remove() wrote them after the commit; call it again.`),
+            });
+          });
+        } catch (error) {
+          failures.push(error);
+        }
+      } else {
         await this.#inTransaction(async () => {
           // On Postgres locked like index(): a write of an older read that waits for this delete would otherwise put the document back.
           await lockDocuments(this.#parts.connections(), info.name, batch);
@@ -493,6 +511,8 @@ export class Search {
         });
       }
     }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, `${failures.length} batches of search.remove() failed after the commit; the deletes of the others are written.`);
   }
 
   /**

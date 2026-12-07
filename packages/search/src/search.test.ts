@@ -319,8 +319,10 @@ describe('Search reads every row through source()', () => {
     expect(found.documents).toEqual([]);
     expect(found.removed.sort()).toEqual(['About', 'about']);
     expect(found.failed.map((entry) => entry.key)).toEqual(['about']);
-    // remove() deletes the keys it is given: "About" is not the key of the document "about".
-    await search.remove(NoteIndex, 'About');
+    // remove() deletes the keys it is given, then reads them again as index() does: the row the database matches for "About" is refused.
+    await expect(search.remove(NoteIndex, 'About')).rejects.toThrow(
+      new TypeError('NoteIndex.source() returned the row with the key "about" for none of the keys asked for: the database matched a key of another type or spelling. Pass keys exactly as the column "slug" holds them.'),
+    );
     expect(await keys(driver, 'notes')).toEqual(['about']);
   });
 
@@ -452,12 +454,133 @@ describe('Search on a driver that writes after the commit', () => {
     await insertPage(connections, { id: 1 });
     await search.index(PageIndex, 1);
     await expect(connections.transaction(async () => {
+      await sql`delete from pages where id = 1`.execute(connections.get());
       await search.remove(PageIndex, 1);
       throw new Rollback();
     })).rejects.toBeInstanceOf(Rollback);
     expect(await keys(driver)).toEqual([1]);
+    const before = reads.pages;
+    await connections.transaction(async () => {
+      await sql`delete from pages where id = 1`.execute(connections.get());
+      await search.remove(PageIndex, 1);
+    });
+    expect(await keys(driver)).toEqual([]);
+    // The rows are read again once after the delete.
+    expect(reads.pages).toBe(before + 1);
+    // The row is gone: one delete after the commit, read again once, nothing written back.
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+  });
+
+  it('keeps a document out after remove() when the row still exists but includes() refuses it', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    await sql`update pages set published = 0 where id = 1`.execute(connections.get());
+    const before = reads.pages;
     await connections.transaction(() => search.remove(PageIndex, 1));
     expect(await keys(driver)).toEqual([]);
+    expect(reads.pages).toBe(before + 1);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+  });
+
+  it('writes a row that still exists back after remove(), as the job does', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    await connections.transaction(() => search.remove(PageIndex, 1));
+    expect(await keys(driver)).toEqual([1]);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete', 'upsert']);
+  });
+
+  it('keeps the document of a row that comes back when an older remove() lands after the newer index()', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1, title: 'Old' });
+    await search.index(PageIndex, 1);
+    // The first delete waits until the test lets it go; every later one runs at once.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let waiting!: () => void;
+    const reached = new Promise<void>((resolve) => (waiting = resolve));
+    const remove = driver.delete.bind(driver);
+    let first = true;
+    driver.delete = async (index, keysToDelete) => {
+      if (first) {
+        first = false;
+        waiting();
+        await held;
+      }
+      await remove(index, keysToDelete);
+    };
+    const older = connections.transaction(async () => {
+      await sql`delete from pages where id = 1`.execute(connections.get());
+      await search.remove(PageIndex, 1);
+    });
+    await reached;
+    await insertPage(connections, { id: 1, title: 'Restored' });
+    await connections.transaction(() => search.index(PageIndex, 1));
+    expect((await driver.documents('pages'))[0]?.fields.title).toBe('Restored');
+    release();
+    await older;
+    expect((await driver.documents('pages'))[0]?.fields.title).toBe('Restored');
+  });
+
+  it('deletes the document of a live row whose toDocument() is broken, and rejects with that error', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    shape.document = () => ({ fields: { title: 't' }, filters: { audience: 'public' } });
+    await search.index(ShapedIndex, 1);
+    expect(await keys(driver, 'shaped')).toEqual([1]);
+    shape.document = () => undefined;
+    await expect(search.remove(ShapedIndex, 1)).rejects.toThrow(new TypeError('ShapedIndex.toDocument() for the key 1 returned undefined, but a document is an object with fields.'));
+    expect(await keys(driver, 'shaped')).toEqual([]);
+  });
+
+  it('outside a transaction, still deletes the later batches when the read again of the first one throws', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await sql`insert into notes (slug, title, audience) values ('about', 'About us', 'public'), ('gone', 'Gone', 'public')`.execute(connections.get());
+    await search.index(NoteIndex, ['about', 'gone']);
+    await sql`delete from notes where slug = 'gone'`.execute(connections.get());
+    // 500 keys in the first batch, one of them in another spelling of a live row; the key of the deleted row is in the second.
+    const list = ['About', ...Array.from({ length: 499 }, (_, n) => `filler-${n}`), 'gone'];
+    await expect(search.remove(NoteIndex, list)).rejects.toThrow(
+      new TypeError('NoteIndex.source() returned the row with the key "about" for none of the keys asked for: the database matched a key of another type or spelling. Pass keys exactly as the column "slug" holds them.'),
+    );
+    expect(await keys(driver, 'notes')).toEqual(['about']);
+    expect(driver.calls.filter((call) => call.method === 'delete').map((call) => call.keys.length)).toEqual([500, 1]);
+  });
+
+  it('throws an AggregateError when several batches fail after their deletes', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await sql`insert into notes (slug, title, audience) values ('about', 'About us', 'public')`.execute(connections.get());
+    const list = ['About', ...Array.from({ length: 499 }, (_, n) => `filler-${n}`), 'About'.toUpperCase()];
+    const error = await search.remove(NoteIndex, list).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).message).toBe('2 batches of search.remove() failed after the commit; the deletes of the others are written.');
+    expect((error as AggregateError).errors).toHaveLength(2);
+    expect(driver.calls.filter((call) => call.method === 'delete')).toHaveLength(2);
+  });
+
+  it('fails remove() when the rows change at each of three writes after the commit', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    const upsert = driver.upsert.bind(driver);
+    const remove = driver.delete.bind(driver);
+    let writes = 0;
+    const change = async () => {
+      writes++;
+      await updateTitle(connections, 1, `Title ${writes}`);
+    };
+    driver.delete = async (index, keysToDelete) => {
+      await remove(index, keysToDelete);
+      await change();
+    };
+    driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      await change();
+    };
+    await expect(connections.transaction(() => search.remove(PageIndex, 1))).rejects.toThrow('The rows of "pages" changed each of the 3 times search.remove() wrote them after the commit; call it again.');
+    expect(writes).toBe(3);
   });
 });
 

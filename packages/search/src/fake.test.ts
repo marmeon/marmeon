@@ -161,6 +161,7 @@ describe('SearchFake records', () => {
     expect(() => fake.assertRemoved(PageIndex, 1)).toThrow(new AssertionError({ message: 'Expected the document 1 to be removed from the search index "pages", but the index holds it.' }));
     expect(() => fake.assertRemoved(PageIndex, 3)).toThrow(new AssertionError({ message: 'Expected the document 3 to be removed from the search index "pages", but no removal of it was written.' }));
 
+    await sql`delete from pages where id = 1`.execute(connections.get());
     await search.remove(PageIndex, 1);
     fake.assertRemoved(PageIndex, 1);
     expect(fake.documents(PageIndex)).toEqual([]);
