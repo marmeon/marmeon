@@ -9,6 +9,11 @@ describe('leadingWords()', () => {
   it('skips whitespace and comments in front of the first words, and stops at what is not a word', () => {
     expect(words('  /* a */ -- b\n# c\n Start   Transaction read only')).toEqual(['start', 'transaction', 'read']);
     expect(words('--x begin')).toEqual([]);
+    // MySQL reads `--` followed by a delete character as a comment, as it does for a control character.
+    expect(words('--\x7f begin')).toEqual([]);
+    expect(words('--\x7f\n begin')).toEqual(['begin']);
+    expect(leadingReadings('--\x7f\n begin', 3)).toEqual([['begin']]);
+    expect(leadingReadings('--\x7f begin', 3)).toEqual([[]]);
     expect(words('(select 1)')).toEqual([]);
     expect(words('1begin')).toEqual([]);
     expect(words('commit_log work')).toEqual(['commit_log', 'work']);

@@ -9,12 +9,16 @@ import {
   type JSONPathNode,
   type OperatorNode,
   type QueryCompiler,
+  type CompiledQuery,
+  type QueryId,
+  type RawNode,
+  type RootOperationNode,
   type SelectQueryNode,
   type SqliteDatabase,
   type SqliteStatement,
   type UnaryOperationNode,
 } from 'kysely';
-import { COMMENT_STARTS, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
+import { COMMENT_STARTS, LINE_COMMENT_STARTS, LineCommentTracker, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
 
 type Bindable = null | number | bigint | string | Uint8Array;
 type Row = Record<string, unknown>;
@@ -60,6 +64,24 @@ export class RowLockFreeCompiler extends SqliteQueryCompiler {
   protected override visitSelectQuery(node: SelectQueryNode): void {
     const modifiers = node.endModifiers?.filter((modifier) => modifier.modifier === undefined || !ROW_LOCKS.has(modifier.modifier));
     super.visitSelectQuery(modifiers?.length === node.endModifiers?.length ? node : { ...node, endModifiers: modifiers });
+  }
+
+  readonly #lines = new LineCommentTracker(LINE_COMMENT_STARTS);
+
+  override compileQuery(node: RootOperationNode, queryId: QueryId): CompiledQuery {
+    this.#lines.reset();
+    return super.compileQuery(node, queryId);
+  }
+
+  protected override append(str: string): void {
+    this.#lines.write(str);
+    super.append(str);
+  }
+
+  protected override visitRaw(node: RawNode): void {
+    const start = this.#lines.length;
+    super.visitRaw(node);
+    if (this.#lines.commentSince(start)) this.append('\n');
   }
 
   protected override visitFunction(node: FunctionNode): void {

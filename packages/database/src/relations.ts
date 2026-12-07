@@ -53,6 +53,7 @@ import { asked, fold, guardSecrets, outputName, type Spelled } from './secret-gu
 import type { Driver } from './schema/blueprint.ts';
 import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
 import { isoTimestamp } from './iso-timestamp.ts';
+import { rawText } from './migrator-connection.ts';
 import { withCode } from '@marmeon/core/internal';
 import { keyClassOf } from './mysql-key-class.ts';
 import { foldIdentifier } from './mysql-table-shape.ts';
@@ -158,7 +159,7 @@ export function relationQuery(
   }
   let query = marker.arguments[1] as SelectQueryNode;
   if (use !== undefined) refuseShaping(query, use, label);
-  else refuseSetOperations(query, label);
+  else refuseSetOperations(query, label, metadata.driver);
   query = { ...query, from: { ...query.from!, froms: query.from!.froms.map((from) => (isTarget(from) ? (ref === target ? TableNode.create(target) : AliasNode.create(TableNode.create(target), IdentifierNode.create(ref))) : from)) } };
   if (ref !== target) query = new Rename(target, ref).transformNode(query) as SelectQueryNode;
   refuseShadowing(query, outer, relation, label, metadata.driver, metadata.serverEncoding);
@@ -231,8 +232,8 @@ function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relati
     const body = aliased ? item.node : item;
     // An aliased function (`json_each(…) as t`) has a name of its own to the database: only raw SQL in its arguments can say more.
     const raw = [
-      ...(aliased && !source ? [textOf(item.alias)] : []),
-      ...(TableNode.is(body) || SelectQueryNode.is(body) ? [] : aliased && !RawNode.is(body) ? rawIn(body) : [textOf(body)]),
+      ...(aliased && !source ? [textOf(item.alias, driver)] : []),
+      ...(TableNode.is(body) || SelectQueryNode.is(body) ? [] : aliased && !RawNode.is(body) ? rawIn(body, driver) : [textOf(body, driver)]),
     ];
     const text = raw.join(' ');
     if (raw.length > 0 && (text.toLowerCase().includes('u&"') || (plain ? text.split(/[^\p{L}\p{N}_$]+/u).some(spells) : text.toLowerCase().includes(folded)))) {
@@ -259,32 +260,38 @@ function sameName(a: string, b: string, driver: Driver, encoding: string | undef
 }
 
 /** The text of each raw SQL node inside a node (not of its other parts), for {@link refuseShadowing}. */
-function rawIn(node: unknown): string[] {
+function rawIn(node: unknown, driver: Driver): string[] {
   if (node === null || typeof node !== 'object') return [];
-  if (Array.isArray(node)) return node.flatMap(rawIn);
-  if ((node as { kind?: string }).kind === 'RawNode') return [textOf(node)];
-  return Object.values(node).flatMap(rawIn);
+  if (Array.isArray(node)) return node.flatMap((item) => rawIn(item, driver));
+  if ((node as { kind?: string }).kind === 'RawNode') return [textOf(node, driver)];
+  return Object.values(node).flatMap((value) => rawIn(value, driver));
 }
 
-/** The names a raw node says, joined: its SQL, its identifiers, the values written into the SQL, function names. Bound parameters are data and cannot be names. */
-function textOf(node: unknown): string {
+/**
+ * The names a node says, joined: its SQL, its identifiers, the values written into the SQL, function names. A raw node is read twice and
+ * a guard refuses when either reading matches: as the driver's compiler writes it (`rawText`, line breaks after a comment included, so
+ * it is what the server receives), and glued from its parts (an identifier by its name, a quote in it undoubled, a bound value as a
+ * space). Neither alone is enough: the compiled text glues a `$1` to the word after it and doubles a quote in a name.
+ * `glued` is set inside the second reading. Exported for its tests.
+ */
+export function textOf(node: unknown, driver: Driver, glued = false): string {
   if (typeof node === 'string') return node;
   if (node === null || typeof node !== 'object') return '';
-  if (Array.isArray(node)) return node.map(textOf).join(' ');
+  if (Array.isArray(node)) return node.map((item) => textOf(item, driver, glued)).join(' ');
   const { kind } = node as { kind?: string };
   if (kind === 'PrimitiveValueListNode') return '';
-  if (kind === 'ValueNode') return (node as { immediate?: boolean }).immediate ? String((node as { value: unknown }).value) : '';
+  if (kind === 'ValueNode') return (node as { immediate?: boolean }).immediate ? String((node as { value: unknown }).value) : ' ';
   if (kind === 'IdentifierNode') return String((node as { name: unknown }).name);
-  // Raw SQL as the compiler writes it: the fragments and the parameters in turn, nothing between them (`u${raw('ser')}s` is `users`).
   if (kind === 'RawNode') {
     const { sqlFragments, parameters } = node as { sqlFragments: readonly string[]; parameters: readonly unknown[] };
-    return sqlFragments.map((fragment, index) => fragment + (index < parameters.length ? textOf(parameters[index]) : '')).join('');
+    const together = sqlFragments.map((fragment, index) => fragment + (index < parameters.length ? textOf(parameters[index], driver, true) : '')).join('');
+    return glued ? together : `${rawText(node as RawNode, driver)} ${together}`;
   }
   const parts: string[] = [];
   for (const [key, value] of Object.entries(node)) {
     if (key === 'kind') continue;
     if (typeof value === 'string') parts.push(value);
-    else if (value !== null && typeof value === 'object') parts.push(textOf(value));
+    else if (value !== null && typeof value === 'object') parts.push(textOf(value, driver, glued));
   }
   return parts.join(' ');
 }
@@ -514,19 +521,19 @@ function outputsOf(node: OperationNode | undefined): string[] | undefined {
  * would reach every row, also from inside the operand of an `intersect` or an `except`. An `intersect` or `except` alone only takes rows away from
  * the linked select, and is allowed.
  */
-function refuseSetOperations(query: SelectQueryNode, label: string): void {
-  const parts = unionsOf(query).map((operation) => `${operation}()`);
+function refuseSetOperations(query: SelectQueryNode, label: string, driver: Driver): void {
+  const parts = unionsOf(query, driver).map((operation) => `${operation}()`);
   if (parts.length > 0) {
     throw new Error(`${label} loads the related rows its callback's conditions match — ${parts.join(' and ')} in the callback would add rows of other owners: leave ${parts.length > 1 ? 'them' : 'it'} out and filter with where().`);
   }
 }
 
 /** The unions of a select's chain of set operations, also inside the operand of an intersect or an except: they are written flat, `a intersect b union c`; a raw operand is read for the word. */
-function unionsOf(query: SelectQueryNode): string[] {
+export function unionsOf(query: SelectQueryNode, driver: Driver): string[] {
   return (query.setOperations ?? []).flatMap((operation) => [
     ...(operation.operator === 'union' ? [`union${operation.all ? 'All' : ''}`] : []),
     // A raw operand is not parsed: the word `union` anywhere in its text is taken for one.
-    ...(SelectQueryNode.is(operation.expression) ? unionsOf(operation.expression) : /\bunion\b/i.test(textOf(operation.expression)) ? ['union'] : []),
+    ...(SelectQueryNode.is(operation.expression) ? unionsOf(operation.expression, driver) : /(?<![\p{L}_])union(?![\p{L}\p{N}_$])/iu.test(textOf(operation.expression, driver)) ? ['union'] : []),
   ]);
 }
 

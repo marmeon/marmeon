@@ -1,11 +1,14 @@
 import { withCode } from '@marmeon/core/internal';
-import { MysqlQueryCompiler, type AggregateFunctionNode, type ExplainNode, type UnaryOperationNode, type AliasNode, type SetOperationNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode, type FunctionNode, type JSONOperatorChainNode, type JSONPathNode, type OperatorNode, type RawNode, type ValuesNode } from 'kysely';
-import { COMMENT_STARTS, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
+import { MysqlQueryCompiler, type AggregateFunctionNode, type ExplainNode, type UnaryOperationNode, type AliasNode, type SetOperationNode, type ColumnNode, type ReferenceNode, type SelectionNode, type IdentifierNode, type JoinNode, type OperationNode, type OrderByItemNode, type OrderByNode, type ParensNode, type SelectModifierNode, type SelectQueryNode, type TableNode, type FunctionNode, type JSONOperatorChainNode, type JSONPathNode, type OperatorNode, type RawNode, type CompiledQuery, type QueryId, type RootOperationNode, type ValuesNode } from 'kysely';
+import { COMMENT_STARTS, endsMysqlDashes, LINE_COMMENT_STARTS, LineCommentTracker, minusBeforeMinus, refuseExplainFormat, refuseFunctionName, refuseJsonOperator, refuseOperator } from './compiler-text.ts';
 import { hasExecutableComment, mysqlCode } from './schema/mysql-words.ts';
 import { UnsupportedDriverError } from './supported-driver.ts';
 
 /** What starts a comment on MySQL: `#` besides `--` and `/*`. */
 const MYSQL_COMMENT_STARTS: readonly string[] = [...COMMENT_STARTS, '#'];
+
+/** What starts a comment to the end of the line on MySQL: `#` besides `--`. */
+const MYSQL_LINE_COMMENT_STARTS: readonly string[] = [...LINE_COMMENT_STARTS, '#'];
 
 /**
  * Kysely's MySQL compiler, where Marmeon's own differences from it go: what MySQL spells otherwise than the other drivers. Every
@@ -38,6 +41,36 @@ export class MarmeonMysqlCompiler extends MysqlQueryCompiler {
 
   protected override visitMergeQuery(): never {
     throw new UnsupportedDriverError(withCode('D29', 'MySQL has no MERGE, so this statement was not sent: write the rows with insert() and update(). See docs/queries.md#writing-on-mysql.'));
+  }
+
+  readonly #lines = new LineCommentTracker(MYSQL_LINE_COMMENT_STARTS, true);
+
+  /** A fragment ended in `--`: the next text written decides whether that is a comment, which a line break then ends. */
+  #dashesWait = false;
+
+  override compileQuery(node: RootOperationNode, queryId: QueryId): CompiledQuery {
+    this.#lines.reset();
+    this.#dashesWait = false;
+    return super.compileQuery(node, queryId);
+  }
+
+  protected override append(str: string): void {
+    if (this.#dashesWait && str !== '') {
+      this.#dashesWait = false;
+      if (str[0] !== '\n' && endsMysqlDashes(str.charCodeAt(0))) {
+        this.#lines.write('\n');
+        super.append('\n');
+      }
+    }
+    this.#lines.write(str);
+    super.append(str);
+  }
+
+  protected override visitRaw(node: RawNode): void {
+    const start = this.#lines.length;
+    super.visitRaw(node);
+    if (this.#lines.commentSince(start)) this.append('\n');
+    else if (this.#lines.pendingDashSince(start)) this.#dashesWait = true;
   }
 
   protected override visitFunction(node: FunctionNode): void {

@@ -3,8 +3,8 @@ import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest'
 import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, paginate, type Connections, type Json, type QueryEvent } from './index.ts';
-import { joinKeys, relationCondition, relationSelection, RelationsPlugin } from './relations.ts';
-import { CamelCasePlugin, AggregateFunctionNode, AliasNode, IdentifierNode, OverNode, QueryNode, SelectionNode, SelectQueryNode, TableNode, sql, type Kysely, type QueryId } from 'kysely';
+import { joinKeys, relationCondition, relationSelection, RelationsPlugin, textOf, unionsOf } from './relations.ts';
+import { expressionBuilder, CamelCasePlugin, AggregateFunctionNode, AliasNode, IdentifierNode, OverNode, QueryNode, SelectionNode, SelectQueryNode, TableNode, sql, type Kysely, type QueryId } from 'kysely';
 import { SchemaMetadata } from './metadata.ts';
 
 const modules: ModuleDefinition[] = [
@@ -711,5 +711,46 @@ describe('the key columns of a relation on MySQL', () => {
 describe('the relations of a query', () => {
   it('are loaded through the query builder only — the package exports no functions that build them', async () => {
     expect(Object.keys(await import('./index.ts'))).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(hasMany|hasOne|belongsTo)$/)]));
+  });
+});
+
+describe('what the relation guards read of raw SQL, offline on every driver', () => {
+  const words = (text: string) => text.split(/[^\p{L}\p{N}_$]+/u);
+  const operand = (text: ReturnType<typeof sql>) => (expressionBuilder<any, any>().selectFrom('t').select('a').intersect(text as never).toOperationNode() as SelectQueryNode);
+
+  it.each([
+    ['sqlite', '--c', '?'],
+    ['pgsql', '--c', '$1'],
+    ['mysql', '# c', '?'],
+  ] as const)('reads the text the %s compiler sends: the line break after a comment and the placeholder', (driver, comment, placeholder) => {
+    const node = sql`${sql.raw(`(select 1 as two) as w cross join ${comment}`)}users cross join (select ${1} as one)`.toOperationNode();
+    const text = textOf(node, driver);
+    expect(words(text)).toContain('users');
+    expect(text).toContain(placeholder);
+  });
+
+  it('reads a bound value as a space in the glued part, so it does not join the words around it', () => {
+    const text = textOf(sql`select u${1}sers`.toOperationNode(), 'sqlite');
+    // The compiled part is `select u?sers`; the glued part after it must not spell the word.
+    expect(words(text)).not.toContain('users');
+    expect(words(text)).toContain('u');
+  });
+
+  it('reads an identifier by its name as well, so a quote in it is not doubled away', () => {
+    expect(textOf(sql`select 1 as ${sql.id('a"b')}`.toOperationNode(), 'pgsql')).toContain('a"b');
+  });
+
+  it.each([
+    ['a bound value glued to it on Postgres', sql`select a from t where id = ${7}union select a from t`, 'pgsql'],
+    ['a number glued to it', sql`select a from t where id = 0union select a from t`, 'sqlite'],
+    ['a dollar-quote end before it on Postgres', sql`select a from t where a = $$x$$union select a from t`, 'pgsql'],
+    ['a tagged dollar-quote end before it on Postgres', sql`select a from t where a = $q$x$q$union select a from t`, 'pgsql'],
+    ['a line comment before it', sql`select a from t ${sql.raw('--c')}union select a from t`, 'sqlite'],
+  ] as const)('finds a union behind %s', (_, text, driver) => {
+    expect(unionsOf(operand(text), driver)).toEqual(['union']);
+  });
+
+  it('does not take a longer word for a union', () => {
+    for (const driver of ['sqlite', 'pgsql', 'mysql'] as const) expect(unionsOf(operand(sql`select a from t where a = reunion or a = union_x or a = ${1}`), driver)).toEqual([]);
   });
 });
