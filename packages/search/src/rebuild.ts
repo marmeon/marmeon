@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Clock, Resolver } from '@marmeon/core';
-import { Database, sql, type Connections } from '@marmeon/database';
+import { Database, isUniqueViolation, sql, type Connection, type Connections, type InfrastructureUsage } from '@marmeon/database';
+import { retryDeadlock } from '@marmeon/database/internal';
 import { searchOptions } from './config.ts';
 import type { SearchDriver, SearchKey } from './driver.ts';
 import { DatabaseSearchDriver } from './drivers/database/index.ts';
@@ -90,12 +91,26 @@ function duration(milliseconds: number): string {
   return milliseconds < 1000 ? `${milliseconds} ms` : `${(milliseconds / 1000).toFixed(1)} s`;
 }
 
+/** Who reads the state of a rebuild on the infrastructure connection, for the message when it cannot. */
+const SEARCH_REBUILDS: InfrastructureUsage = {
+  system: 'The search rebuild state (search_rebuilds)',
+  remedy: 'Read it outside a transaction: do not wrap the job marmeon.search.sync or the inspect() of the search driver in one.',
+};
+
+/**
+ * The connection that reads the state of a rebuild outside a run. On MySQL it is the infrastructure connection: a read inside an app's
+ * transaction (REPEATABLE READ) would see the state of the transaction's first read, and miss a rebuild that started since.
+ */
+function stateConnection(connections: Connections): Connection<any> {
+  return connections.options('default').driver === 'mysql' ? connections.infrastructure('default', SEARCH_REBUILDS) : connections.get('default');
+}
+
 /**
  * The target a running rebuild of an index fills, from `search_rebuilds`, or `undefined` when none does. Read by the job
  * `marmeon.search.sync` of a driver with `swap()`, which writes to the target too.
  */
 export async function rebuildTarget(connections: Connections, index: string): Promise<string | undefined> {
-  const { rows } = await sql<{ target: string | null }>`select target from search_rebuilds where index_name = ${index}`.execute(connections.get('default'));
+  const { rows } = await sql<{ target: string | null }>`select target from search_rebuilds where index_name = ${index}`.execute(stateConnection(connections));
   return rows[0]?.target ?? undefined;
 }
 
@@ -108,7 +123,7 @@ export async function hasRebuildsTable(connections: Connections): Promise<boolea
       : driver === 'mysql'
         ? sql<{ present: unknown }>`select 1 as present from information_schema.tables where table_schema = database() and table_name = 'search_rebuilds'`
         : sql<{ present: unknown }>`select 1 as present from sqlite_master where type = 'table' and name = 'search_rebuilds'`;
-  const { rows } = await query.execute(connections.get('default'));
+  const { rows } = await query.execute(stateConnection(connections));
   return rows.length > 0;
 }
 
@@ -124,7 +139,7 @@ function targetOf(index: string, run: string): string {
  */
 export async function rebuildTargets(connections: Connections): Promise<ReadonlyMap<string, string> | undefined> {
   if (!(await hasRebuildsTable(connections))) return undefined;
-  const { rows } = await sql<{ index_name: string; run: string; target: string | null }>`select index_name, run, target from search_rebuilds`.execute(connections.get('default'));
+  const { rows } = await sql<{ index_name: string; run: string; target: string | null }>`select index_name, run, target from search_rebuilds`.execute(stateConnection(connections));
   return new Map(rows.map((row) => [row.index_name, row.target ?? targetOf(row.index_name, row.run)]));
 }
 
@@ -150,6 +165,7 @@ export class Rebuilder {
     const { name } = info;
     const driver = this.#parts.driver();
     const started = this.#parts.clock.now();
+    this.#refuseTransaction();
     await this.#requireTable();
     const fingerprint = this.#fingerprint(info);
     const me = randomUUID();
@@ -215,6 +231,16 @@ export class Rebuilder {
     }
   }
 
+  /**
+   * On MySQL, the lock and its checkpoints are statements of their own: inside an app's transaction (REPEATABLE READ) a claim would
+   * decide on an old snapshot and keep its lock invisible to other runs until the app commits.
+   */
+  #refuseTransaction(): void {
+    if (this.#parts.connections().options('default').driver === 'mysql' && this.#parts.connections().inTransaction()) {
+      throw new Error('A rebuild or a flush of a search index keeps its lock in the table search_rebuilds, which must commit at once on MySQL: run it outside a transaction.');
+    }
+  }
+
   /** Refuses with the commands that make it when the database has no table `search_rebuilds`. */
   async #requireTable(): Promise<void> {
     if (!(await this.#hasTable())) {
@@ -230,16 +256,34 @@ export class Rebuilder {
 
   /**
    * Takes the lock of an index: a first run inserts the row, a later one takes it over when no run holds it or its lock ran out.
-   * Only exactly one changed row counts as taken.
+   * Only exactly one changed row counts as taken. On MySQL the insert is a plain one and the duplicate key error says that the row
+   * exists: the answer never rests on the affected rows of an upsert. The affected rows of the updates are the matched ones (the
+   * connection sets `CLIENT_FOUND_ROWS`), and the key of the row is unique, so they are 0 or 1.
    */
   async #claim(name: string, me: string, fingerprint: string): Promise<{ readonly created: boolean; readonly row: RebuildRow; readonly held?: undefined } | { readonly held: string }> {
     const now = this.#parts.clock.now();
     const until = now + LOCK_MILLISECONDS;
     const run = randomUUID();
     const startedAt = new Date(now).toISOString();
-    const inserted = await sql`insert into search_rebuilds (index_name, run, phase, after, target, holder, held_until, started_at, fingerprint)
-      values (${name}, ${run}, 'copy', null, null, ${me}, ${until}, ${startedAt}, ${fingerprint}) on conflict (index_name) do nothing`.execute(this.#db);
-    if (Number(inserted.numAffectedRows ?? 0n) === 1) return { created: true, row: { run, phase: 'copy', after: null, target: null, started: startedAt, fingerprint } };
+    const mysql = this.#parts.connections().options('default').driver === 'mysql';
+    const created = { created: true, row: { run, phase: 'copy', after: null, target: null, started: startedAt, fingerprint } } as const;
+    if (mysql) {
+      try {
+        // Two inserts that wait on a third run's row (its insert or its final delete) deadlock when it goes, and InnoDB rolls one back
+        // whole. The statement runs on its own (rebuild and flush refuse a transaction on MySQL), so running it again is safe.
+        await retryDeadlock(() =>
+          sql`insert into search_rebuilds (index_name, run, phase, after, target, holder, held_until, started_at, fingerprint)
+            values (${name}, ${run}, 'copy', null, null, ${me}, ${until}, ${new Date(now)}, ${fingerprint})`.execute(this.#db),
+        );
+        return created;
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+      }
+    } else {
+      const inserted = await sql`insert into search_rebuilds (index_name, run, phase, after, target, holder, held_until, started_at, fingerprint)
+        values (${name}, ${run}, 'copy', null, null, ${me}, ${until}, ${startedAt}, ${fingerprint}) on conflict (index_name) do nothing`.execute(this.#db);
+      if (Number(inserted.numAffectedRows ?? 0n) === 1) return created;
+    }
     const taken = await this.#take(name, me);
     const found = await this.#row(name);
     if (!taken || found === undefined) return { held: new Date(Number(found?.held_until ?? until)).toISOString() };
@@ -279,6 +323,7 @@ export class Rebuilder {
    */
   async flush(info: IndexInfo): Promise<{ readonly status: 'done'; readonly leftover?: string | undefined } | { readonly status: 'held'; readonly until: string }> {
     const driver = this.#parts.driver();
+    this.#refuseTransaction();
     if (!(await this.#hasTable())) {
       await driver.flush(info);
       return { status: 'done' };
@@ -301,8 +346,10 @@ export class Rebuilder {
   /** Starts a new run in the row this run holds: a new run id, the copy from the first key, no target. */
   async #restart(name: string, me: string, fingerprint: string): Promise<RebuildRow> {
     const run = randomUUID();
-    const started = new Date(this.#parts.clock.now()).toISOString();
-    const result = await sql`update search_rebuilds set run = ${run}, phase = 'copy', after = null, target = null, started_at = ${started}, fingerprint = ${fingerprint}
+    const at = new Date(this.#parts.clock.now());
+    const started = at.toISOString();
+    const mysql = this.#parts.connections().options('default').driver === 'mysql';
+    const result = await sql`update search_rebuilds set run = ${run}, phase = 'copy', after = null, target = null, started_at = ${mysql ? at : started}, fingerprint = ${fingerprint}
       where index_name = ${name} and holder = ${me}`.execute(this.#db);
     if (Number(result.numAffectedRows ?? 0n) !== 1) throw new LockLost();
     return { run, phase: 'copy', after: null, target: null, started, fingerprint };

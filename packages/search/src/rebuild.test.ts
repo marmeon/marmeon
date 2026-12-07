@@ -110,6 +110,18 @@ const rejection = async (promise: Promise<unknown>): Promise<Error> => (await pr
 const drivers: ('sqlite' | 'pgsql')[] = PGSQL_URL ? ['sqlite', 'pgsql'] : ['sqlite'];
 
 describe.each(drivers)('Rebuilder on the database driver (%s)', (name) => {
+  it('does not refuse to run or flush inside a transaction of the app: only MySQL, whose lock must commit at once, does', async () => {
+    const { app, db } = await start(name);
+    await insertPages(db, 1, 3);
+    const c = app.container;
+    const connections = c.make(Connections);
+    await connections.transaction(async () => {
+      expect(await rebuilder(app).rebuild(PageIndex, run(10))).toEqual({ status: 'done', indexed: 3, removed: 0 });
+      expect(await rebuilder(app).flush(c.make(SearchIndexes).info(PageIndex))).toEqual({ status: 'done', leftover: undefined });
+    });
+    expect(await rebuildRows(db)).toEqual([]);
+  });
+
   it('copies 1234 rows in batches of 500: three batches, one line each, and the checkpoint is gone at the end', async () => {
     const { app, db } = await start(name);
     await insertPages(db, 1, 1234);
