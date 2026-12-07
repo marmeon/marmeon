@@ -429,6 +429,22 @@ describe('VerifyCsrfToken', () => {
       expect(token()).not.toBe(held);
     });
 
+    it('expires the XSRF-TOKEN cookie of a sign-in whose session cannot be saved', async () => {
+      const { send, token, application } = await boot();
+      await send('/remember');
+      const held = token();
+      const write = vi.spyOn(application.container.make(SessionStore), 'write').mockRejectedValue(new Error('store down'));
+      try {
+        const failed = await send('/login', { method: 'POST', headers: { 'x-xsrf-token': held } });
+        expect(failed.status).toBe(500);
+        const cookies = failed.headers.getSetCookie().filter((header) => header.startsWith('XSRF-TOKEN='));
+        expect(cookies).toHaveLength(1);
+        expect(cookies[0]).toMatch(/^XSRF-TOKEN=;.*Max-Age=0/i);
+      } finally {
+        write.mockRestore();
+      }
+    });
+
     it('a failed guest form keeps its errors — that writes the session, and from then on its pages carry the token', async () => {
       const { send, token } = await boot();
       const failed = await send('/fail', { method: 'POST', headers: { 'sec-fetch-site': 'same-origin', accept: 'text/html' } });

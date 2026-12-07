@@ -2,11 +2,24 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { Redactor } from '@marmeon/core';
 import type { ValidationErrors } from '@marmeon/http';
+import type { CookieOptions } from '@marmeon/router';
 import { flashableInput, OLD_INPUT_KEY, type FlashEntry, type SentBack } from '@marmeon/http/internal';
 import { SessionCodec } from './codec.ts';
 import { SessionConfig } from './config.ts';
 import { EMPTY_PAYLOAD, openPayload, sealPayload } from './format.ts';
 import { createSessionId, isSessionIdentityKey, SESSION_ID, SESSION_USER_KEY, sessionKey, SessionStore, type SessionPayload, type SessionWriteResult } from './store.ts';
+
+/** @internal A cookie that holds only together with the session this request writes. */
+export interface BoundCookie {
+  readonly name: string;
+  readonly options: Pick<CookieOptions, 'path' | 'domain' | 'secure' | 'sameSite'>;
+}
+
+/** @internal What `settle()` did — the one answer `StartSession` sets the cookie and runs the after-effects by. */
+export type SessionSettlement =
+  | { readonly outcome: 'written'; readonly ended: readonly string[] }
+  | { readonly outcome: 'not-written'; readonly ended: readonly string[]; readonly abandoned: boolean }
+  | { readonly outcome: 'failed'; readonly ended: readonly string[]; readonly rotation: boolean; readonly expire: readonly BoundCookie[]; readonly error: unknown };
 
 /**
  * Typed session keys, declared by apps and packages through declaration merging:
@@ -117,8 +130,12 @@ export class Session {
   readonly #flashedKeys = new Set<string>();
   /** Something bound to this session was handed out (its CSRF token, a live subscription — `persist()`): a new session is kept. */
   #issued = false;
-  /** The ids the last `save()` destroyed — a sign-in or sign-out ended them (their live streams close). */
+  /** The ids the last `save()`/`settle()` saw the store destroy (every call sets the list anew) — a sign-in or sign-out ended them (their live streams close). */
   #ended: string[] = [];
+  /** Set by the first failed `settle()`: the answer of every later one (same `outcome`, `error`, `rotation`; `ended` empty), so nothing of this request is written after it. */
+  #failure: { readonly error: unknown; readonly rotation: boolean } | undefined;
+  /** The cookies this request queued that hold only with the session it writes. */
+  readonly #bound = new Map<string, BoundCookie>();
 
   /** @internal Built by the container. */
   constructor(store: SessionStore, config: SessionConfig, codec: SessionCodec, redactor?: Redactor) {
@@ -135,7 +152,7 @@ export class Session {
 
   /**
    * Whether this request may not change the session — an island, a live validation, an upload, an event stream, the session's
-   * epoch check or a page rendered as a layer's base, which run beside the page, and work a page does after its session is saved. Code that runs for those too, such as a route's `afterAuthorize` hook, checks it before a write: a write then throws in
+   * epoch check or a page rendered as a layer's base, which run beside the page, and work a page does after its session is saved, or saving it failed. Code that runs for those too, such as a route's `afterAuthorize` hook, checks it before a write: a write then throws in
    * development and is dropped in production, and the session is never saved.
    * See docs/session.md#requests-that-only-read.
    */
@@ -648,42 +665,102 @@ export class Session {
   // -- Persistence -----------------------------------------------------------
 
   /**
-   * Ages flash data and writes the session (`StartSession` calls it after the route). Returns whether it wrote — false for a
-   * read-only request, a new session with nothing worth keeping (`persists`), and a session another request destroyed meanwhile.
-   * A loaded session is written back over the version it was loaded at (compare-and-set): a sign-out or sign-in that overtook
-   * this request stays (`gone`) — writing the old session back would undo it. A `conflict` (another request wrote meanwhile) is
-   * read again and merged ({@link mergeSession}). See `docs/session.md#how-sessions-are-stored`.
+   * `settle()` without the settlement: resolves whether it wrote, and throws what the store or codec threw — the same error
+   * from every later call of this instance, which does not touch the store.
    * @internal
    */
   async save(): Promise<boolean> {
-    this.#ensureStarted();
-    this.#abandoned = false;
-    // A read-only request never writes the session back: its flash data stays for the page it was meant for.
-    // A newer format's session: left exactly as it is — nothing of this request is kept under it, and no cookie follows.
-    if (this.#permit || this.#foreign) return false;
-    const flash = this.#flash();
-    for (const key of flash.old) delete this.#data[key];
-    flash.old = flash.new;
-    flash.new = [];
-    if (flash.old.length === 0) delete this.#data[FLASH]; // nothing to age: no bookkeeping stored
-
-    const lifetime = this.#config.lifetimeMinutes * 60;
-    // The session this request loaded, under its key: written back over the version it was loaded at.
-    if (this.#loaded && this.#obsolete.length === 0) return this.#writeBack(lifetime);
-    // New, or regenerated (a new id): the old id goes, the new one is written — unless a new session holds nothing.
-    this.#ended = this.#obsolete.splice(0);
-    for (const id of this.#ended) await this.#store.destroy(sessionKey(id));
-    if (!this.persists) return false;
-    for (let attempt = 1; (await this.#write(undefined, lifetime)) !== 'written'; attempt++) {
-      // The key is taken (an expired session's, or a 240-bit id that collided): another id — never over a stored session.
-      if (attempt === 3) throw new Error('The session store keeps refusing new session keys — does its write() treat expectedVersion: undefined as "a new key"?');
-      this.#id = createSessionId();
-      this.#key = undefined;
-    }
-    return true;
+    const settled = await this.settle();
+    if (settled.outcome === 'failed') throw settled.error;
+    return settled.outcome === 'written';
   }
 
-  /** Whether the last `save()` gave up: other requests wrote the session on every attempt. Nothing was written. @internal */
+  /**
+   * A cookie this request queued that holds only together with the session it writes. `StartSession` expires it when the
+   * save fails, so the browser keeps no credential of a sign-in that did not happen.
+   * @internal
+   */
+  bindCookie(name: string, options: BoundCookie['options']): void {
+    this.#ensureStarted();
+    // A copy of the four fields: a wider object of the caller (a max age, an expiry) never reaches the deletion.
+    const copy: { -readonly [K in keyof BoundCookie['options']]: BoundCookie['options'][K] } = {};
+    if (options.path !== undefined) copy.path = options.path;
+    if (options.domain !== undefined) copy.domain = options.domain;
+    if (options.secure !== undefined) copy.secure = options.secure;
+    if (options.sameSite !== undefined) copy.sameSite = options.sameSite;
+    this.#bound.set(name, { name, options: copy });
+  }
+
+  /**
+   * Ages flash data and writes the session (`StartSession` calls it after the route) — the one answer it sets the
+   * cookie and runs its after-effects by. Any failure after the session started — store, codec or its own data — is the
+   * `failed` outcome, not a throw, and it stays the outcome of every later call (the same `outcome`, `error` and
+   * `rotation`; its `ended` is empty), which does not touch the store. The outcome is `not-written` for a read-only
+   * request, a new session with nothing worth keeping (`persists`), and a session another request destroyed meanwhile.
+   * A loaded session is written back over the version it was loaded at (compare-and-set): a sign-out or sign-in that
+   * overtook this request stays (`gone`) — writing the old session back would undo it. A `conflict` (another request
+   * wrote meanwhile) is read again and merged ({@link mergeSession}). When ending an old id fails, the new id is not
+   * written. See `docs/session.md#how-sessions-are-stored`.
+   * @internal
+   */
+  async settle(): Promise<SessionSettlement> {
+    this.#ensureStarted();
+    this.#abandoned = false;
+    this.#ended = [];
+    if (this.#failure) return this.#failed(this.#failure.error, this.#failure.rotation, []);
+    // A read-only request never writes the session back: its flash data stays for the page it was meant for.
+    // A newer format's session: left exactly as it is — nothing of this request is kept under it, and no cookie follows.
+    if (this.#permit || this.#foreign) return { outcome: 'not-written', ended: [], abandoned: false };
+    const rotation = this.#obsolete.length > 0;
+    try {
+      const flash = this.#flash();
+      for (const key of flash.old) delete this.#data[key];
+      flash.old = flash.new;
+      flash.new = [];
+      if (flash.old.length === 0) delete this.#data[FLASH]; // nothing to age: no bookkeeping stored
+
+      const lifetime = this.#config.lifetimeMinutes * 60;
+      // The session this request loaded, under its key: written back over the version it was loaded at.
+      if (this.#loaded && !rotation) {
+        const written = await this.#writeBack(lifetime);
+        return written ? { outcome: 'written', ended: [] } : { outcome: 'not-written', ended: [], abandoned: this.#abandoned };
+      }
+      // New, or regenerated (a new id): every old id goes — one failing does not spare the rest — and the new one is written,
+      // unless an old id is still stored or a new session holds nothing.
+      let failure: { readonly error: unknown } | undefined;
+      for (const id of this.#obsolete.splice(0)) {
+        try {
+          await this.#store.destroy(sessionKey(id));
+          this.#ended.push(id);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (failure) return this.#failed(failure.error, rotation, this.#ended);
+      if (!this.persists) return { outcome: 'not-written', ended: [...this.#ended], abandoned: false };
+      for (let attempt = 1; (await this.#write(undefined, lifetime)) !== 'written'; attempt++) {
+        // The key is taken (an expired session's, or a 240-bit id that collided): another id — never over a stored session.
+        if (attempt === 3) throw new Error('The session store keeps refusing new session keys — does its write() treat expectedVersion: undefined as "a new key"?');
+        this.#id = createSessionId();
+        this.#key = undefined;
+      }
+      return { outcome: 'written', ended: [...this.#ended] };
+    } catch (error) {
+      return this.#failed(error, rotation, this.#ended);
+    }
+  }
+
+  /** @internal The cookies bound to this session so far — `StartSession` expires them when the settlement itself throws. */
+  get boundCookies(): readonly BoundCookie[] {
+    return [...this.#bound.values()];
+  }
+
+  #failed(error: unknown, rotation: boolean, ended: readonly string[]): SessionSettlement {
+    this.#failure = { error, rotation };
+    return { outcome: 'failed', ended: [...ended], rotation, expire: [...this.#bound.values()], error };
+  }
+
+  /** Whether the last `save()`/`settle()` gave up: other requests wrote the session on every attempt. Nothing was written. @internal */
   get abandoned(): boolean {
     return this.#abandoned;
   }
@@ -722,7 +799,7 @@ export class Session {
     return this.#store.write(key, data, { expectedVersion, lifetimeSeconds, userId: userIdOf(this.#data) });
   }
 
-  /** The ids the last `save()` destroyed: the session was regenerated (signed in) or invalidated (signed out). @internal */
+  /** The old ids the store confirmed destroyed in the last `save()`/`settle()` (every call sets the list anew): the session was regenerated (signed in) or invalidated (signed out). @internal */
   get ended(): readonly string[] {
     return this.#ended;
   }

@@ -886,7 +886,13 @@ export class Auth {
     else this.#session.forget(this.#keys.viaRemember);
     if (viaRemember && rememberUntil !== undefined) this.#write('rememberUntil', rememberUntil);
     else this.#session.forget(this.#keys.rememberUntil);
-    if (token !== undefined && expiresAt !== undefined) this.#setCookie(token, expiresAt);
+    if (token !== undefined && expiresAt !== undefined) {
+      // Bound: a failed save expires it. A sign-in by the remember-me cookie sets its rotated cookie in `#fromRememberCookie`, unbound —
+      // it is the only one that keeps working.
+      const { secure, sameSite } = this.#sessionConfig;
+      this.#session.bindCookie(this.#rememberCookie, { secure, sameSite });
+      this.#setCookie(token, expiresAt);
+    }
     this.#write('signIn', signIn);
     this.#user = Promise.resolve(user);
     // Another person may sit at this browser now: pages kept from before the sign-in must not come back.

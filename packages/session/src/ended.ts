@@ -27,8 +27,9 @@ export type SessionEndedListener = (scope: string) => void | Promise<void>;
 
 /**
  * Who wants to know when a session ends — signed out (`invalidate()`) or signed in (`regenerate()`): its old id is
- * destroyed when the request saves the session, and the listeners hear its scope (a hash of the session's id). The live package closes
- * the streams of that session, in every process. One per application.
+ * destroyed when the request saves the session, and the listeners hear its scope (a hash of the session's id) once the store destroyed
+ * it — also when writing the new session then fails (`docs/session.md#when-saving-a-sign-in-or-sign-out-fails`). An id whose `destroy`
+ * failed is not heard: its streams end by `LIVE_MAX_STREAM_SECONDS`. The live package closes the streams of that session, in every process. One per application.
  */
 export class SessionEndings {
   readonly #listeners = new Set<SessionEndedListener>();
@@ -60,7 +61,7 @@ export class SessionEndings {
     await this.endAccount('*');
   }
 
-  /** @internal — `StartSession`, after it saved a session whose old id is gone. A listener that fails does not stop the others. */
+  /** @internal — `StartSession`, for each old id the store destroyed. A listener that fails does not stop the others. */
   async ended(scope: string): Promise<void> {
     await Promise.allSettled([...this.#listeners].map(async (listener) => listener(scope)));
   }

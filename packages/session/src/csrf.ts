@@ -145,7 +145,11 @@ export class VerifyCsrfToken {
     // The token is made here if nothing needed it before: a kept session always gets its cookie.
     // Sent when it differs from the browser's: a cookie on every response would let a shared cache that stores one hand the token to a stranger.
     const token = this.#session.token();
-    if (ctx.cookies.get(XSRF_COOKIE) !== token) ctx.cookies.set(XSRF_COOKIE, token, { httpOnly: false, secure, sameSite });
+    if (ctx.cookies.get(XSRF_COOKIE) !== token) {
+      ctx.cookies.set(XSRF_COOKIE, token, { httpOnly: false, secure, sameSite });
+      // It holds only with the session this request writes: a failed save expires it.
+      this.#session.bindCookie(XSRF_COOKIE, { secure, sameSite });
+    }
     return response;
   }
 

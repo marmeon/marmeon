@@ -719,6 +719,155 @@ describe('remember me', () => {
     expect(header).toMatch(/; Max-Age=60(4799|4800); HttpOnly; SameSite=Lax$/);
   });
 
+  describe('when the session cannot be saved', () => {
+    const deletes = (response: Response, name: string) => response.headers.getSetCookie().some((header) => header.startsWith(`${name}=;`) && /Max-Age=0/i.test(header));
+    const values = (response: Response, name: string) => response.headers.getSetCookie().filter((header) => new RegExp(`^${name}=[^;]`).test(header));
+
+    it('sends no remember-me cookie for a sign-in whose write fails, and the old session id is dead', async () => {
+      const { add, browser, store } = await boot();
+      await add(ada);
+      const laptop = browser();
+      await login(laptop.send); // a signed-in session the new sign-in replaces
+      const before = laptop.cookie();
+      expect(before).not.toBe('');
+      const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+      let failed: Response;
+      try {
+        failed = await rememberLogin(laptop.send);
+      } finally {
+        write.mockRestore();
+      }
+      expect(failed.status).toBe(500);
+      expect(values(failed, 'marmeon_remember')).toEqual([]);
+      expect(deletes(failed, 'marmeon_remember')).toBe(true);
+      expect(laptop.jar.has('marmeon_remember')).toBe(false);
+      expect(await (await laptop.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      const copy = browser(new Map([['marmeon_session', before.slice('marmeon_session='.length)]]));
+      expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+    });
+
+    it('still expires the session and remember-me cookies when the write of a sign-out fails, and the copied cookies are dead', async () => {
+      const { add, browser, store, application } = await boot();
+      await add(ada);
+      const laptop = browser();
+      await rememberLogin(laptop.send);
+      const copy = browser(new Map(laptop.jar));
+      const heard: string[] = [];
+      application.container.make(SessionEndings).listen((scope) => void heard.push(scope));
+      const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+      let failed: Response;
+      try {
+        failed = await laptop.send('/logout', { method: 'POST' });
+      } finally {
+        write.mockRestore();
+      }
+      expect(failed.status).toBe(500);
+      expect(heard).toHaveLength(1);
+      expect(deletes(failed, 'marmeon_session')).toBe(true);
+      expect(deletes(failed, 'marmeon_remember')).toBe(true);
+      expect(await (await laptop.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+      expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+    });
+
+    it('expires the remember-me cookie of a sign-out whose destroy, token removal and sign-in row all fail; a copied cookie then works until it expires', async () => {
+      const { add, browser, store, application } = await boot();
+      await add(ada);
+      const laptop = browser();
+      await rememberLogin(laptop.send);
+      const copy = browser(new Map(laptop.jar));
+      application.container.instance(
+        SignInStore,
+        new (class extends DelegatingSignIns {
+          override async forgetToken(): Promise<void> {
+            throw new Error('database down');
+          }
+          override async end(): Promise<boolean> {
+            throw new Error('database down');
+          }
+        })(application.container.make(SignInStore)),
+      );
+      const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
+      let failed: Response;
+      try {
+        failed = await laptop.send('/logout', { method: 'POST' });
+      } finally {
+        destroy.mockRestore();
+      }
+      expect(failed.status).toBe(500);
+      expect(deletes(failed, 'marmeon_session')).toBe(true);
+      expect(deletes(failed, 'marmeon_remember')).toBe(true);
+      expect(laptop.jar.has('marmeon_remember')).toBe(false);
+      // The documented rest: nothing could end the session or the token, so a copy made before keeps working.
+      expect(await (await copy.send('/who')).json()).toMatchObject({ id: 1 });
+    });
+
+    it('fails closed through the sign-in row when the destroy and the token removal of a sign-out fail', async () => {
+      const { add, browser, store, application } = await boot();
+      await add(ada);
+      const laptop = browser();
+      await rememberLogin(laptop.send);
+      const copy = browser(new Map(laptop.jar));
+      application.container.instance(
+        SignInStore,
+        new (class extends DelegatingSignIns {
+          override async forgetToken(): Promise<void> {
+            throw new Error('database down');
+          }
+        })(application.container.make(SignInStore)),
+      );
+      const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
+      let failed: Response;
+      try {
+        failed = await laptop.send('/logout', { method: 'POST' });
+      } finally {
+        destroy.mockRestore();
+      }
+      expect(failed.status).toBe(500);
+      expect(deletes(failed, 'marmeon_remember')).toBe(true);
+      expect(await (await copy.send('/who')).json()).toEqual({ id: null, viaRemember: false });
+    });
+
+    it('expires the remember-me cookie with the attributes it was set with: __Host- name, Secure, Path=/, SameSite', async () => {
+      const { add, browser, store } = await boot({ env: { SESSION_SECURE_COOKIE: 'true', SESSION_SAME_SITE: 'lax' } });
+      await add(ada);
+      const laptop = browser();
+      await login(laptop.send);
+      const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+      let failed: Response;
+      try {
+        failed = await rememberLogin(laptop.send);
+      } finally {
+        write.mockRestore();
+      }
+      expect(failed.status).toBe(500);
+      const header = failed.headers.getSetCookie().find((cookie) => cookie.startsWith('__Host-marmeon_remember='))!;
+      expect(header).toMatch(/^__Host-marmeon_remember=;/);
+      expect(header).toMatch(/Max-Age=0/i);
+      expect(header).toMatch(/; Path=\/(;|$)/);
+      expect(header).toMatch(/; Secure(;|$)/);
+      expect(header).toMatch(/; SameSite=Lax(;|$)/);
+      expect(header).not.toMatch(/Domain=/i);
+    });
+
+    it('leaves the rotated cookie of a remember-me sign-in alone when its write fails: it is the browser\'s only valid credential', async () => {
+      const { add, browser, store } = await boot();
+      await add(ada);
+      const first = browser();
+      await rememberLogin(first.send);
+      const reopened = browser(new Map([['marmeon_remember', first.jar.get('marmeon_remember')!]]));
+      const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+      let failed: Response;
+      try {
+        failed = await reopened.send('/who');
+      } finally {
+        write.mockRestore();
+      }
+      expect(failed.status).toBe(500);
+      expect(values(failed, 'marmeon_remember')).toHaveLength(1);
+      expect(deletes(failed, 'marmeon_remember')).toBe(false);
+    });
+  });
+
   describe('how long it lasts', () => {
     const tokenCount = async (application: Awaited<ReturnType<typeof boot>>['application']) =>
       (await application.container.make(Connections).get<any>().selectFrom('sign_ins').select('id').where('remember_selector', 'is not', null).execute()).length;

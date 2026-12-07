@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { Redactor } from '@marmeon/core';
 import { RedirectResult } from '@marmeon/http';
-import { Router } from '@marmeon/router';
+import { Router, type CookieOptions } from '@marmeon/router';
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { plainSessionCodec } from './codec.ts';
 import type { SessionConfig } from './config.ts';
@@ -604,6 +604,229 @@ describe('Session', () => {
     expect(login.token()).not.toBe(token);
     expect(await stored(store, planted.id)).toBeUndefined();
     await request(store, login.id, (session) => expect(session.all()).toEqual({ visits: 3, user_id: '1' }));
+  });
+
+  describe('settle()', () => {
+    /** A store whose destroy and write reject for chosen keys, counting every call. */
+    class FailingStore extends MemorySessionStore {
+      readonly failDestroy = new Set<string>();
+      failWrite = false;
+      destroys = 0;
+      writes = 0;
+      override async destroy(key: string): Promise<void> {
+        this.destroys++;
+        if (this.failDestroy.has(key)) throw new Error(`destroy ${key}`);
+        return super.destroy(key);
+      }
+      override async write(...args: Parameters<SessionStore['write']>): ReturnType<SessionStore['write']> {
+        this.writes++;
+        if (this.failWrite) throw new Error('write failed');
+        return super.write(...args);
+      }
+    }
+
+    async function loaded(store: SessionStore): Promise<Session> {
+      const first = await request(store, undefined, (session) => session.put('visits', 1));
+      const session = new Session(store, config, plainSessionCodec);
+      await session.start(first.id);
+      return session;
+    }
+
+    it('lists only the ids the store destroyed, never writes the new id after a failed destroy, and does not throw', async () => {
+      const store = new FailingStore();
+      const session = await loaded(store);
+      const firstId = session.id;
+      session.regenerate();
+      const secondId = session.id;
+      session.regenerate();
+      store.failDestroy.add(sessionKey(firstId));
+      const writes = store.writes;
+
+      const settled = await session.settle();
+
+      expect(settled.outcome).toBe('failed');
+      if (settled.outcome !== 'failed') return;
+      expect(settled.rotation).toBe(true);
+      expect(settled.ended).toEqual([secondId]);
+      expect(session.ended).toEqual([secondId]);
+      expect(store.writes).toBe(writes);
+      expect(await store.read(sessionKey(session.id))).toBeUndefined();
+    });
+
+    it('destroys the old id and stores nothing under the new one when the new write rejects', async () => {
+      const store = new FailingStore();
+      const session = await loaded(store);
+      const oldId = session.id;
+      session.regenerate();
+      store.failWrite = true;
+
+      const settled = await session.settle();
+
+      expect(settled).toMatchObject({ outcome: 'failed', rotation: true, ended: [oldId] });
+      expect(await store.read(sessionKey(oldId))).toBeUndefined();
+      expect(await store.read(sessionKey(session.id))).toBeUndefined();
+    });
+
+    it.each(['loaded', 'new'] as const)('stays failed for a %s session: no later settle() or save() reaches the store', async (kind) => {
+      const store = new FailingStore();
+      const session = kind === 'loaded' ? await loaded(store) : new Session(store, config, plainSessionCodec);
+      if (kind === 'new') await session.start(undefined);
+      session.put('visits', 2);
+      if (kind === 'loaded') session.regenerate();
+      store.failWrite = true;
+      const first = await session.settle();
+      expect(first.outcome).toBe('failed');
+      if (first.outcome !== 'failed') return;
+      store.failWrite = false;
+      const { destroys, writes } = store;
+
+      const second = await session.settle();
+
+      expect(second).toMatchObject({ outcome: 'failed', error: first.error, rotation: first.rotation, ended: [] });
+      expect(session.ended).toEqual([]);
+      await expect(session.save()).rejects.toBe(first.error);
+      expect(store.destroys).toBe(destroys);
+      expect(store.writes).toBe(writes);
+    });
+
+    it('fails a write-back without rotation', async () => {
+      const store = new FailingStore();
+      const session = await loaded(store);
+      session.put('visits', 5);
+      store.failWrite = true;
+
+      expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: false, ended: [] });
+      expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: false, ended: [] });
+    });
+
+    it('turns a throw of the session\'s own data into failed, before any destroy or write', async () => {
+      const store = new FailingStore();
+      const session = await loaded(store);
+      session.put('_flash', 'x');
+      session.regenerate();
+      const { destroys, writes } = store;
+
+      expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: true, ended: [] });
+      expect(store.destroys).toBe(destroys);
+      expect(store.writes).toBe(writes);
+    });
+
+    it('does not call a failed first write of a new session a rotation', async () => {
+      const store = new FailingStore();
+      const session = new Session(store, config, plainSessionCodec);
+      await session.start(undefined);
+      session.put('visits', 1);
+      store.failWrite = true;
+
+      expect(await session.settle()).toMatchObject({ outcome: 'failed', rotation: false, ended: [] });
+    });
+
+    it('copies the four cookie fields at bind time — a wider options object and later changes do not reach expire', async () => {
+      const store = new FailingStore();
+      const session = await loaded(store);
+      session.put('visits', 5);
+      const options: CookieOptions = { path: '/', secure: true, maxAge: 60, httpOnly: true };
+      session.bindCookie('remember_me', options);
+      options.secure = false;
+      options.path = '/other';
+      store.failWrite = true;
+
+      const settled = await session.settle();
+
+      expect(settled.outcome === 'failed' && settled.expire).toEqual([{ name: 'remember_me', options: { path: '/', secure: true } }]);
+      expect(settled.outcome === 'failed' && Object.keys(settled.expire[0]!.options).sort()).toEqual(['path', 'secure']);
+    });
+
+    it('refuses bindCookie() before start()', () => {
+      const session = new Session(new MemorySessionStore(), config, plainSessionCodec);
+      expect(() => session.bindCookie('remember_me', {})).toThrow(/has not been started/);
+    });
+
+    it('lists the old id when a rotation leaves nothing to write', async () => {
+      const session = new Session(new MemorySessionStore(), config, plainSessionCodec);
+      await session.start(undefined);
+      const oldId = session.id;
+      session.regenerate();
+
+      expect(await session.settle()).toEqual({ outcome: 'not-written', ended: [oldId], abandoned: false });
+      expect(session.ended).toEqual([oldId]);
+    });
+
+    it('reports the first error when several destroys fail', async () => {
+      const store = new FailingStore();
+      const session = await loaded(store);
+      const firstId = session.id;
+      session.regenerate();
+      const secondId = session.id;
+      session.regenerate();
+      store.failDestroy.add(sessionKey(firstId)).add(sessionKey(secondId));
+
+      const settled = await session.settle();
+
+      expect(settled.outcome === 'failed' && (settled.error as Error).message).toBe(`destroy ${sessionKey(firstId)}`);
+      expect(settled.ended).toEqual([]);
+    });
+
+    it('resets ended on the next call after a rotating success', async () => {
+      const store = new MemorySessionStore();
+      const session = await loaded(store);
+      const oldId = session.id;
+      session.regenerate();
+      session.put('visits', 3);
+      expect(await session.settle()).toEqual({ outcome: 'written', ended: [oldId] });
+      expect(session.ended).toEqual([oldId]);
+
+      await session.settle();
+
+      expect(session.ended).toEqual([]);
+    });
+
+    it('hands the bound cookies to expire — the last bind of a name wins', async () => {
+      const store = new FailingStore();
+      const session = await loaded(store);
+      session.put('visits', 5);
+      session.bindCookie('remember_me', { secure: false, path: '/a' });
+      session.bindCookie('remember_me', { secure: true, sameSite: 'lax' });
+      store.failWrite = true;
+
+      const settled = await session.settle();
+
+      expect(settled.outcome === 'failed' && settled.expire).toEqual([{ name: 'remember_me', options: { secure: true, sameSite: 'lax' } }]);
+    });
+
+    it('still rejects save() with the store\'s own error object', async () => {
+      const failure = new Error('store down');
+      class Down extends MemorySessionStore {
+        override async write(): ReturnType<SessionStore['write']> {
+          throw failure;
+        }
+      }
+      const session = new Session(new Down(), config, plainSessionCodec);
+      await session.start(undefined);
+      session.put('visits', 1);
+      await expect(session.save()).rejects.toBe(failure);
+    });
+
+    it('reports written, not-written and abandoned like save() answers', async () => {
+      const store = new MemorySessionStore();
+      const empty = new Session(store, config, plainSessionCodec);
+      await empty.start(undefined);
+      expect(await empty.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: false });
+
+      const filled = new Session(store, config, plainSessionCodec);
+      await filled.start(undefined);
+      filled.put('visits', 1);
+      const written = await filled.settle();
+      expect(written).toEqual({ outcome: 'written', ended: [] });
+      expect('expire' in written).toBe(false);
+
+      const { id } = await request(store, undefined, (session) => session.put('visits', 1));
+      const busy = wrapped(store, { read: (key) => store.read(key), write: async () => 'conflict' });
+      const contended = new Session(busy, config, plainSessionCodec);
+      await contended.start(id);
+      contended.put('visits', 2);
+      expect(await contended.settle()).toEqual({ outcome: 'not-written', ended: [], abandoned: true });
+    });
   });
 
   it('invalidates everything on logout', async () => {
