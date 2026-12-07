@@ -12,7 +12,7 @@ import { RedisServiceProvider } from '@marmeon/redis';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionConfig, SessionServiceProvider, SessionStore } from '@marmeon/session';
 import { afterAll, describe, expect, it } from 'vitest';
-import { drivers as databaseDrivers, freshPgsqlDatabase, migratedConnections, PGSQL_URL } from './__fixtures__/databases.ts';
+import { driversWithMysql as databaseDrivers, freshPgsqlDatabase, migratedConnections, PGSQL_URL } from './__fixtures__/databases.ts';
 import { READ_PENDING } from './auth.ts';
 import {
   AccessTokenStore,
@@ -34,6 +34,8 @@ import { openRoutes } from './test-helpers/open-routes.ts';
 import { twoFactorState } from './test-helpers/stores.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
+
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
 const REDIS_URL = process.env.MARMEON_TEST_REDIS_URL;
 const SESSIONS_MIGRATION = new URL('../../session/stubs/migrations/0001_01_01_000000_create_sessions_table.ts', import.meta.url);
@@ -514,5 +516,5 @@ describe.each(databaseDrivers)('DatabaseSignIns.endEveryone() on %s', (driver) =
     } finally {
       await close();
     }
-  });
+  }, 60_000);
 });

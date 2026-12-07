@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Clock, ContainerError } from '@marmeon/core';
-import { Connections, secretEquals, sql, type Secret } from '@marmeon/database';
+import { Connections, isUniqueViolation, secretEquals, sql, type Secret } from '@marmeon/database';
+import { mysqlTransaction, onMysql, textKey } from './mysql.ts';
 import { storeDatabase } from './store-drivers.ts';
 import { assertTableName } from './table-names.ts';
 import type { AuthUserId } from './user.ts';
@@ -75,7 +76,7 @@ export abstract class EmailChangeStore {
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
-/** The default {@link EmailChangeStore}, on the app's `email_changes` table. */
+/** The default {@link EmailChangeStore}, on the app's `email_changes` table. On MySQL an address that is not a string throws a `TypeError`: see `docs/authentication.md#mysql`. */
 export class DatabaseEmailChanges extends EmailChangeStore {
   readonly #connections: Connections;
   readonly #clock: Clock;
@@ -92,11 +93,13 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   }
 
   async create(userId: AuthUserId, email: string, expiresAt: Date, sessionKey: string | null): Promise<string | undefined> {
+    textKey(this.#connections, email, 'The address of a change');
     const value = randomBytes(32).toString('base64url');
     const id = userId as string | number;
     const keyIs = sessionKey === null ? sql`session_key is null` : sql`session_key = ${sessionKey}`;
-    // Checked in the statement that writes. A new password that lands meanwhile cannot make this a lasting change: `claim()` and `pending()`
-    // compare the key kept in the row with the account's, so a change stored next to a key that is gone is dead. No row lock: it would
+    if (onMysql(this.#connections)) return this.#createOnMysql(id, email, expiresAt, keyIs, value);
+    // The statement of the other drivers: checked in the statement that writes. A new password that lands meanwhile cannot make this a lasting change: `claim()` and `pending()`
+    // compare the key kept in the row with the account's, so a change stored next to a key that is gone is dead. No row lock on the account: it would
     // wait for the password's transaction, which deletes the change first and writes the account second.
     const result = await sql`
       insert into ${sql.id(EMAIL_CHANGES_TABLE)} (user_id, email, token_hash, session_key, expires_at, created_at)
@@ -108,6 +111,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
 
   async pending(userId: AuthUserId, email: string, value: string): Promise<Date | undefined> {
     if (!TOKEN.test(value)) return undefined; // malformed: no query
+    textKey(this.#connections, email, 'The address of a change');
     const row = await this.#db()
       .selectFrom(EMAIL_CHANGES_TABLE)
       .select('expires_at')
@@ -133,6 +137,7 @@ export class DatabaseEmailChanges extends EmailChangeStore {
 
   async claim(userId: AuthUserId, value: string, now: Date): Promise<string | undefined> {
     if (!TOKEN.test(value)) return undefined; // malformed: no query
+    if (onMysql(this.#connections)) return this.#claimOnMysql(userId as string | number, value, now);
     // One statement decides: the row of this account, with this token, not expired — and it is gone with the answer.
     const row = await this.#db()
       .deleteFrom(EMAIL_CHANGES_TABLE)
@@ -158,15 +163,85 @@ export class DatabaseEmailChanges extends EmailChangeStore {
   }
 
   /**
+   * MySQL: the same change, in one transaction at READ COMMITTED. The account's row of `email_changes` is locked first (`select … for update`, which makes
+   * two requests for one account follow each other when a row exists), then the account is read: a plain `insert … select` when there was no row, an `update` when there was one, and the
+   * key check (`where` of the select, `exists` of the update) is part of the statement that writes, so a key that has changed writes nothing. The account's row comes
+   * second, the order in which a new password takes them. There is no `on duplicate key update`: it acts on any unique key of the table and would rewrite another account's row.
+   * What this call wrote is read back by the account and the hash of its own token. Two requests for an account without a row both insert: the second one fails with a
+   * duplicate key, and the whole transaction runs again, three attempts in all. Each attempt is a transaction of its own, or a savepoint inside the app's, which a failed
+   * attempt rolls back to, so the retry also holds when `create` runs inside another transaction.
+   */
+  async #createOnMysql(id: string | number, email: string, expiresAt: Date, keyIs: ReturnType<typeof sql>, value: string): Promise<string | undefined> {
+    const db = this.#db();
+    const hash = sha256(value);
+    const users = sql.id(this.#users);
+    const now = new Date(this.#clock.now());
+    const attempt = () =>
+      mysqlTransaction(this.#connections, async () => {
+        const held = await db.selectFrom(EMAIL_CHANGES_TABLE).select('user_id').where('user_id', '=', id).forUpdate().executeTakeFirst();
+        if (held === undefined) {
+          await sql`
+            insert into ${sql.id(EMAIL_CHANGES_TABLE)} (user_id, email, token_hash, session_key, expires_at, created_at)
+            select ${id}, ${email}, ${hash}, session_key, ${expiresAt}, ${now} from ${users} where id = ${id} and ${keyIs}`.execute(db);
+        } else {
+          await sql`
+            update ${sql.id(EMAIL_CHANGES_TABLE)}
+            set email = ${email}, token_hash = ${hash}, session_key = (select ${users}.session_key from ${users} where ${users}.id = ${id}), expires_at = ${expiresAt}, created_at = ${now}
+            where user_id = ${id} and exists (select 1 from ${users} where id = ${id} and ${keyIs})`.execute(db);
+        }
+        const written = await db
+          .selectFrom(EMAIL_CHANGES_TABLE)
+          .select('user_id')
+          .where('user_id', '=', id)
+          .where((eb) => secretEquals(eb, 'token_hash', hash))
+          .executeTakeFirst();
+        return written === undefined ? undefined : value;
+      });
+    for (let tries = 1; ; tries++) {
+      try {
+        return await attempt();
+      } catch (error) {
+        if (!isUniqueViolation(error) || tries >= 3) throw error;
+      }
+    }
+  }
+
+  /**
+   * MySQL: the change is read with a lock (`for update`, which reads what is committed now at any isolation level) and the account's key is read under a
+   * share lock in the same statement, then the locked row is deleted by its token. A request with the same link that comes second waits for the first one's
+   * commit and finds no row. The share lock on the account comes after the lock on the change, the order in which a new password takes them.
+   */
+  async #claimOnMysql(id: string | number, value: string, now: Date): Promise<string | undefined> {
+    const db = this.#db();
+    const hash = sha256(value);
+    return mysqlTransaction(this.#connections, async () => {
+      const row = await db
+        .selectFrom(EMAIL_CHANGES_TABLE)
+        .select('email')
+        .where('user_id', '=', id)
+        .where((eb) => secretEquals(eb, 'token_hash', hash))
+        .where(this.#keyHolds(id, true))
+        .where('expires_at', '>', now)
+        .forUpdate(EMAIL_CHANGES_TABLE)
+        .executeTakeFirst();
+      if (row === undefined) return undefined;
+      await db.deleteFrom(EMAIL_CHANGES_TABLE).where('user_id', '=', id).where((eb) => secretEquals(eb, 'token_hash', hash)).execute();
+      return row.email;
+    });
+  }
+
+  /**
    * The account still holds the session key the change was asked under — the boundary that ends a link when the key is replaced by
    * anything (a sign-out of the other devices, a removed passkey), whether or not it called `forget()`. Compared in the statement that
    * deletes, as null-safe equality in a form both dialects take.
    */
-  #keyHolds(id: string | number) {
+  #keyHolds(id: string | number, locking = false) {
     const users = sql.id(this.#users);
-    const account = sql`(select ${users}.session_key from ${users} where ${users}.id = ${id})`;
+    // MySQL, in a statement that locks: the account is read under a share lock too, since a plain read in a subquery sees the snapshot of the transaction's first read.
+    const share = locking ? sql` for share` : sql``;
+    const account = sql`(select ${users}.session_key from ${users} where ${users}.id = ${id}${share})`;
     // An account that is gone holds no key, not even a null one.
-    return sql<boolean>`(exists (select 1 from ${users} where ${users}.id = ${id}) and ((${sql.ref('session_key')} is null and ${account} is null) or ${sql.ref('session_key')} = ${account}))`;
+    return sql<boolean>`(exists (select 1 from ${users} where ${users}.id = ${id}${share}) and ((${sql.ref('session_key')} is null and ${account} is null) or ${sql.ref('session_key')} = ${account}))`;
   }
 
   #db() {

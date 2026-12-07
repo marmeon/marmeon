@@ -20,6 +20,9 @@ import { collectUnhandledRejections, failingLogger, SINK_FAILURES, settle } from
 
 const hash = 'hash' as unknown as PasswordHash;
 
+/** What a hand-made `Connections` says about itself: the store asks which driver it is on. */
+const ON_SQLITE = { options: () => ({ driver: 'sqlite' }), inTransaction: () => false };
+
 /** A source holding `factors` until `removeAll()`; `stubborn` keeps them, as a source that failed to delete would. */
 function source(initial: readonly SecondFactor[], { stubborn = false } = {}) {
   let held = [...initial];
@@ -44,6 +47,7 @@ function setup({ state, revokeTokensOnPasswordChange = false, logger: given }: {
   const tokens = { revokeAll: async () => ++revoked } as unknown as AccessTokenStore;
   let rollbacks = 0;
   const connections = {
+    ...ON_SQLITE,
     transaction: async (run: () => Promise<unknown>) => {
       try {
         return await run();
@@ -76,7 +80,7 @@ describe('NewPassword and the sign-ins of the account', () => {
     const forgotten: string[] = [];
     const resets = { forget: async (email: string) => void forgotten.push(email) } as unknown as PasswordResetTokenStore;
     const { users } = setup({ state: source([]) });
-    const connections = { transaction: async (run: () => Promise<unknown>) => run() } as unknown as Connections;
+    const connections = { ...ON_SQLITE, transaction: async (run: () => Promise<unknown>) => run() } as unknown as Connections;
     const newPassword = new NewPassword(guardContext({ accessTokens: {} as never, settings: { revokeTokensOnPasswordChange: false } as never, signIns: signInStore({ endAll: async () => 0, dropToken: async () => {} }), passwordResets: resets, connections }));
     await newPassword.store(users, 1, hash, 'reset', { id: 1, email: 'ada@example.com' } as never);
     expect(forgotten).toEqual(['ada@example.com']);
@@ -102,7 +106,7 @@ describe('NewPassword and the sign-ins of the account', () => {
 
   it('refuses a sign-in store that lacks a method, with its code, before the hash is written', async () => {
     const { users, rollbacks } = setup({ state: source([]) });
-    const incomplete = new NewPassword(guardContext({ accessTokens: {} as never, settings: {} as never, signIns: ({ dropToken: async () => {} }) as never, connections: { transaction: async (run: () => Promise<unknown>) => run() } as never }));
+    const incomplete = new NewPassword(guardContext({ accessTokens: {} as never, settings: {} as never, signIns: ({ dropToken: async () => {} }) as never, connections: { ...ON_SQLITE, transaction: async (run: () => Promise<unknown>) => run() } as never }));
     await expect(incomplete.store(users, 1, hash, 'reset')).rejects.toThrow(/^\[marmeon:A6\] NewPassword needs SignInStore\.endAll\(\)/);
     expect(users.rows.get(1)?.hash, 'not written').toBe('old');
     expect(rollbacks()).toBe(0);
@@ -114,7 +118,7 @@ describe('NewPassword and the live streams', () => {
     const heard: string[] = [];
     const endings = { endAccount: async (scope: string) => void heard.push(scope) } as never;
     const { users } = setup({ state: source([]) });
-    const connections = { transaction: async (run: () => Promise<unknown>) => run() } as unknown as Connections;
+    const connections = { ...ON_SQLITE, transaction: async (run: () => Promise<unknown>) => run() } as unknown as Connections;
     const newPassword = new NewPassword(guardContext({ settings: { revokeTokensOnPasswordChange: false } as never, signIns: signInStore({ endAll: async () => 0, dropToken: async () => {} }), connections, endings, names: guardNames('office') }));
     await newPassword.store(users, 1, hash, 'reset', { id: 1 } as never);
     expect(heard).toEqual([accountScope(1, 'office')]);

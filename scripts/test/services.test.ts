@@ -229,7 +229,7 @@ describe('this repository', () => {
 
   it('runs every test file that uses the MySQL helpers on MySQL: such a file names the variable itself, since the helper spells it in pieces', () => {
     // In pieces: this file would be one of the files it looks for.
-    const helpers = new RegExp(`\\b(?:drivers${'With'}Mysql|with${'Mysql'}|queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'})\\b`);
+    const helpers = new RegExp(`\\b(?:drivers${'With'}Mysql|with${'Mysql'}|queueKinds${'And'}Mysql|databaseKinds${'And'}Mysql|mysql${'App'}|set${'Cases'})\\b`);
     const using = candidates.filter((file) => file !== 'scripts/test/services.test.ts' && helpers.test(readFileSync(join(repo, file), 'utf8')));
     expect(using.length).toBeGreaterThan(5);
     expect(using.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);

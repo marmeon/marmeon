@@ -8,6 +8,7 @@ import { CookieJar } from '@marmeon/router';
 import { Session, SessionConfig } from '@marmeon/session';
 import { claimRefused, type AccountSessions } from '../account-sessions.ts';
 import { ACCOUNT_STILL_CLAIMED, type Auth, CLAIM_ACCOUNT, DROP_REMEMBER_TOKEN, READ_PENDING, SIGN_IN_VERIFIED } from '../auth.ts';
+import { claimTransaction, refuseInTransaction } from '../mysql.ts';
 import { writeAuth } from '../session-keys.ts';
 import type { AuthConfig } from '../config.ts';
 import { PasskeyCloneSuspected, PasskeyRegistered, PasskeyRemoved, PasskeySignInFailed, RecoveryCodesGenerated, TwoFactorChallengeFailed, TwoFactorDisabled, TwoFactorEnabled } from '../events.ts';
@@ -202,8 +203,10 @@ export class Passkeys {
    *
    * Order: the challenge leaves the session, the throttle counts, the password is checked, the response is verified, the other devices
    * are signed out, and the passkey and the recovery codes are stored in one transaction.
+   * On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
   async register(response: RegistrationResponseJSON, name: string, password: string): Promise<Result<{ recoveryCodes: readonly string[] | null }, RegisterError>> {
+    refuseInTransaction(this.#connections, 'Passkeys.register()');
     const user = await this.#requireRecentPassword('register');
     const id = idOf(user);
     // Before the challenge is taken: a session that may not add a passkey keeps the challenge it holds.
@@ -231,7 +234,7 @@ export class Passkeys {
     // Before the factor exists, so that a failure after this point leaves it off and the other devices out — never the factor on and an old session alive.
     // `false`: this device's remember-me cookie was a copy, and everything of the account is ended, this session too.
     if (first && !(await this.#auth.updateSessionKey())) return err({ kind: 'signed-out' });
-    const created = await this.#connections.transaction(async () => {
+    const created = await claimTransaction(this.#connections, async () => {
       // First, so the account's row is locked until the commit: a session that ended meanwhile stores no passkey.
       if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
       const result = await this.#store.create({ userId: id, userHandle: handle, name: cleanName, ...verified.value });

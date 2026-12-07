@@ -877,6 +877,7 @@ What `EmailChange` decides, so that your controllers do not have to:
   `static readonly encrypted = true` (see [queues](queues.md#secrets-in-payloads)), and keep the token out of logs.
 - **Your own transaction.** `confirm()` runs in a transaction of its own. Called inside one of yours, a `taken` answer rolls the spent link
   back with it, so the link works again; return the `err` after your transaction has committed.
+  On MySQL `request()` throws inside a transaction: see [MySQL](#mysql).
 
 The old address should be told. `EmailChanged` (`userId`, `previousEmail`, `email`) is dispatched once the address is written, by
 `confirm()` and by `request()` without private registration; a listener sends the note:
@@ -1822,8 +1823,8 @@ anything when a store lacks its method.
 password (a change or a reset), `AccountSessions.end()` and `AccountSessions.endEveryone()` drop the pending changes of the account (of
 every account), so that a link a thief asked for does not outlive them; they need `forget()` and `forgetEveryone()` for it and refuse with
 error A6 when the store lacks one. `create()` takes the session key the asking session was checked against and stores the change only while that key is still the account's,
-in one statement, so a request that runs next to a new password cannot leave a change behind; it answers `undefined` when the key has
-changed. The key is kept in the row, and `claim()` uses the change only while the account still holds it, so a link ends when the key is replaced by anything, such as signing out the other devices. `DatabaseEmailChanges` depends on the `id` and `session_key` columns of the `users` table: it reads the key there when it stores a change and again when it uses one up, and a change of an account that is gone cannot be used. For another table pass `{ usersTable }` (a plain lower-case name), which needs a factory binding: `container.singleton(EmailChangeStore, (c) => new DatabaseEmailChanges(c.make(Connections), c.make(Clock), { usersTable: 'accounts' }))`. `claim()` uses a change up in one statement and answers `undefined` for a token that is malformed,
+in one statement (on MySQL, one transaction), so a request that runs next to a new password cannot leave a change behind; it answers `undefined` when the key has
+changed. The key is kept in the row, and `claim()` uses the change only while the account still holds it, so a link ends when the key is replaced by anything, such as signing out the other devices. `DatabaseEmailChanges` depends on the `id` and `session_key` columns of the `users` table: it reads the key there when it stores a change and again when it uses one up, and a change of an account that is gone cannot be used. For another table pass `{ usersTable }` (a plain lower-case name), which needs a factory binding: `container.singleton(EmailChangeStore, (c) => new DatabaseEmailChanges(c.make(Connections), c.make(Clock), { usersTable: 'accounts' }))`. `claim()` uses a change up in one statement (on MySQL, one transaction) and answers `undefined` for a token that is malformed,
 unknown, used, expired or another account's. `marmeon auth:prune-tokens` also deletes the expired changes.
 
 A `SessionStore` follows the same rules; see [a store of your own](session.md#a-store-of-your-own).
@@ -1871,6 +1872,17 @@ readiness waits for none of ours: an app that wants no reset links or no API tok
 while a column that holds a secret (`token_hash`, `validator_hash`, `secret`, `code_hash`) lacks its `secret()` mark, as in a table made by hand.
 
 From 0.3 there is no automatic way to the tables of the starter kit and to `sign_ins`; see the [upgrade guide](../UPGRADING.md).
+
+### MySQL
+
+MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the stores work once it can. Every store of this page runs on it, with the same guarantees as on Postgres: a link, a code or a sign-in is used once, however many requests present it, and a session that ended stores nothing.
+
+- MySQL has no `RETURNING`. Ending the sign-ins of an account after a copied remember-me cookie locks the account's rows, then deletes exactly those, in one transaction: of several requests that replay the cookie, the one that deleted the row the cookie belongs to reports the theft. A new API token is read back by the id the insert generated.
+- A change of address locks the account's row of `email_changes` first (`SELECT … FOR UPDATE`), then inserts the change, or updates the row it found. The check of the session key is part of the statement that writes, so a key that has changed writes nothing and the call answers `undefined`. Two requests of an account that has no change yet both insert, and the second one runs again after the first has committed. The store reads the change back by the account and the hash of the token it just made, and never decides on the number of rows a statement reports.
+- Reads that decide after a lock are locking reads. A transaction that read before it called a store keeps its snapshot, and a plain read would miss a passkey or an authenticator added since. The stores and services that open a transaction of their own (the claims below, a new password, and the stores' own writes) run it at `READ COMMITTED`, so that a check of the account reads what is committed now. For a claim, only an account without a session key depends on it: with a key, the compare-and-set on the key decides. The stores' own transactions also run again, up to three times in all, when InnoDB picks them as a deadlock victim. A deadlock in a claim or in a transaction of your own is not retried; it goes to the caller.
+- `EmailChange.request()`, `TwoFactor.confirm()` and `Passkeys.register()` store something for the signed-in account under a claim, and throw inside a transaction of your own on MySQL, before they do anything: their check of the account would read the snapshot of that transaction, where a session that ended since is still valid. Call them outside a transaction. `EmailChange.confirm()` takes no claim and joins your transaction.
+- A text key (an address, a credential id) must be a string: MySQL compares a number with text as a number, and `'05'` would match `5`. The stores throw a `TypeError` for anything else.
+- The starter kit's passkeys migration does not migrate on MySQL yet: its `credential_id` column is longer than a unique index may span (3072 bytes), and Marmeon refuses it with error D18. That is tracked separately.
 
 ## Signed-in pages are never cached
 

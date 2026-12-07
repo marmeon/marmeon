@@ -1,11 +1,13 @@
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from '../__fixtures__/table-sets.ts';
 import { combineFactors } from '../two-factor/state.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from '../two-factor/store.ts';
 import { PASSKEYS_TABLE, PasskeyStore, type NewPasskey } from './store.ts';
+
+// Also runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
 
 // Each case runs on a set of tables (the app's, then a prefixed one) with the other set holding a passkey, an authenticator and codes of the same account, which must come out unchanged.
 describe.each(setCases)('PasskeyStore on %s, on the %s tables', (driver, setName) => {
@@ -19,8 +21,8 @@ describe.each(setCases)('PasskeyStore on %s, on the %s tables', (driver, setName
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
     store = new PasskeyStore(connections, new SystemClock(), optionsFor(own).passkeys);
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     for (const table of [own.passkeys, own.twoFactor, own.recoveryCodes, ...otherTables]) await connections.get<any>().deleteFrom(table).execute();
     const others = new PasskeyStore(connections, new SystemClock(), optionsFor(other).passkeys);
@@ -229,7 +231,7 @@ describe.each(setCases)('PasskeyStore on %s, on the %s tables', (driver, setName
   });
 });
 
-describe.each(drivers)('PasskeyStore on tables of its own on %s', (driver) => {
+describe.each(driversWithMysql)('PasskeyStore on tables of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const tables = { passkeys: 'office_passkeys', twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' };
@@ -255,8 +257,8 @@ describe.each(drivers)('PasskeyStore on tables of its own on %s', (driver) => {
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver, undefined, undefined, true));
-  });
-  afterAll(() => close());
+  }, 120_000);
+  afterAll(() => close(), 60_000);
   beforeEach(async () => {
     for (const table of [PASSKEYS_TABLE, TWO_FACTOR_TABLE, RECOVERY_CODES_TABLE, ...Object.values(tables)]) await connections.get<any>().deleteFrom(table).execute();
   });

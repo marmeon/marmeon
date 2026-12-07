@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Clock, commitAnyway, ContainerError, err, ok, type Result } from '@marmeon/core';
 import { Connections, secret, secretEquals, sql, type Generated, type Secret } from '@marmeon/database';
+import { mysqlTransaction, onMysql } from './mysql.ts';
 import { storeDatabase } from './store-drivers.ts';
 import type { DeviceDescription } from './device.ts';
 import { assertTableName } from './table-names.ts';
@@ -407,12 +408,13 @@ export class DatabaseSignIns extends SignInStore {
       if (result.numUpdatedRows > 0n) return device(`${parts.selector}.${validator}`);
       // The row changed after it was read: a rotation by another request, or a revocation, an end, a new token. Only a cookie that is the
       // row's previous validator now — the other tab's — still signs in; anything else finds no token.
-      const current = await db
+      const again = db
         .selectFrom(this.#table)
         .select((eb) => [secret(eb, 'remember_previous_validator_hash'), 'remember_rotated_at', 'remember_until', 'remember_created_at', 'remember_fingerprint'])
         .where('id', '=', row.id)
-        .where(selectorIs(parts.selector))
-        .executeTakeFirst();
+        .where(selectorIs(parts.selector));
+      // MySQL: a locking read. The update above matched nothing because the row changed, and a plain read inside a transaction of the app would show the snapshot from before that change.
+      const current = await (onMysql(this.#connections) ? again.forShare() : again).executeTakeFirst();
       if (!current || current.remember_previous_validator_hash === null || !equal(presented, current.remember_previous_validator_hash) || current.remember_rotated_at === null || current.remember_created_at === null) return err({ kind: 'invalid' });
       const freshUntil = new Date(current.remember_until ?? 0);
       if (!(this.#clock.now() - new Date(current.remember_rotated_at).getTime() < GRACE_MS && freshUntil.getTime() > this.#clock.now())) return err({ kind: 'invalid' });
@@ -423,11 +425,11 @@ export class DatabaseSignIns extends SignInStore {
     const previous = row.remember_previous_validator_hash !== null && equal(presented, row.remember_previous_validator_hash);
     if (previous && this.#clock.now() - rotatedAt < GRACE_MS) return device(undefined); // the other tab's response carries the new cookie
     // A validator that is neither current nor just rotated: someone else used this cookie first. Deleting every sign-in of the account
-    // and deciding who reports it are one statement: if it fails, nothing is deleted and the next replay starts over. Only the
+    // and deciding who reports it are one step (one statement; on MySQL a locking select and a delete in one transaction): if it fails, nothing is deleted and the next replay starts over. Only the
     // request whose statement removed this row reports; parallel replays find it gone and are plain invalid ones, so the owner is
     // told once. No `outsideTransaction()`: SQLite has one connection.
-    const removed = await db.deleteFrom(this.#table).where('user_id', '=', row.user_id).returning('id').execute();
-    if (!removed.some((signIn) => signIn.id === row.id)) return commitAnyway(err({ kind: 'invalid' }));
+    const removed = await this.#removeAllOf(row.user_id);
+    if (!removed.includes(row.id)) return commitAnyway(err({ kind: 'invalid' }));
     // The revocation must survive an ambient transaction that would roll back on an err.
     return commitAnyway(err({ kind: 'stolen', userId: row.user_id as AuthUserId, reused: previous }));
   }
@@ -477,10 +479,25 @@ export class DatabaseSignIns extends SignInStore {
       return result.numUpdatedRows > 0n ? ok() : err({ kind: 'invalid' });
     }
     // A validator that is neither current nor just rotated: someone else holds a newer cookie of this token — the copy `consume()` reports.
-    // Every sign-in of the account goes in one statement, and only the request that removed this row reports it.
-    const removed = await db.deleteFrom(this.#table).where('user_id', '=', row.user_id).returning('id').execute();
-    if (!removed.some((signIn) => signIn.id === row.id)) return commitAnyway(err({ kind: 'invalid' }));
+    // Every sign-in of the account goes in one step (one statement; on MySQL a locking select and a delete in one transaction), and only the request that removed this row reports it.
+    const removed = await this.#removeAllOf(row.user_id);
+    if (!removed.includes(row.id)) return commitAnyway(err({ kind: 'invalid' }));
     return commitAnyway(err({ kind: 'stolen', userId: row.user_id as AuthUserId, reused: previous }));
+  }
+
+  /**
+   * Deletes every sign-in of the user in one step and answers the ids it deleted, so that of two requests removing the same row only one finds its id.
+   * MySQL has no `returning`: it locks the user's rows with a locking read (which reads what is committed now, at any isolation level), then deletes
+   * exactly those ids, in one transaction — a request that comes second waits for the first one's commit and reads no rows.
+   */
+  async #removeAllOf(userId: number | string): Promise<readonly string[]> {
+    const db = this.#db();
+    if (!onMysql(this.#connections)) return (await db.deleteFrom(this.#table).where('user_id', '=', userId).returning('id').execute()).map((signIn) => signIn.id);
+    return mysqlTransaction(this.#connections, async () => {
+      const ids = (await db.selectFrom(this.#table).select('id').where('user_id', '=', userId).forUpdate().execute()).map((signIn) => signIn.id);
+      if (ids.length > 0) await db.deleteFrom(this.#table).where('id', 'in', ids).execute();
+      return ids;
+    });
   }
 
   #now(): Date {

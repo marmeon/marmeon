@@ -6,6 +6,7 @@ import { ClientInfo } from '@marmeon/http';
 import { CookieJar } from '@marmeon/router';
 import { Session, SessionConfig } from '@marmeon/session';
 import { ACCOUNT_STILL_CLAIMED, type Auth, CLAIM_ACCOUNT, COMPLETE_PENDING, DROP_REMEMBER_TOKEN, PENDING_MAX_FAILURES, READ_PENDING, RECORD_PENDING_FAILURE } from '../auth.ts';
+import { claimTransaction, refuseInTransaction } from '../mysql.ts';
 import { logQuietly } from '../quiet-log.ts';
 import { writeAuth } from '../session-keys.ts';
 import { claimRefused } from '../account-sessions.ts';
@@ -228,9 +229,10 @@ export class TwoFactor {
    * `recoveryCodes` are the account's new codes, shown now and never again, when this is its first factor, else `null`.
    *
    * Order: the password check counts and the password is checked, the code budget counts, the code is checked without writing, the other devices are signed out, and
-   * only then the step is stored and the factor switched on.
+   * only then the step is stored and the factor switched on. On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
   async confirm(code: string, password: string): Promise<Result<{ recoveryCodes: readonly string[] | null }, ConfirmError>> {
+    refuseInTransaction(this.#connections, 'TwoFactor.confirm()');
     const user = await this.#requireUser('confirm');
     const id = idOf(user);
     const row = await this.#store.find(id);
@@ -254,8 +256,8 @@ export class TwoFactor {
     const encrypted = await this.#encrypt(secret, id);
     const hashes = recoveryCodes === null ? null : recoveryCodes.map((recoveryCode) => hashRecoveryCode(this.#names.recoveryCodeContext(id), recoveryCode));
     // The session is checked against the account in the transaction that stores the factor (with a session key, the account's row stays
-    // locked until the commit): a session that ended meanwhile stores nothing.
-    const stored = await this.#connections.transaction(async () => {
+    // locked until the commit): a session that ended meanwhile stores nothing. Here the key's compare-and-set decides (the key was renewed above); the level of the claim only matters for an account without one.
+    const stored = await claimTransaction(this.#connections, async () => {
       if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
       return ok(await this.#store.confirm(id, step, encrypted, hashes));
     });

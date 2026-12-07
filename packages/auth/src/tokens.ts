@@ -1,7 +1,8 @@
 import { createHash, randomInt } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { Clock, ContainerError, durationToSeconds, type Duration } from '@marmeon/core';
-import { Connections, secretEquals, type Generated, type JsonColumn, type Secret } from '@marmeon/database';
+import { Connections, Repository, secretEquals, type Generated, type JsonColumn, type Secret } from '@marmeon/database';
+import { onMysql } from './mysql.ts';
 import { storeDatabase } from './store-drivers.ts';
 import { AuthConfig } from './config.ts';
 import type { AuthUserId } from './user.ts';
@@ -121,6 +122,11 @@ export function parseAccessToken(plainText: string, prefix: string): { secret: s
   return { secret };
 }
 
+/** The rows of the token table, for the drivers that cannot return what an insert wrote. */
+class AccessTokenRows extends Repository<typeof ACCESS_TOKEN_TABLE, { [ACCESS_TOKEN_TABLE]: AccessTokenTable }> {
+  static readonly table = ACCESS_TOKEN_TABLE;
+}
+
 /** The default {@link AccessTokenStore}, on the app's `personal_access_tokens` table. */
 export class DatabaseAccessTokens extends AccessTokenStore {
   readonly #connections: Connections;
@@ -137,22 +143,23 @@ export class DatabaseAccessTokens extends AccessTokenStore {
 
   async create(userId: AuthUserId, name: string, options: AccessTokenOptions) {
     const { abilities, expiresIn } = checkOptions(options);
+    const db = this.#db(); // the driver first: one the stores have no SQL for is refused before anything is generated
     const secret = Array.from({ length: 40 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
     const now = new Date(this.#clock.now());
-    const row = await this.#db()
-      .insertInto(ACCESS_TOKEN_TABLE)
-      .values({
-        user_id: userId,
-        name,
-        token_hash: hashToken(secret),
-        abilities: JSON.stringify(abilities),
-        last_used_at: null,
-        expires_at: expiresIn === null ? null : new Date(now.getTime() + Math.floor(durationToSeconds(expiresIn)) * 1000),
-        created_at: now,
-        updated_at: now,
-      })
-      .returning(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
-      .executeTakeFirstOrThrow();
+    const values = {
+      user_id: userId,
+      name,
+      token_hash: hashToken(secret),
+      abilities: JSON.stringify(abilities),
+      last_used_at: null,
+      expires_at: expiresIn === null ? null : new Date(now.getTime() + Math.floor(durationToSeconds(expiresIn)) * 1000),
+      created_at: now,
+      updated_at: now,
+    };
+    // MySQL has no `returning`: the repository's insert makes the row and reads it back by the id the insert generated, in one transaction.
+    const row = onMysql(this.#connections)
+      ? await new AccessTokenRows(this.#connections).insert(values)
+      : await db.insertInto(ACCESS_TOKEN_TABLE).values(values).returning(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at']).executeTakeFirstOrThrow();
     const body = `${this.#prefix}${secret}`;
     return { plainText: `${body}${checksum(body)}`, token: toToken(row) };
   }

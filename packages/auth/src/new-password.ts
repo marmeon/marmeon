@@ -7,6 +7,7 @@ import type { PasswordHash } from './hashing.ts';
 import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import { forgetResetLinks } from './password-reset.ts';
 import { logQuietly } from './quiet-log.ts';
+import { readCommittedTransaction } from './mysql.ts';
 import { passwordResetHooks } from './reset-hooks.ts';
 import { factorSources, NoTwoFactorState } from './two-factor/state.ts';
 import type { AuthUser, AuthUserId, UserProvider } from './user.ts';
@@ -117,7 +118,9 @@ export class NewPassword {
     // registration). The factors stay there, so the holder of a mistyped new address cannot wipe them; losing the tokens lets nobody in.
     const revokeTokens = this.#guard.settings.revokeTokensOnPasswordChange || (via === 'reset' && user !== undefined && (user as { email_verified_at?: unknown }).email_verified_at === null);
     // Always in a transaction: a provider that breaks its contract (error A5) or a lost claim leaves neither the hash nor the revocations.
-    const revoked = await this.#guard.connections().transaction(() => write(revokeTokens));
+    // MySQL: the outermost transaction runs at READ COMMITTED, so that the factors read again after their removal are what is committed now, not the snapshot of the first read.
+    const connections = this.#guard.connections();
+    const revoked = await readCommittedTransaction(connections, () => write(revokeTokens));
     if (revokeTokens) logQuietly(this.#guard.logger(), 'info', 'A new password revoked the API tokens of the user', { user: id, tokens: revoked, via });
     // A listener that throws must not keep the reset from ending the streams of the account: the new password already stands. A reset hands the failure
     // back, so that its caller can finish (free the account) before it throws it.
