@@ -2,23 +2,27 @@ import type { CompiledQuery, DatabaseConnection, Driver } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { MarmeonDriver } from './driver.ts';
 
-// A Postgres isolation whose question "is the transaction still ours?" fails: the rollback is sent anyway. That call throws, which keeps the caller's mark; a later rollback() reports the probe failure as ended.
+// An isolation on Postgres or SQLite asks `rollback to savepoint` of its own savepoint. A refusal, whatever its reason, counts as ended: the final rollback
+// still goes out, and neither it nor the report throws. A savepoint that cannot be made refuses the isolation.
 
-function stub(probe: () => unknown, begin: () => unknown = () => ({ id: '7' })) {
+const SAVEPOINT = 'savepoint marmeon_isolation';
+const ROLLBACK_TO = 'rollback to savepoint marmeon_isolation';
+
+function stub(driver: 'pgsql' | 'sqlite' = 'pgsql') {
   let destroyed = 0;
-  const state = { beginFails: false };
+  const state = { open: true, beginFails: false, savepointFails: false, checkFails: false, rollbackFails: undefined as Error | undefined };
   const sent: string[] = [];
   const released: DatabaseConnection[] = [];
   const connection = {
     executeQuery: async (query: CompiledQuery) => {
       sent.push(query.sql);
-      if (query.sql.includes('txid_current_if_assigned')) return { rows: [await probe()] };
-      if (query.sql.includes('txid_current()')) return { rows: [await begin()] };
+      if (query.sql === SAVEPOINT && state.savepointFails) throw new Error('the savepoint failed');
+      if (query.sql === ROLLBACK_TO && state.checkFails) throw new Error('no such savepoint');
       return { rows: [] };
     },
     streamQuery: async function* () {},
   } as unknown as DatabaseConnection;
-  const driver: Driver = {
+  const inner: Driver = {
     init: async () => {},
     acquireConnection: async () => connection,
     beginTransaction: async () => {
@@ -26,62 +30,110 @@ function stub(probe: () => unknown, begin: () => unknown = () => ({ id: '7' })) 
       sent.push('begin');
     },
     commitTransaction: async () => void sent.push('commit'),
-    rollbackTransaction: async () => void sent.push('rollback'),
+    rollbackTransaction: async () => {
+      sent.push('rollback');
+      if (state.rollbackFails) throw state.rollbackFails;
+    },
     releaseConnection: async (each) => void released.push(each),
     destroy: async () => void (destroyed += 1),
   };
-  return { marmeon: new MarmeonDriver(driver, { name: 'default', driver: 'pgsql', target: 'stub' }), sent, released, state, destroyed: () => destroyed };
+  return { marmeon: new MarmeonDriver(inner, { name: 'default', driver, target: 'stub' }, driver === 'sqlite' ? { transactionOpen: () => state.open } : {}), sent, released, state, destroyed: () => destroyed };
 }
 
-const failing = () => {
-  throw new Error('the probe failed');
-};
+describe.each(['pgsql', 'sqlite'] as const)('the rollback of an isolated %s connection', (driver) => {
+  it('finds its savepoint and reports not ended', async () => {
+    const { marmeon, sent } = stub(driver);
+    expect(await (await marmeon.isolate()).rollback()).toEqual({ ended: false });
+    expect(sent).toEqual(['begin', SAVEPOINT, ROLLBACK_TO, 'rollback']);
+  });
 
-describe('the rollback of an isolated Postgres connection whose probe fails', () => {
-  it('sends the rollback, releases the connection, surfaces the error, and a later rollback() reports ended', async () => {
-    const { marmeon, sent, released } = stub(failing);
+  it('reports ended without throwing when the savepoint is gone, and still sends the final rollback and releases', async () => {
+    const { marmeon, sent, released, state } = stub(driver);
     const isolation = await marmeon.isolate();
-    await expect(isolation.rollback()).rejects.toThrow('the probe failed');
-    expect(sent).toContain('rollback');
+    state.checkFails = true;
+    expect(await isolation.rollback()).toEqual({ ended: true });
+    expect(sent.at(-1)).toBe('rollback');
     expect(released).toHaveLength(1);
+  });
+
+  it(driver === 'sqlite' ? 'skips the final rollback when the check found the transaction ended and none is open' : 'still sends the final rollback after an ended check', async () => {
+    const { marmeon, sent, state, released } = stub(driver);
+    const isolation = await marmeon.isolate();
+    state.checkFails = true;
+    state.open = false;
+    expect(await isolation.rollback()).toEqual({ ended: true });
+    expect(sent.includes('rollback')).toBe(driver !== 'sqlite');
+    expect(released).toHaveLength(1);
+  });
+
+  it('surfaces a failing final rollback after an ended check while a transaction is open', async () => {
+    const { marmeon, state, released } = stub(driver);
+    const isolation = await marmeon.isolate();
+    state.checkFails = true;
+    state.rollbackFails = new Error('the connection is gone');
+    await expect(isolation.rollback()).rejects.toThrow('the connection is gone');
+    expect(released).toHaveLength(1);
+  });
+
+  it('surfaces a failing final rollback when the check found the transaction open', async () => {
+    const { marmeon, state } = stub(driver);
+    const isolation = await marmeon.isolate();
+    state.rollbackFails = new Error('the connection is gone');
+    await expect(isolation.rollback()).rejects.toThrow('the connection is gone');
+  });
+
+  it('on close skips the rollback of an ended transaction when none is open (SQLite), and still destroys', async () => {
+    const { marmeon, sent, state, destroyed } = stub(driver);
+    const isolation = await marmeon.isolate();
+    state.checkFails = true;
+    state.open = false;
+    await marmeon.destroy();
+    expect(sent.includes('rollback')).toBe(driver !== 'sqlite');
+    expect(destroyed()).toBe(1);
     expect(await isolation.rollback()).toEqual({ ended: true });
   });
 
-  it('finds the same transaction open when the probe answers its id', async () => {
-    const { marmeon } = stub(() => ({ id: '7' }));
-    expect(await (await marmeon.isolate()).rollback()).toEqual({ ended: false });
-  });
-
-  it('finds a transaction ended when the probe answers no id', async () => {
-    const { marmeon } = stub(() => ({ id: null }));
-    expect(await (await marmeon.isolate()).rollback()).toEqual({ ended: true });
-  });
-
-  it('sends the rollback on close too, surfaces the error, and a later rollback() reports ended', async () => {
-    const { marmeon, sent, released, destroyed } = stub(failing);
+  it('on close surfaces a failing final rollback while a transaction is open: the connection is released, the pool is not destroyed, a later rollback() reports ended', async () => {
+    const { marmeon, state, released, destroyed } = stub(driver);
     const isolation = await marmeon.isolate();
-    await expect(marmeon.destroy()).rejects.toThrow('the probe failed');
-    expect(sent).toContain('rollback');
+    state.checkFails = true;
+    state.rollbackFails = new Error('the connection is gone');
+    await expect(marmeon.destroy()).rejects.toThrow('the connection is gone');
+    expect(released).toHaveLength(1);
+    expect(destroyed()).toBe(0);
+    expect(await isolation.rollback()).toEqual({ ended: true });
+  });
+
+  it('refuses a savepoint of the name the isolation keeps for itself', async () => {
+    const { marmeon, sent } = stub(driver);
+    await marmeon.isolate();
+    const connection = await marmeon.acquireConnection();
+    for (const name of ['marmeon_isolation', 'MARMEON_ISOLATION']) {
+      await expect(marmeon.savepoint(connection, name, (each) => ({ sql: `savepoint ${each}` }) as never)).rejects.toThrow('keeps for itself');
+    }
+    expect(sent.filter((text) => text === 'savepoint marmeon_isolation')).toHaveLength(1);
+  });
+
+  it('on close sends the check and the rollback, releases and destroys; a later rollback() reports ended', async () => {
+    const { marmeon, sent, released, state, destroyed } = stub(driver);
+    const isolation = await marmeon.isolate();
+    state.checkFails = true;
+    await marmeon.destroy();
+    expect(sent.slice(-2)).toEqual([ROLLBACK_TO, 'rollback']);
     expect(released).toHaveLength(1);
     expect(destroyed()).toBe(1);
     expect(await isolation.rollback()).toEqual({ ended: true });
   });
-});
 
-describe('an isolation of a Postgres connection that cannot begin', () => {
-  it('refuses when the connection does not answer the id of its transaction: rollback sent, connection released, nothing pinned', async () => {
-    let answer: unknown = () => ({});
-    const { marmeon, sent, released } = stub(() => ({ id: '7' }), () => (typeof answer === 'function' ? answer() : answer));
-    await expect(marmeon.isolate()).rejects.toThrow('did not answer which transaction');
-    expect(sent).toContain('rollback');
-    expect(released).toHaveLength(1);
-    answer = { id: '7' };
-    await (await marmeon.isolate()).rollback();
-    expect(released).toHaveLength(2);
+  it('on close reports not ended when the savepoint is found', async () => {
+    const { marmeon } = stub(driver);
+    const isolation = await marmeon.isolate();
+    await marmeon.destroy();
+    expect(await isolation.rollback()).toEqual({ ended: false });
   });
 
-  it('refuses when the begin itself fails: the error surfaces, the connection is released, and a second isolate() works', async () => {
-    const { marmeon, released, state } = stub(() => ({ id: '7' }));
+  it('refuses when the begin fails: the error surfaces, the connection is released, and a second isolate() works', async () => {
+    const { marmeon, released, state } = stub(driver);
     state.beginFails = true;
     await expect(marmeon.isolate()).rejects.toThrow('the begin failed');
     expect(released).toHaveLength(1);
@@ -89,16 +141,13 @@ describe('an isolation of a Postgres connection that cannot begin', () => {
     expect(await (await marmeon.isolate()).rollback()).toEqual({ ended: false });
   });
 
-  it('refuses when the id select fails: the error surfaces and nothing stays pinned', async () => {
-    let fails = true;
-    const { marmeon, sent, released } = stub(() => ({ id: '7' }), () => {
-      if (fails) throw new Error('the select failed');
-      return { id: '7' };
-    });
-    await expect(marmeon.isolate()).rejects.toThrow('the select failed');
+  it('refuses when the savepoint fails: rollback sent, connection released, nothing pinned', async () => {
+    const { marmeon, sent, released, state } = stub(driver);
+    state.savepointFails = true;
+    await expect(marmeon.isolate()).rejects.toThrow('the savepoint failed');
     expect(sent).toContain('rollback');
     expect(released).toHaveLength(1);
-    fails = false;
+    state.savepointFails = false;
     expect(await (await marmeon.isolate()).rollback()).toEqual({ ended: false });
   });
 });

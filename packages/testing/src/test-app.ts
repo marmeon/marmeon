@@ -399,8 +399,8 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
         shared.cleanups.push(async () => {
           openWithDatabase.delete(app);
           // `ended`: the server ended the transaction before the rollback (MySQL: a schema change, commit or begin written as SQL, a deadlock
-          // or lock timeout, or a statement that the probe found to have ended it; Postgres: a commit, rollback, end or abort written as SQL, unless
-          // a statement then failed in a new transaction), so what the test wrote may be committed: the next app empties first.
+          // or lock timeout, or a statement that the probe found to have ended it; Postgres and SQLite: a commit or rollback written as SQL, also
+          // when a new transaction began after it), so what the test wrote may be committed: the next app empties first.
           // Marked before the rollback, so that one that throws leaves the mark.
           uncleaned.add(worker.key);
           if (!(await isolation.rollback()).ended) uncleaned.delete(worker.key);

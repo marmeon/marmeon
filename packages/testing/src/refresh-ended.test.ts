@@ -118,3 +118,25 @@ describe.skipIf(!process.env.MARMEON_TEST_PGSQL_URL)('a refreshed app on Postgre
     }
   });
 });
+
+// SQLite: the worker's database is one file that outlives the app, so a raw `commit` and `begin` leave committed rows to the next app.
+describe('a refreshed app on SQLite after a test that ran a raw commit and a begin', () => {
+  it('empties the worker’s database before it isolates itself', async () => {
+    const marker = `raw commit ${crypto.randomUUID()}`;
+    const first = await open();
+    try {
+      await sql`insert into notes (title) values (${marker})`.execute(first.make(Connections).get());
+      await sql`commit`.execute(first.make(Connections).get());
+      await sql`begin`.execute(first.make(Connections).get());
+      await sql`insert into notes (title) values ('after the begin')`.execute(first.make(Connections).get());
+    } finally {
+      await first.close();
+    }
+    const next = await open();
+    try {
+      expect(await notes(next)).toBe(0);
+    } finally {
+      await next.close();
+    }
+  });
+});

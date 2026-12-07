@@ -6,8 +6,7 @@ import { MarmeonDriver } from './driver.ts';
 /** An inner driver that only counts: nothing here runs a query. */
 function countingDriver() {
   const released: DatabaseConnection[] = [];
-  // The transaction id a Postgres isolation asks for, the same before and after: nothing ended it.
-  const connection = { executeQuery: async (query: { sql: string }) => ({ rows: query.sql.includes('txid_current') ? [{ id: '1' }] : [] }), streamQuery: async function* () {} } as unknown as DatabaseConnection;
+  const connection = { executeQuery: async () => ({ rows: [] }), streamQuery: async function* () {} } as unknown as DatabaseConnection;
   const driver: Driver = {
     init: async () => {},
     acquireConnection: async () => connection,

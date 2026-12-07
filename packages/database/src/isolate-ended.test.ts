@@ -70,7 +70,7 @@ describe.each(driversWithMysql)('the rollback of an isolated connection on %s', 
     expect(await isolation.rollback()).toEqual({ ended: true });
   });
 
-  it.runIf(driver === 'pgsql')('misses a commit that began a new transaction in which a statement failed: it reports not ended, and the row before the commit stays', async () => {
+  it.runIf(driver === 'pgsql')('reports a commit that began a new transaction in which a statement failed as ended: the row before the commit is kept', async () => {
     isolation = await connections.isolate();
     await sql`insert into kept (id) values (9)`.execute(connections.get());
     await sql`commit`.execute(connections.get());
@@ -79,8 +79,24 @@ describe.each(driversWithMysql)('the rollback of an isolated connection on %s', 
       () => expect.unreachable('the statement must fail'),
       () => undefined,
     );
-    expect(await isolation.rollback()).toEqual({ ended: false });
+    expect(await isolation.rollback()).toEqual({ ended: true });
     expect(await rows()).toBe(1);
+  });
+
+  it.runIf(driver === 'sqlite').each([
+    ['commit; begin', ['commit', 'begin']],
+    ['commit; begin; insert', ['commit', 'begin', 'insert into kept (id) values (11)']],
+    ['commit; begin; a failing statement', ['commit', 'begin', 'select * from no_such_table']],
+  ] as const)('reports a transaction that raw `%s` replaced as ended: the row before the commit is kept', async (_name, statements) => {
+    isolation = await connections.isolate();
+    await sql`insert into kept (id) values (10)`.execute(connections.get());
+    for (const statement of statements) {
+      // Only the statement that is meant to fail may fail: `commit` and `begin` prove the new transaction opened.
+      if (statement.includes('no_such_table')) await sql.raw(statement).execute(connections.get()).then(() => expect.unreachable('the statement must fail'), () => undefined);
+      else await sql.raw(statement).execute(connections.get());
+    }
+    expect(await isolation.rollback()).toEqual({ ended: true });
+    expect((await sql<{ id: number }>`select id from kept`.execute(connections.get())).rows.map((row) => row.id)).toEqual([10]);
   });
 
   it.runIf(driver === 'pgsql')('reports a transaction that a failed statement aborted as not ended: the rollback undoes it', async () => {
@@ -119,14 +135,14 @@ describe.each(driversWithMysql)('the rollback of an isolated connection that was
 });
 
 describe('the rollback of an isolated connection on sqlite that was closed after a raw commit', () => {
-  it('still reports the transaction as ended when closing it failed', async () => {
+  it('reports the transaction as ended, and closing does not fail', async () => {
     const { connections, close } = await freshConnections('sqlite', { managed: false });
     try {
       await connections.get().schema.createTable('kept').addColumn('id', 'integer', (column) => column.primaryKey()).execute();
       const isolation = await connections.isolate();
       await sql`insert into kept (id) values (1)`.execute(connections.get());
       await sql`commit`.execute(connections.get());
-      await expect(connections.destroy()).rejects.toThrow('no transaction is active');
+      await connections.destroy();
       expect(await isolation.rollback()).toEqual({ ended: true });
     } finally {
       await close();

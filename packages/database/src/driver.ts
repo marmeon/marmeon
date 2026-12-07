@@ -542,9 +542,9 @@ export class MarmeonDriver implements Driver {
     }
     this.#depth.set(connection, 1);
     this.#tainted.delete(connection);
-    if (this.#context.driver === 'pgsql') {
+    if (this.#checksOwnTransaction()) {
       try {
-        await this.#noteTransaction(connection);
+        await connection.executeQuery(control(`savepoint ${ISOLATION_SAVEPOINT}`));
       } catch (error) {
         // Not isolated yet: the connection goes back without the transaction it began.
         this.#depth.delete(connection);
@@ -566,26 +566,16 @@ export class MarmeonDriver implements Driver {
         // The retired wrapper is discarded, never unsealed: what outlived the test is refused instead of running on a client the pool may have handed on.
         this.#sealed.set(connection, 'retired');
         // `ended`: the server ended the transaction before this rollback (MySQL: a schema change, commit or begin written as SQL, a deadlock
-        // or lock timeout, or a statement that the probe found to have ended it; Postgres: a commit, rollback, end or abort written as SQL, unless a
-        // statement then failed in a new transaction), so what the test wrote may be committed.
+        // or lock timeout, or a statement that the probe found to have ended it; Postgres and SQLite: a commit or rollback written as SQL, which
+        // `rollback to savepoint` of the isolation's own savepoint finds even when a new transaction began), so what the test wrote may be committed.
         let ended = false;
-        let probeFailure: { readonly error: unknown } | undefined;
+        let own = false;
         try {
-          if (this.#context.driver === 'pgsql') {
-            try {
-              ended = await this.#pgsqlEnded(connection);
-            } catch (error) {
-              // The rollback below still runs. This call throws, which keeps the caller's mark; a later rollback() reports the probe failure as ended.
-              probeFailure = { error };
-              this.#endedPinned.add(connection);
-            }
-          }
-          await this.#driver.rollbackTransaction(this.#controls(connection, () => void (ended = true)));
+          if (this.#checksOwnTransaction()) own = ended = await this.#ownEnded(connection);
+          await this.#rollbackAfterCheck(this.#controls(connection, () => void (ended = true)), own);
         } finally {
-          this.#xacts.delete(connection);
           await this.#driver.releaseConnection(acquired);
         }
-        if (probeFailure) throw probeFailure.error;
         return { ended };
       },
     };
@@ -702,7 +692,8 @@ export class MarmeonDriver implements Driver {
     }
   }
 
-  savepoint(...args: Parameters<NonNullable<Driver['savepoint']>>): Promise<void> {
+  async savepoint(...args: Parameters<NonNullable<Driver['savepoint']>>): Promise<void> {
+    if (String(args[1]).toLowerCase() === ISOLATION_SAVEPOINT) throw new TransactionError(`The savepoint name "${ISOLATION_SAVEPOINT}" is the one the test isolation keeps for itself; choose another name.`);
     this.#refuseEnded_(args[0]);
     args[0] = this.#canonical(args[0]);
     return this.#driver.savepoint!(...args);
@@ -739,8 +730,6 @@ export class MarmeonDriver implements Driver {
   #closed = false;
   /** Isolated connections that were closed after the server had ended their transaction, or when the close could not tell: their `rollback()` still reports ended. */
   readonly #endedPinned = new WeakSet<DatabaseConnection>();
-  /** Postgres: the id of the transaction each isolation began. */
-  readonly #xacts = new WeakMap<DatabaseConnection, string>();
 
   #closedError(): Error {
     return new Error(`The database connections are closed (the application shut down); cannot use "${this.#context.name}".`);
@@ -759,60 +748,44 @@ export class MarmeonDriver implements Driver {
       this.#tainted.delete(pinned);
       this.#context.metadata?.release(pinned);
       this.#sealed.set(pinned, 'closed');
-      // Marked first: a rollback() that comes while this one runs, one the session refuses, or one after a probe that failed still finds it. Cleared only
-      // after a probe that found the transaction open and a rollback that went through without a report.
+      // Marked first: a rollback() that comes while this one runs, or one the session refuses, still finds it. Cleared only after a check that
+      // found the transaction open and a rollback that went through without a report.
       this.#endedPinned.add(pinned);
       let reported = false;
-      let ended = false;
-      let probeFailure: { readonly error: unknown } | undefined;
+      let own = false;
       try {
-        if (this.#context.driver === 'pgsql') {
-          try {
-            ended = await this.#pgsqlEnded(pinned);
-          } catch (error) {
-            probeFailure = { error };
-          }
-        }
-        await this.#driver.rollbackTransaction(this.#controls(pinned, () => void (reported = true)));
-        if (!ended && !reported && !probeFailure) this.#endedPinned.delete(pinned);
+        if (this.#checksOwnTransaction()) own = await this.#ownEnded(pinned);
+        await this.#rollbackAfterCheck(this.#controls(pinned, () => void (reported = true)), own);
+        if (!own && !reported) this.#endedPinned.delete(pinned);
       } finally {
-        this.#xacts.delete(pinned);
         await this.#driver.releaseConnection(pinned);
-      }
-      // The connections are closed even when the probe failed; its error still surfaces.
-      if (probeFailure) {
-        await this.#driver.destroy(options);
-        throw probeFailure.error;
       }
     }
     return this.#driver.destroy(options);
   }
 
-  /** Records the id of the transaction `isolate()` began, so that {@link #pgsqlEnded} can tell it from a later one. */
-  async #noteTransaction(connection: DatabaseConnection): Promise<void> {
-    const { rows } = await connection.executeQuery<{ id?: unknown }>(control('select txid_current()::text as id'));
-    const id = rows[0]?.id;
-    // No id, no way to tell the transaction later: the isolation is refused rather than left unchecked.
-    if (typeof id !== 'string') throw new Error(`The database connection "${this.#context.name}" did not answer which transaction an isolation began.`);
-    this.#xacts.set(connection, id);
+  /** Postgres and SQLite check by the isolation's own savepoint; MySQL drops savepoints at an implicit commit, and has its own probe. */
+  #checksOwnTransaction(): boolean {
+    return this.#context.driver === 'pgsql' || this.#context.driver === 'sqlite';
   }
 
   /**
-   * Whether Postgres ended the transaction `isolate()` began: the connection has none open, or a different one (a `commit` or `rollback` written as
-   * SQL, also followed by a `begin`). An aborted transaction (25P02) is taken for ours, which the rollback undoes; a raw `commit` that starts a new
-   * transaction (`begin`, `and chain`) in which a statement then fails is therefore not found. Any other error is no answer and surfaces.
+   * Whether the isolation's transaction ended before now: `rollback to savepoint` of the savepoint `isolate()` made succeeds only in that transaction, an aborted one
+   * included. Any error (no transaction, a new one without the savepoint, anything else) counts as ended: the caller empties the database.
    */
-  async #pgsqlEnded(connection: DatabaseConnection): Promise<boolean> {
-    const began = this.#xacts.get(connection);
-    // Not tracked: nothing proves the transaction is ours.
-    if (began === undefined) return true;
+  async #ownEnded(connection: DatabaseConnection): Promise<boolean> {
     try {
-      const { rows } = await connection.executeQuery<{ id?: unknown }>(control('select txid_current_if_assigned()::text as id'));
-      return rows[0]?.id !== began;
-    } catch (error) {
-      if (isServerError(error) && (error as { code: string }).code === '25P02') return false;
-      throw error;
+      await connection.executeQuery(control(`rollback to savepoint ${ISOLATION_SAVEPOINT}`));
+      return false;
+    } catch {
+      return true;
     }
+  }
+
+  /** The final rollback. After a check that found the transaction ended, SQLite's own state says whether one is open: none, and its rollback would only refuse. */
+  async #rollbackAfterCheck(connection: DatabaseConnection, ended: boolean): Promise<void> {
+    if (ended && this.#transactionOpen?.() === false) return;
+    await this.#driver.rollbackTransaction(connection);
   }
 
   /** Leaves one level and returns the level that remains (0 = the real transaction ends now). */
@@ -1112,6 +1085,9 @@ export const LATE_FAILURE =
 const MYSQL_COMMITS: ReadonlySet<string> = new Set([
   'CreateTableNode', 'AlterTableNode', 'DropTableNode', 'CreateIndexNode', 'DropIndexNode', 'CreateViewNode', 'DropViewNode', 'CreateSchemaNode', 'DropSchemaNode',
 ]);
+
+/** The savepoint `isolate()` makes on Postgres and SQLite: no `marmeon_savepoint_<depth>` can equal it, and nothing of the driver releases it. */
+const ISOLATION_SAVEPOINT = 'marmeon_isolation';
 
 const savepoint = (depth: number) => `marmeon_savepoint_${depth}`;
 

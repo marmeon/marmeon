@@ -39,7 +39,7 @@ and runs the migrations. Then each test app pins one connection of the `default`
 inside one transaction. When the test ends, the transaction is rolled back, and the next test of the file starts empty without
 migrating again.
 
-On Postgres, a `commit` or `rollback` written as `sql` text ends that transaction. A `commit` commits what the test wrote before it, and a `rollback` undoes it. After either, the connection has no transaction, so every later statement of the test commits at once. The test run notices this, also when the test closed its connections itself, and the next test app with a database empties the worker's database first. It misses one case: a `commit` or `rollback` written as `sql` that starts a new transaction (a `begin` after it, or `and chain`), in which a statement then fails. The run takes the aborted transaction for its own, so what the test wrote outside it stays in the worker's database for the next tests of the file.
+On Postgres and SQLite, a `commit` or `rollback` written as `sql` text ends that transaction. A `commit` commits what the test wrote before it, and a `rollback` undoes it. After either, the connection has no transaction, so every later statement of the test commits at once, and a `begin` after it starts a transaction that the test run does not own. The test run notices this, also when the test closed its connections itself or a statement failed in the new transaction, and the next test app with a database empties the worker's database first.
 
 Your app's code works as it does in production:
 
