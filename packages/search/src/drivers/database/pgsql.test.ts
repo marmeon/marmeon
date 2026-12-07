@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import type { Application } from '@marmeon/core';
 import { Connections, sql, type Connection, type Database } from '@marmeon/database';
 import { afterEach, describe, expect, it } from 'vitest';
-import { migratedApp, PGSQL_URL } from '../../__fixtures__/databases.ts';
+import { migratedApp, PGSQL_URL, plantCatalogOperators } from '../../__fixtures__/databases.ts';
 import { defineSearch } from '../../config.ts';
 import { SearchDriver } from '../../driver.ts';
 import { SearchSetupError } from '../../errors.ts';
@@ -448,7 +448,8 @@ describe.skipIf(!PGSQL_URL)('the database driver on Postgres: filters', () => {
       await expect(started.app.container.make(SearchDriver).query({ indexes: [info], tokens: ['whale'], term: 'whale', filters: { [name]: 'x' }, prefix: false, excerpts: false, offset: 0, limit: 10 })).rejects.toThrow(TypeError);
     }
     stop();
-    expect(statements.filter((statement) => !statement.includes('pg_ts_config'))).toEqual([]);
+    // Only the read of the text search configurations (once, on the first query) reaches the server; no name is looked at after that.
+    expect(statements).toEqual(['select cfgname::pg_catalog.text as name from pg_catalog.pg_ts_config where pg_catalog.pg_ts_config_is_visible(oid)']);
   });
 
   it('refuses a filter value that would drop out of the JSON, and filters that are no plain object, in the driver itself', async () => {
@@ -769,6 +770,24 @@ describe.skipIf(!PGSQL_URL)('the database driver on Postgres: an app parser that
       expect(await pgsqlSchemaGaps(started.db)).toEqual([{ name: 'search_documents_vector_index', problem: 'other-definition' }]);
     } finally {
       pg.types.setTypeParser(BOOL, original);
+    }
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('the database driver on Postgres: a schema with operators and casts of the catalog’s names before pg_catalog', () => {
+  it('reads its schema and the text search configurations from the real catalog', async () => {
+    const started = await start();
+    const ops = `ops_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    try {
+      await plantCatalogOperators(started.db, ops);
+      const found = await started.connections.transaction(async () => {
+        await sql`select pg_catalog.set_config('search_path', ${`public, ${ops}, pg_catalog`}, true)`.execute(started.connections.get());
+        const db = started.connections.get();
+        return { gaps: await pgsqlSchemaGaps(db), missing: await missingConfigurations(db, new Map([['en-GB', 'english']])) };
+      });
+      expect(found).toEqual({ gaps: [], missing: [] });
+    } finally {
+      await sql.raw(`drop schema if exists "${ops}" cascade`).execute(started.db);
     }
   });
 });

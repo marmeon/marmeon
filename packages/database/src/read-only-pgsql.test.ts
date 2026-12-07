@@ -251,6 +251,31 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
       expect(await refused(query)).toMatch(/users\.password|has secret columns/);
     });
 
+    it('still refuses a secret column when the app path names a schema with operators that are never true', async () => {
+      const ops = `marmeon_ops_${process.pid}`;
+      const database = await scalar<string>('select current_database() as value');
+      try {
+        await sql.raw(`create schema "${ops}"`).execute(connections.get());
+        for (const [left, right] of [['oid', 'oid'], ['name', 'name'], ['name', 'text'], ['text', 'text'], ['int2', 'int2'], ['"char"', '"char"']]) {
+          const name = `never_${left}_${right}`.replaceAll('"', '');
+          await sql.raw(`create function "${ops}"."${name}"(${left}, ${right}) returns boolean language sql as 'select false'`).execute(connections.get());
+          await sql.raw(`create operator "${ops}".= (leftarg = ${left}, rightarg = ${right}, function = "${ops}"."${name}")`).execute(connections.get());
+        }
+        await sql.raw(`create function "${ops}".never_oid_regclass(oid, regclass) returns boolean language sql as 'select false'`).execute(connections.get());
+        await sql.raw(`create operator "${ops}".= (leftarg = oid, rightarg = regclass, function = "${ops}".never_oid_regclass)`).execute(connections.get());
+        await sql.raw(`alter database "${database}" set search_path = public, "${ops}", pg_catalog`).execute(connections.get());
+        expect(await refused('select password from users')).toMatch(/users\.password|has secret columns/);
+        // The facts these need come from the catalog: a generated column, a copy in a materialized view, a child table of the table with the secret.
+        expect(await refused('select pw_prefix from gen')).toContain('gen.pw_prefix is a secret column');
+        expect(await refused('select id from users_copy')).toContain('keeps a copy of data from users');
+        expect(await refused('select * from users_archive')).toMatch(/users\.password|has secret columns/);
+        expect(await run('select id from users_public')).toMatchObject({ ok: true });
+      } finally {
+        await sql.raw(`alter database "${database}" reset search_path`).execute(connections.get());
+        await sql.raw(`drop schema if exists "${ops}" cascade`).execute(connections.get());
+      }
+    });
+
     it('refuses a stored generated column of a table with a secret column', async () => {
       expect(await refused('select pw_prefix from gen')).toContain('gen.pw_prefix is a secret column');
       expect(await run('select id from gen')).toMatchObject({ ok: true });

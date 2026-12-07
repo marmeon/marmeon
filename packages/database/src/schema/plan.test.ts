@@ -555,11 +555,11 @@ describe('what up() refuses while it builds the plan', () => {
   });
 });
 
-/** A Postgres-flavoured Kysely whose server answers every query with `answer` (rows) or fails with `failure`. */
+/** A Postgres-flavoured Kysely whose server answers every query with `answer` (rows) or fails with `failure`; the statements that pin and restore the search path are answered on their own. */
 function answering(answer: () => unknown[]): Kysely<any> {
   const driver = {
     init: async () => {},
-    acquireConnection: async () => ({ executeQuery: async () => ({ rows: answer() }), streamQuery: async function* () {} }),
+    acquireConnection: async () => ({ executeQuery: async (query: { sql: string }) => ({ rows: query.sql === "select pg_catalog.current_setting('search_path') as path" ? [{ path: 'public' }] : query.sql.startsWith("select pg_catalog.set_config('search_path'") ? [] : answer() }), streamQuery: async function* () {} }),
     beginTransaction: async () => {},
     commitTransaction: async () => {},
     rollbackTransaction: async () => {},

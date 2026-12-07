@@ -7,7 +7,7 @@ import { HttpServiceProvider } from '@marmeon/http';
 import { SessionEndings, SessionServiceProvider } from '@marmeon/session';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { connectionsAt, freshMysql, freshPostgres, migrate, PGSQL_URL, sqliteTarget, type LiveTarget } from './__fixtures__/database.ts';
+import { connectionsAt, freshMysql, freshPostgres, migrate, PGSQL_URL, plantCatalogOperators, sqliteTarget, type LiveTarget } from './__fixtures__/database.ts';
 import { LiveConfig } from './config.ts';
 import { LiveTableHealthCheck } from './table-check.ts';
 import { LiveHub } from './hub.ts';
@@ -370,6 +370,18 @@ describe.runIf(PGSQL_URL !== undefined)('LIVE_DRIVER=database on Postgres', () =
       'grant select (id, channel, message, created_at), insert (channel, message, created_at), delete on live_hints to <role>',
     ]);
     expect(await failing(await boot(envOf(restricted)))).toEqual({});
+  });
+
+  it('is ready though the search_path of the database names a schema with operators and casts of the catalog’s names before pg_catalog', async () => {
+    const target = await fresh();
+    const setup = connectionsAt(target);
+    const ops = `ops_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    await plantCatalogOperators(setup, ops);
+    const database = (await sql<{ name: string }>`select pg_catalog.current_database() as name`.execute(setup.get())).rows[0]!.name;
+    // This test's own database only: the app's connections start with the path.
+    await sql.raw(`alter database "${database}" set search_path = public, "${ops}", pg_catalog`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toBeUndefined();
   });
 
   it('is ready for a serial id as well — its sequence never reuses an id either', async () => {

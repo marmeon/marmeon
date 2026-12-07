@@ -25,7 +25,7 @@ export class LiveTableHealthCheck implements HealthCheck {
 
   async handle(): Promise<string> {
     const { Connections, sql } = await import('@marmeon/database');
-    const { requireDriver } = await import('@marmeon/database/internal');
+    const { requireDriver, underCatalogPath } = await import('@marmeon/database/internal');
     const connections = this.#app.container.make(Connections);
     const driver = requireDriver(connections.options(this.#config.connection).driver, DATABASE_LIVE_DRIVERS, LIVE_DATABASE_DRIVER);
     const db = connections.get(this.#config.connection);
@@ -47,7 +47,9 @@ export class LiveTableHealthCheck implements HealthCheck {
         // null for a column the table does not have: asking for its privilege would be an error, and a missing column is not this check's finding.
         const grant = (privilege: 'SELECT' | 'INSERT', column: string) => sql`(select case when pg_catalog.has_column_privilege(c.oid, x.attnum, ${privilege}) then 1 else 0 end
           from pg_catalog.pg_attribute x where x.attrelid = c.oid and x.attname = ${column} and x.attnum > 0 and not x.attisdropped)`;
-        const { rows } = await sql<Record<string, string | number | null>>`select a.attname::text as id, a.attidentity::text as identity, pg_catalog.pg_get_expr(d.adbin, d.adrelid) as column_default,
+        // The schema is read first: under the catalog-only path below, `current_schema()` is `pg_catalog`.
+        const schema = (await sql<{ schema: string | null }>`select pg_catalog.current_schema() as schema`.execute(db)).rows[0]?.schema ?? null;
+        const { rows } = await underCatalogPath(db, (read) => sql<Record<string, string | number | null>>`select a.attname::text as id, a.attidentity::text as identity, pg_catalog.pg_get_expr(d.adbin, d.adrelid) as column_default,
           ${grant('SELECT', 'id')} as select_id, ${grant('SELECT', 'channel')} as select_channel, ${grant('SELECT', 'message')} as select_message, ${grant('SELECT', 'created_at')} as select_created_at,
           ${grant('INSERT', 'channel')} as insert_channel, ${grant('INSERT', 'message')} as insert_message, ${grant('INSERT', 'created_at')} as insert_created_at,
           case when pg_catalog.has_table_privilege(c.oid, 'DELETE') then 1 else 0 end as delete_rows
@@ -55,7 +57,7 @@ export class LiveTableHealthCheck implements HealthCheck {
           join pg_catalog.pg_namespace n on n.oid = c.relnamespace
           left join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attname = 'id' and a.attnum > 0 and not a.attisdropped
           left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-          where n.nspname = pg_catalog.current_schema() and c.relname = ${LIVE_HINTS_TABLE} and c.relkind in ('r', 'p')`.execute(db);
+          where n.nspname = ${schema} and c.relname = ${LIVE_HINTS_TABLE} and c.relkind in ('r', 'p')`.execute(read));
         if (rows.length === 0) throw missing();
         const [column] = rows;
         // pg_catalog shows a table to a role that may not use it. The poll and the prune read these columns, a hint inserts these, the prune deletes rows.

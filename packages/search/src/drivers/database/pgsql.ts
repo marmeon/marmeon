@@ -1,5 +1,6 @@
 import { withCode } from '@marmeon/core/internal';
 import { sql, type Connection } from '@marmeon/database';
+import { underCatalogPath } from '@marmeon/database/internal';
 import type { DriverHit, DriverPage, DriverQuery, SearchKey } from '../../driver.ts';
 import { SearchSetupError } from '../../errors.ts';
 import { configFor, configurations, FALLBACK_CONFIGURATION } from '../../languages.ts';
@@ -106,7 +107,8 @@ export async function checkConfigurations(db: Connection<any>, map: ReadonlyMap<
 
 /** The configurations the language map gives that the database does not have, as a statement of the driver finds them. */
 export async function missingConfigurations(db: Connection<any>, map: ReadonlyMap<string, string>): Promise<string[]> {
-  const { rows } = await sql<{ name: string }>`select cfgname::text as name from pg_catalog.pg_ts_config where pg_catalog.pg_ts_config_is_visible(oid)`.execute(db);
+  // Visibility is the app's: asked under its search path, by functions and qualified casts only, no operator.
+  const { rows } = await sql<{ name: string }>`select cfgname::pg_catalog.text as name from pg_catalog.pg_ts_config where pg_catalog.pg_ts_config_is_visible(oid)`.execute(db);
   const known = new Set(rows.map((row) => row.name));
   return configurations(map).filter((name) => !known.has(name));
 }
@@ -131,22 +133,33 @@ const PGSQL_INDEXES = [
  * `vector` of type `tsvector`, the unique index of the upserts and the GIN indexes. Each name is looked up through the search path, as the driver's statements find it.
  */
 export async function pgsqlSchemaGaps(db: Connection<any>): Promise<{ readonly name: string; readonly problem: 'missing' | 'other-type' | 'other-definition' }[]> {
-  // Numbers, not booleans, below: an app's own parser for booleans (global to `pg`) may turn the answer into a string.
-  const { rows } = await sql<{ documents: number; rebuilds: number; vector: string | null }>`select
-      (pg_catalog.to_regclass('search_documents') is not null)::int as documents,
-      (pg_catalog.to_regclass('search_rebuilds') is not null)::int as rebuilds,
-      (select pg_catalog.format_type(a.atttypid, a.atttypmod) from pg_catalog.pg_attribute a
-        where a.attrelid = pg_catalog.to_regclass('search_documents') and a.attname = 'vector' and a.attnum > 0 and not a.attisdropped) as vector`.execute(db);
+  // The tables are looked up under the app's search path, by function and qualified cast only; what is read about them runs under `pg_catalog`.
+  const looked = async (app: Connection<any>) => {
+    const { rows: found } = await sql<{ documents: number | null; rebuilds: number | null }>`select pg_catalog.to_regclass('search_documents')::pg_catalog.oid as documents, pg_catalog.to_regclass('search_rebuilds')::pg_catalog.oid as rebuilds`.execute(app);
+    return found[0]!;
+  };
+  const { rows, ids } = await underCatalogPath(
+    db,
+    async (read, ids) => ({
+      ids,
+      rows:
+        ids.documents === null
+          ? []
+          : (await sql<{ vector: string | null }>`select (select pg_catalog.format_type(a.atttypid, a.atttypmod) from pg_catalog.pg_attribute a
+              where a.attrelid = ${ids.documents}::pg_catalog.oid and a.attname = 'vector' and a.attnum > 0 and not a.attisdropped) as vector`.execute(read)).rows,
+    }),
+    looked,
+  );
   const [state] = rows;
   const gaps: { name: string; problem: 'missing' | 'other-type' | 'other-definition' }[] = [];
-  if (Number(state?.rebuilds) !== 1) gaps.push({ name: 'search_rebuilds', problem: 'missing' });
-  if (state === undefined || Number(state.documents) !== 1) return [{ name: 'search_documents', problem: 'missing' }, ...gaps];
+  if (ids.rebuilds === null) gaps.push({ name: 'search_rebuilds', problem: 'missing' });
+  if (state === undefined || ids.documents === null) return [{ name: 'search_documents', problem: 'missing' }, ...gaps];
   if (state.vector === null) gaps.push({ name: 'search_documents.vector', problem: 'missing' });
   else if (state.vector !== 'tsvector') gaps.push({ name: 'search_documents.vector', problem: 'other-type' });
   // An index a failed concurrent build left behind is invalid: its definition reads right, but no query uses it. A deferrable unique
   // constraint reads right too, but `on conflict` refuses it as an arbiter.
-  const { rows: indexes } = await sql<{ name: string; definition: string; usable: number; unique: number }>`select c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as definition, (case when i.indisvalid and i.indisready and i.indimmediate then 1 else 0 end) as usable, (case when i.indisunique then 1 else 0 end) as unique
-    from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = pg_catalog.to_regclass('search_documents')`.execute(db);
+  const { rows: indexes } = await underCatalogPath(db, (read) => sql<{ name: string; definition: string; usable: number; unique: number }>`select c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as definition, (case when i.indisvalid and i.indisready and i.indimmediate then 1 else 0 end) as usable, (case when i.indisunique then 1 else 0 end) as unique
+    from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = ${ids.documents}::pg_catalog.oid`.execute(read));
   const found = new Map(indexes.map((index) => [index.name, index]));
   for (const { name, definition, unique } of PGSQL_INDEXES) {
     const index = found.get(name);

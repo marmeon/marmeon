@@ -1,5 +1,6 @@
 import type { Client, FieldDef } from 'pg';
 import { err, ok, type Result } from '@marmeon/core';
+import { pinned } from './catalog-path.ts';
 import { fold } from './secret-guard.ts';
 import { calledNames, checkPlan, readPlan, refusedBeforePlanning, type FunctionFact, type PlanFacts } from './pg-plan-guard.ts';
 import { importPg, postgresConnection } from './postgres.ts';
@@ -202,7 +203,17 @@ function parsedPlan(text: unknown): unknown {
   }
 }
 
-async function factsOf(client: Client, reading: NonNullable<ReturnType<typeof readPlan>>, options: ReadOnlyQueryOptions): Promise<PlanFacts> {
+/** Runs `work` in the transaction `client` has open with the search path `pg_catalog, pg_temp`: the facts are read from the catalog, and EXPLAIN and the query keep the path of the app. */
+const underCatalog = <T>(client: Client, work: () => Promise<T>): Promise<T> =>
+  pinned(
+    async (text, parameters = []) => (await client.query({ text, values: [...parameters] })).rows,
+    async () => undefined,
+    work,
+  );
+
+const factsOf = (client: Client, reading: NonNullable<ReturnType<typeof readPlan>>, options: ReadOnlyQueryOptions): Promise<PlanFacts> => underCatalog(client, () => factsIn(client, reading, options));
+
+async function factsIn(client: Client, reading: NonNullable<ReturnType<typeof readPlan>>, options: ReadOnlyQueryOptions): Promise<PlanFacts> {
   const functions = await client.query({
     text: 'SELECT p.proname AS name, n.nspname AS schema, p.provolatile AS volatility FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = ANY($1::text[])',
     values: [calledNames(reading)],
@@ -232,7 +243,7 @@ async function factsOf(client: Client, reading: NonNullable<ReturnType<typeof re
         UNION
         SELECT reach.mv, d.refobjid FROM reach
           JOIN pg_catalog.pg_rewrite r ON r.ev_class = reach.rel
-          JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.objid = r.oid AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid <> reach.rel
+          JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::pg_catalog.regclass AND d.objid = r.oid AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refobjid <> reach.rel
       )
       SELECT m.relname AS matview, t.relname AS origin FROM reach JOIN pg_catalog.pg_class m ON m.oid = reach.mv JOIN pg_catalog.pg_class t ON t.oid = reach.rel WHERE reach.mv <> reach.rel`,
       values: [scanned],
@@ -268,7 +279,9 @@ async function ancestorsOf(client: Client, names: readonly string[]): Promise<Ma
   return ancestors;
 }
 
-async function typeNames(client: Client, fields: readonly FieldDef[]): Promise<Map<number, string>> {
+const typeNames = (client: Client, fields: readonly FieldDef[]): Promise<Map<number, string>> => underCatalog(client, () => typeNamesIn(client, fields));
+
+async function typeNamesIn(client: Client, fields: readonly FieldDef[]): Promise<Map<number, string>> {
   const names = new Map<number, string>();
   if (fields.length === 0) return names;
   const found = await client.query({

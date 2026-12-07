@@ -63,7 +63,10 @@ export interface DerivedRelations {
   readonly problems: readonly string[];
 }
 
-/** Runs one catalog query on the connection at hand (never through a pool a transaction may hold). */
+/**
+ * Runs one catalog query on the connection at hand (never through a pool a transaction may hold). A Postgres query that has `$1` gets the oids of
+ * the relations an unqualified name finds (`$1::pg_catalog.oid[]`), see `catalogRunner`.
+ */
 export type CatalogQuery = <R>(sql: string) => Promise<R[]>;
 
 /** Facts plus every column's declared (SQLite) or reported (Postgres) type. */
@@ -110,8 +113,8 @@ export async function tableColumns(run: CatalogQuery, driver: Driver): Promise<{
     columnRows = await run<ColumnRow>(`select m.name as table_name, p.name as column_name, lower(p.type) as type, (p."notnull" = 0 and p.pk = 0) as nullable
           from sqlite_master m join pragma_table_info(m.name) p where m.type = 'table' order by m.name, p.cid`);
   } else if (driver === 'pgsql') {
-    // Every schema of the search path, not only the first that exists: with `"$user", public` and an empty schema named like the role,
-    // `current_schema()` is that empty one while `public.users` is what an unqualified name finds. `to_regclass` picks the relation an unqualified name finds, so a table in an earlier schema hides the same name in a later one — also for an extension's.
+    // The relations an unqualified name finds (`$1`, asked under the app's search path), whichever schema of the path holds them: with `"$user", public` and an empty schema named like the role,
+    // `current_schema()` is that empty one while `public.users` is what an unqualified name finds. The read itself runs under `pg_catalog` only.
     // pg_catalog, not information_schema: that shows a role only the tables it has privileges on, and a table it cannot see is a table
     // the check after a migration would take for missing. Here a table without privileges is seen, and the query on it is refused.
     columnRows = await run<ColumnRow>(`select c.relname::text as table_name, a.attname::text as column_name,
@@ -119,10 +122,9 @@ export async function tableColumns(run: CatalogQuery, driver: Driver): Promise<{
           case when a.attnotnull then 0 else 1 end as nullable,
           case when exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') then 1 else 0 end as extension
           from pg_catalog.pg_class c
-            join pg_catalog.pg_namespace n on n.oid = c.relnamespace
             join pg_catalog.pg_attribute a on a.attrelid = c.oid
             join pg_catalog.pg_type t on t.oid = a.atttypid
-          where n.nspname = any(pg_catalog.current_schemas(false)) and c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(c.relname))
+          where c.oid = any($1::pg_catalog.oid[])
             and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
           order by c.relname, a.attnum`);
   } else if (driver === 'mysql') {
@@ -225,14 +227,16 @@ async function foreignKeyRows(run: CatalogQuery, driver: Driver): Promise<{ tabl
   }
   if (driver !== 'pgsql') return unknownDriver(driver);
   const rows = await run<{ table_name: string; foreign_table: string; columns: string[]; foreign_columns: string[] }>(`
-    select c.conrelid::regclass::text as table_name, c.confrelid::regclass::text as foreign_table,
+    select t.relname::text as table_name,
+      -- A target the path of the app does not find keeps its schema, as \`regclass::text\` wrote it: it is no table of the app, though one of that name is.
+      case when f.oid = any($1::pg_catalog.oid[]) then f.relname::pg_catalog.text else pg_catalog.format('%I.%I', fn.nspname, f.relname) end as foreign_table,
       array(select a.attname::text from pg_catalog.unnest(c.conkey) with ordinality k(n, i) join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n order by k.i) as columns,
       array(select a.attname::text from pg_catalog.unnest(c.confkey) with ordinality k(n, i) join pg_catalog.pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.n order by k.i) as foreign_columns
-    from pg_catalog.pg_constraint c join pg_catalog.pg_namespace n on n.oid = c.connamespace join pg_catalog.pg_class t on t.oid = c.conrelid
-    where n.nspname = any(pg_catalog.current_schemas(false)) and t.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(t.relname)) and c.contype = 'f'`);
+    from pg_catalog.pg_constraint c join pg_catalog.pg_class t on t.oid = c.conrelid join pg_catalog.pg_class f on f.oid = c.confrelid join pg_catalog.pg_namespace fn on fn.oid = f.relnamespace
+    where t.oid = any($1::pg_catalog.oid[]) and c.contype = 'f'`);
   return rows
     .filter((row) => row.columns.length === 1)
-    .map((row) => ({ table: unquote(row.table_name), column: row.columns[0]!, references: unquote(row.foreign_table), referenced: row.foreign_columns[0]! }));
+    .map((row) => ({ table: row.table_name, column: row.columns[0]!, references: row.foreign_table, referenced: row.foreign_columns[0]! }));
 }
 
 /** Table → its unique column sets (unique indexes without a condition, and the primary key), sorted. */
@@ -284,11 +288,11 @@ async function uniqueSets(run: CatalogQuery, driver: Driver): Promise<Map<string
   } else {
     if (driver !== 'pgsql') return unknownDriver(driver);
     const rows = await run<{ table_name: string; columns: string[] }>(`
-      select i.indrelid::regclass::text as table_name,
+      select t.relname::text as table_name,
         array(select a.attname::text from pg_catalog.unnest(i.indkey) with ordinality k(n, o) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
-      from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace
-      where n.nspname = any(pg_catalog.current_schemas(false)) and t.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(t.relname)) and (i.indisunique or i.indisprimary) and i.indpred is null and i.indexprs is null`);
-    for (const row of rows) add(unquote(row.table_name), row.columns);
+      from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid
+      where t.oid = any($1::pg_catalog.oid[]) and (i.indisunique or i.indisprimary) and i.indpred is null and i.indexprs is null`);
+    for (const row of rows) add(row.table_name, row.columns);
   }
   for (const list of sets.values()) list.sort((a, b) => byCodePoint(a.join('\0'), b.join('\0')));
   return new Map([...sets].sort(([a], [b]) => byCodePoint(a, b)));
@@ -314,18 +318,13 @@ async function primaryKeyColumns(run: CatalogQuery, driver: Driver): Promise<Map
   } else {
     if (driver !== 'pgsql') return unknownDriver(driver);
     const rows = await run<{ table_name: string; columns: string[] }>(`
-      select i.indrelid::regclass::text as table_name,
+      select t.relname::text as table_name,
         array(select a.attname::text from pg_catalog.unnest(i.indkey) with ordinality k(n, o) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
-      from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace
-      where n.nspname = any(pg_catalog.current_schemas(false)) and t.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(t.relname)) and i.indisprimary`);
-    for (const row of rows) keys.set(unquote(row.table_name), row.columns);
+      from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid
+      where t.oid = any($1::pg_catalog.oid[]) and i.indisprimary`);
+    for (const row of rows) keys.set(row.table_name, row.columns);
   }
   return new Map([...keys].sort(([a], [b]) => byCodePoint(a, b)));
-}
-
-/** `regclass::text` quotes a name that needs it (`"Users"`). */
-function unquote(name: string): string {
-  return name.startsWith('"') && name.endsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name;
 }
 
 /**
