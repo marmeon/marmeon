@@ -203,9 +203,14 @@ export class IndexReader {
 
   /**
    * Reads the keys. A key whose row breaks a check throws, before anything is written — unless `tolerant` (the queued job, which no
-   * caller watches): then its old document is removed rather than kept, and the key is reported in `failed`.
+   * caller watches): then its old document is removed rather than kept, and the key is reported in `failed`. With `lock`, each key is
+   * locked and read by its own `select … where key = ? for update nowait` through `source()`, in the order of `keys`, and the rows are
+   * those statements' answers: a locking read returns the newest committed version of the rows it locks, and the locks last until the
+   * transaction ends. A key that is held fails the call with the database's error at once instead of waiting. Under REPEATABLE READ, a
+   * key without a row is gap-locked, so no one inserts it before the transaction ends. A subquery or relation in the select list is
+   * not locked and is read from the snapshot of the transaction.
    */
-  async read(Index: SearchIndexClass, keys: readonly SearchKey[], options: { readonly tolerant?: boolean } = {}): Promise<ReadResult> {
+  async read(Index: SearchIndexClass, keys: readonly SearchKey[], options: { readonly tolerant?: boolean; readonly lock?: boolean } = {}): Promise<ReadResult> {
     const info = this.#indexes.info(Index);
     const label = nameOf(Index);
     const index = this.#container.make(Index) as SearchIndex<object>;
@@ -216,7 +221,26 @@ export class IndexReader {
 
     const query = source.call(index, this.#container.make(Database)) as { where?: unknown } | null | undefined;
     if (typeof query?.where !== 'function') throw new TypeError(`${label}.source() returned ${shown(query)}, but source() returns a select of the query chain.`);
-    const rows = (await (query as { where(column: string, operator: 'in', values: readonly SearchKey[]): { execute(): Promise<unknown[]> } }).where(info.key, 'in', keys).execute()) as unknown[];
+    let rows: unknown[];
+    if (options.lock === true) {
+      type Locked = { noWait?: unknown; execute(): Promise<unknown[]> };
+      type Lockable = { where(column: string, operator: '=', value: SearchKey): Lockable; forUpdate?: unknown };
+      rows = [];
+      // One statement per key, by equality on the key column: a statement over a list can scan the table and lock rows of no batch. The
+      // rows come from these statements: a locking read returns the newest committed version of each row it locks, where a plain read
+      // after them could still return an older one.
+      for (const key of keys) {
+        const one = (source.call(index, this.#container.make(Database)) as Lockable).where(info.key, '=', key);
+        // A select that cannot lock would read a row that a write is changing, and the write that follows would overwrite a newer document.
+        const update = typeof one.forUpdate === 'function' ? ((one as unknown as { forUpdate(): Locked }).forUpdate() as Locked | undefined) : undefined;
+        if (typeof update?.noWait !== 'function') {
+          throw new TypeError(`${label}.source() returns a select without forUpdate() and noWait(), which a rebuild on MySQL needs to lock the rows it reads.`);
+        }
+        rows.push(...(await (update as unknown as { noWait(): Locked }).noWait().execute()));
+      }
+    } else {
+      rows = (await (query as { where(column: string, operator: 'in', values: readonly SearchKey[]): { execute(): Promise<unknown[]> } }).where(info.key, 'in', keys).execute()) as unknown[];
+    }
 
     const asked = new Set(keys.map(keyId));
     const mismatched = new Set<string>();
@@ -282,6 +306,19 @@ export function hasCode(error: unknown, code: string): boolean {
 }
 
 /**
+ * @internal How a write of search on this connection keeps two writes of one document apart: `slots` are advisory locks of
+ * `lockDocuments` (Postgres), `rows` are the row locks of a rebuild batch (MySQL, `IndexReader.read` with `lock`), `none` is SQLite,
+ * whose transactions begin immediate so one writer runs at a time. An unknown driver throws.
+ */
+export function lockStyle(connections: Connections): 'slots' | 'rows' | 'none' {
+  const driver = connections.options('default').driver as string;
+  if (driver === 'pgsql') return 'slots';
+  if (driver === 'mysql') return 'rows';
+  if (driver === 'sqlite') return 'none';
+  throw new Error(`Search does not know how to lock documents on a "${driver}" connection.`);
+}
+
+/**
  * @internal Locks the documents of these keys until the current transaction ends, on Postgres; call it in a transaction, before the rows
  * are read. Under READ COMMITTED an `on conflict do update` waits for a newer committed write of the same document and then
  * overwrites it with the state its own older read found: a rebuild batch would put the filters of a row live again after the app
@@ -301,10 +338,11 @@ export function hasCode(error: unknown, code: string): boolean {
  * after `deadlock_timeout`, so in a cycle with a rebuild an app transaction is never the 40P01 victim, while `deadlock_timeout` stays
  * well above the round trip to the database. The `lock_timeout` and
  * `statement_timeout` the transaction had are restored after the statement. SQLite needs no lock: its transactions begin
- * immediate, so one writer runs at a time.
+ * immediate, so one writer runs at a time. MySQL takes no lock here, and so `index()` and `remove()` there take none: only a rebuild
+ * batch locks the rows it reads (`IndexReader.read` with `lock`).
  */
 export async function lockDocuments(connections: Connections, index: string, keys: readonly SearchKey[], options: { readonly brief?: boolean } = {}): Promise<boolean> {
-  if ((connections.options('default').driver as string) !== 'pgsql' || keys.length === 0) return true;
+  if (lockStyle(connections) !== 'slots' || keys.length === 0) return true;
   const ids = keys.map(keyId);
   // The high bits come from the index name, the low 7 from the key: each index has 128 slots of its own, and two indexes meet only
   // when the high bits of their names' hashes are equal.
@@ -449,7 +487,7 @@ export class Search {
       else if (driver.writes === 'after-commit') await afterCommit(() => driver.delete(info, batch));
       else {
         await this.#inTransaction(async () => {
-          // Locked like index(): a write of an older read that waits for this delete would otherwise put the document back.
+          // On Postgres locked like index(): a write of an older read that waits for this delete would otherwise put the document back.
           await lockDocuments(this.#parts.connections(), info.name, batch);
           await driver.delete(info, batch);
         });

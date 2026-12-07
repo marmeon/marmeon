@@ -2,13 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Clock, Resolver } from '@marmeon/core';
 import { Database, isUniqueViolation, sql, type Connection, type Connections, type InfrastructureUsage } from '@marmeon/database';
-import { retryDeadlock } from '@marmeon/database/internal';
+import { isLockUnavailable, retryDeadlock } from '@marmeon/database/internal';
 import { searchOptions } from './config.ts';
 import type { SearchDriver, SearchKey } from './driver.ts';
 import { DatabaseSearchDriver } from './drivers/database/index.ts';
 import { DocumentsTooLongError } from './errors.ts';
 import { WEIGHT_LEVELS, type IndexInfo, type SearchIndexes } from './registry.ts';
-import { BATCH_SIZE, checkKey, keyId, lockDocuments, write, type IndexReader, type ReadResult } from './search.ts';
+import { BATCH_SIZE, checkKey, keyId, lockDocuments, lockStyle, write, type IndexReader, type ReadResult } from './search.ts';
 import { MAX_WRITES, reconcile } from './reconcile.ts';
 import type { SearchIndex, SearchIndexClass } from './search-index.ts';
 
@@ -425,7 +425,7 @@ export class Rebuilder {
       let tooLong: DocumentsTooLongError | undefined;
       if (driver.writes === 'transaction') {
         ({ found, tooLong } = await this.#lockedBatch(info.name, keys, async () => {
-          const read = await reader.read(Index, keys);
+          const read = await reader.read(Index, keys, { lock: lockStyle(this.#parts.connections()) === 'rows' });
           let failed: DocumentsTooLongError | undefined;
           try {
             await write(driver, into, read);
@@ -461,25 +461,40 @@ export class Rebuilder {
   }
 
   /**
-   * Runs one batch in a transaction with its checkpoint, so a run that stops never skips or repeats a written batch, after it took the
-   * lock slots of its documents (`lockDocuments`). It queues for each slot like any writer, so slots that app transactions hold briefly
+   * Runs one batch in a transaction with its checkpoint, so a run that stops never skips or repeats a written batch. On Postgres it
+   * first takes the lock slots of its documents (`lockDocuments`). It queues for each slot like any writer, so slots that app transactions hold briefly
    * are taken one after another, but it gives them all up before the deadlock detector could pick an app transaction (see
    * `lockDocuments` for the bound): the batch gives way. A wait that ran out rolls the batch back; it tries again after a pause that grows to a second, and stops the run after
    * `LOCK_ATTEMPTS` tries.
+   *
+   * On MySQL the batch runs at REPEATABLE READ, pinned, and `work` locks and reads each key with `for update nowait`, one at a time in
+   * the order of the key (`IndexReader.read` with `lock`). The rows are the answers of those statements, the newest committed
+   * versions, and a key with a row is record-locked and a key without one is gap-locked, so an app can neither commit a newer row nor
+   * insert a missing key between the read and the write until the batch commits. A key that is held makes the batch give way as above,
+   * at once, and so does a lock wait that ran out inside the batch (a write of the driver). A batch that InnoDB still picks as a
+   * deadlock victim, through the writes of the driver, runs again, at most `DEADLOCK_ATTEMPTS` times in all: the batch owns its
+   * transaction.
    */
   async #lockedBatch<T>(index: string, keys: readonly SearchKey[], work: () => Promise<T>): Promise<T> {
     const connections = this.#parts.connections();
     const attempts = this.#parts.hooks?.lockAttempts ?? LOCK_ATTEMPTS;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await connections.transaction(async () => {
-          if (!(await lockDocuments(connections, index, keys, { brief: true }))) throw new SlotsBusy();
-          return work();
-        });
+        return await retryDeadlock(() =>
+          connections.transaction(
+            async () => {
+              if (!(await lockDocuments(connections, index, keys, { brief: true }))) throw new SlotsBusy();
+              return work();
+            },
+            // The gap lock of a key without a row, which keeps an insert of it out, exists only at REPEATABLE READ: a server or session
+            // that defaults to another level must not change that.
+            lockStyle(connections) === 'rows' ? { isolationLevel: 'repeatable read' } : {},
+          ),
+        );
       } catch (error) {
-        if (!(error instanceof SlotsBusy)) throw error;
+        if (!(error instanceof SlotsBusy) && !isLockUnavailable(error)) throw error;
         if (attempt >= attempts) {
-          throw new Error(`Other writes of search held documents of a batch of "${index}" at each of ${attempts} tries; run marmeon search:rebuild ${index} again to resume.`);
+          throw new Error(`Other writes of search held ${lockStyle(connections) === 'rows' ? 'rows' : 'documents'} of a batch of "${index}" at each of ${attempts} tries; run marmeon search:rebuild ${index} again to resume.`);
         }
         await this.#parts.hooks?.beforeRetry?.(attempt);
         await sleep(Math.min(50 * attempt, 1000));

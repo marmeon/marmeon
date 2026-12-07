@@ -1,11 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { sql, type Connection, type Database } from '@marmeon/database';
+import { outsideTransaction } from '@marmeon/core';
+import { sql, type Connection, type Connections, type Database, type TransactionOptions } from '@marmeon/database';
 import { DEADLOCK_ATTEMPTS } from '@marmeon/database/internal';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { freshMysql, mysqlConnections, mysqlRebuilder, stubMigrator } from './__fixtures__/mysql.ts';
 import { SearchIndexes, type IndexInfo } from './registry.ts';
 import { MemoryDriver } from './test-helpers/memory-driver.ts';
 import { hasRebuildsTable, rebuildTarget, rebuildTargets, type RebuildOptions } from './rebuild.ts';
+import type { SearchKey, StoredDocument } from './driver.ts';
 import { SearchIndex, type SearchDocument } from './search-index.ts';
 
 // The state of a rebuild on MySQL: the lock, the checkpoint and the stub migration that makes the table, against the server of
@@ -27,6 +29,41 @@ class PageIndex extends SearchIndex<PageRow> {
 
   toDocument(row: PageRow): SearchDocument<typeof PageIndex> {
     return { fields: { title: row.title } };
+  }
+}
+
+/** What runs before the lock statement of each key of a batch of `HookedPageIndex`. */
+let beforeLock: ((key: unknown) => Promise<void>) | undefined;
+
+/** The select of a `PageIndex` with one more step: a statement for one key first runs `beforeLock`. */
+function hooked(select: any, key?: { value: unknown }): any {
+  return {
+    where: (column: string, operator: string, value: unknown) => hooked(select.where(column, operator, value), operator === '=' ? { value } : key),
+    clearOrderBy: () => hooked(select.clearOrderBy(), key),
+    orderBy: (column: string) => hooked(select.orderBy(column), key),
+    limit: (count: number) => hooked(select.limit(count), key),
+    forUpdate: () => hooked(select.forUpdate(), key),
+    noWait: () => hooked(select.noWait(), key),
+    execute: async () => {
+      if (key !== undefined) await beforeLock?.(key.value);
+      return select.execute();
+    },
+  };
+}
+
+class HookedPageIndex extends PageIndex {
+  override source(db: Database) {
+    return hooked(super.source(db)) as ReturnType<PageIndex['source']>;
+  }
+}
+
+/** A select with a subquery in its select list, which InnoDB reads without a lock: it starts the snapshot of the transaction. */
+class SubqueryPageIndex extends HookedPageIndex {
+  override source(db: Database) {
+    const select = (db as unknown as Connection<{ pages: PageRow }>)
+      .selectFrom('pages')
+      .select((eb) => ['pages.id', 'pages.title', eb.selectFrom('pages as other').select('other.id').whereRef('other.id', '=', 'pages.id').as('probe')]);
+    return hooked(select) as ReturnType<PageIndex['source']>;
   }
 }
 
@@ -333,4 +370,448 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
       await other.destroy();
     }
   }, 60_000);
+  describe('a driver that writes in the transaction', () => {
+    // A test double that keeps its documents in memory and says it writes in the transaction, which is what makes a batch lock.
+    class TransactionDriver extends MemoryDriver {
+      override readonly writes = 'transaction' as const;
+      beforeUpsert: ((documents: readonly StoredDocument[]) => Promise<void>) | undefined;
+      beforeDelete: (() => Promise<void>) | undefined;
+
+      constructor() {
+        super('queue');
+      }
+
+      override async delete(index: IndexInfo, keys: readonly SearchKey[]): Promise<void> {
+        await this.beforeDelete?.();
+        await super.delete(index, keys);
+      }
+
+      override async upsert(index: IndexInfo, documents: readonly StoredDocument[]): Promise<void> {
+        await this.beforeUpsert?.(documents);
+        await super.upsert(index, documents);
+      }
+    }
+
+    const titles = async (driver: MemoryDriver) => Object.fromEntries((await driver.documents('pages')).map((document) => [String(document.key), document.fields.title]));
+    const upserts = (driver: MemoryDriver) => driver.calls.filter((call) => call.method === 'upsert');
+    const victim = () => Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), { errno: 1213, sqlState: '40001' });
+    const held = () => Object.assign(new Error('Statement aborted because lock(s) could not be acquired immediately and NOWAIT is set.'), { errno: 3572, sqlState: 'HY000' });
+    const timedOut = () => Object.assign(new Error('Lock wait timeout exceeded; try restarting transaction'), { errno: 1205, sqlState: 'HY000' });
+
+    /** The lock waits on the table `pages` of this test's own database: the server is shared. */
+    const lockWaits = async (connections: Connections) =>
+      Number(
+        (
+          await sql<{ n: unknown }>`select count(*) as n from performance_schema.data_lock_waits waits
+            join performance_schema.data_locks requesting on requesting.engine_lock_id = waits.requesting_engine_lock_id
+            where requesting.object_schema = database() and requesting.object_name = 'pages'`.execute(connections.get<any>())
+        ).rows[0]!.n,
+      );
+    /** Resolves true once a lock wait on `pages` shows, and false when `stop()` says the wait is no longer needed. */
+    const lockWaitSeen = (connections: Connections) => {
+      let stopped = false;
+      const seen = (async () => {
+        for (const deadline = Date.now() + 30_000; !stopped && (await lockWaits(connections)) < 1; ) {
+          if (Date.now() > deadline) throw new Error('no lock wait on pages showed');
+          await sleep(10);
+        }
+        return !stopped;
+      })();
+      return { seen, stop: () => void (stopped = true) };
+    };
+    /** The rebuild, failing at once when its batch waits for a row (a lock without nowait) instead of giving way. */
+    const rebuildWithoutWaiting = async <T,>(connections: Connections, rebuild: Promise<T>): Promise<T> => {
+      const waiting = lockWaitSeen(connections);
+      try {
+        return await Promise.race([
+          rebuild,
+          waiting.seen.then((waited) => {
+            if (waited) throw new Error('the batch waited for a row instead of giving way');
+            return rebuild;
+          }),
+        ]);
+      } finally {
+        waiting.stop();
+        await waiting.seen.catch(() => undefined);
+      }
+    };
+
+    /** A session of another connection that runs `body` in a transaction it ends when `body` returns; `commit()` is then up to `body`. */
+    const session = (connections: Connections, body: (connection: Connection<any>) => Promise<void>) =>
+      connections.get<any>().connection().execute(async (connection: Connection<any>) => {
+        await sql`start transaction`.execute(connection);
+        try {
+          await body(connection);
+          await sql`commit`.execute(connection);
+        } catch (error) {
+          await sql`rollback`.execute(connection);
+          throw error;
+        }
+      });
+
+    it('never writes a document of an older row over a newer one: an app write between the batch read and its write waits for the batch', async () => {
+      await insertPages(2);
+      const other = mysqlConnections(database.url);
+      const driver = new TransactionDriver();
+      let job: Promise<void> | undefined;
+      const waiting = lockWaitSeen(other);
+      driver.beforeUpsert = async (documents) => {
+        // The job of the app: it changes the row, commits, and then writes the document of the new state.
+        job = outsideTransaction(async () => {
+          await sql`update pages set title = 'Newer 1' where id = 1`.execute(other.get<any>());
+          await TransactionDriver.prototype.upsert.call(driver, { name: 'pages' } as IndexInfo, [{ ...documents.find((document) => document.key === 1)!, fields: { title: 'Newer 1' } }]);
+        });
+        driver.beforeUpsert = undefined;
+        // Locked, the job waits for the batch and the wait shows; unlocked, the job is done at once and the batch then overwrites it.
+        await Promise.race([job, waiting.seen]);
+      };
+      try {
+        const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver });
+        expect(await rebuilder.rebuild(PageIndex, run(10))).toEqual({ status: 'done', indexed: 2, removed: 0 });
+        await job;
+        expect(await titles(driver)).toEqual({ '1': 'Newer 1', '2': 'Title 2' });
+      } finally {
+        waiting.stop();
+        await job?.catch(() => undefined);
+        await waiting.seen.catch(() => undefined);
+        await other.destroy();
+      }
+    }, 60_000);
+
+    it('gives way to an app transaction that holds the row first, and writes the newer row when it tries again', async () => {
+      await insertPages(2);
+      const other = mysqlConnections(database.url);
+      const driver = new TransactionDriver();
+      let commit!: () => void;
+      const committing = new Promise<void>((resolve) => (commit = resolve));
+      let holding!: () => void;
+      const ready = new Promise<void>((resolve) => (holding = resolve));
+      const app = session(other, async (connection) => {
+        await sql`update pages set title = 'Newer 1' where id = 1`.execute(connection);
+        holding();
+        await committing;
+      });
+      let retries = 0;
+      try {
+        await ready;
+        const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], {
+          driver,
+          hooks: {
+            beforeRetry: async () => {
+              retries++;
+              commit();
+              await app;
+            },
+          },
+        });
+        expect(await rebuildWithoutWaiting(other, rebuilder.rebuild(PageIndex, run(10)))).toEqual({ status: 'done', indexed: 2, removed: 0 });
+        expect(retries).toBe(1);
+        expect(upserts(driver)).toHaveLength(1);
+        expect(await titles(driver)).toEqual({ '1': 'Newer 1', '2': 'Title 2' });
+      } finally {
+        commit();
+        await app.catch(() => undefined);
+        await other.destroy();
+      }
+    }, 60_000);
+
+    it('lets the later update of row 1 of an app transaction that holds row 2 go through once the batch gave way, and neither side gets a deadlock error', async () => {
+      await insertPages(2);
+      const other = mysqlConnections(database.url);
+      const driver = new TransactionDriver();
+      let wantsRowOne!: () => void;
+      const second = new Promise<void>((resolve) => (wantsRowOne = resolve));
+      let holding!: () => void;
+      const ready = new Promise<void>((resolve) => (holding = resolve));
+      // The app holds row 2 and then wants row 1; the batch has locked row 1 by then and waits for row 2 - without nowait, a deadlock.
+      const app = session(other, async (connection) => {
+        await sql`update pages set title = 'App 2' where id = 2`.execute(connection);
+        holding();
+        await second;
+        await sql`update pages set title = 'App 1' where id = 1`.execute(connection);
+      });
+      let retries = 0;
+      try {
+        await ready;
+        const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], {
+          driver,
+          hooks: {
+            beforeRetry: async () => {
+              retries++;
+              // The batch rolled back and released row 1: the app's second update goes through, and its transaction commits.
+              wantsRowOne();
+              await app;
+            },
+          },
+        });
+        expect(await rebuildWithoutWaiting(other, rebuilder.rebuild(PageIndex, run(10)))).toEqual({ status: 'done', indexed: 2, removed: 0 });
+        expect(retries).toBe(1);
+        expect(await titles(driver)).toEqual({ '1': 'App 1', '2': 'App 2' });
+      } finally {
+        wantsRowOne();
+        await app.catch(() => undefined);
+        await other.destroy();
+      }
+    }, 60_000);
+
+    it('locks the rows of its keys and no others: a row of the table that another session holds does not stop it', async () => {
+      await sql`delete from pages`.execute(db());
+      await sql`insert into pages (id, title) with recursive n (i) as (select 1 union all select i + 1 from n where i < 1000) select i, concat('Title ', i) from n`.execute(db());
+      const other = mysqlConnections(database.url);
+      let release!: () => void;
+      const releasing = new Promise<void>((resolve) => (release = resolve));
+      let holding!: () => void;
+      const ready = new Promise<void>((resolve) => (holding = resolve));
+      const app = session(other, async (connection) => {
+        await sql`update pages set title = 'Held' where id = 1000`.execute(connection);
+        holding();
+        await releasing;
+      });
+      try {
+        await ready;
+        const driver = new TransactionDriver();
+        const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], {
+          driver,
+          hooks: {
+            lockAttempts: 2,
+            afterBatch: () => {
+              throw new Error('stopped');
+            },
+          },
+        });
+        // The run stops after its first batch of 500 keys, which does not hold the row 1000 of the table.
+        await expect(rebuilder.rebuild(PageIndex, run(500))).rejects.toThrow('stopped');
+        expect(upserts(driver).map((call) => call.keys.length)).toEqual([500]);
+      } finally {
+        release();
+        await app.catch(() => undefined);
+        await other.destroy();
+      }
+    }, 60_000);
+
+    it('stops the run with the resume message when a row of a batch stays held for every try, and writes nothing', async () => {
+      await insertPages(2);
+      const other = mysqlConnections(database.url);
+      const driver = new TransactionDriver();
+      let release!: () => void;
+      const releasing = new Promise<void>((resolve) => (release = resolve));
+      let holding!: () => void;
+      const ready = new Promise<void>((resolve) => (holding = resolve));
+      const app = session(other, async (connection) => {
+        await sql`update pages set title = 'Held' where id = 2`.execute(connection);
+        holding();
+        await releasing;
+      });
+      let retries = 0;
+      try {
+        await ready;
+        const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver, hooks: { lockAttempts: 2, beforeRetry: () => void retries++ } });
+        await expect(rebuildWithoutWaiting(other, rebuilder.rebuild(PageIndex, run(10)))).rejects.toThrow('Other writes of search held rows of a batch of "pages" at each of 2 tries; run marmeon search:rebuild pages again to resume.');
+        expect(retries).toBe(1);
+        expect(upserts(driver)).toHaveLength(0);
+        expect(await rowsOf(db())).toEqual([{ index_name: 'pages', phase: 'copy', after: null, holder: null }]);
+      } finally {
+        release();
+        await app.catch(() => undefined);
+        await other.destroy();
+      }
+    }, 60_000);
+
+    /**
+     * Gives way once: another session holds row 1 until the first `beforeRetry`, where it commits and row 2 is deleted. The keys of the
+     * batch are fixed by then, so the retry locks a key that has no row.
+     */
+    const withMissingRow2 = async (body: (other: Connections, driver: TransactionDriver, hooks: { beforeRetry: () => Promise<void> }) => Promise<void>) => {
+      await insertPages(2);
+      const other = mysqlConnections(database.url);
+      const driver = new TransactionDriver();
+      let commit!: () => void;
+      const committing = new Promise<void>((resolve) => (commit = resolve));
+      let holding!: () => void;
+      const ready = new Promise<void>((resolve) => (holding = resolve));
+      const app = session(other, async (connection) => {
+        await sql`update pages set title = 'Newer 1' where id = 1`.execute(connection);
+        holding();
+        await committing;
+      });
+      try {
+        await ready;
+        await body(other, driver, {
+          beforeRetry: async () => {
+            commit();
+            await app;
+            await sql`delete from pages where id = 2`.execute(other.get<any>());
+          },
+        });
+      } finally {
+        commit();
+        await app.catch(() => undefined);
+        await other.destroy();
+      }
+    };
+
+    it('keeps the document of a row an app inserts again after the batch read it as gone: the insert of the missing key waits for the batch', async () => {
+      await withMissingRow2(async (other, driver, hooks) => {
+        const waiting = lockWaitSeen(other);
+        let job: Promise<void> | undefined;
+        driver.beforeDelete = async () => {
+          driver.beforeDelete = undefined;
+          // The batch is about to delete the document of key 2. The app inserts the row and writes its document meanwhile.
+          job = outsideTransaction(async () => {
+            await sql`insert into pages (id, title) values (2, 'Again 2')`.execute(other.get<any>());
+            await TransactionDriver.prototype.upsert.call(driver, { name: 'pages' } as IndexInfo, [{ key: 2, locale: null, fields: { title: 'Again 2' }, filters: {} }]);
+          });
+          await Promise.race([job, waiting.seen]);
+        };
+        try {
+          const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver, hooks });
+          expect(await rebuilder.rebuild(PageIndex, run(10))).toMatchObject({ status: 'done' });
+          await job;
+          expect(await titles(driver)).toEqual({ '1': 'Newer 1', '2': 'Again 2' });
+        } finally {
+          waiting.stop();
+          await job?.catch(() => undefined);
+          await waiting.seen.catch(() => undefined);
+        }
+      });
+    }, 60_000);
+
+    it('lets an app insert a key outside the keys of the batch while the batch runs, without waiting', async () => {
+      await insertPages(3);
+      const other = mysqlConnections(database.url);
+      const driver = new TransactionDriver();
+      const waiting = lockWaitSeen(other);
+      driver.beforeUpsert = async () => {
+        driver.beforeUpsert = undefined;
+        const insert = outsideTransaction(() => sql`insert into pages (id, title) values (10, 'Ten')`.execute(other.get<any>()));
+        expect(await Promise.race([insert.then(() => 'inserted'), waiting.seen.then(() => 'waited')])).toBe('inserted');
+      };
+      try {
+        const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver });
+        expect(await rebuilder.rebuild(PageIndex, run(2))).toMatchObject({ status: 'done' });
+      } finally {
+        waiting.stop();
+        await waiting.seen.catch(() => undefined);
+        await other.destroy();
+      }
+    }, 60_000);
+
+    it('writes the newest committed state of each row it locked, though a subquery in the select list started the snapshot at the first lock', async () => {
+      await insertPages(2);
+      const other = mysqlConnections(database.url);
+      const driver = new TransactionDriver();
+      // The app commits row 2 after the batch locked row 1 and before it locks row 2.
+      beforeLock = async (key) => {
+        if (key !== 2) return;
+        beforeLock = undefined;
+        await sql`update pages set title = 'Two NEW' where id = 2`.execute(other.get<any>());
+      };
+      try {
+        const { rebuilder } = mysqlRebuilder(database.connections, [SubqueryPageIndex], { driver });
+        expect(await rebuilder.rebuild(SubqueryPageIndex, run(10))).toEqual({ status: 'done', indexed: 2, removed: 0 });
+        expect(await titles(driver)).toEqual({ '1': 'Title 1', '2': 'Two NEW' });
+      } finally {
+        beforeLock = undefined;
+        await other.destroy();
+      }
+    }, 60_000);
+
+    it('runs each batch at REPEATABLE READ, which the gap lock of a missing key needs: the transaction is asked for that level whatever the server defaults to', async () => {
+      await withMissingRow2(async (other, driver, hooks) => {
+        const asked: unknown[] = [];
+        // A session cannot be set to another level here: the pool resets it after every lease. So the call is watched, and the level read inside.
+        const watched = new Proxy(database.connections, {
+          get(target, property) {
+            const value = Reflect.get(target, property, target) as unknown;
+            if (property !== 'transaction') return typeof value === 'function' ? value.bind(target) : value;
+            return (callback: never, options?: TransactionOptions) => (asked.push(options?.isolationLevel), target.transaction(callback, options));
+          },
+        });
+        const waiting = lockWaitSeen(other);
+        let job: Promise<void> | undefined;
+        let level: string | undefined;
+        driver.beforeDelete = async () => {
+          driver.beforeDelete = undefined;
+          level = String((await sql<{ level: string }>`select @@transaction_isolation as level`.execute(database.connections.get<any>())).rows[0]!.level);
+          job = outsideTransaction(async () => {
+            await sql`insert into pages (id, title) values (2, 'Again 2')`.execute(other.get<any>());
+            await TransactionDriver.prototype.upsert.call(driver, { name: 'pages' } as IndexInfo, [{ key: 2, locale: null, fields: { title: 'Again 2' }, filters: {} }]);
+          });
+          await Promise.race([job, waiting.seen]);
+        };
+        try {
+          const { rebuilder } = mysqlRebuilder(watched, [PageIndex], { driver, hooks });
+          expect(await rebuilder.rebuild(PageIndex, run(10))).toMatchObject({ status: 'done' });
+          await job;
+          expect(asked).toEqual(['repeatable read', 'repeatable read']);
+          expect(level).toBe('REPEATABLE-READ');
+          expect(await titles(driver)).toEqual({ '1': 'Newer 1', '2': 'Again 2' });
+        } finally {
+          waiting.stop();
+          await job?.catch(() => undefined);
+          await waiting.seen.catch(() => undefined);
+        }
+      });
+    }, 60_000);
+
+    it('runs a batch again when InnoDB picks it as a deadlock victim, and writes it once', async () => {
+      await insertPages(2);
+      const driver = new TransactionDriver();
+      let failures = DEADLOCK_ATTEMPTS - 1;
+      driver.beforeUpsert = async () => {
+        if (failures-- > 0) throw victim();
+      };
+      const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver });
+      expect(await rebuilder.rebuild(PageIndex, run(10))).toEqual({ status: 'done', indexed: 2, removed: 0 });
+      expect(upserts(driver)).toHaveLength(1);
+      expect(await titles(driver)).toEqual({ '1': 'Title 1', '2': 'Title 2' });
+    });
+
+    it('throws the deadlock when every attempt of a batch is a victim, and keeps the checkpoint where it was', async () => {
+      await insertPages(2);
+      const driver = new TransactionDriver();
+      let attempts = 0;
+      driver.beforeUpsert = async () => {
+        attempts++;
+        throw victim();
+      };
+      const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver });
+      await expect(rebuilder.rebuild(PageIndex, run(10))).rejects.toMatchObject({ errno: 1213, sqlState: '40001' });
+      expect(attempts).toBe(DEADLOCK_ATTEMPTS);
+      expect(await rowsOf(db())).toEqual([{ index_name: 'pages', phase: 'copy', after: null, holder: null }]);
+    });
+
+    it.each([
+      ['a row held with nowait (3572)', held],
+      ['a lock wait that ran out (1205)', timedOut],
+    ])('gives way on %s inside the batch, and tries again', async (_name, failure) => {
+      await insertPages(2);
+      const driver = new TransactionDriver();
+      let failures = 1;
+      driver.beforeUpsert = async () => {
+        if (failures-- > 0) throw failure();
+      };
+      let retries = 0;
+      const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver, hooks: { beforeRetry: () => void retries++ } });
+      expect(await rebuilder.rebuild(PageIndex, run(10))).toEqual({ status: 'done', indexed: 2, removed: 0 });
+      expect(retries).toBe(1);
+      expect(upserts(driver)).toHaveLength(1);
+    });
+
+    it.each([
+      ['another error', () => new Error('disk full')],
+      ['3572 with another SQLSTATE', () => Object.assign(held(), { sqlState: '40001' })],
+    ])('does not give way on %s: it passes through unchanged', async (_name, failure) => {
+      await insertPages(2);
+      const driver = new TransactionDriver();
+      const error = failure();
+      driver.beforeUpsert = async () => {
+        throw error;
+      };
+      let retries = 0;
+      const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver, hooks: { beforeRetry: () => void retries++ } });
+      await expect(rebuilder.rebuild(PageIndex, run(10))).rejects.toBe(error);
+      expect(retries).toBe(0);
+    });
+  });
 });
