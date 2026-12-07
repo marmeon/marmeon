@@ -352,9 +352,12 @@ framework close the streams of an ended session this way, in every process.
 When the store fails while a request signs in or out, the request answers with the error (500) and marks the answer private. The
 old ids that the store already destroyed count as ended: `SessionEndings` hears them, and live streams close. The new session is not
 written, and no session cookie with a value is set. The browser's session cookie is expired instead, together with the cookies that
-belong to the new session, such as `XSRF-TOKEN` and the remember-me cookie. If the store failed before it destroyed an old id, that
-session stays in the store until it expires, but the browser no longer holds its cookie. A copy of that cookie elsewhere keeps
-working until then.
+belong to the new session, such as `XSRF-TOKEN` and the remember-me cookie of a sign-in with `remember: true`. A sign-in by the
+remember-me cookie itself is the exception: it keeps the rotated cookie it sets, because that is the only one that still works. If the
+store failed before it destroyed an old id, that session stays in the store until it expires, but the browser no longer holds its
+cookie. A copy of that cookie elsewhere keeps working until then. A copy of the remember-me cookie keeps working until its token
+expires, at most `AUTH_REMEMBER_DAYS` days after the sign-in, when the sign-in row cannot be ended either (a database session store
+during a database outage).
 
 A failed save of an ordinary request, without a sign-in or sign-out, also answers 500 and keeps the session cookie. A short outage
 of the store signs nobody out. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.

@@ -464,6 +464,8 @@ export class LogoutController extends Controller {
 
 The language the visitor chose outlives the session it was stored in, because the controller puts it into the new one.
 
+A sign-out whose session cannot be saved answers with the error and still expires the session and remember-me cookies (see [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
+
 The response also tells the browser to forget the site's storage with `Clear-Site-Data: "storage"`, and
 the next page loads in full. A sign-out from the client side answers `409` with `x-marmeon-location` and `x-marmeon-reload: history`:
 that is the full reload, not an error. The browser still logs that `409` in the console, as it does every `409`; see [navigation](navigation.md#a-new-version-of-the-app). The other tabs of the same browser follow by themselves. The
@@ -510,6 +512,8 @@ to stay signed in after a browser restart: the session cookie ends when the brow
 gets a cookie, `marmeon_remember`, that is encrypted, `HttpOnly`, and `Secure` and `SameSite` like the session cookie. When cookies are `Secure` both cookies carry the `__Host-` prefix, which makes a browser refuse them unless they are `Secure`, have `Path=/` and no `Domain`. `rememberCookieName(authConfig, sessionConfig)` returns the name; only that name is read, never the bare one beside it. It is valid for
 `AUTH_REMEMBER_DAYS` days from the sign-in (30 at most) and using it never extends it.
 
+If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error and the browser gets no remember-me cookie. A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
+
 `AUTH_REMEMBER_DAYS=0` turns remember me off: `remember: true` still signs in, without a token or cookie, and the starter kit
 hides the checkbox. No cookie signs in any more, and a cookie that is presented has its token deleted. The bound also holds for
 tokens issued under a higher value: a token older than `AUTH_REMEMBER_DAYS` days is refused and deleted, even if its row says it
@@ -532,7 +536,7 @@ an invalid one. A token without a fingerprint is refused. The device that stays 
 say) changes the password hash and nothing the fingerprint is made of: no session and no remember-me cookie of the user's other
 devices ends by it. A token made before the fingerprint left out the hash is refused once, like a token without a fingerprint.
 
-- **Every use rotates the validator.** The cookie gets a new value, and the old one stops working. A second tab that sends the old
+- **Every use rotates the validator.** The cookie gets a new value, and the old one stops working. That cookie is set even if the session store then fails to save the sign-in: it is the only one that still works. A second tab that sends the old
   value within 10 seconds of the rotation still passes.
 - **A copied cookie ends every remember-me token and every session of the user.** An old validator that comes back later, even after
   the owner's browser has rotated several times since, means two browsers hold the same cookie, and the one that used it first already has a session. All of the user's sign-ins are
