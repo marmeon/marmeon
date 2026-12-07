@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { freshMysqlDatabase, migratedConnections, withMysql } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE } from './email-changes.ts';
-import { claimTransaction, isDeadlock, mysqlTransaction } from './mysql.ts';
+import { claimTransaction, mysqlTransaction } from './mysql.ts';
 import { TwoFactorDisabled } from './events.ts';
 import { NewPassword } from './new-password.ts';
 import type { PasswordHash } from './hashing.ts';
@@ -494,13 +494,6 @@ withMysql('the auth stores on MySQL', () => {
   });
 
   describe('deadlocks', () => {
-    it('knows InnoDB\'s deadlock error by errno and SQLSTATE together', () => {
-      expect(isDeadlock({ errno: 1213, sqlState: '40001' })).toBe(true);
-      expect(isDeadlock({ errno: 1213 })).toBe(false);
-      expect(isDeadlock({ errno: 1205, sqlState: 'HY000' })).toBe(false);
-      expect(isDeadlock(null)).toBe(false);
-    });
-
     const deadlock = () => Object.assign(new Error('Deadlock found when trying to get lock'), { errno: 1213, sqlState: '40001' });
 
     it('runs the work of a transaction again after a deadlock', async () => {

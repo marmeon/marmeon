@@ -1,34 +1,9 @@
 import type { Connections } from '@marmeon/database';
+import { retryDeadlock } from '@marmeon/database/internal';
 
 /** Whether the stores on `connections` run on MySQL, whose statements differ from the other drivers' where this package says so. */
 export function onMysql(connections: Connections): boolean {
   return connections.options().driver === 'mysql';
-}
-
-/** How many times in all an operation that InnoDB picked as a deadlock victim runs before the error is thrown. */
-const DEADLOCK_ATTEMPTS = 3;
-
-// `isDeadlock` is repeated in the queue and cache packages.
-/** Whether `error` is InnoDB's deadlock error (errno 1213, SQLSTATE 40001): the transaction, or the single statement, was rolled back, and nothing of it applied. */
-export function isDeadlock(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const { errno, sqlState } = error as { errno?: unknown; sqlState?: unknown };
-  return errno === 1213 && sqlState === '40001';
-}
-
-/**
- * Runs `run` again, at most three times in all, while InnoDB picks it as a deadlock victim; any other error, and the last deadlock, is thrown.
- * Only for work that owns its transaction: InnoDB rolls the whole transaction back for a victim, so inside a transaction of the app a retry of
- * one statement would run on a transaction that no longer exists.
- */
-async function retryDeadlock<R>(run: () => Promise<R>): Promise<R> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await run();
-    } catch (error) {
-      if (!isDeadlock(error) || attempt >= DEADLOCK_ATTEMPTS) throw error;
-    }
-  }
 }
 
 /**
