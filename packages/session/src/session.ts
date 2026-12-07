@@ -152,7 +152,7 @@ export class Session {
 
   /**
    * Whether this request may not change the session — an island, a live validation, an upload, an event stream, the session's
-   * epoch check or a page rendered as a layer's base, which run beside the page, and work a page does after its session is saved. Code that runs for those too, such as a route's `afterAuthorize` hook, checks it before a write: a write then throws in
+   * epoch check or a page rendered as a layer's base, which run beside the page, and work a page does after its session is saved, or saving it failed. Code that runs for those too, such as a route's `afterAuthorize` hook, checks it before a write: a write then throws in
    * development and is dropped in production, and the session is never saved.
    * See docs/session.md#requests-that-only-read.
    */
@@ -748,6 +748,11 @@ export class Session {
     } catch (error) {
       return this.#failed(error, rotation, this.#ended);
     }
+  }
+
+  /** @internal The cookies bound to this session so far — `StartSession` expires them when the settlement itself throws. */
+  get boundCookies(): readonly BoundCookie[] {
+    return [...this.#bound.values()];
   }
 
   #failed(error: unknown, rotation: boolean, ended: readonly string[]): SessionSettlement {

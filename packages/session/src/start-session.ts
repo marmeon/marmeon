@@ -3,7 +3,7 @@ import { DOCUMENT_HEADER, LOCATION_HEADER, ParentRequest, ReadOnly, SUBMIT_HEADE
 import { HttpError, type HttpContext, type Next } from '@marmeon/router';
 import { SessionConfig, sessionCookieName } from './config.ts';
 import { sessionScope, SessionEndings } from './ended.ts';
-import { Session } from './session.ts';
+import { Session, type BoundCookie, type SessionSettlement } from './session.ts';
 import { SESSION_ID, sessionKey, SessionStore } from './store.ts';
 
 /**
@@ -68,7 +68,6 @@ export class StartSession {
   }
 
   async handle(ctx: HttpContext, next: Next<{}>) {
-    const { secure, sameSite } = this.#config;
     const cookie = sessionCookieName(this.#config);
     if (this.#readOnly.active) {
       // An island resolved while its page renders reads the page request's session as it is now — whoever the page
@@ -89,7 +88,9 @@ export class StartSession {
       // Marked before anything can fail: the error page of an existing session is private too. A session created by this
       // request is marked after its save.
       if (this.#session.exists) ctx.cookies.markPrivate();
-      let response: Response;
+      let response: Response | undefined;
+      let routeFailed = false;
+      let routeError: unknown;
       try {
         response = await next();
         // An asset-version reload (409): the page is requested again, so flash data must survive it.
@@ -99,31 +100,104 @@ export class StartSession {
           const submit = ctx.request.headers.get(SUBMIT_HEADER);
           if (submit !== null) this.#session.releaseSentBack(ctx.request.headers.get(DOCUMENT_HEADER) ?? undefined, submit);
         }
-      } finally {
-        // Not written back (a sign-out of the same browser overtook this request): no cookie either — the browser
-        // keeps the one the sign-out sent.
-        // No Max-Age: the browser drops the cookie when it closes; the store's lifetime ends the session on the server either way.
-        // Sent when the browser does not hold it yet: a cookie on every response would let a shared cache that stores one hand a session to a stranger.
-        if (await this.#session.save()) {
-          // Also when the browser's copy was sealed with a key that is retired since: the cookie must not outlive that key.
-          if (this.#session.id !== id || ctx.cookies.isStale(cookie)) ctx.cookies.set(cookie, this.#session.id, { secure, sameSite });
-        } else if (this.#session.abandoned) {
-          this.#logger.warn('The session was not saved: other requests of the same session wrote it on every attempt — Route.block() serialises such a route', {
-            route: ctx.route?.routeName ?? ctx.route?.path,
-          });
+      } catch (error) {
+        // Saved all the same: flash data and a regenerated id are never lost. The route's error is thrown after the settlement.
+        routeFailed = true;
+        routeError = error;
+      }
+      let settled: SessionSettlement;
+      try {
+        try {
+          settled = await this.#session.settle();
+        } catch (error) {
+          // The settlement itself threw (a programming error): nothing of the new session holds, and the browser keeps no id of it.
+          this.#expireCookies(ctx, cookie, this.#session.boundCookies, true);
+          throw error;
         }
-        // The answer of an existing session carries its data (CSRF token, flash data, who is signed in): the kernel keeps it
-        // from shared caches, also when it is an error page.
-        if (this.#session.exists) ctx.cookies.markPrivate();
-        // Signed in or out: the old session is gone — whoever listened through it stops (its live streams, everywhere).
-        for (const ended of this.#session.ended) await this.#endings.ended(sessionScope(ended));
+        await this.#afterSettlement(ctx, id, cookie, settled);
+      } finally {
         // Saved: nothing that still runs in this request — a streamed page's deferred props — reaches the store any
         // more. Once the headers are out, the kernel makes the request read-only, and a write throws (or is dropped).
         this.#session.lock((what) => this.#readOnly.permit(what));
       }
-      return response;
+      // A failed save always answers with the store's error, also over a route's response or error: a redirect or a 422 would
+      // flash into a session that cannot be saved.
+      if (settled.outcome === 'failed') {
+        if (routeFailed) this.#report('The route failed as well, after the session could not be saved', routeError);
+        throw settled.error;
+      }
+      if (routeFailed) throw routeError;
+      return response!;
     } finally {
       await lock?.release();
+    }
+  }
+
+  /**
+   * What the settlement means for the answer: the session cookie, what the browser may keep of the new session, the answer's
+   * privacy, and who hears an old id end. See `docs/session.md#when-saving-a-sign-in-or-sign-out-fails`.
+   */
+  async #afterSettlement(ctx: HttpContext, id: string | undefined, cookie: string, settled: SessionSettlement): Promise<void> {
+    const { secure, sameSite } = this.#config;
+    try {
+      // Only a written session gets a cookie: when a sign-out of the same browser overtook this request, the browser keeps the one the sign-out sent.
+      if (settled.outcome === 'written') {
+        // No Max-Age: the browser drops the cookie when it closes; the store's lifetime ends the session on the server either way.
+        // Sent when the browser does not hold it yet: a cookie on every response would let a shared cache that stores one hand a session to a stranger.
+        // Also when the browser's copy was sealed with a key that is retired since: the cookie must not outlive that key.
+        if (this.#session.id !== id || ctx.cookies.isStale(cookie)) ctx.cookies.set(cookie, this.#session.id, { secure, sameSite });
+      } else if (settled.outcome === 'not-written' && settled.abandoned) {
+        this.#logger.warn('The session was not saved: other requests of the same session wrote it on every attempt — Route.block() serialises such a route', {
+          route: ctx.route?.routeName ?? ctx.route?.path,
+        });
+      }
+      // The answer of an existing session carries its data (CSRF token, flash data, who is signed in): the kernel keeps it
+      // from shared caches, also when it is an error page.
+      // A failed settlement marks it in `#expireCookies`, existing session or not.
+      if (this.#session.exists) ctx.cookies.markPrivate();
+      // A failed write-back keeps the session cookie — a store blip signs nobody out.
+      if (settled.outcome === 'failed') this.#expireCookies(ctx, cookie, settled.expire, settled.rotation);
+    } finally {
+      // Signed in or out: the old session is gone — whoever listened through it stops (its live streams, everywhere).
+      for (const ended of settled.ended) await this.#endings.ended(sessionScope(ended));
+    }
+  }
+
+  /**
+   * A failed settlement: the answer is private, and never carries a cookie with a value — what holds only with the new session
+   * goes, and with `session` so does the id the request wanted to end. Each deletion is tried on its own: one that cannot be
+   * written (a `__Host-` name without `secure`) is logged and does not spare the others.
+   */
+  #expireCookies(ctx: HttpContext, cookie: string, bound: readonly BoundCookie[], session: boolean): void {
+    ctx.cookies.markPrivate();
+    const gone = { maxAge: 0, expires: new Date(0) };
+    for (const entry of bound) {
+      try {
+        ctx.cookies.set(entry.name, '', { ...entry.options, ...gone });
+      } catch (error) {
+        this.#report(`The cookie ${entry.name} could not be expired after the session failed to save`, error);
+      }
+    }
+    if (session && ctx.cookies.get(cookie) !== undefined) {
+      try {
+        // Explicit options: a `__Host-` name needs `secure`, which `CookieJar.delete()` does not take.
+        const { secure, sameSite } = this.#config;
+        ctx.cookies.set(cookie, '', { secure, sameSite, ...gone });
+      } catch (error) {
+        this.#report('The session cookie could not be expired after the session failed to save', error);
+      }
+    }
+  }
+
+  /** Masked by the app's Redactor: the names its packages add (this one's cookie) count too. */
+  /** Never throws, also for a logger that throws or rejects: what it reports (a deletion, the store's error) must not depend on logging. */
+  #report(message: string, error: unknown): void {
+    try {
+      const redactor = this.#container.has(Redactor) ? this.#container.make(Redactor) : new Redactor();
+      const written: unknown = this.#logger.warn(message, { exception: redactor.text(String(error)) });
+      if (typeof (written as { then?: unknown } | null | undefined)?.then === 'function') (written as PromiseLike<unknown>).then(undefined, () => {});
+    } catch {
+      // the entry is lost; the effect it reports stands
     }
   }
 

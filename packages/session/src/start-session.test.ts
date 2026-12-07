@@ -4,14 +4,17 @@ import { createApplication, defineModule, Logger, type Container, type ModuleDef
 import { AesGcmEncrypter, Encrypter, EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { abort, cacheControl, Controller, HttpServiceProvider } from '@marmeon/http';
 import { defineSchedule, SchedulerServiceProvider } from '@marmeon/scheduler';
+import { CookieJar, type HttpContext } from '@marmeon/router';
 import { createHttpKernel } from '@marmeon/server';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { CsrfProtection } from './csrf.ts';
 import { SessionConfig, sessionCookieName } from './config.ts';
 import { SessionServiceProvider } from './provider.ts';
+import { sessionScope, SessionEndings } from './ended.ts';
 import { sessionKey, SessionStore } from './store.ts';
 import { Session } from './session.ts';
+import { StartSession } from './start-session.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { PAGE_HEADER, PROTOCOL_VERSION } from '@marmeon/http/protocol';
 
@@ -86,6 +89,83 @@ class SlowCountController extends Controller {
   }
 }
 
+/** The request's session, kept where the test can read it after the response. */
+class HeldSession {
+  session: Session | undefined;
+}
+
+/** Signs in: a new id, and a cookie that holds only with the new session. */
+class RegenerateBoundController extends Controller {
+  readonly #session: Session;
+  readonly #held: HeldSession;
+  constructor(session: Session, held: HeldSession) {
+    super();
+    this.#session = session;
+    this.#held = held;
+  }
+  handle(ctx: HttpContext) {
+    this.#held.session = this.#session;
+    this.#session.regenerate();
+    this.#session.put('visits', 7);
+    ctx.cookies.set('bound_one', 'v');
+    this.#session.bindCookie('bound_one', {});
+    return { ok: true };
+  }
+}
+
+/** Signs in with two bound cookies; the first cannot be expired (a `__Host-` name needs `secure`, its binding says none). */
+class RegenerateBadBoundController extends Controller {
+  readonly #session: Session;
+  constructor(session: Session) {
+    super();
+    this.#session = session;
+  }
+  handle(ctx: HttpContext) {
+    this.#session.regenerate();
+    this.#session.put('visits', 7);
+    ctx.cookies.set('__Host-bad', 'v', { secure: true, path: '/' });
+    this.#session.bindCookie('__Host-bad', {});
+    ctx.cookies.set('bound_one', 'v');
+    this.#session.bindCookie('bound_one', {});
+    return { ok: true };
+  }
+}
+
+class InvalidateBoundController extends Controller {
+  readonly #session: Session;
+  constructor(session: Session) {
+    super();
+    this.#session = session;
+  }
+  handle(ctx: HttpContext) {
+    this.#session.invalidate();
+    this.#session.put('visits', 0);
+    ctx.cookies.set('bound_one', 'v');
+    this.#session.bindCookie('bound_one', {});
+    return { ok: true };
+  }
+}
+
+/** A guest whose own data cannot be aged: the settlement fails before the store is asked for anything. */
+class BrokenGuestController extends Controller {
+  readonly #session: Session;
+  constructor(session: Session) {
+    super();
+    this.#session = session;
+  }
+  handle() {
+    this.#session.put('_flash' as never, 'x' as never);
+    return { ok: true };
+  }
+}
+
+class RegenerateThenAbortController extends RegenerateBoundController {
+  override handle(ctx: HttpContext): { ok: boolean } {
+    super.handle(ctx);
+    abort(422, 'Nope.');
+  }
+}
+
 class HeldVisit {
   readonly read = Promise.withResolvers<number>();
   readonly release = Promise.withResolvers<void>();
@@ -118,6 +198,11 @@ const routes = openRoutes((Route) => {
   Route.post('/fail', FailingController);
   Route.post('/regenerate', RegenerateController);
   Route.post('/invalidate', InvalidateController);
+  Route.post('/regenerate-bound', RegenerateBoundController);
+  Route.post('/regenerate-abort', RegenerateThenAbortController);
+  Route.post('/regenerate-bad-bound', RegenerateBadBoundController);
+  Route.post('/invalidate-bound', InvalidateBoundController);
+  Route.get('/broken-guest', BrokenGuestController);
   Route.get('/held-count', HeldCountController);
   // Pages that ask shared caches to keep them: one that never touches the session, one that keeps it.
   Route.middleware(cacheControl('public, max-age=60')).get('/public', () => ({ plans: ['basic'] }));
@@ -212,9 +297,12 @@ describe('StartSession and shared caches', () => {
       const failed = await send('/count', { headers: { cookie: jar } });
       expect(failed.status).toBe(500);
       expect(failed.headers.get('cache-control')).toContain('private');
+      // A blip of the store signs nobody out: the session cookie stays as the browser holds it.
+      expect(sessionCookie(failed)).toBeUndefined();
     } finally {
       write.mockRestore();
     }
+    expect(await (await send('/count', { headers: { cookie: jar } })).json()).toMatchObject({ visits: 2 });
   });
 
   it('sends the cookie again when the browser holds it sealed with a key that is now only a previous one', async () => {
@@ -499,5 +587,260 @@ describe('StartSession and shared caches', () => {
       expect(cookieHeader()).not.toBe(oldCookie);
       expect(await store.read(key)).toEqual(before);
     });
+  });
+});
+
+describe('when the store fails while the session is settled', () => {
+  const deleted = (response: Response, name: string) => {
+    const headers = response.headers.getSetCookie().filter((header) => header.startsWith(`${name}=`));
+    return headers.length === 1 && /^[^=]+=;/.test(headers[0]!) && /Max-Age=0/i.test(headers[0]!);
+  };
+
+  /** A signed-in-looking visitor: one request made, its cookie, the id behind it, and who hears endings. */
+  async function visitor(env: Record<string, string> = {}, options: { warnThrows?: boolean } = {}) {
+    const logged: string[] = [];
+    const logger: Logger = {
+      debug() {},
+      info() {},
+      warn: (message) => {
+        if (options.warnThrows) throw new Error('logger down');
+        logged.push(`warn ${message}`);
+      },
+      error: (message) => void logged.push(`error ${message}`),
+      child: () => logger,
+    };
+    const booted = await boot(env, {}, { providers: [class { register = (container: Container) => container.instance(Logger, logger); }] });
+    const { application } = booted;
+    const held = new HeldSession();
+    application.container.instance(HeldSession, held);
+    const first = await booted.send('/count');
+    const sealed = sealedSession(first);
+    const id = await application.container.make(Encrypter).decrypt(sealed, 'cookie:marmeon_session');
+    const heard: string[] = [];
+    application.container.make(SessionEndings).listen((scope) => void heard.push(scope));
+    return { ...booted, logged, held, id, jar: `marmeon_session=${encodeURIComponent(sealed)}`, heard, store: application.container.make(SessionStore) };
+  }
+
+  it('answers 500 for a failed sign-in, yet ends the old id: listeners hear it, the browser keeps no cookie, nothing revives', async () => {
+    const { send, id, jar, heard, store, held } = await visitor();
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    let failed: Response;
+    try {
+      failed = await send('/regenerate-bound', { method: 'POST', headers: { cookie: jar } });
+    } finally {
+      write.mockRestore();
+    }
+    expect(failed.status).toBe(500);
+    expect(heard).toEqual([sessionScope(id)]);
+    expect(await store.read(sessionKey(id))).toBeUndefined();
+    expect(deleted(failed, 'marmeon_session')).toBe(true);
+    expect(deleted(failed, 'bound_one')).toBe(true);
+    expect(failed.headers.getSetCookie().filter((header) => /^[^=]+=[^;]/.test(header))).toEqual([]);
+    expect(failed.headers.get('cache-control')).toContain('private');
+    expect(held.session).toBeDefined();
+    // The session the failed request held is read-only now: nothing in it reaches the store any more.
+    expect(held.session!.readOnly).toBe(true);
+    // Nothing of the old cookie is alive, and a request without cookie starts a new session.
+    expect(await (await send('/count', { headers: { cookie: jar } })).json()).toMatchObject({ visits: 1 });
+    expect(await (await send('/count', { headers: { cookie: '' } })).json()).toMatchObject({ visits: 1 });
+  });
+
+  it('keeps the old session in the store, writes nothing and expires the cookie when the destroy fails', async () => {
+    const { send, id, jar, heard, store } = await visitor();
+    const destroy = vi.spyOn(store, 'destroy').mockRejectedValue(new Error('store down'));
+    const write = vi.spyOn(store, 'write');
+    let failed: Response;
+    try {
+      failed = await send('/regenerate-bound', { method: 'POST', headers: { cookie: jar } });
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      destroy.mockRestore();
+      write.mockRestore();
+    }
+    expect(failed.status).toBe(500);
+    expect(heard).toEqual([]);
+    expect(await store.read(sessionKey(id))).toBeDefined();
+    expect(deleted(failed, 'marmeon_session')).toBe(true);
+    expect(deleted(failed, 'bound_one')).toBe(true);
+  });
+
+  it('answers with the store error when a 4xx came back from the route, and the old id still ends', async () => {
+    const { send, id, jar, heard, store } = await visitor();
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    try {
+      const failed = await send('/regenerate-abort', { method: 'POST', headers: { cookie: jar } });
+      expect(failed.status).toBe(500);
+    } finally {
+      write.mockRestore();
+    }
+    expect(heard).toEqual([sessionScope(id)]);
+  });
+
+  /** The middleware called directly: the router turns every error of a layer into a response, so only a caller of `handle()` sees `next()` reject. */
+  async function callDirectly(application: Awaited<ReturnType<typeof boot>>['application'], id: string, route: (session: Session, ctx: HttpContext) => void, fails: unknown = new Error('route broke')) {
+    const scope = application.container.createScope();
+    const session = scope.make(Session);
+    const ctx = { cookies: new CookieJar(`marmeon_session=${id}`), request: new Request('http://localhost/x'), route: undefined } as unknown as HttpContext;
+    const outcome = scope.make(StartSession).handle(ctx, async () => {
+      route(session, ctx);
+      if (fails !== undefined) throw fails;
+      return new Response('ok');
+    });
+    return { session, outcome, ctx };
+  }
+
+  it('throws the store error when next() rejects as well, reports the route error, and the old id still ends', async () => {
+    const { application, id, heard, store, logged } = await visitor();
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    try {
+      const { outcome } = await callDirectly(application, id, (session) => {
+        session.regenerate();
+        session.put('visits', 7);
+      });
+      await expect(outcome).rejects.toThrow('store down');
+    } finally {
+      write.mockRestore();
+    }
+    expect(logged).toContain('warn The route failed as well, after the session could not be saved');
+    expect(heard).toEqual([sessionScope(id)]);
+  });
+
+  it('throws the route error after the session is saved when the store is fine', async () => {
+    const { application, id, store, logged } = await visitor();
+    const { session, outcome } = await callDirectly(application, id, (held) => {
+      held.regenerate();
+      held.put('visits', 7);
+    });
+    await expect(outcome).rejects.toThrow('route broke');
+    expect(await store.read(sessionKey(id))).toBeUndefined();
+    expect(await store.read(sessionKey(session.id))).toBeDefined();
+    expect(session.readOnly).toBe(true);
+    expect(logged).not.toContain('warn The route failed as well, after the session could not be saved');
+  });
+
+  const signIn = (session: Session, ctx: HttpContext) => {
+    session.regenerate();
+    session.put('visits', 7);
+    ctx.cookies.set('bound_one', 'v');
+    session.bindCookie('bound_one', {});
+  };
+
+  it('throws the store error and expires the cookies although the logger throws and the route error has no string form', async () => {
+    const { application, id, store, heard } = await visitor({}, { warnThrows: true });
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    try {
+      const { outcome, ctx } = await callDirectly(application, id, signIn, Object.create(null));
+      await expect(outcome).rejects.toThrow('store down');
+      const queued = await ctx.cookies.queued();
+      expect(queued.some((header) => /^bound_one=;.*Max-Age=0/i.test(header))).toBe(true);
+      expect(queued.some((header) => /^marmeon_session=;.*Max-Age=0/i.test(header))).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
+    expect(heard).toEqual([sessionScope(id)]);
+  });
+
+  it('expires the bound cookies and tells the endings although the session cookie cannot be expired', async () => {
+    const { application, id, store, heard } = await visitor();
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    const original = CookieJar.prototype.set;
+    const set = vi.spyOn(CookieJar.prototype, 'set').mockImplementation(function (this: CookieJar, name, value, options) {
+      if (name === 'marmeon_session' && value === '') throw new TypeError('refused');
+      return original.call(this, name, value, options);
+    });
+    try {
+      const { outcome, ctx } = await callDirectly(application, id, signIn);
+      await expect(outcome).rejects.toThrow('store down');
+      const queued = await ctx.cookies.queued();
+      expect(queued.some((header) => /^bound_one=;.*Max-Age=0/i.test(header))).toBe(true);
+      expect(queued.some((header) => header.startsWith('marmeon_session='))).toBe(false);
+    } finally {
+      set.mockRestore();
+      write.mockRestore();
+    }
+    expect(heard).toEqual([sessionScope(id)]);
+  });
+
+  it('tells the endings of the old id although the cookie of the new session cannot be set', async () => {
+    const { application, id, heard } = await visitor();
+    const set = vi.spyOn(CookieJar.prototype, 'set').mockImplementation((name) => {
+      if (name === 'marmeon_session') throw new TypeError('refused');
+    });
+    try {
+      const { outcome } = await callDirectly(application, id, (session) => {
+        session.regenerate();
+        session.put('visits', 7);
+      }, undefined);
+      await expect(outcome).rejects.toThrow('refused');
+    } finally {
+      set.mockRestore();
+    }
+    expect(heard).toEqual([sessionScope(id)]);
+  });
+
+  it('expires the other cookies, and the session cookie, although one deletion cannot be written; the old id still ends', async () => {
+    const { send, id, jar, heard, store, logged } = await visitor();
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    let failed: Response;
+    try {
+      failed = await send('/regenerate-bad-bound', { method: 'POST', headers: { cookie: jar } });
+    } finally {
+      write.mockRestore();
+    }
+    expect(failed.status).toBe(500);
+    expect(deleted(failed, 'bound_one')).toBe(true);
+    expect(deleted(failed, 'marmeon_session')).toBe(true);
+    expect(logged.some((line) => line.includes('__Host-bad could not be expired'))).toBe(true);
+    expect(heard).toEqual([sessionScope(id)]);
+  });
+
+  it('expires the cookies of a failed sign-out too', async () => {
+    const { send, id, jar, heard, store } = await visitor();
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    let failed: Response;
+    try {
+      failed = await send('/invalidate-bound', { method: 'POST', headers: { cookie: jar } });
+    } finally {
+      write.mockRestore();
+    }
+    expect(failed.status).toBe(500);
+    expect(deleted(failed, 'marmeon_session')).toBe(true);
+    expect(deleted(failed, 'bound_one')).toBe(true);
+    expect(heard).toEqual([sessionScope(id)]);
+    expect(await store.read(sessionKey(id))).toBeUndefined();
+  });
+
+  it('marks the error answer of a guest private when its settlement fails', async () => {
+    const { send } = await visitor();
+    const failed = await send('/broken-guest', { headers: { cookie: '' } });
+    expect(failed.status).toBe(500);
+    expect(failed.headers.get('cache-control')).toContain('private');
+  });
+
+  it('marks the answer of a guest private when settling itself throws', async () => {
+    const { send } = await visitor();
+    const settle = vi.spyOn(Session.prototype, 'settle').mockRejectedValue(new Error('bug'));
+    try {
+      const failed = await send('/broken-guest', { headers: { cookie: '' } });
+      expect(failed.status).toBe(500);
+      expect(failed.headers.get('cache-control')).toContain('private');
+    } finally {
+      settle.mockRestore();
+    }
+  });
+
+  it('expires the cookies when settling itself throws', async () => {
+    const { send, jar, application } = await visitor();
+    const settle = vi.spyOn(Session.prototype, 'settle').mockRejectedValue(new Error('bug'));
+    try {
+      const failed = await send('/regenerate-bound', { method: 'POST', headers: { cookie: jar } });
+      expect(failed.status).toBe(500);
+      expect(deleted(failed, 'marmeon_session')).toBe(true);
+      expect(deleted(failed, 'bound_one')).toBe(true);
+      expect(failed.headers.get('cache-control')).toContain('private');
+    } finally {
+      settle.mockRestore();
+      await application.shutdown();
+    }
   });
 });

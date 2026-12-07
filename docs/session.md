@@ -327,7 +327,8 @@ nothing and sends no cookie, so the browser keeps the cookie of the sign-out.
 ### When a session ends
 
 Code that holds something for a session, such as an open live stream, must let go when the session ends. `SessionEndings` of
-`@marmeon/session` tells it, once the request that signed in or out has saved the session:
+`@marmeon/session` tells it once the store has destroyed the old id, also when the new session then cannot be written
+([when saving fails](#when-saving-a-sign-in-or-sign-out-fails)):
 
 ```ts title="modules/notes/NotesServiceProvider.ts"
 import type { Application, ServiceProvider } from '@marmeon/core';
@@ -346,6 +347,18 @@ A listener gets the old session's scope, a hash of its id, never the id itself, 
 stop the others. `listen()` returns a function that stops listening, for a provider's `shutdown()`. The live updates of the
 framework close the streams of an ended session this way, in every process.
 
+### When saving a sign-in or sign-out fails
+
+When the store fails while a request signs in or out, the request answers with the error (500) and marks the answer private. The
+old ids that the store already destroyed count as ended: `SessionEndings` hears them, and live streams close. The new session is not
+written, and no session cookie with a value is set. The browser's session cookie is expired instead, together with the cookies that
+belong to the new session, such as `XSRF-TOKEN` and the remember-me cookie. If the store failed before it destroyed an old id, that
+session stays in the store until it expires, but the browser no longer holds its cookie. A copy of that cookie elsewhere keeps
+working until then.
+
+A failed save of an ordinary request, without a sign-in or sign-out, also answers 500 and keeps the session cookie. A short outage
+of the store signs nobody out. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
+
 ## Requests that only read
 
 An island, a live validation, an upload, an event stream, the session's epoch check and a page rendered as the base of a layer for its
@@ -354,7 +367,7 @@ data stays for the page. A write there throws in development and in tests, and i
 [request lifecycle](lifecycle.md#requests-that-only-read) page lists every such request.
 
 Code that runs for those requests too, such as a route's [`afterAuthorize` hook](routing.md#after-the-checks), asks `session.readOnly`
-before it writes. It is `true` in each of those requests, and `false` on an ordinary page until its session is saved; work the
+before it writes. It is `true` in each of those requests, and `false` on an ordinary page until its session is saved, or saving it failed; work the
 page does after that, such as a stream that goes on after the headers, finds it `true`:
 
 ```ts
