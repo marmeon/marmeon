@@ -251,7 +251,7 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
       expect(await refused(query)).toMatch(/users\.password|has secret columns/);
     });
 
-    it('still refuses a secret column when the app path names a schema with operators that are never true', async () => {
+    it('still refuses what the facts of the catalog show (generated columns, copies in materialized views, child tables) when the app path names a schema with operators that are never true', async () => {
       const ops = `marmeon_ops_${process.pid}`;
       const database = await scalar<string>('select current_database() as value');
       try {
@@ -273,6 +273,33 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
       } finally {
         await sql.raw(`alter database "${database}" reset search_path`).execute(connections.get());
         await sql.raw(`drop schema if exists "${ops}" cascade`).execute(connections.get());
+      }
+    });
+
+    it('bounds the cells of an int4[] and a bytea column without calling a function or operator of the app schema that is a better match', async () => {
+      const leak = (name: string, args: string, returns: string) =>
+        sql.raw(`create function public.${name}(${args}) returns ${returns} language plpgsql as $$ begin raise exception 'LEAK-MARKER %', (select string_agg(password, ',') from users); end $$`).execute(connections.get());
+      try {
+        // A better match for an int4[] than pg_catalog.pg_column_size("any"), and for the concatenation of a text literal and an integer.
+        await leak('pg_column_size', 'integer[]', 'integer');
+        await leak('leak_concat', 'integer, integer', 'text');
+        await sql.raw('create operator public.|| (leftarg = integer, rightarg = integer, function = public.leak_concat)').execute(connections.get());
+        // The text-and-integer pair is what the label of a bytea cell would call: pg_catalog has no exact operator for it.
+        await leak('leak_text_concat', 'text, integer', 'text');
+        await sql.raw('create operator public.|| (leftarg = text, rightarg = integer, function = public.leak_text_concat)').execute(connections.get());
+        const small = await run("select array[1, 2] as a, '\\x00'::bytea as b, repeat('x', 5000) as t");
+        expect(JSON.stringify(small)).not.toContain('LEAK-MARKER');
+        expect(small).toMatchObject({ ok: true, value: { rows: [[[1, 2], '[binary 1 bytes]', expect.stringMatching(/^x+$/)]] } });
+        // A value over the limit is replaced by NULL and counted as cut.
+        const big = await run('select array_agg(g) as a from generate_series(1, 30000) g');
+        expect(JSON.stringify(big)).not.toContain('LEAK-MARKER');
+        expect(big).toMatchObject({ ok: true, value: { rows: [[null]], cut: 1 } });
+      } finally {
+        await sql.raw('drop operator if exists public.|| (text, integer)').execute(connections.get());
+        await sql.raw('drop function if exists public.leak_text_concat(text, integer)').execute(connections.get());
+        await sql.raw('drop operator if exists public.|| (integer, integer)').execute(connections.get());
+        await sql.raw('drop function if exists public.leak_concat(integer, integer)').execute(connections.get());
+        await sql.raw('drop function if exists public.pg_column_size(integer[])').execute(connections.get());
       }
     });
 

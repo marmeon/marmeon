@@ -171,7 +171,8 @@ const MAX_VALUE_BYTES = 64 * 1024;
  * The select list that bounds what a cell can hold, or `undefined` when no column needs it. Text is cut and bytes counted; any other
  * type beyond a fixed width is replaced by NULL above {@link MAX_VALUE_BYTES}, with a flag column after the cells that says so (`flags`
  * holds the column of each). Only plain column references and `left()`, `octet_length()`, `pg_column_size()` of them: nothing the
- * plan check has not seen is called.
+ * plan check has not seen is called. Every name is qualified with `pg_catalog`: the list wraps the query of the app and runs under the
+ * app's path, where a function or operator of another schema could be the better match.
  */
 function projection(fields: readonly FieldDef[]): { sql: string; flags: number[] } | undefined {
   let changed = false;
@@ -179,19 +180,19 @@ function projection(fields: readonly FieldDef[]): { sql: string; flags: number[]
   const list = fields.map((field, index) => {
     if (TEXT_TYPES.has(field.dataTypeID)) {
       changed = true;
-      return `left(c${index}::text, ${MAX_CELL_LENGTH + 1})`;
+      return `pg_catalog.left(c${index}::pg_catalog.text, ${MAX_CELL_LENGTH + 1})`;
     }
     if (field.dataTypeID === BYTEA) {
       changed = true;
-      return `'[binary ' || octet_length(c${index}) || ' bytes]'`;
+      return `('[binary '::pg_catalog.text OPERATOR(pg_catalog.||) pg_catalog.octet_length(c${index})::pg_catalog.text OPERATOR(pg_catalog.||) ' bytes]'::pg_catalog.text)`;
     }
     if (FIXED_WIDTH.has(field.dataTypeID)) return `c${index}`;
     changed = true;
     flags.push(index);
-    return `CASE WHEN pg_column_size(c${index}) > ${MAX_VALUE_BYTES} THEN NULL ELSE c${index} END`;
+    return `CASE WHEN pg_catalog.pg_column_size(c${index}) OPERATOR(pg_catalog.>) ${MAX_VALUE_BYTES} THEN NULL ELSE c${index} END`;
   });
   if (!changed) return undefined;
-  return { sql: [...list, ...flags.map((index) => `pg_column_size(c${index}) > ${MAX_VALUE_BYTES}`)].join(', '), flags };
+  return { sql: [...list, ...flags.map((index) => `pg_catalog.pg_column_size(c${index}) OPERATOR(pg_catalog.>) ${MAX_VALUE_BYTES}`)].join(', '), flags };
 }
 
 function parsedPlan(text: unknown): unknown {
