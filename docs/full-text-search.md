@@ -188,7 +188,7 @@ The driver decides how a change reaches its index:
 | --- | --- | --- |
 | In the transaction | `database` | The documents are written inside your [transaction](transactions.md). Outside one, each batch is written in a transaction of its own. |
 | Through the queue | `meilisearch` | Search queues the job `marmeon.search.sync` with the name of the index and the keys, never the text. Inside a transaction the job is held for the commit, like [any dispatch](queues.md#inside-a-transaction). |
-| After the commit | the fake in tests | Search reads the documents at the call and hands them to the driver once the transaction has committed. Then it reads the rows again and writes once more while they changed, up to three writes, so a slower write of an older state never stays in the index. A row that changes again after each of the three writes makes the call throw, after the commit. |
+| After the commit | the fake in tests | Search reads the documents at the call and hands them to the driver once the transaction has committed. Then it reads the rows again and writes once more while they changed, up to three writes, so a slower write of an older state never stays in the index. A row that changes again after each of the three writes makes the call throw, after the commit. `remove()` does the same: its first write is the delete, and a row that still exists and that `includes()` keeps is written back. |
 
 In every mode, a rollback leaves nothing in the index. A driver that writes through the queue needs `@marmeon/queue`, and without it
 the start stops with [Q9](errors.md#server-error-codes). The job reads its rows when it runs and writes the state they have then, so of
@@ -204,19 +204,27 @@ the job, the other rows of its batch are written, and the attempt fails with the
 type whose row still exists fails the attempt the same way, and that row's document is removed too. A job whose index no class declares any more fails for good, and stays in the failed jobs.
 
 With a driver that writes through the queue, `remove()` queues the same job. That job reads the row when it runs, so a row that
-still exists and that `includes()` keeps comes back. Call `remove()` after you delete a row. `remove()` takes out the documents of
-exactly the keys you pass. On a driver that writes in the transaction or after the commit, and on any driver once the row is
-deleted, a key in another spelling, such as `"42"` for the key `42` or `"About"` for the key `about`, removes nothing, and the
-document of the row stays in the index.
+still exists and that `includes()` keeps comes back. With a driver that writes after the commit, `remove()` deletes the documents
+after the commit, then reads the rows again and writes back each row that still exists and that `includes()` keeps, so a slower
+delete does not take out the document of a row that `index()` wrote meanwhile, unless the call throws after it wrote a document
+back: then it deletes the documents of the batch again, so a row that still exists and belongs is missing until the next `index()` or a rebuild. It writes
+again while the rows change, up to three writes, and a row that changes again after each of them makes the call throw, after the
+commit. The read again throws what `index()` throws, for example a `TypeError` for a row the database matched for a key in another
+spelling or whose `toDocument()` returns a broken document, or the error of `source()` or the database. The delete is written by
+then. If the delete after a write-back fails too, the batch throws an `AggregateError` of both errors. Outside a transaction,
+every batch of 500 keys is tried before the call throws one error as it is, or several as an `AggregateError`. Call `remove()`
+after you delete a row. `remove()` takes out the documents of exactly the keys you pass. On a driver that writes in the
+transaction, and on any driver once the row is deleted, a key in another spelling, such as `"42"` for the key `42` or `"About"`
+for the key `about`, removes nothing, and the document of the row stays in the index. With a driver that writes after the commit
+and a row that still exists, such a key throws the `TypeError` above, and the document stays.
 To take a row out that stays, let `includes()` refuse it and call `index()`.
 
 ### Keeping writes apart on MySQL
 
 With a provider driver that writes in the transaction, `search.index()` and `search.remove()` take no lock on MySQL, where they take
-one on Postgres. Drivers that write through the queue are not affected: the job reads the rows again after it wrote and writes once
-more while the rows changed. A driver that writes after the commit does this for `index()` only. Its `remove()` deletes after the
-commit without reading the rows again, on every database: a removal that lands late can take out the document a newer `index()` of
-the restored row wrote. The `database` driver does not run on MySQL, and MySQL cannot be selected yet ([MySQL](database.md#mysql)).
+one on Postgres. Drivers that write through the queue or after the commit are not affected: they read the rows again after they
+wrote, for `index()` and for `remove()`, and write once more while the rows changed.
+The `database` driver does not run on MySQL, and MySQL cannot be selected yet ([MySQL](database.md#mysql)).
 
 Without a lock, two writes of one document can interleave. A write that read the row earlier can land after a newer write and
 overwrite it. A row that `includes()` now refuses can come back, and a removed document can return.

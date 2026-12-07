@@ -422,8 +422,8 @@ it('brings a published page into the search index', async () => {
 | Assertion | Passes when |
 | --- | --- |
 | `assertIndexed(Index, key)` | The index holds the document of `key` now. Given a function of the document instead of a key, it passes when the function returns `true` for one document. |
-| `assertRemoved(Index, key)` | A removal of `key` was written, by `remove()`, by an `index()` whose row is gone or that `includes()` refused, or by a flush of the index, and the index does not hold `key` now. |
-| `assertNothingIndexed()` | No document was written to any index. Removals do not count. |
+| `assertRemoved(Index, key)` | A removal of `key` was written, by `remove()`, by an `index()` whose row is gone or that `includes()` refused, or by a flush of the index, and the index does not hold `key` now. `remove()` writes back a row that still exists and that `includes()` keeps, as the queue job does, so delete the row first, or let `includes()` refuse it. |
+| `assertNothingIndexed()` | No document was written to any index. Removals do not count, but a `remove()` of a row that still exists and that `includes()` keeps writes its document back, and that does. |
 
 `documents(Index)` returns the documents an index holds, each with its `key`, `locale`, `fields` and `filters` as the driver got
 them. `written` returns every write in order, each with its `method` (`upsert`, `delete` or `flush`), the `index`, the `keys` and,
