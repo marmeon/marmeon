@@ -365,8 +365,15 @@ not name those objects as unknown.
 The driver writes in your transaction: a document is stored or removed with the statements of your own change, and a rollback
 takes it back with them. `/up/ready` stays red until `search_documents` has every column the driver uses and its text columns are
 secret ([package tables](package-tables.md#tables)). An error of the database, such as a table that was not migrated yet, throws from `search.query()` like any
-other query of your app; the `unavailable` failure is for search services outside your database. The driver does not run on MySQL: a MySQL default connection stops the start with [Q9](errors.md#server-error-codes), and MySQL
-is not a database you can select yet ([MySQL](database.md#mysql)).
+other query of your app; the `unavailable` failure is for search services outside your database. The driver does not run on MySQL ([MySQL](#mysql)).
+
+### MySQL
+
+The `database` driver does not run on MySQL: MySQL's full-text search has no per-document language configuration and no weights that
+match the other drivers. A start with `SEARCH_DRIVER=database` on a MySQL default connection stops with
+[Q9](errors.md#server-error-codes). Use [Meilisearch](#meilisearch) there. MySQL cannot be selected yet
+([MySQL](database.md#mysql)). Once it can, the migration of the package makes `search_documents` and `search_rebuilds` on it, without
+the unique index and the text-search objects that only SQLite and Postgres use.
 
 ### SQLite
 
@@ -587,6 +594,9 @@ of the same index exits with code 1 and says until when the lock holds. A run th
 60 seconds after its last batch. When another run took the lock over in the meantime, the first run stops with exit code 1 at its
 next batch, and the other one goes on from the last saved batch. Without a name, a held index does not stop the rebuild of the
 others, but the command still exits with code 1.
+
+A rebuild keeps its lock and checkpoints in `search_rebuilds` on MySQL as on every other database. On MySQL, `search:rebuild` and
+`search:flush` refuse to run inside a transaction, because their lock must be visible to other runs at once.
 
 On the `database` driver, a batch and its checkpoint are written in one transaction. After the rows, the rebuild sweeps the stored
 documents of the index and removes each one whose row is gone or no longer belongs. A document that your app writes again while
