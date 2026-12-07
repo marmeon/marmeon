@@ -84,6 +84,18 @@ export interface UploadsOptions {
   readonly receiveUrl: (id: string, expiresInSeconds: number) => string;
 }
 
+/** @internal What one prune did — the command reports it. */
+export interface PruneOutcome {
+  /** Rows removed (file deleted or already gone, or on a disk uploads no longer use), earlier leftovers included. */
+  readonly pruned: number;
+  /** Rows kept marked because their file could not be deleted — the next prune tries again. */
+  readonly failed: number;
+  /** The first such error, for the command's line. */
+  readonly error?: unknown;
+  /** Rows dropped whose disk uploads no longer use (UPLOADS_DISK), by disk name — their files stay there. */
+  readonly elsewhere: ReadonlyMap<string, number>;
+}
+
 /** Every open upload counts for at least this many bytes in the sums, so files of 0 or 1 byte still run into the limits (a row costs more than its file). */
 export const OPEN_UPLOAD_MIN_CHARGE = 64 * 1024;
 
@@ -92,6 +104,9 @@ const SETTLE_ATTEMPTS = 5;
 
 /** What `keep()` writes before its scope into the route column: no route is named so, so a kept upload fits no field's token any more. */
 const STAGED_PREFIX = 'staged:';
+
+/** What a row's field becomes while uploads:prune or discard() deletes its file: no field path is named so (`FIELD` of http.ts has no ":"), so no token resolves it. */
+const PRUNING = ':pruning';
 
 const TOKEN = /^tu_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.([\w-]{43})$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -214,12 +229,13 @@ export class TemporaryUploads {
     const db = this.#options.db();
     const row = await db.selectFrom(UPLOADS_TABLE).selectAll().where('id', '=', id).executeTakeFirst();
     const now = this.#options.clock.now();
-    if (!row || row.session !== session || Number(row.expires_at) <= now) throw new HttpError(404);
+    // A row that was marked or discarded before any byte arrived is as good as none. (One that was sent already says so below: 409.)
+    if (!row || row.session !== session || (row.consumed_at !== null && row.started_at === null) || Number(row.expires_at) <= now) throw new HttpError(404);
     // The size the browser announced is the limit — the open uploads were counted by it.
     const max = Math.min(Number(row.max_bytes), row.size === null ? Infinity : Number(row.size));
     if (declared !== undefined && declared > max) throw new HttpError(413, `The file may be at most ${formatBytes(max)}.`);
     // One sender: the first claims the upload.
-    const claimed = await db.updateTable(UPLOADS_TABLE).set({ started_at: now }).where('id', '=', id).where('started_at', 'is', null).executeTakeFirst();
+    const claimed = await db.updateTable(UPLOADS_TABLE).set({ started_at: now }).where('id', '=', id).where('started_at', 'is', null).where('consumed_at', 'is', null).executeTakeFirst();
     if (Number(claimed.numUpdatedRows) !== 1) throw new HttpError(409, 'This upload was sent already.');
     if (!body) throw new HttpError(400, 'The upload has no body.');
     let size = 0;
@@ -246,7 +262,17 @@ export class TemporaryUploads {
       if (tooLarge) throw new HttpError(413, `The file may be at most ${formatBytes(max)}.`);
       throw error;
     }
-    await db.updateTable(UPLOADS_TABLE).set({ size, uploaded_at: this.#options.clock.now() }).where('id', '=', id).execute();
+    // A prune that marked the row while the file was arriving leaves the file without a row: it goes too.
+    const done = await db.updateTable(UPLOADS_TABLE).set({ size, uploaded_at: this.#options.clock.now() }).where('id', '=', id).where('consumed_at', 'is', null).executeTakeFirst();
+    if (Number(done.numUpdatedRows) !== 1) {
+      // A failing delete is not hidden: the file would stay without a row, and the 500 is logged.
+      try {
+        await disk.delete(row.key);
+      } catch (error) {
+        if (!(error instanceof FileNotFoundError)) throw error;
+      }
+      throw new HttpError(404);
+    }
     return size;
   }
 
@@ -353,12 +379,27 @@ export class TemporaryUploads {
     return Number(result.numUpdatedRows) === 1;
   }
 
-  /** Claims upload `id` (so `store()` can no longer win), then deletes its file and row. */
+  /**
+   * Claims upload `id` (so `store()` can no longer win) and marks its row so no token resolves it, in one statement; then deletes its
+   * file (already gone is done) and its row. If the file cannot be deleted the marked row stays, and the next `uploads:prune` takes both.
+   */
   async #discard(id: string, disk: Disk, key: string): Promise<boolean> {
-    if (!(await this.consume(id))) return false;
-    // If the file cannot be deleted the used row stays, and `uploads:prune` takes both.
-    await disk.delete(key);
-    await this.#options.db().deleteFrom(UPLOADS_TABLE).where('id', '=', id).execute();
+    const now = this.#options.clock.now();
+    const db = this.#options.db();
+    const result = await db
+      .updateTable(UPLOADS_TABLE)
+      .set({ consumed_at: now, field: PRUNING })
+      .where('id', '=', id)
+      .where('consumed_at', 'is', null)
+      .where('expires_at', '>', now)
+      .executeTakeFirst();
+    if (Number(result.numUpdatedRows) !== 1) return false;
+    try {
+      await disk.delete(key);
+    } catch (error) {
+      if (!(error instanceof FileNotFoundError)) throw error;
+    }
+    await db.deleteFrom(UPLOADS_TABLE).where('id', '=', id).where('field', '=', PRUNING).execute();
     return true;
   }
 
@@ -377,32 +418,54 @@ export class TemporaryUploads {
   }
 
   /**
-   * Deletes the uploads that expired unused and those made before `before` (epoch ms), except a kept upload that is still waiting
-   * (it expires at the latest 24 hours after it was made, and goes then) — the rows first, in one
-   * statement, then their files: a token being used right now either still finds its row (and its file) or finds neither.
-   * Returns how many.
+   * Removes the uploads that expired unused and those made before `before` (epoch ms), except a kept upload that is still waiting
+   * (it expires at the latest 24 hours after it was made, and goes then). It marks them in one statement — no token resolves them,
+   * nothing can claim them and no file can arrive for them through `receive()` — then deletes each file and only then its row: a token not used yet either still finds
+   * its row (and its file) or is refused. A `store()` already past its `consume()` is not covered: once its row is old enough, the file can go
+   * while it is being moved. A file the uploads disk does not have counts as deleted; a row whose file could not be deleted stays
+   * marked for the next prune, which also takes the leftovers of earlier runs. A row on another disk than the one uploads use now
+   * is dropped (its file stays there) and named in `elsewhere`; with no uploads disk configured the prune throws before it marks anything.
    */
-  async prune(before: number): Promise<number> {
+  async prune(before: number): Promise<PruneOutcome> {
     const now = this.#options.clock.now();
-    const rows = await this.#options
-      .db()
-      .deleteFrom(UPLOADS_TABLE)
+    const { sql } = this.#options;
+    const db = this.#options.db();
+    // Resolved before anything is marked: a missing uploads disk (a setup error) ends the run, it never drops rows.
+    const disk = this.disk;
+    await db
+      .updateTable(UPLOADS_TABLE)
+      .set({ field: PRUNING, consumed_at: sql`coalesce(consumed_at, cast(${now} as bigint))` })
       .where((eb) =>
         eb.or([
           eb.and([eb('expires_at', '<=', now), eb('consumed_at', 'is', null)]),
           eb.and([eb('created_at', '<=', before), eb.not(eb.and([eb('route', 'like', `${STAGED_PREFIX}%`), eb('consumed_at', 'is', null), eb('expires_at', '>', now)]))]),
         ]),
       )
-      .returning(['disk', 'key'])
       .execute();
-    for (const row of rows) {
-      try {
-        await this.#named(row.disk).delete(row.key);
-      } catch {
-        // A disk no longer configured, or a file already gone: the row is what counted.
+    const marked = await db.selectFrom(UPLOADS_TABLE).select(['id', 'disk', 'key']).where('field', '=', PRUNING).where('consumed_at', 'is not', null).execute();
+    let pruned = 0;
+    let failed = 0;
+    let error: unknown;
+    const elsewhere = new Map<string, number>();
+    for (const row of marked) {
+      const here = row.disk === disk.name;
+      if (here) {
+        try {
+          await disk.delete(row.key);
+        } catch (cause) {
+          if (!(cause instanceof FileNotFoundError)) {
+            if (failed === 0) error = cause;
+            failed++;
+            continue;
+          }
+        }
       }
+      const removed = await db.deleteFrom(UPLOADS_TABLE).where('id', '=', row.id).where('field', '=', PRUNING).executeTakeFirst();
+      if (Number(removed.numDeletedRows) !== 1) continue;
+      pruned++;
+      if (!here) elsewhere.set(row.disk, (elsewhere.get(row.disk) ?? 0) + 1);
     }
-    return rows.length;
+    return { pruned, failed, ...(failed > 0 ? { error } : {}), elsewhere };
   }
 
   async #insertWithinLimits(

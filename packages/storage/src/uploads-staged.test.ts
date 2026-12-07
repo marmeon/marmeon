@@ -128,13 +128,13 @@ describe('an upload kept for later requests of its session', () => {
     await used.upload.store(new MemoryDisk({ name: 'public', visibility: 'private', url: undefined, temporaryUrls: NO_TEMPORARY_URLS, clock }));
     const plain = await checked(uploads);
     clock.travel({ hours: 1 });
-    expect(await uploads.prune(clock.now() - 30 * 60_000)).toBe(2); // the used one and the unkept one (its token's wait is not over: age only)
+    expect((await uploads.prune(clock.now() - 30 * 60_000)).pruned).toBe(2); // the used one and the unkept one (its token's wait is not over: age only)
     expect(await row(kept.id)).toBeDefined();
     expect(await row(used.id)).toBeUndefined();
     expect(await row(plain.id)).toBeUndefined();
     disk.assertCount(1);
     clock.travel({ hours: 10 });
-    expect(await uploads.prune(clock.now() - 30 * 60_000)).toBe(1);
+    expect((await uploads.prune(clock.now() - 30 * 60_000)).pruned).toBe(1);
     expect(await row(kept.id)).toBeUndefined();
     disk.assertCount(0);
   });
@@ -148,7 +148,7 @@ describe('an upload kept for later requests of its session', () => {
     clock.travel({ minutes: 1 });
     expect(await uploads.staged('s', id, 'products-import')).toBeUndefined();
     disk.assertCount(1);
-    expect(await uploads.prune(clock.now() - 24 * HOUR)).toBe(1);
+    expect((await uploads.prune(clock.now() - 24 * HOUR)).pruned).toBe(1);
     disk.assertCount(0);
     expect(await row(id)).toBeUndefined();
   });
@@ -349,7 +349,7 @@ describe('a kept upload on S3', () => {
     const second = await target(fake, PNG);
     await ((await second.uploads.resolve(second.token, SCOPE)) as TemporaryUpload).keep({ scope: 'avatar-crop', minutes: 10 });
     clock.travel({ minutes: 10 });
-    expect(await second.uploads.prune(clock.now() - 24 * HOUR)).toBe(1);
+    expect((await second.uploads.prune(clock.now() - 24 * HOUR)).pruned).toBe(1);
     expect(fake.objects.has(`uploads/${second.id}`)).toBe(false);
   });
 });
