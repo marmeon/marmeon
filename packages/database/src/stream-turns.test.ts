@@ -254,15 +254,16 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
       { ending: 'rolls back', isolated: false },
       { ending: 'commits', isolated: true },
       { ending: 'rolls back', isolated: true },
-    ])('ends a stream that is left after a transaction that $ending on the held connection (isolated: $isolated), for the query that waited through the transaction', async ({ ending, isolated }) => {
+    ])('keeps a connection callback that ran a transaction ($ending, isolated: $isolated) and left a stream: the waiting query waits for the callback', async ({ ending, isolated }) => {
       const isolation = isolated ? await connections.isolate() : undefined;
       try {
         let entered!: () => void;
         const inside = new Promise<void>((resolve) => (entered = resolve));
         let proceed!: () => void;
         const go = new Promise<void>((resolve) => (proceed = resolve));
+        let outsideDone = false;
         let outside!: Promise<unknown>;
-        let read: unknown;
+        let second: unknown;
         const work = db.connection().execute(async (connection) => {
           await connection
             .transaction()
@@ -273,23 +274,147 @@ describe.each(streaming)('a stream that is not read to its end, on %s', (driver)
               if (ending === 'rolls back') throw new Error('roll back');
             })
             .catch((error: unknown) => (error instanceof Error && error.message === 'roll back' ? undefined : Promise.reject(error)));
-          // The connection stays held after the transaction; the stream is read once and left.
+          // The connection carried a transaction: what it sends next is its own, and the query that waits for the connection waits for the callback.
           const iterator = connection.selectFrom('streamed').select('title').orderBy('id').stream(1)[Symbol.asyncIterator]();
           await iterator.next();
-          await within(outside);
-          read = await iterator.next().then(() => 'read', (error: unknown) => error);
+          await sleep(20);
+          second = await iterator.next();
+          expect(outsideDone).toBe(false);
+          await iterator.return?.();
         });
         await inside;
-        outside = titles(db);
-        // Nothing shows that the query waits for the lock yet: it has to register before the transaction ends.
+        outside = titles(db).then(() => void (outsideDone = true));
         await sleep(20);
         proceed();
         await work;
-        expect(String(read)).toMatch(ENDED);
+        await within(outside);
+        expect(second).toMatchObject({ value: { title: 'row 2' } });
       } finally {
         await isolation?.rollback();
       }
     }, SHORT);
+
+    describe('a connection that carries more than its stream', () => {
+      beforeAll(async () => {
+        await sql`create table kids (id integer primary key, parent integer not null references streamed(id))`.execute(db);
+      });
+      beforeEach(async () => {
+        await db.deleteFrom('kids').execute();
+      });
+
+      it('keeps foreign keys on: the query that waits for a callback that turned them off sees them on again', async () => {
+        let entered!: () => void;
+        const inside = new Promise<void>((resolve) => (entered = resolve));
+        let proceed!: () => void;
+        const go = new Promise<void>((resolve) => (proceed = resolve));
+        const callback = db.connection().execute(async (connection) => {
+          await sql`pragma foreign_keys = off`.execute(connection);
+          try {
+            const iterator = connection.selectFrom('streamed').select('title').orderBy('id').stream(1)[Symbol.asyncIterator]();
+            await iterator.next();
+            entered();
+            await go;
+            await iterator.return?.();
+          } finally {
+            await sql`pragma foreign_keys = on`.execute(connection);
+          }
+        });
+        await inside;
+        const orphan = db.insertInto('kids').values({ id: 1, parent: 9999 }).execute().then(() => 'ran', (error: unknown) => error);
+        // Nothing shows that the insert waits for the lock yet.
+        await sleep(20);
+        proceed();
+        await callback;
+        expect(String(await orphan)).toMatch(/FOREIGN KEY/i);
+        expect((await sql<{ foreign_keys: number }>`pragma foreign_keys`.execute(db)).rows).toEqual([{ foreign_keys: 1 }]);
+      }, SHORT);
+
+      it('does not show a query that waits the uncommitted work of a callback that began a transaction of its own, and leaves the connection usable', async () => {
+        let entered!: () => void;
+        const inside = new Promise<void>((resolve) => (entered = resolve));
+        let proceed!: () => void;
+        const go = new Promise<void>((resolve) => (proceed = resolve));
+        const callback = db.connection().execute(async (connection) => {
+          await sql`begin`.execute(connection);
+          await sql`update streamed set title = 'dirty' where id = 1`.execute(connection);
+          const iterator = connection.selectFrom('streamed').select('title').orderBy('id').stream(1)[Symbol.asyncIterator]();
+          await iterator.next();
+          entered();
+          await go;
+          await iterator.return?.();
+          await sql`rollback`.execute(connection);
+        });
+        await inside;
+        const reading = db.selectFrom('streamed').select('title').where('id', '=', 1).execute();
+        await sleep(20);
+        proceed();
+        await callback;
+        expect(await reading).toEqual([{ title: 'row 1' }]);
+        await connections.transaction((trx: Kysely<any>) => trx.insertInto('streamed').values({ id: 800, title: 'later' }).execute());
+        expect(await titles(db)).toContain('later');
+      }, SHORT);
+
+      it('lets the callback of a connection clean up after its stream ended by a query of the transaction: the session setting it changed is reset', async () => {
+        await connections.transaction(async () => {
+          await db.insertInto('streamed').values({ id: 950, title: 'inside' }).execute();
+          await db.connection().execute(async (connection) => {
+            await sql`pragma query_only = on`.execute(connection);
+            const iterator = connection.selectFrom('streamed').select('title').orderBy('id').stream(1)[Symbol.asyncIterator]();
+            await iterator.next();
+            // A query of the transaction takes its turn and ends the stream; the connection stays with the callback.
+            await titles(db);
+            await expect(iterator.next()).rejects.toThrow(ENDED);
+            await iterator.return?.();
+            await sql`pragma query_only = off`.execute(connection);
+          });
+        });
+        await db.insertInto('streamed').values({ id: 951, title: 'after' }).execute();
+        expect(await titles(db)).toContain('after');
+      }, SHORT);
+
+      it('does not give up a stream while the database itself reports an open transaction', async () => {
+        await db.connection().execute((connection) => sql`begin`.execute(connection));
+        try {
+          const iterator = await abandoned(db);
+          let outsideDone = false;
+          const outside = titles(db).then(() => void (outsideDone = true));
+          await sleep(20);
+          expect(await iterator.next()).toMatchObject({ value: { title: 'row 2' } });
+          expect(outsideDone).toBe(false);
+          await iterator.return?.();
+          await within(outside);
+        } finally {
+          await sql`rollback`.execute(db);
+        }
+      }, SHORT);
+
+      it('keeps the stream of a connection callback inside connections.transaction() for the transaction, and lets the waiting query run after it', async () => {
+        const events: string[] = [];
+        let entered!: () => void;
+        const inside = new Promise<void>((resolve) => (entered = resolve));
+        let proceed!: () => void;
+        const go = new Promise<void>((resolve) => (proceed = resolve));
+        const transaction = connections.transaction(async () => {
+          await db.insertInto('streamed').values({ id: 900, title: 'inside' }).execute();
+          await db.connection().execute(async (connection) => {
+            await sql`select 1`.execute(connection);
+            const iterator = connection.selectFrom('streamed').select('title').orderBy('id').stream(1)[Symbol.asyncIterator]();
+            await iterator.next();
+            entered();
+            await go;
+            expect(await iterator.next()).toMatchObject({ value: { title: 'row 2' } });
+            await iterator.return?.();
+          });
+          events.push('transaction ends');
+        });
+        await inside;
+        const outside = titles(db).then(() => void events.push('outside ran'));
+        await sleep(20);
+        proceed();
+        await Promise.all([transaction, outside]);
+        expect(events).toEqual(['transaction ends', 'outside ran']);
+      }, SHORT);
+    });
 
     it('gives the connection up for a query that waits for an abandoned stream under isolate(), where a transaction is open from the start', async () => {
       const isolation = await connections.isolate();

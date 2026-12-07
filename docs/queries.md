@@ -908,10 +908,16 @@ A query stream (`.stream()`) holds its connection until you read it to the end o
 `for await` that exits. A stream you neither finish nor close can keep other queries waiting, so read it or close it before you send
 other queries on its connection.
 
-On SQLite, a query that waits for the connection ends an open stream. The stream ends after the chunk it is fetching, if it is
-fetching one. Its next read fails with [D33](errors.md#server-error-codes), and the waiting query runs next, in the order it was
-sent. The callback of `db.connection()` that held the stream keeps its connection object, but Marmeon refuses every statement it sends
-through that object after the stream ended, with the same code.
+On SQLite, a query that waits for the connection ends an open stream that holds a connection of its own and nothing else: a plain
+`.stream()` on `db`. The stream ends after the chunk it is fetching, if it is fetching one. Its next read fails with
+[D33](errors.md#server-error-codes), and the waiting query runs next, in the order it was sent. A stream on a connection that also carries other statements is not ended for a waiting query: that query waits until the connection
+is released. That covers a `db.connection()` callback that sends another statement or a second stream, a `begin` or a `pragma` you
+send yourself, and a connection while SQLite reports an open transaction. The callback keeps the connection, so its cleanup, such as
+turning `foreign_keys` back on, runs before the next query.
+
+A query of the same transaction, or any query on a test's isolated connection on MySQL, ends any stream of that connection. If the stream's
+connection carried other statements, the callback keeps it: its later statements run, and only the stream fails with D33. If the
+connection carried nothing but the stream, it is given up with the stream, and every later statement through it fails with D33.
 
 Inside a transaction, a query of that transaction ends an open stream of it. A commit, a rollback and the release of a savepoint count
 too. On SQLite, only such a query does: a query from outside waits for the transaction to end. On MySQL, a query from outside gets
