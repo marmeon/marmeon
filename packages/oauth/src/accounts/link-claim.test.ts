@@ -145,6 +145,7 @@ const routes = defineRoutes((Root) => {
   Route.post('/status', Status);
 });
 
+// Not run on MySQL yet: a booted app needs the stores of the auth package, which wait for MySQL themselves.
 describe.each(drivers)('SocialAccounts.link() under the claim of the account, on a booted app on %s', (driver) => {
   let app: Application;
   let dropDatabase = async () => {};

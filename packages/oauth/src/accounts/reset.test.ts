@@ -71,6 +71,7 @@ class TestAppProvider implements ServiceProvider {
   }
 }
 
+// Not run on MySQL yet: a booted app needs the stores of the auth package, which wait for MySQL themselves.
 describe.each(drivers)('a password reset on a booted app on %s removes the linked provider accounts of an unconfirmed account', (driver) => {
   let app: Application;
   let dropDatabase = async () => {};

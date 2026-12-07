@@ -3,10 +3,12 @@ import type { Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SocialUser } from '../definition.ts';
 import { markVerified } from '../verified.ts';
-import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
 import { marked, UnboundFactors, world, type World, type WorldOptions } from '../test-helpers/social-accounts.ts';
 import { SocialAccountLinked, SocialAccountUnlinked } from './events.ts';
 import { removeLinkById } from './store.ts';
+
+// Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
 
 // The take-out of a link is a function of the module, not a method: wrapped so that a test can make it fail once.
 vi.mock('./store.ts', async (importOriginal) => {
@@ -14,7 +16,7 @@ vi.mock('./store.ts', async (importOriginal) => {
   return { ...actual, removeLinkById: vi.fn(actual.removeLinkById) };
 });
 
-describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
+describe.each(driversWithMysql)('SocialAccounts link and unlink on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let w: World;
@@ -297,6 +299,22 @@ describe.each(drivers)('SocialAccounts link and unlink on %s', (driver) => {
       w.signInAs(ada);
       w.state.beforeClaim = async () => {
         w.users.set(1, { ...ada, emailVerified: false });
+      };
+      expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'email-unconfirmed' } });
+      expect(await providersOf(1)).toEqual([]);
+      expect(w.state.events).toEqual([]);
+    });
+
+    // MySQL and Postgres: SQLite has one writer, and nothing can commit while the link's transaction holds it.
+    // Models a `UserProvider` whose claim reads the account before it locks (the real one locks with an UPDATE first): that read fixes the snapshot of a
+    // repeatable-read transaction, and an address unconfirmed after it and before the lock has to be seen by the reads under the claim.
+    it.runIf(driver !== 'sqlite')('sees an address that became unconfirmed after a read of the claim that came before its lock', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      w.state.confirmedInDatabase = true;
+      w.state.beforeClaim = async () => {
+        await connections.get<any>().selectFrom('users').select('email_verified').where('id', '=', 1).execute();
+        // Committed on a connection of its own: the infrastructure connection never joins the transaction of the link.
+        await connections.infrastructure<any>().updateTable('users').set({ email_verified: false }).where('id', '=', 1).execute();
       };
       expect(await w.accounts.link(link('gh-1'))).toEqual({ ok: false, error: { kind: 'email-unconfirmed' } });
       expect(await providersOf(1)).toEqual([]);
