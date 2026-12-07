@@ -110,6 +110,10 @@ export class MarmeonDriver implements Driver {
   /** The dialect has one physical connection (SQLite): one user at a time, by {@link #lock}. */
   readonly #single: boolean;
   readonly #lock = new ConnectionLock();
+  /** The connection the lock is held for, while it is. */
+  #lockHolder: DatabaseConnection | undefined;
+  /** Each hand-out of a connection to a caller that Kysely releases: what it was given, so a release that comes after the lease was given up is told. */
+  readonly #leases = new WeakMap<DatabaseConnection, Lease>();
   /** While isolated on a dialect with several connections: ambient transactions take turns on the pinned connection. */
   readonly #turns = new ConnectionLock();
   /** Whether this isolation has told of transactions taking turns (once each: a test that races requests would repeat it for every one). */
@@ -203,7 +207,7 @@ export class MarmeonDriver implements Driver {
     // Throws when this call chain's transaction has finished: never a silent fallback to a fresh connection.
     const frame = transactionOf(this);
     if (frame) this.#refuseEnded(frame);
-    if (frame) return frame.resource === undefined ? this.#begin(frame, options) : this.#join(frame, frame.resource as DatabaseConnection);
+    if (frame) return frame.resource === undefined ? this.#begin(frame, options) : this.#lease(await this.#join(frame, frame.resource as DatabaseConnection), frame);
     const left = leftTransactionOf(this);
     if (left && (this.#single || this.#pinned)) {
       throw new TransactionError(
@@ -212,7 +216,47 @@ export class MarmeonDriver implements Driver {
           'the work would wait for it forever. Do it after the transaction instead (catch the error, record, rethrow).',
       );
     }
-    return this.#acquire(options);
+    return this.#lease(await this.#acquire(options));
+  }
+
+  /**
+   * The connection as a lease of its own, for a caller that Kysely releases. A stream that is read no further holds its lease; when another
+   * query needs the connection the stream ends, and so does the lease: the release Kysely sends when the stream is finally read, if it ever is, finds nothing to do.
+   */
+  #lease(connection: DatabaseConnection, frame?: TransactionFrame): DatabaseConnection {
+    const lease: Lease = { connection, frame, done: false, transaction: false, ended: false, view: connection };
+    const view = leaseOf(connection, () => this.#abandon(lease));
+    if (!view) return connection;
+    lease.view = view;
+    this.#leases.set(view, lease);
+    LEASED.set(view, connection);
+    return view;
+  }
+
+  #abandon(lease: Lease): void {
+    if (lease.done || lease.transaction) return;
+    lease.done = true;
+    lease.ended = true;
+    endLease(lease.view);
+    const routed = lease.frame ? this.#routed.get(lease.frame) : undefined;
+    if (lease.frame && routed) this.#routed.set(lease.frame, routed - 1);
+    this.#release(lease.connection).catch(ignore);
+  }
+
+  /** The transaction Kysely began on this lease has ended (the depth is back at the base: 0, or 1 under an isolation): a stream of it can end the lease again. */
+  #leaseFree(connection: DatabaseConnection, depth: number): void {
+    const lease = this.#leases.get(connection);
+    if (lease && depth <= (this.#canonical(connection) === this.#pinned ? 1 : 0)) lease.transaction = false;
+  }
+
+  /** Shadowed today by the lease's refusing `executeQuery`; kept so a Kysely that calls these differently still fails closed. */
+  #refuseEnded_(connection: DatabaseConnection): void {
+    if (this.#leases.get(connection)?.ended) throw new Error(withCode('D33', leaseEnded(this.#context.name)));
+  }
+
+  /** The connection a lease was made of, which the driver keeps its state by. */
+  #canonical(connection: DatabaseConnection): DatabaseConnection {
+    return this.#leases.get(connection)?.connection ?? connection;
   }
 
   /** Work started in a transaction (or a savepoint around it) whose level ended on the driver's side is refused before it takes a connection: it would register at the next level and run in the transaction around the ended one. */
@@ -225,6 +269,12 @@ export class MarmeonDriver implements Driver {
   }
 
   async releaseConnection(connection: DatabaseConnection, options?: Parameters<Driver['releaseConnection']>[1]): Promise<void> {
+    const lease = this.#leases.get(connection);
+    if (lease) {
+      if (lease.done) return;
+      lease.done = true;
+      connection = lease.connection;
+    }
     // Kysely releases in the async context it acquired in.
     const frame = anyTransactionOf(this);
     const routed = frame ? this.#routed.get(frame) : undefined;
@@ -274,10 +324,49 @@ export class MarmeonDriver implements Driver {
       }
       if (connection !== this.#pinned && !this.#retired.has(connection)) await this.#driver.releaseConnection(connection, options);
     } finally {
-      if (this.#single) this.#lock.release();
+      if (this.#single) this.#unlock();
     }
     // Whoever committed (or thought they did) did not commit: the transaction is undone, and the caller learns it.
     if (leftOpen) throw new TransactionError(withCode('D24', releasedOpen(this.#context.name)));
+  }
+
+  /**
+   * Takes the lock of a single-connection dialect. While another lease holds it, a stream of that connection ends at its next chunk, so the
+   * lease is given up for this query — unless a transaction is open on the connection (above the base an isolation opened): then only the
+   * transaction's own queries end its streams, and this one waits for the transaction. Whether a transaction is open is asked when a stream
+   * would end, not when the demand is made: the transaction may begin or end after this query started to wait. The demand follows the lock
+   * from holder to holder.
+   */
+  async #obtainLock(): Promise<void> {
+    let withdraw: (() => void) | undefined;
+    try {
+      while (this.#lock.busy) {
+        withdraw?.();
+        withdraw = undefined;
+        const holder = this.#lockHolder;
+        if (holder) withdraw = demandConnection(holder, () => (this.#depth.get(holder) ?? 0) <= (holder === this.#pinned ? 1 : 0));
+        await Promise.race([this.#lock.free(), this.#nextHolder()]);
+      }
+      await this.#lock.obtain();
+    } finally {
+      withdraw?.();
+    }
+  }
+
+  #holderWaiters: Array<() => void> = [];
+
+  #nextHolder(): Promise<void> {
+    return new Promise((resolve) => this.#holderWaiters.push(resolve));
+  }
+
+  #setHolder(connection: DatabaseConnection): void {
+    this.#lockHolder = connection;
+    for (const wake of this.#holderWaiters.splice(0)) wake();
+  }
+
+  #unlock(): void {
+    this.#lockHolder = undefined;
+    this.#lock.release();
   }
 
   #warnLeftOpen(failed: boolean): void {
@@ -368,15 +457,16 @@ export class MarmeonDriver implements Driver {
   async #acquire(options?: Parameters<Driver['acquireConnection']>[0], checked = true): Promise<DatabaseConnection> {
     // After the shutdown the dialect's own error (no client, a closed file) would point at the configuration.
     if (this.#closed) throw this.#closedError();
-    if (this.#single) await this.#lock.obtain();
+    if (this.#single) await this.#obtainLock();
     let connection: DatabaseConnection;
     try {
       // A request that waited for the lock while the application shut down gets the shutdown's message, not the closed file's.
       if (this.#closed) throw this.#closedError();
       connection = this.#pinned ?? this.#serialOf(await this.#connecting(() => this.#driver.acquireConnection(options)));
       if (connection !== this.#pinned) this.#sealed.delete(connection);
+      this.#setHolder(connection);
     } catch (error) {
-      if (this.#single) this.#lock.release();
+      if (this.#single) this.#unlock();
       throw error;
     }
     if (!checked) return connection;
@@ -468,15 +558,22 @@ export class MarmeonDriver implements Driver {
   }
 
   async beginTransaction(connection: DatabaseConnection, settings: TransactionSettings): Promise<void> {
+    // Kysely's own transaction on a lease: the lease is the transaction's from now on, and stays so until it is released.
+    const lease = this.#leases.get(connection);
+    // Shadowed today by the lease's refusing `executeQuery`; kept so a Kysely that calls this differently still fails closed.
+    if (lease?.ended) throw new Error(withCode('D33', leaseEnded(this.#context.name)));
+    if (lease) lease.transaction = true;
+    const executor = connection;
+    connection = this.#canonical(connection);
     const depth = this.#depth.get(connection) ?? 0;
     // A transaction Postgres ended with its rollback answer is over, and a new one on the connection starts clean.
     if (depth === 0 && this.#ended.delete(connection)) this.#lift(connection);
     // Isolation level and access mode belong to the outermost transaction; a savepoint has neither.
     // SQLite upgrades a deferred transaction to a write lock at its first write — and fails at once with SQLITE_BUSY when another
     // connection (the worker, the scheduler) wrote in between. `begin immediate` takes the lock first and waits under the busy timeout.
-    if (depth === 0 && this.#single && settings.accessMode !== 'read only') await connection.executeQuery(CompiledQuery.raw('begin immediate'));
-    else if (depth === 0) await this.#driver.beginTransaction(this.#beginControls(connection), settings);
-    else await connection.executeQuery(CompiledQuery.raw(`savepoint ${savepoint(depth)}`));
+    if (depth === 0 && this.#single && settings.accessMode !== 'read only') await executor.executeQuery(CompiledQuery.raw('begin immediate'));
+    else if (depth === 0) await this.#driver.beginTransaction(this.#beginControls(executor), settings);
+    else await executor.executeQuery(CompiledQuery.raw(`savepoint ${savepoint(depth)}`));
     this.#depth.set(connection, depth + 1);
     const frame = anyTransactionOf(this);
     if (frame?.open && frame.resource === connection) {
@@ -497,13 +594,16 @@ export class MarmeonDriver implements Driver {
    * cleared here, a savepoint's is left for Kysely's rollback.
    */
   async commitTransaction(connection: DatabaseConnection): Promise<void> {
+    const executor = connection;
+    connection = this.#canonical(connection);
     const level = this.#depth.get(connection);
     if (level !== undefined && this.#tainted.get(connection)?.has(level)) throw new TransactionError(withCode('D24', ABORTED_TRANSACTION));
     const depth = this.#leave(connection);
     if (depth === 0) {
       try {
-        await this.#driver.commitTransaction(this.#controls(connection));
+        await this.#driver.commitTransaction(this.#controls(executor));
         this.#lift(connection);
+        this.#leaseFree(executor, 0);
       } catch (error) {
         // Postgres answered the commit with a rollback: the transaction is over. Kysely's own error never leaves here: it makes Kysely skip the
         // rollback of any transaction whose callback it escapes from, which would leave the transaction of the other connection open. D24 is an ordinary
@@ -525,7 +625,8 @@ export class MarmeonDriver implements Driver {
     // A failing `release` taints the level below, which it did not abort before: only a level that was tainted already stays so.
     const outerTainted = this.#tainted.get(connection)?.has(depth) ?? false;
     try {
-      await connection.executeQuery(control(`release savepoint ${savepoint(depth)}`));
+      await executor.executeQuery(control(`release savepoint ${savepoint(depth)}`));
+      this.#leaseFree(executor, depth);
     } catch (error) {
       // Kysely rolls this level back next.
       this.#depth.set(connection, depth + 1);
@@ -537,10 +638,13 @@ export class MarmeonDriver implements Driver {
   }
 
   async rollbackTransaction(connection: DatabaseConnection): Promise<void> {
+    const executor = connection;
+    connection = this.#canonical(connection);
     if (this.#ended.delete(connection)) {
       // The end that succeeded by sending nothing: the aborted commit was a rollback.
       this.#endFrames(connection, 1, 'rolled back');
       this.#lift(connection);
+      this.#leaseFree(executor, 0);
       return;
     }
     const level = this.#depth.get(connection);
@@ -548,31 +652,39 @@ export class MarmeonDriver implements Driver {
     if (depth === 0) {
       this.#tainted.delete(connection);
       try {
-        await this.#driver.rollbackTransaction(this.#controls(connection));
+        await this.#driver.rollbackTransaction(this.#controls(executor));
         this.#lift(connection);
       } catch (error) {
         this.#kill(connection);
         throw error;
       } finally {
+        this.#leaseFree(executor, 0);
         this.#context.metadata?.release(connection);
       }
     } else {
-      await connection.executeQuery(control(`rollback to savepoint ${savepoint(depth)}`));
+      await executor.executeQuery(control(`rollback to savepoint ${savepoint(depth)}`));
+      this.#leaseFree(executor, depth);
       this.#healed(connection, level!);
       this.#undone(connection);
     }
   }
 
   savepoint(...args: Parameters<NonNullable<Driver['savepoint']>>): Promise<void> {
+    this.#refuseEnded_(args[0]);
+    args[0] = this.#canonical(args[0]);
     return this.#driver.savepoint!(...args);
   }
 
   async rollbackToSavepoint(...args: Parameters<NonNullable<Driver['rollbackToSavepoint']>>): Promise<void> {
+    this.#refuseEnded_(args[0]);
+    args[0] = this.#canonical(args[0]);
     await this.#driver.rollbackToSavepoint!(...args);
     this.#undone(args[0]);
   }
 
   releaseSavepoint(...args: Parameters<NonNullable<Driver['releaseSavepoint']>>): Promise<void> {
+    this.#refuseEnded_(args[0]);
+    args[0] = this.#canonical(args[0]);
     return this.#driver.releaseSavepoint!(...args);
   }
 
@@ -973,6 +1085,28 @@ export function multipleConnections(adapter: DialectAdapter): DialectAdapter {
 
 const ignore = () => {};
 
+/** Each lease the driver handed out → the connection it keeps its state by. */
+const LEASED = new WeakMap<DatabaseConnection, DatabaseConnection>();
+
+/** The connection the driver keeps its state by (and the schema metadata knows a transaction's connection by): a lease handed out for it, or the connection itself. */
+export function canonicalConnection(connection: DatabaseConnection): DatabaseConnection {
+  return LEASED.get(connection) ?? connection;
+}
+
+/** A connection as it was handed to one caller: see {@link MarmeonDriver}'s `#lease`. */
+interface Lease {
+  readonly connection: DatabaseConnection;
+  readonly frame: TransactionFrame | undefined;
+  /** It was released, by Kysely or by the driver when its stream ended. */
+  done: boolean;
+  /** Kysely began a transaction on it: it is not given up before that transaction ends. */
+  transaction: boolean;
+  /** Given up because its stream ended: nothing goes through it any more. */
+  ended: boolean;
+  /** What was handed to the caller. */
+  view: DatabaseConnection;
+}
+
 /** What a connection does around its queries, beside taking turns ({@link serialQueries}). */
 export interface SerialHooks {
   /** Whether a query must be resolved before it runs (cheap: called for every query). */
@@ -1003,6 +1137,9 @@ export interface SerialHooks {
  * in `onQuery()`, the log or devtools.
  */
 const UNLOGGED = Symbol('unlogged');
+const LEASE = Symbol('lease');
+const DEMAND = Symbol('demand');
+const DEAD = Symbol('dead');
 function unlogged(connection: DatabaseConnection): DatabaseConnection {
   return (connection as unknown as Record<symbol, DatabaseConnection | undefined>)[UNLOGGED] ?? connection;
 }
@@ -1010,7 +1147,7 @@ function unlogged(connection: DatabaseConnection): DatabaseConnection {
 /**
  * The connection, but its queries take turns — in the order they were sent, a failed one passing the turn on. `pg` warns about a
  * query sent while another is under way ("client.query() when the client is already executing a query") and pg 9 refuses it. A
- * stream holds the turn until it ends. Everything else is the connection itself, bound to it (private fields, the driver's symbols).
+ * stream holds the turn until it ends or another query waits for it: then it ends at its next chunk and its next read fails (D33). Everything else is the connection itself, bound to it (private fields, the driver's symbols).
  * What is set on the wrapper stays on it: Kysely puts its query log around `executeQuery` that way — around the turn, so the
  * connection's own method is never replaced underneath it. A query the `admit` hook refuses is rejected in the sender's call chain, before it is queued.
  */
@@ -1019,7 +1156,6 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
   type Stream = (query: CompiledQuery, ...rest: unknown[]) => AsyncIterableIterator<QueryResult<unknown>>;
   const execute = connection.executeQuery.bind(connection) as Execute;
   const stream = connection.streamQuery.bind(connection) as Stream;
-  const own = new Map<PropertyKey, unknown>();
   const { ran, failed, passed, refuse, admit } = hooks;
   const checked: Execute = refuse
     ? (query, ...rest) => {
@@ -1044,35 +1180,118 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         }
       : checked;
   let tail: Promise<unknown> | undefined;
+  // Streams that hold the turn, queries that wait for it, and users of the connection outside the turns (`DEMAND`): any of the last two
+  // ends the first at their next chunk.
+  const open = new Set<{ end(): void }>();
+  let pending = 0;
+  const demands = new Set<() => boolean>();
+  const endStreams = () => {
+    for (const stream of [...open]) stream.end();
+  };
   const turn = <T>(run: () => Promise<T>): Promise<T> => {
-    const result = tail ? tail.then(run, run) : run();
+    pending++;
+    const start = () => {
+      pending--;
+      return run();
+    };
+    const result = tail ? tail.then(start, start) : start();
     const settled = result.then(ignore, ignore);
     tail = settled;
     void settled.then(() => {
       if (tail === settled) tail = undefined;
     });
+    endStreams();
     return result;
   };
   const turned: Execute = (query, ...rest) => turn(() => run(query, ...rest));
-  async function* turnedStream(query: CompiledQuery, ...rest: unknown[]): AsyncIterableIterator<QueryResult<unknown>> {
-    let done!: () => void;
-    const finished = new Promise<void>((resolve) => (done = resolve));
-    await new Promise<void>((started) =>
-      void turn(() => {
-        started();
-        return finished;
-      }),
-    );
-    try {
-      const refusal = refuse?.(query);
-      if (refusal) throw refusal;
-      yield* stream(query, ...rest);
-    } catch (error) {
-      failed?.(error);
-      throw error;
-    } finally {
-      done();
-    }
+  /**
+   * The stream, as an iterator of its own: a generator that nobody reads cannot give up its turn. It ends at the chunk it is fetching,
+   * once another query waits; `ended` then tells the lease it runs in, and its next read fails.
+   */
+  function turnedStream(ended: (() => void) | undefined, query: CompiledQuery, ...rest: unknown[]): AsyncIterableIterator<QueryResult<unknown>> {
+    let phase: 'new' | 'open' | 'ended' | 'closed' = 'new';
+    let inner: AsyncIterator<QueryResult<unknown>> | undefined;
+    let finish: (() => void) | undefined;
+    let chain: Promise<unknown> = Promise.resolve();
+    const handle = {
+      end() {
+        if (phase !== 'open') return;
+        phase = 'ended';
+        chain = chain.then(() => close(true));
+        ended?.();
+      },
+    };
+    const close = async (quietly: boolean): Promise<void> => {
+      const release = finish;
+      if (!release) return;
+      finish = undefined;
+      open.delete(handle);
+      try {
+        await inner?.return?.();
+      } catch (error) {
+        if (!quietly) throw error;
+      } finally {
+        release();
+      }
+    };
+    const take = async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await new Promise<void>((started) =>
+        void turn(() => {
+          started();
+          return held;
+        }),
+      );
+      finish = release;
+      phase = 'open';
+      open.add(handle);
+      if (pending > 0 || [...demands].some((applies) => applies())) handle.end();
+    };
+    const step = async (): Promise<IteratorResult<QueryResult<unknown>>> => {
+      if (phase === 'ended') throw new Error(withCode('D33', streamEnded(hooks.name ?? 'default')));
+      if (phase === 'closed') return { done: true, value: undefined };
+      try {
+        if (!inner) {
+          await take();
+          const refusal = refuse?.(query);
+          if (refusal) throw refusal;
+          inner = stream(query, ...rest)[Symbol.asyncIterator]();
+        }
+        const next = await inner.next();
+        if (next.done) {
+          phase = 'closed';
+          await close(false);
+        }
+        return next;
+      } catch (error) {
+        failed?.(error);
+        phase = 'closed';
+        await close(true);
+        throw error;
+      }
+    };
+    const iterator: AsyncIterableIterator<QueryResult<unknown>> = {
+      next() {
+        const result = chain.then(step);
+        chain = result.then(ignore, ignore);
+        return result;
+      },
+      return(value?: unknown) {
+        const result = chain.then(async (): Promise<IteratorResult<QueryResult<unknown>>> => {
+          const wasEnded = phase === 'ended';
+          phase = 'closed';
+          await close(wasEnded);
+          return { done: true, value };
+        });
+        chain = result.then(ignore, ignore);
+        return result;
+      },
+      [Symbol.asyncIterator]() {
+        return iterator;
+      },
+    };
+    return iterator;
   }
   // A statement sent after its transaction ended is refused in the sender's call chain, before it is queued behind the end.
   const admitted: Execute = admit
@@ -1081,14 +1300,15 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
         return refusal ? Promise.reject(refusal) : turned(query, ...rest);
       }
     : turned;
-  async function* admittedStream(query: CompiledQuery, ...rest: unknown[]): AsyncIterableIterator<QueryResult<unknown>> {
-    const refusal = admit?.(query);
-    if (refusal) throw refusal;
-    yield* turnedStream(query, ...rest);
-  }
+  const admittedStream = (ended?: () => void): Stream =>
+    async function* (query, ...rest) {
+      const refusal = admit?.(query);
+      if (refusal) throw refusal;
+      yield* turnedStream(ended, query, ...rest);
+    };
   // Resolved before it takes its turn: loading the metadata takes turns on this connection too. A query with nothing to
   // resolve is queued at once, so queries keep the order they were sent in.
-  const unloggedView = { executeQuery: turned, streamQuery: turnedStream } as unknown as DatabaseConnection;
+  const unloggedView = { executeQuery: turned, streamQuery: (query: CompiledQuery, ...rest: unknown[]) => turnedStream(undefined, query, ...rest) } as unknown as DatabaseConnection;
   const resolving = (query: CompiledQuery) => {
     if (hooks.deferred?.(query)) return hooks.resolve!(query, unloggedView);
     // Built on a Kysely without Marmeon's plugins (or compiled by one): nothing resolved its placeholders.
@@ -1127,24 +1347,89 @@ export function serialQueries(connection: DatabaseConnection, hooks: SerialHooks
       }
     };
   const executeQuery = resolvedExecute(admitted);
-  const streamQuery = resolvedStream(admittedStream);
-  return new Proxy(connection, {
-    get(target, property) {
-      if (property === UNLOGGED) return unloggedView;
-      if (own.has(property)) return own.get(property);
-      if (property === 'executeQuery') return executeQuery;
-      if (property === 'streamQuery') return streamQuery;
-      const value = Reflect.get(target, property, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-    set(_target, property, value) {
-      // Kysely puts its query log around executeQuery and streamQuery this way: resolve outside it, so it logs what ran.
-      if (property === 'executeQuery' && typeof value === 'function') own.set(property, resolvedExecute(value as Execute));
-      else if (property === 'streamQuery' && typeof value === 'function') own.set(property, resolvedStream(value as Stream));
-      else own.set(property, value);
-      return true;
-    },
-  });
+  // A lease of its own over the same turns: what Kysely sets on it (the query log) stays on it, and a stream of it tells its lease when it ends.
+  const lease = (ended?: () => void): DatabaseConnection => {
+    const own = new Map<PropertyKey, unknown>();
+    let dead = false;
+    const name = hooks.name ?? 'default';
+    const streamQuery = resolvedStream(admittedStream(ended));
+    return new Proxy(connection, {
+      get(target, property) {
+        if (property === UNLOGGED) return unloggedView;
+        if (property === LEASE) return lease;
+        if (property === DEMAND) return demanded;
+        if (property === DEAD) return () => void (dead = true);
+        // Before anything of the lease's own (Kysely's query log captured the functions at hand-out): the connection is another caller's now.
+        if (dead && property === 'executeQuery') return () => Promise.reject(new Error(withCode('D33', leaseEnded(name))));
+        if (dead && property === 'streamQuery') {
+          const refused: AsyncIterableIterator<QueryResult<unknown>> = {
+            next: () => Promise.reject(new Error(withCode('D33', leaseEnded(name)))),
+            return: () => Promise.resolve({ done: true, value: undefined }),
+            [Symbol.asyncIterator]: () => refused,
+          };
+          return () => refused;
+        }
+        if (own.has(property)) return own.get(property);
+        if (property === 'executeQuery') return executeQuery;
+        if (property === 'streamQuery') return streamQuery;
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+      set(_target, property, value) {
+        // Kysely puts its query log around executeQuery and streamQuery this way: resolve outside it, so it logs what ran.
+        if (property === 'executeQuery' && typeof value === 'function') own.set(property, resolvedExecute(value as Execute));
+        else if (property === 'streamQuery' && typeof value === 'function') own.set(property, resolvedStream(value as Stream));
+        else own.set(property, value);
+        return true;
+      },
+    });
+  };
+  const demanded = (applies: () => boolean): (() => void) => {
+    demands.add(applies);
+    if (applies()) endStreams();
+    return () => void demands.delete(applies);
+  };
+  return lease();
+}
+
+/**
+ * The same connection as a lease of its own: its queries take the same turns, and `ended` is called when a stream of it is ended because
+ * another query waits for the connection. Only for a connection {@link serialQueries} made.
+ */
+export function leaseOf(connection: DatabaseConnection, ended: () => void): DatabaseConnection | undefined {
+  const lease = (connection as unknown as Record<symbol, ((ended: () => void) => DatabaseConnection) | undefined>)[LEASE];
+  return lease?.(ended);
+}
+
+/** The lease no longer sends a statement: what it was given is another caller's. */
+export function endLease(lease: DatabaseConnection): void {
+  (lease as unknown as Record<symbol, (() => void) | undefined>)[DEAD]?.();
+}
+
+/**
+ * Tells the connection that someone outside its turns waits for it (the lock of a single-connection dialect), so a stream that holds it ends at
+ * its next chunk — as long as `applies()` says so when a stream would end. The function returned withdraws the demand.
+ */
+export function demandConnection(connection: DatabaseConnection, applies: () => boolean = () => true): () => void {
+  const demand = (connection as unknown as Record<symbol, ((applies: () => boolean) => () => void) | undefined>)[DEMAND];
+  return demand ? demand(applies) : ignore;
+}
+
+function streamEnded(name: string): string {
+  return (
+    `This stream was ended: another query needed the database connection "${name}" that it held, so it was closed after the chunk it ` +
+    'was fetching. A stream keeps its connection until you read it to the end or close it. A query that waits for the connection ends it; on SQLite, ' +
+    'only a query of a transaction ends the streams of that transaction. Read the stream to the end or close it before you send other queries on that ' +
+    'connection (a commit or rollback of the transaction is one), or send them to another connection. See docs/queries.md#queries-take-turns.'
+  );
+}
+
+function leaseEnded(name: string): string {
+  return (
+    `This connection of "${name}" was given up when the stream that held it ended, because another query needed it, so nothing more is ` +
+    'sent through it. Read the stream to the end or close it before you send other queries on that connection, or send them to another ' +
+    'connection. See docs/queries.md#queries-take-turns.'
+  );
 }
 
 function unresolved(name: string, secret: boolean): string {
@@ -1176,6 +1461,11 @@ class ConnectionLock {
   async obtain(): Promise<void> {
     while (this.#held) await this.#held;
     this.#held = new Promise((resolve) => (this.#release = resolve));
+  }
+
+  /** Resolves once nobody holds the lock. */
+  free(): Promise<void> {
+    return this.#held ?? Promise.resolve();
   }
 
   release(): void {
