@@ -910,7 +910,7 @@ On MySQL, two parallel `create()` of an account whose row was deleted, or whose 
 `link()` and a `create()` outside any transaction run again, up to three times in all, when InnoDB picks them as the victim: they write only the database. The sign-in's own
 transactions (rule 2 links by address, rule 3 registers) run once, because they run your code: `SocialUserProvider.findByEmail()` and `create()`, and the listeners of
 `Registered`. A deadlock there reaches you as an error, and the transaction is rolled back with the user it made. Treat it as an error to retry: a new sign-in finds the
-account linked and signs its owner in. Inside a transaction of yours the deadlock goes to you, because InnoDB has rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
+account as the other side left it, and when a parallel sign-in linked it, it signs its owner in. Inside a transaction of yours the deadlock goes to you, because InnoDB has rolled the whole transaction back. The read under a lock happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
 The claim locks the account's row, which protects against an ended session, not against the address changing: an address that becomes
 unconfirmed after that read keeps the link, with or without a session key.
 

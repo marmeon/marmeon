@@ -146,16 +146,18 @@ describe.runIf(MYSQL_URL !== undefined)('the locks of find() on mysql', () => {
       visitor.accounts.signIn(marked('sign-in', { id: 'gh-5', email: 'first@example.com' })),
       visitor.accounts.signIn(marked('sign-in', { id: 'gh-5', email: 'second@example.com' })),
     ];
+    // Handled from the start: the loser rejects as soon as the writer rolls back, possibly before `await writing` resumes.
+    const outcomes = Promise.allSettled(signingIn);
     try {
       await untilLockWait(2);
     } catch (error) {
       release();
-      await Promise.allSettled([writing, ...signingIn]);
+      await Promise.allSettled([writing, outcomes]);
       throw error;
     }
     release();
     await writing;
-    const settled = await Promise.allSettled(signingIn);
+    const settled = await outcomes;
     // A rerun would call the provider's `create()` a third time.
     expect(visitor.state.createCalls).toBe(2);
     const answers = settled.filter((outcome) => outcome.status === 'fulfilled').map((outcome) => outcome.value);
