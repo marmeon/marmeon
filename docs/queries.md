@@ -911,5 +911,33 @@ your migrations. Code that queries a connection with tables of its own asks `Con
 
 A physical connection runs one query at a time, in the order the queries were sent. Outside a transaction, a Postgres pool spreads
 queries over its connections. A transaction holds one connection, and SQLite has only one, so there a `Promise.all` of queries,
-such as the props of a page, runs one query after the other. A query stream (`.stream()`) holds its connection until it ends:
-while it runs, send other queries to another connection.
+such as the props of a page, runs one query after the other.
+
+A query stream (`.stream()`) holds its connection until you read it to the end or close it. Close it with `break`, `return()` or a
+`for await` that exits. A stream you neither finish nor close can keep other queries waiting, so read it or close it before you send
+other queries on its connection.
+
+On SQLite, a query that waits for the connection ends an open stream that holds a connection of its own and nothing else: a plain
+`.stream()` on `db`. The stream ends after the chunk it is fetching, if it is fetching one. Its next read fails with
+[D33](errors.md#server-error-codes), and the waiting query runs next, in the order it was sent. A stream on a connection that also carries other statements is not ended for a waiting query: that query waits until the connection
+is released. That covers a `db.connection()` callback that sends another statement or a second stream, a `begin` or a `pragma` you
+send yourself, and a connection while SQLite reports an open transaction. The callback keeps the connection, so its cleanup, such as
+turning `foreign_keys` back on, runs before the next query.
+
+A query of the same transaction, or any query on a test's isolated connection on MySQL, ends any stream of that connection. If the stream's
+connection carried other statements, the callback keeps it: its later statements run, and only the stream fails with D33. If the
+connection carried nothing but the stream, it is given up with the stream, and every later statement through it fails with D33.
+
+Inside a transaction, a query of that transaction ends an open stream of it. A commit, a rollback and the release of a savepoint count
+too. On SQLite, only such a query does: a query from outside waits for the transaction to end. On MySQL, a query from outside gets
+another connection of the pool. On a test's isolated connection (`database: 'refresh'`) on MySQL, every request shares the one
+connection, so a query of any request ends an open stream, the transaction's streams included.
+
+A query on the very handle that opened the stream, such as the `trx` of `transaction()` or the connection of `db.connection()`, waits
+in Kysely's queue until the stream ends. It never reaches Marmeon, so it waits forever when you do not read or close the stream first.
+The commit, the rollback and the savepoint release of a transaction you began with `db.startTransaction()` are queries on that handle
+too: close the stream before you end the transaction.
+
+On a MySQL pool outside a transaction, no other query uses the stream's connection. An iterator you drop without closing it keeps
+that pooled connection. When all pooled connections are kept, further queries wait for a free one and fail after the connect timeout
+(10 seconds unless you set `connect_timeout` in the URL; `0` waits without limit). Postgres has no `.stream()`.

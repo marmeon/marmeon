@@ -9,6 +9,7 @@ import { derivedSchemaOf } from '../derived-schema.ts';
 import { tableColumns, type CatalogQuery } from '../introspection.ts';
 import { appTables, assertInterruptionReadable, assertNotUnreleased, assertRecordReadable, createMigrationsTable, INTERRUPTION_TABLE, interruptedError, isMigratorTable, isUnreleased, legacyTables, MIGRATIONS_TABLE, MigrationStateError, readInterruption, recordVersion, type Interruption } from '../migration-state.ts';
 import { migratorConnection } from '../migrator-connection.ts';
+import { canonicalConnection } from '../driver.ts';
 import { unknownDriver } from '../supported-driver.ts';
 import type { Driver } from '../schema/blueprint.ts';
 import { assertNamesFitPgsql, assertRawFitsMysql, check, executePlan, planOf, pgsqlCuts, pgsqlNames, type PgsqlName, type PlanStep } from '../schema/plan.ts';
@@ -887,7 +888,7 @@ export class Migrator {
     const aroundData = before
       ? async (index: number, run: () => Promise<void>) => {
           // The connection the transaction runs on: what the driver knows it by.
-          const owner = await trx.getExecutor().provideConnection(async (held) => held);
+          const owner = canonicalConnection(await trx.getExecutor().provideConnection(async (held) => held));
           metadata.during(owner, applyPlan(before, plan.slice(0, index), file));
           try {
             await run();

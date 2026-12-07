@@ -27,19 +27,30 @@ type Row = Record<string, unknown>;
  * its siblings) are left out of the SQL: SQLite has no row locks, and a transaction already holds the database's one write lock.
  */
 export function createSqliteDialect(path: string): SqliteDialect {
-  return new (class extends SqliteDialect {
+  let opened: DatabaseSync | undefined;
+  const dialect = new (class extends SqliteDialect {
     override createQueryCompiler(): QueryCompiler {
       return new RowLockFreeCompiler();
     }
   })({
     database: async () => {
       const db = new DatabaseSync(path, { timeout: 5000 });
+      opened = db;
       // Enforced, not assumed (node:sqlite's default): a relation typed non-null relies on its foreign key.
       db.exec('PRAGMA foreign_keys = ON');
       if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
       return adaptNodeSqlite(db);
     },
   });
+  TRANSACTION_OPEN.set(dialect, () => opened?.isTransaction ?? false);
+  return dialect;
+}
+
+/** Asks a dialect made by {@link createSqliteDialect} whether its one connection is inside a transaction, as SQLite itself says (a `begin` of your own included). */
+const TRANSACTION_OPEN = new WeakMap<object, () => boolean>();
+
+export function sqliteTransactionOpen(dialect: object): (() => boolean) | undefined {
+  return TRANSACTION_OPEN.get(dialect);
 }
 
 const ROW_LOCKS = new Set(['ForUpdate', 'ForNoKeyUpdate', 'ForShare', 'ForKeyShare', 'NoWait', 'SkipLocked']);
