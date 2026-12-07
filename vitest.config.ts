@@ -2,7 +2,7 @@ import { globSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { marmeon } from '@marmeon/vite';
 import { defineConfig } from 'vitest/config';
-import { slotSettings } from './scripts/test/slots.ts';
+import { processWorkerLimit, slotSettings } from './scripts/test/slots.ts';
 import { groupByServices,processFiles, serviceFiles, splitTiming, timingEnv, tripwireEnv } from './scripts/test/services.ts';
 
 const include = ['packages/*/src/**/*.test.{ts,tsx}', 'apps/*/modules/**/*.test.{ts,tsx}', 'apps/*/build/**/*.test.ts', 'scripts/**/*.test.ts'];
@@ -19,19 +19,16 @@ const { timing: timingFiles, other: candidates } = splitTiming(found);
 //
 // The tests that start processes or render through Vite (`processFiles`) get a project of their own per set of services, named
 // `<services>-process`. It runs after the others with bounded workers: such a test takes as long as its child's work, and that
-// grows with the load next to it. At most half the cores, and no more than the run's share (below): with a third of the cores
-// the local run got noticeably slower, because this phase runs alone at the end.
+// grows with the load next to it. Half the cores: with a third of them the local run got noticeably slower, because this phase runs
+// alone at the end. A local run with slots enabled (below) takes half its share instead, so that the phase stays quiet next to the other run.
 //
 // A local run shares the machine with others: it takes `floor((cores - 1) / slots)` workers (`slotSettings`), and a big run (at
 // least 50 test files) waits for one of the machine's test slots first (`scripts/test/slots.ts`, the first global setup).
 // `MARMEON_TEST_SLOTS=1` gives a run all the cores but one, `0` turns slots and the share off. `VITEST_MAX_WORKERS` replaces the
 // share for the other projects; `MARMEON_TEST_PROCESS_WORKERS` (a positive integer) replaces it for the process projects.
 // CI takes neither.
-const slotWorkers = slotSettings(process.env, availableParallelism()).workers;
-const override = process.env.MARMEON_TEST_PROCESS_WORKERS;
-if (override !== undefined && !/^[1-9]\d*$/.test(override)) throw new Error(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${override}'`);
-const processWorkers =
-  override === undefined ? Math.min(Math.max(1, Math.floor(availableParallelism() / 2)), slotWorkers ?? Infinity) : Number(override);
+const { workers: slotWorkers, processWorkers: slotProcessWorkers } = slotSettings(process.env, availableParallelism());
+const processWorkers = processWorkerLimit(process.env.MARMEON_TEST_PROCESS_WORKERS, slotProcessWorkers, availableParallelism());
 const starting = processFiles(root, candidates);
 const projects = [...groupByServices(serviceFiles(root, candidates), starting)].map(([name, { services, process: starts, files }]) => ({
   extends: true as const,

@@ -42,6 +42,8 @@ export interface SlotSettings {
   waitMs: number;
   files: number;
   workers: number | undefined;
+  /** The limit of the phase that starts processes: half the run's share, at least one; `undefined` without slots. */
+  processWorkers: number | undefined;
 }
 
 const DEFAULT_PORT = 47130;
@@ -61,18 +63,31 @@ function integer(env: NodeJS.ProcessEnv, name: string, min: number, max: number)
 }
 
 /**
- * The slot configuration of a run from its environment. `slots` is 0, and `workers` undefined, where a run takes no slot and gets no
- * worker share: in CI, with `MARMEON_TEST_SLOTS=0`, and in a run started by a run that holds a slot (`MARMEON_TEST_SLOT_HELD`).
+ * The worker limit of the projects that start processes: `override` (`MARMEON_TEST_PROCESS_WORKERS`, a positive integer, else it
+ * throws) wins, then the run's `slotProcessWorkers`, else half the cores, at least one.
+ */
+export function processWorkerLimit(override: string | undefined, slotProcessWorkers: number | undefined, cores: number): number {
+  if (override !== undefined) {
+    if (!/^[1-9]\d*$/.test(override)) throw new Error(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${override}'`);
+    return Number(override);
+  }
+  return slotProcessWorkers ?? Math.max(1, Math.floor(cores / 2));
+}
+
+/**
+ * The slot configuration of a run from its environment. `slots` is 0, and `workers` and `processWorkers` are undefined, where a run
+ * takes no slot and gets no worker share: in CI, with `MARMEON_TEST_SLOTS=0`, and in a run started by a run that holds a slot (`MARMEON_TEST_SLOT_HELD`).
  */
 export function slotSettings(env: NodeJS.ProcessEnv, cores: number): SlotSettings {
-  const off = { slots: 0, port: DEFAULT_PORT, waitMs: DEFAULT_WAIT_SECONDS * 1000, files: DEFAULT_FILES, workers: undefined };
+  const off = { slots: 0, port: DEFAULT_PORT, waitMs: DEFAULT_WAIT_SECONDS * 1000, files: DEFAULT_FILES, workers: undefined, processWorkers: undefined };
   if (env.GITHUB_ACTIONS === 'true' || env.CI === 'true' || env.MARMEON_TEST_SLOT_HELD !== undefined) return off;
   const slots = integer(env, 'MARMEON_TEST_SLOTS', 0, MAX_SLOTS) ?? 2;
   if (slots === 0) return off;
   const port = integer(env, 'MARMEON_TEST_SLOT_PORT', 1024, 49151 - slots + 1) ?? DEFAULT_PORT;
   const seconds = integer(env, 'MARMEON_TEST_SLOT_WAIT', 0, Number.MAX_SAFE_INTEGER / 1000) ?? DEFAULT_WAIT_SECONDS;
   const files = integer(env, 'MARMEON_TEST_SLOT_FILES', 0, Number.MAX_SAFE_INTEGER) ?? DEFAULT_FILES;
-  return { slots, port, waitMs: seconds === 0 ? Infinity : seconds * 1000, files, workers: Math.max(1, Math.floor((cores - 1) / slots)) };
+  const workers = Math.max(1, Math.floor((cores - 1) / slots));
+  return { slots, port, waitMs: seconds === 0 ? Infinity : seconds * 1000, files, workers, processWorkers: Math.max(1, Math.floor(workers / 2)) };
 }
 
 /** Takes a slot port for this process: `undefined` when a connection to it is not refused or the bind finds it taken, else a holder. */

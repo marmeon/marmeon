@@ -324,10 +324,13 @@ describe.skipIf(!PGSQL_URL)('stale worker databases on Postgres', () => {
     const main = new URL(PGSQL_URL!);
     const env = { APP_KEY: generateKey(), DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL };
     const dotted = new URL(PGSQL_URL!);
-    dotted.pathname = '/marmeon.dot';
+    // The run's tag in the name: a parallel run creates and drops its own, not this one.
+    // The dot stays within the first bytes: the worker name cuts the app name, and the sweep's escape of the dot is what this proves.
+    const dottedName = `marmeon_.dot_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_x`;
+    dotted.pathname = `/${dottedName}`;
     const dottedEnv = { ...env, DB_URL: dotted.href };
     await expectSweep(root, env, main.pathname.slice(1));
-    await expectSweep(workspaceTempDir('marmeon-testing-db-'), dottedEnv, 'marmeon.dot');
+    await expectSweep(workspaceTempDir('marmeon-testing-db-'), dottedEnv, dottedName);
   });
 });
 
@@ -436,6 +439,7 @@ async function expectSweep(root: string, env: Record<string, string | undefined>
   const adminUrl = new URL(PGSQL_URL!).href;
   {
     const own = new URL((await workerDatabase(root, env)).key).pathname.slice(1);
+    if (mainName.includes('.')) expect(own, 'the worker name kept the dot of the app name').toContain('.');
     const prefix = own.replace(/\d+_\d+$/, '');
     const other = new URL((await workerDatabase(`${root}-other`, env)).key).pathname.slice(1).replace(/\d+_\d+$/, '');
     const dead = `${prefix}4194305_1`;

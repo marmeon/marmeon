@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { spawn } from 'node:child_process';
 import { createServer, type AddressInfo, type Server } from 'node:net';
 import { join } from 'node:path';
-import { acquireSlot, askSlot, setup, slotListener, slotSettings, type AcquireOptions, type Holder, type SlotAnswer, type SlotInfo } from './slots.ts';
+import { acquireSlot, askSlot, processWorkerLimit, setup, slotListener, slotSettings, type AcquireOptions, type Holder, type SlotAnswer, type SlotInfo } from './slots.ts';
 
 /** `count` free ports, taken from the system by binding port 0 (not consecutive, not in a range another run might use). */
 async function freePorts(count: number): Promise<number[]> {
@@ -105,6 +105,23 @@ describe('slotSettings', () => {
     expect(slotSettings({}, 2).workers).toBe(1);
     expect(slotSettings({ MARMEON_TEST_SLOTS: '1' }, 10).workers).toBe(9);
     expect(slotSettings({}, 1).workers).toBe(1);
+  });
+
+  it('limits the phase that starts processes: the override wins, then the slot share, else half the cores', () => {
+    expect(processWorkerLimit('3', 2, 10)).toBe(3);
+    expect(processWorkerLimit(undefined, 2, 10)).toBe(2);
+    expect(processWorkerLimit(undefined, undefined, 10)).toBe(5);
+    expect(processWorkerLimit(undefined, undefined, 1)).toBe(1);
+    for (const value of ['0', '', 'x', '1.5']) expect(() => processWorkerLimit(value, 2, 10), value).toThrow(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${value}'`);
+  });
+
+  it('gives the phase that starts processes half the share, at least one, and none without slots', () => {
+    expect(slotSettings({}, 10).processWorkers).toBe(2);
+    expect(slotSettings({ MARMEON_TEST_SLOTS: '1' }, 10).processWorkers).toBe(4);
+    expect(slotSettings({}, 2).processWorkers).toBe(1);
+    expect(slotSettings({ MARMEON_TEST_SLOTS: '0' }, 10).processWorkers).toBeUndefined();
+    expect(slotSettings({ CI: 'true' }, 10).processWorkers).toBeUndefined();
+    expect(slotSettings({ MARMEON_TEST_SLOT_HELD: '1' }, 10).processWorkers).toBeUndefined();
   });
 });
 
