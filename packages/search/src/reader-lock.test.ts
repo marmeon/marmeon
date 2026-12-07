@@ -63,7 +63,7 @@ describe('IndexReader.read with lock', () => {
 
   it.each([['none'], ['forUpdate']] as const)('refuses a source whose select cannot lock (%s) with a TypeError and reads nothing', async (locking) => {
     const { reader, PageIndex, log } = readerOf(locking);
-    await expect(reader.read(PageIndex, [1], { lock: true })).rejects.toThrow('PageIndex.source() returns a select without forUpdate() and noWait(), which a rebuild on MySQL needs to lock the rows it reads.');
+    await expect(reader.read(PageIndex, [1], { lock: true })).rejects.toThrow('PageIndex.source() returns a select that cannot lock its rows (forUpdate() or noWait() is missing), which a rebuild on MySQL needs: return a select of the query chain from the Database it receives, and do not add forUpdate() or noWait() yourself, the rebuild adds them.');
     expect(log).not.toContain('execute');
   });
 });

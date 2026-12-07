@@ -234,7 +234,7 @@ export class IndexReader {
         // A select that cannot lock would read a row that a write is changing, and the write that follows would overwrite a newer document.
         const update = typeof one.forUpdate === 'function' ? ((one as unknown as { forUpdate(): Locked }).forUpdate() as Locked | undefined) : undefined;
         if (typeof update?.noWait !== 'function') {
-          throw new TypeError(`${label}.source() returns a select without forUpdate() and noWait(), which a rebuild on MySQL needs to lock the rows it reads.`);
+          throw new TypeError(`${label}.source() returns a select that cannot lock its rows (forUpdate() or noWait() is missing), which a rebuild on MySQL needs: return a select of the query chain from the Database it receives, and do not add forUpdate() or noWait() yourself, the rebuild adds them.`);
         }
         rows.push(...(await (update as unknown as { noWait(): Locked }).noWait().execute()));
       }

@@ -365,6 +365,19 @@ export class Rebuilder {
     if (Number(result.numAffectedRows ?? 0n) !== 1) throw new LockLost();
   }
 
+  /**
+   * Extends the lock of this run when it still holds it and has not run out. Another holder makes the run lost; a lock that ran out with
+   * this run still named as its holder is an error of the run, which the caller releases.
+   */
+  async #renew(name: string, me: string): Promise<void> {
+    const now = this.#parts.clock.now();
+    const result = await sql`update search_rebuilds set held_until = ${now + LOCK_MILLISECONDS} where index_name = ${name} and holder = ${me} and held_until > ${now}`.execute(this.#db);
+    if (Number(result.numAffectedRows ?? 0n) === 1) return;
+    const { rows } = await sql<{ holder: string | null }>`select holder from search_rebuilds where index_name = ${name}`.execute(this.#db);
+    if (rows[0]?.holder !== me) throw new LockLost();
+    throw new Error(`The lock of "${name}" ran out before the next try of a batch (on MySQL, innodb_lock_wait_timeout may be longer than the ${LOCK_MILLISECONDS / 1000} s of the lock); run marmeon search:rebuild ${name} again to resume.`);
+  }
+
   /** Deletes the target of a run that cannot go on, or empties it when the driver cannot delete one. */
   /** Deletes the target of a run that cannot go on, or empties it; returns a line to print when the target may still hold documents. */
   async #discard(driver: SearchDriver, info: IndexInfo, target: string): Promise<string | undefined> {
@@ -424,7 +437,7 @@ export class Rebuilder {
       let found: ReadResult;
       let tooLong: DocumentsTooLongError | undefined;
       if (driver.writes === 'transaction') {
-        ({ found, tooLong } = await this.#lockedBatch(info.name, keys, async () => {
+        ({ found, tooLong } = await this.#lockedBatch(info.name, me, keys, async () => {
           const read = await reader.read(Index, keys, { lock: lockStyle(this.#parts.connections()) === 'rows' });
           let failed: DocumentsTooLongError | undefined;
           try {
@@ -473,15 +486,20 @@ export class Rebuilder {
    * insert a missing key between the read and the write until the batch commits. A key that is held makes the batch give way as above,
    * at once, and so does a lock wait that ran out inside the batch (a write of the driver). A batch that InnoDB still picks as a
    * deadlock victim, through the writes of the driver, runs again, at most `DEADLOCK_ATTEMPTS` times in all: the batch owns its
-   * transaction.
+   * transaction. Before each new try, after giving way or after a deadlock, the run renews its lock outside the batch: a failed try
+   * rolled its own heartbeat back, and a lock wait of the server can last as long as the lock. When another run holds the lock the run
+   * is lost; when the lock ran out and nobody took it, the run stops with an error and releases it.
    */
-  async #lockedBatch<T>(index: string, keys: readonly SearchKey[], work: () => Promise<T>): Promise<T> {
+  async #lockedBatch<T>(index: string, me: string, keys: readonly SearchKey[], work: () => Promise<T>): Promise<T> {
     const connections = this.#parts.connections();
     const attempts = this.#parts.hooks?.lockAttempts ?? LOCK_ATTEMPTS;
+    // Every try of the batch but the first, whether after giving way or after a deadlock, renews the lock first.
+    let tries = 0;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await retryDeadlock(() =>
-          connections.transaction(
+        return await retryDeadlock(async () => {
+          if (tries++ > 0) await this.#renew(index, me);
+          return connections.transaction(
             async () => {
               if (!(await lockDocuments(connections, index, keys, { brief: true }))) throw new SlotsBusy();
               return work();
@@ -489,8 +507,8 @@ export class Rebuilder {
             // The gap lock of a key without a row, which keeps an insert of it out, exists only at REPEATABLE READ: a server or session
             // that defaults to another level must not change that.
             lockStyle(connections) === 'rows' ? { isolationLevel: 'repeatable read' } : {},
-          ),
-        );
+          );
+        });
       } catch (error) {
         if (!(error instanceof SlotsBusy) && !isLockUnavailable(error)) throw error;
         if (attempt >= attempts) {

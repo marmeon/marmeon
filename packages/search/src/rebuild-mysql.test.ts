@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { freshMysql, mysqlConnections, mysqlRebuilder, stubMigrator } from './__fixtures__/mysql.ts';
 import { SearchIndexes, type IndexInfo } from './registry.ts';
 import { MemoryDriver } from './test-helpers/memory-driver.ts';
-import { hasRebuildsTable, rebuildTarget, rebuildTargets, type RebuildOptions } from './rebuild.ts';
+import { LOCK_MILLISECONDS, hasRebuildsTable, rebuildTarget, rebuildTargets, type RebuildOptions } from './rebuild.ts';
 import type { SearchKey, StoredDocument } from './driver.ts';
 import { SearchIndex, type SearchDocument } from './search-index.ts';
 
@@ -796,6 +796,38 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
       expect(await rebuilder.rebuild(PageIndex, run(10))).toEqual({ status: 'done', indexed: 2, removed: 0 });
       expect(retries).toBe(1);
       expect(upserts(driver)).toHaveLength(1);
+    });
+
+    it.each([
+      ['a row held with nowait (3572)', held],
+      ['a lock wait that ran out (1205)', timedOut],
+      ['a deadlock victim (1213)', victim],
+    ])('does not try again once another run took the lock over or it ran out during the failed try, on %s', async (_name, failure) => {
+      for (const loss of ['taken over', 'ran out'] as const) {
+        await sql`delete from search_rebuilds`.execute(db());
+        await insertPages(2);
+        const driver = new TransactionDriver();
+        let attempts = 0;
+        let time = Date.now();
+        driver.beforeUpsert = async () => {
+          attempts++;
+          // On the infrastructure connection: through the batch's own transaction the takeover would roll back with the try.
+          if (loss === 'taken over') await sql`update search_rebuilds set holder = 'thief' where index_name = 'pages'`.execute(database.connections.infrastructure('default'));
+          else time += LOCK_MILLISECONDS + 1;
+          throw failure();
+        };
+        const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex], { driver, hooks: { lockAttempts: 2 }, clock: { now: () => time } });
+        const outcome = rebuilder.rebuild(PageIndex, run(10));
+        if (loss === 'taken over') {
+          await expect(outcome, loss).resolves.toEqual({ status: 'lost' });
+          expect((await rowsOf(db()))[0]!.holder, loss).toBe('thief');
+        } else {
+          await expect(outcome, loss).rejects.toThrow(/ran out before the next try of a batch/);
+          expect(await rowsOf(db()), loss).toEqual([{ index_name: 'pages', phase: 'copy', after: null, holder: null }]);
+        }
+        expect(attempts, loss).toBe(1);
+        expect(upserts(driver), loss).toHaveLength(0);
+      }
     });
 
     it.each([
