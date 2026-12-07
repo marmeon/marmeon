@@ -1,3 +1,4 @@
+import { rmSync } from 'node:fs';
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { AliasNode, CamelCasePlugin, ColumnNode, FunctionNode, IdentifierNode, ParensNode, SelectionNode, SelectQueryNode as SelectNode, ValueNode, RawNode, ColumnUpdateNode, CommonTableExpressionNameNode, CommonTableExpressionNode, WithNode, type UpdateQueryNode, OperationNodeTransformer, TableNode, type InsertQueryNode, type Kysely, type KyselyPlugin, type SelectQueryNode } from 'kysely';
 import { MANY } from './placeholders.ts';
@@ -37,7 +38,13 @@ const modules: ModuleDefinition[] = [
   { name: 'auth', migrations: fixtures('auth') },
   { name: 'accounts', migrations: fixtures('accounts') },
 ];
-const migrator = (connections: Connections) => new Migrator({ modules, root: '/' } as unknown as Application, connections);
+// The app's root: the migrations come from the fixtures, so nothing is read from it, but it is a directory of its own and not `/`.
+let root: string;
+beforeAll(() => {
+  root = workspaceTempDir('marmeon-secrets-app-');
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const migrator = (connections: Connections) => new Migrator({ modules, root } as unknown as Application, connections);
 const HASH = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA';
 
 describe.each(drivers)('secret columns on %s', (driver) => {
