@@ -1,10 +1,10 @@
 import { TestClock } from '@marmeon/core/testing';
 import type { Application, ModuleDefinition } from '@marmeon/core';
-import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { compareKeys } from './repository.ts';
-import { isUniqueViolation, Migrator, Repository, type Connections } from './index.ts';
+import { isUniqueViolation, Migrator, Repository, sql, type Connections } from './index.ts';
 
 class UserRepository extends Repository<'users', FixtureTables> {
   static table = 'users' as const;
@@ -24,6 +24,7 @@ const people = (count: number, prefix = 'person') => Array.from({ length: count 
 const START = Date.parse('2031-03-04T05:06:07.089Z');
 
 describe.each(driversWithMysql)('Repository.insertMissing() on %s', (driver) => {
+  let scenarios = 0;
   let connections: Connections;
   let close: () => Promise<void>;
   let users: UserRepository;
@@ -115,6 +116,103 @@ describe.each(driversWithMysql)('Repository.insertMissing() on %s', (driver) => 
     expect(a + b).toBe(50);
     expect(await users.count()).toBe(50);
   });
+
+  /**
+   * A deadlock between `start()` (an `insertMissing()` of a@ and b@, written in that order) and a transaction of another connection that holds b@ and then
+   * writes a@: InnoDB's duplicate check waits on the other's uncommitted row, each one waits on the other, and the transaction with fewer rows (the
+   * `insertMissing()`, the other one writes `fillers` rows first) is the victim. Every wait is bounded, so a hang fails instead of stalling for the lock wait timeout.
+   */
+  async function crossOrder(start: (rows: { name: string; email: string }[]) => Promise<number>) {
+    // Keys no earlier test wrote: what a deleted row of an earlier test leaves in the index (delete-marked until InnoDB purges it) cannot change what waits for what.
+    const a = { name: 'A', email: `a-${++scenarios}@example.com` };
+    const b = { name: 'B', email: `b-${scenarios}@example.com` };
+    const within = <T>(promise: Promise<T>, what: string, ms = 30_000): Promise<T> => {
+      let timer: NodeJS.Timeout;
+      return Promise.race([promise, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer in ${ms} ms`)), ms)))]).finally(() => clearTimeout(timer));
+    };
+    const withResolvers = <T = void>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((done) => (resolve = done));
+      return { promise, resolve };
+    };
+    // The schema of `users` is read once and kept: loaded while both transactions hold a connection of the pool, it would wait for one.
+    await users.insertMissing([{ name: 'Warm', email: `warm-${scenarios}@example.com` }], { on: ['email'] });
+    const holding = withResolvers();
+    const waiting = withResolvers();
+    let own: UserRepository | undefined;
+    const other = connections.transaction(async (trx) => {
+      own = users.using(trx);
+      await own.insertMany(people(30, `filler-${scenarios}`));
+      await own.insert(b);
+      holding.resolve();
+      await waiting.promise;
+      await own.insert(a);
+    });
+    // A failure of the other transaction before it holds b@ must not leave the test waiting for it.
+    other.catch(() => holding.resolve());
+    // `transaction()` is called once for each run of the row-by-row write, on the repository that runs it (`users` or a `using()` copy of it): a second call is a run
+    // again. The other transaction's own repository is not counted.
+    const runs = vi.spyOn(Repository.prototype, 'transaction');
+    try {
+      await within(holding.promise, 'the other transaction holding b@');
+      const missing = start([a, b]);
+      missing.catch(() => undefined);
+      // The cycle needs only a@ written by insertMissing(): the other transaction's insert of a@ then waits on it, and insertMissing()'s insert of b@ waits on
+      // the other's b@, whichever of the two reaches the server first. A locking read with NOWAIT fails at once (3572) on a@ while another transaction holds it
+      // uncommitted; at READ COMMITTED it takes no gap lock while a@ is not there yet.
+      let polls = 0;
+      for (; ; polls++) {
+        if (polls >= 1000) throw new Error('insertMissing() never wrote a@: the scenario did not start');
+        const held = await connections
+          .transaction(async (trx) => void (await sql`select id from users where email = ${a.email} for share nowait`.execute(trx)), { isolationLevel: 'read committed' })
+          .then(
+            () => false,
+            (error: unknown) => {
+              if ((error as { errno?: unknown }).errno === 3572) return true;
+              throw error;
+            },
+          );
+        if (held) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      waiting.resolve();
+      const [otherOutcome, missingOutcome] = await within(Promise.allSettled([other, missing]), 'the end of both transactions');
+      const attempts = runs.mock.contexts.filter((context) => context !== own).length;
+      return { otherOutcome, missingOutcome, emails: [a.email, b.email], attempts };
+    } finally {
+      runs.mockRestore();
+      waiting.resolve();
+      await Promise.allSettled([other]);
+    }
+  }
+
+  it.runIf(driver === 'mysql')('runs insertMissing() again after InnoDB picked it as a deadlock victim, and skips what the other transaction wrote', async () => {
+    const { otherOutcome, missingOutcome, emails, attempts } = await crossOrder((rows) => users.insertMissing(rows, { on: ['email'] }));
+    expect(otherOutcome.status).toBe('fulfilled');
+    expect(missingOutcome).toEqual({ status: 'fulfilled', value: 0 });
+    expect(attempts, 'the first run was the deadlock victim').toBe(2);
+    expect(await users.count()).toBe(33);
+    for (const email of emails) {
+      const { rows } = await sql<{ found: number | string }>`select count(*) as found from users where email = ${email}`.execute(connections.get());
+      expect(Number(rows[0]?.found), email).toBe(1);
+    }
+  }, 90_000);
+
+  type Rows = { name: string; email: string }[];
+  it.runIf(driver === 'mysql').each([
+    ['a transaction of connections.transaction()', (rows: Rows) => connections.transaction(() => users.insertMissing(rows, { on: ['email'] }))],
+    ['a raw transaction handed to using()', (rows: Rows) => connections.get().transaction().execute((trx) => users.using(trx).insertMissing(rows, { on: ['email'] }))],
+    ['a using() of the connection inside connections.transaction()', (rows: Rows) => connections.transaction(() => users.using(connections.get()).insertMissing(rows, { on: ['email'] }))],
+  ])('does not run insertMissing() again inside %s: the deadlock reaches it', async (_, start) => {
+    const { otherOutcome, missingOutcome, attempts } = await crossOrder(start);
+    expect(otherOutcome.status).toBe('fulfilled');
+    expect(missingOutcome.status).toBe('rejected');
+    // The error of InnoDB itself: nothing ran again on the transaction that was gone (that would be refused with `TransactionError`).
+    expect(missingOutcome.status === 'rejected' && (missingOutcome.reason as { errno?: number }).errno).toBe(1213);
+    expect(attempts, 'a transaction of the caller is not run again').toBe(1);
+    // The caller's transaction is gone with its rows: only what the other one wrote (and the warm-up row) is there.
+    expect(await users.count()).toBe(33);
+  }, 90_000);
 
   it('a secret column, an unknown one or a missing value in on is a TypeError before any statement', async () => {
     const owner = await users.insert({ name: 'Ada', email: 'ada@example.com' });

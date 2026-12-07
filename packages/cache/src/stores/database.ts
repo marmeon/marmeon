@@ -23,22 +23,12 @@ export interface DatabaseStoreConnection {
 
 type Database = typeof import('@marmeon/database');
 type Sql = Database['sql'];
+type Internal = typeof import('@marmeon/database/internal');
 
 /** `text('key').primary()` is `varchar(768)` on MySQL. A key of 768 code points or more is left to the hashed form, which has exactly 768, so a stored key and a hashed one never collide. */
 const MYSQL_KEY_LIMIT = 767;
 /** The part of a longer key that stays readable in a MySQL row; with `#` and the 64 hex digits of its SHA-256 it fills the 768 code points exactly. */
 const MYSQL_KEY_PREFIX = 703;
-/** How many times in all an operation that InnoDB picked as a deadlock victim runs (a statement pair, or a single delete) before the error is thrown. */
-const DEADLOCK_ATTEMPTS = 3;
-const ERRNO_DEADLOCK = 1213;
-
-/** Whether `error` is InnoDB's deadlock error (errno 1213, SQLSTATE 40001): the statement was rolled back, nothing of it applied. */
-function isDeadlock(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const { errno, sqlState } = error as { errno?: unknown; sqlState?: unknown };
-  return errno === ERRNO_DEADLOCK && sqlState === '40001';
-}
-
 /**
  * The cache in the app's database (`CACHE_DRIVER=database`): a row per key in `cache` (the value as JSON, the expiry
  * in epoch milliseconds), a row per lock in `cache_locks`. On Postgres and SQLite every deciding operation is ONE statement —
@@ -56,7 +46,7 @@ function isDeadlock(error: unknown): boolean {
 export class DatabaseStore implements CacheStore, LockStore {
   readonly #connection: () => Promise<DatabaseStoreConnection>;
   readonly #clock: Clock;
-  #database: Promise<Database> | undefined;
+  #database: Promise<[Database, Internal]> | undefined;
   /** MySQL: the check of the tables' shape, kept once it passed. */
   #shapeChecked: Promise<void> | undefined;
 
@@ -96,7 +86,7 @@ export class DatabaseStore implements CacheStore, LockStore {
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
     const text = encodeValue(entry.value, key);
-    const { db, sql, driver, isUniqueViolation } = await this.#use();
+    const { db, sql, driver, isUniqueViolation, isDeadlock, DEADLOCK_ATTEMPTS } = await this.#use();
     const k = storedKey(driver, key);
     const now = this.#clock.now();
     if (driver === 'mysql') {
@@ -196,7 +186,7 @@ export class DatabaseStore implements CacheStore, LockStore {
   }
 
   async lock(name: string, owner: string, expires: number): Promise<boolean> {
-    const { db, sql, driver, isUniqueViolation } = await this.#use();
+    const { db, sql, driver, isUniqueViolation, isDeadlock, DEADLOCK_ATTEMPTS } = await this.#use();
     const k = storedKey(driver, name);
     const now = this.#clock.now();
     if (driver === 'mysql') {
@@ -228,38 +218,29 @@ export class DatabaseStore implements CacheStore, LockStore {
   }
 
   async unlock(name: string, owner: string): Promise<boolean> {
-    const { db, sql, driver } = await this.#use();
+    const { db, sql, driver, retryDeadlock } = await this.#use();
     const k = storedKey(driver, name);
     const now = this.#clock.now();
     if (driver === 'mysql') {
       // A deadlocked delete applied nothing and the delete is idempotent: it runs again. An unlock that throws in a `finally`
       // would turn a finished job into a failed attempt.
-      for (let attempt = 1; ; attempt++) {
-        try {
-          const result = await sql`delete from cache_locks where "key" = ${k} and owner = ${owner} and expiration > ${now}`.execute(db);
-          return Number(result.numAffectedRows ?? 0n) === 1;
-        } catch (error) {
-          if (!isDeadlock(error) || attempt >= DEADLOCK_ATTEMPTS) throw error;
-        }
-      }
+      return retryDeadlock(async () => {
+        const result = await sql`delete from cache_locks where "key" = ${k} and owner = ${owner} and expiration > ${now}`.execute(db);
+        return Number(result.numAffectedRows ?? 0n) === 1;
+      });
     }
     const { rows } = await sql`delete from cache_locks where "key" = ${k} and owner = ${owner} and expiration > ${now} returning "key"`.execute(db);
     return rows.length === 1;
   }
 
   async forceUnlock(name: string): Promise<void> {
-    const { db, sql, driver } = await this.#use();
+    const { db, sql, driver, retryDeadlock } = await this.#use();
     const k = storedKey(driver, name);
     if (driver === 'mysql') {
       // As in unlock(): a deadlocked delete runs again.
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await sql`delete from cache_locks where "key" = ${k}`.execute(db);
-          return;
-        } catch (error) {
-          if (!isDeadlock(error) || attempt >= DEADLOCK_ATTEMPTS) throw error;
-        }
-      }
+      return retryDeadlock(async () => {
+        await sql`delete from cache_locks where "key" = ${k}`.execute(db);
+      });
     }
     await sql`delete from cache_locks where "key" = ${k}`.execute(db);
   }
@@ -279,13 +260,13 @@ export class DatabaseStore implements CacheStore, LockStore {
     return Number(entries.numAffectedRows ?? 0n) + Number(locks.numAffectedRows ?? 0n);
   }
 
-  async #use(): Promise<DatabaseStoreConnection & { sql: Sql; isUniqueViolation: Database['isUniqueViolation'] }> {
+  async #use(): Promise<DatabaseStoreConnection & { sql: Sql; isUniqueViolation: Database['isUniqueViolation']; isDeadlock: Internal['isDeadlock']; retryDeadlock: Internal['retryDeadlock']; DEADLOCK_ATTEMPTS: number }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of the cache.
-    this.#database ??= import('@marmeon/database');
-    const [connection, database] = await Promise.all([this.#connection(), this.#database]);
+    this.#database ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]);
+    const [connection, [database, internal]] = await Promise.all([this.#connection(), this.#database]);
     // Before any statement: on MySQL a key is the same key only in a table of exactly the shape the migration creates.
     if (connection.driver === 'mysql') await this.#requireShape(connection.db);
-    return { ...connection, sql: database.sql, isUniqueViolation: database.isUniqueViolation };
+    return { ...connection, sql: database.sql, isUniqueViolation: database.isUniqueViolation, isDeadlock: internal.isDeadlock, retryDeadlock: internal.retryDeadlock, DEADLOCK_ATTEMPTS: internal.DEADLOCK_ATTEMPTS };
   }
 
   /** A failed check is made again on the next call; calls that arrive while one runs share it. */

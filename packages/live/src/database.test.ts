@@ -133,6 +133,43 @@ for (const { name, run, fresh } of targets) {
         expect(await backend.seqs(['orders.1', 'orders.2'])).toEqual([newest, lone]);
       });
 
+      it.runIf(name === 'MySQL')('runs the delete by id again when InnoDB picked it as a deadlock victim, and still removes the row', async () => {
+        const { target, drop } = await fresh();
+        const clock = travelling();
+        const connections = connectionsAt(target);
+        const real = connections.infrastructure('default');
+        const byId = /where id in \(\?/;
+        const deletes: string[] = [];
+        let deadlocked = false;
+        // The executor of the connection answers the first delete by id with the error InnoDB gives a victim, before the statement runs.
+        const db = new Proxy(real, {
+          get: (kysely, key) => {
+            if (key !== 'getExecutor') return typeof (kysely as any)[key] === 'function' ? (kysely as any)[key].bind(kysely) : (kysely as any)[key];
+            const executor = kysely.getExecutor();
+            return () =>
+              new Proxy(executor, {
+                get: (target, member) =>
+                  member === 'executeQuery'
+                    ? (query: any, ...rest: any[]) => {
+                        if (!byId.test(query.sql)) return target.executeQuery(query, ...rest);
+                        deletes.push(query.sql);
+                        if (deadlocked) return target.executeQuery(query, ...rest);
+                        deadlocked = true;
+                        return Promise.reject(Object.assign(new Error('Deadlock'), { errno: 1213, sqlState: '40001' }));
+                      }
+                    : typeof (target as any)[member] === 'function' ? (target as any)[member].bind(target) : (target as any)[member],
+              }) as never;
+          },
+        });
+        const backend = new DatabaseLiveBackend(async () => ({ db, driver: 'mysql' }), { pollMs: 500, logger: silent, redactor: new Redactor(), clock });
+        cleanups.push(drop, () => connections.destroy(), () => backend.close());
+        await backend.end('old');
+        clock.time += 6 * MINUTE;
+        expect(await backend.prune()).toBe(1);
+        expect(deletes).toHaveLength(2);
+        expect(await count(connections)).toBe(0);
+      });
+
       it('never prunes a row younger than five minutes, even when a newer one replaced it', async () => {
         const { clock, connections, backend } = await pruner();
         await backend.refresh('orders.1', null, undefined);

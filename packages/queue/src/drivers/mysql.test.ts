@@ -5,7 +5,8 @@ import { connectionOptions, databaseConnections, mysqlManaged, mysqlMigrator, op
 import type { FailedJob, ReservedJob } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { queueTransaction } from '../connections.ts';
-import { DEADLOCK_ATTEMPTS, DatabaseFailedJobStore, DatabaseQueueDriver, isDeadlock, retryDeadlock, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
+import { DEADLOCK_ATTEMPTS, isDeadlock } from '@marmeon/database/internal';
+import { DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
 // (a `jobs` table with or without the priority column; an app cannot select MySQL for the queue yet, so these suites drive the driver and the failed store directly).
@@ -979,32 +980,6 @@ describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
       }
     }, 60_000);
   }
-});
-
-// The deadlock helpers need no database: the rules the claims, statements and recordings above follow.
-describe('retryDeadlock', () => {
-  it('knows a deadlock by its errno and its SQLSTATE together', () => {
-    expect(isDeadlock(deadlock())).toBe(true);
-    for (const other of [Object.assign(new Error('x'), { errno: 1213 }), Object.assign(new Error('x'), { errno: 1205, sqlState: 'HY000' }), Object.assign(new Error('x'), { sqlState: '40001' }), new Error('x'), null, 'deadlock', undefined]) {
-      expect(isDeadlock(other)).toBe(false);
-    }
-  });
-
-  it('runs the work again after a deadlock, at most DEADLOCK_ATTEMPTS times in all, and then throws that deadlock', async () => {
-    let runs = 0;
-    expect(await retryDeadlock(async () => (++runs < DEADLOCK_ATTEMPTS ? Promise.reject(deadlock()) : 'done'))).toBe('done');
-    expect(runs).toBe(DEADLOCK_ATTEMPTS);
-    runs = 0;
-    await expect(retryDeadlock(async () => (runs++, Promise.reject(deadlock())))).rejects.toMatchObject({ errno: 1213 });
-    expect(runs).toBe(DEADLOCK_ATTEMPTS);
-  });
-
-  it('runs the work once for any other error, and returns what it returned', async () => {
-    let runs = 0;
-    await expect(retryDeadlock(async () => (runs++, Promise.reject(new Error('refused'))))).rejects.toThrow('refused');
-    expect(runs).toBe(1);
-    expect(await retryDeadlock(async () => 7)).toBe(7);
-  });
 });
 
 describe('queueTransaction', () => {

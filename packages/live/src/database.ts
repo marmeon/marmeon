@@ -66,21 +66,7 @@ interface Row {
 }
 
 type Sql = (typeof import('@marmeon/database'))['sql'];
-
-/** How many times in all a delete that InnoDB picked as a deadlock victim runs before the error is thrown. */
-const DEADLOCK_ATTEMPTS = 3;
-
-/** @internal Runs a single statement again when InnoDB rolled it back as a deadlock victim (errno 1213, SQLSTATE 40001): nothing of it applied. Any other error is thrown at once. */
-export async function untilNoDeadlock<R>(run: () => Promise<R>): Promise<R> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await run();
-    } catch (error) {
-      const { errno, sqlState } = (typeof error === 'object' && error !== null ? error : {}) as { errno?: unknown; sqlState?: unknown };
-      if (attempt >= DEADLOCK_ATTEMPTS || errno !== 1213 || sqlState !== '40001') throw error;
-    }
-  }
-}
+type Internal = typeof import('@marmeon/database/internal');
 
 /**
  * The table as the migration of `marmeon make:live-table` creates it on MySQL. The backend refuses a table that differs, on first use (D6): its
@@ -116,7 +102,7 @@ export class DatabaseLiveBackend implements LiveBackend {
   readonly #options: DatabaseLiveOptions;
   readonly #clock: Clock;
   readonly #listeners = new Map<(message: LiveMessage) => void, (() => void) | undefined>();
-  #sql: Promise<Sql> | undefined;
+  #sql: Promise<{ sql: Sql; retryDeadlock: Internal['retryDeadlock'] }> | undefined;
   /** The check of the table's shape on MySQL: made once, and again after a failure. */
   #shapeChecked: Promise<void> | undefined;
   /** The highest id delivered (or skipped); undefined while the loop does not run. */
@@ -215,7 +201,7 @@ export class DatabaseLiveBackend implements LiveBackend {
    * reused, so a poller never takes a new row for one it has read. Every polling process runs it about once a minute.
    */
   async prune(): Promise<number> {
-    const { db, sql, driver } = await this.#use();
+    const { db, sql, driver, retryDeadlock } = await this.#use();
     const now = this.#clock.now();
     const affected = async (statement: { execute: (db: Connection<any>) => Promise<{ numAffectedRows?: bigint | undefined }> }) => Number((await statement.execute(db)).numAffectedRows ?? 0n);
     const recent = now - SUPERSEDED_MS;
@@ -234,7 +220,7 @@ export class DatabaseLiveBackend implements LiveBackend {
         // reads its ids with a plain select (a consistent read, no locks) and deletes them by id, which on a large table locks only those rows (a small one may be scanned whole, for a statement of under a millisecond). The same bound repeats in the delete: a row
         // that changed meanwhile stays, and superseded stays superseded.
         const byId = async (ids: { id: number | string }[], bound: ReturnType<Sql>) =>
-          ids.length === 0 ? 0 : untilNoDeadlock(() => affected(sql`delete from live_hints where id in (${sql.join(ids.map((row) => row.id))}) and ${bound}`));
+          ids.length === 0 ? 0 : retryDeadlock(() => affected(sql`delete from live_hints where id in (${sql.join(ids.map((row) => row.id))}) and ${bound}`));
         let gone = await byId(
           (await sql<{ id: number | string }>`select id from live_hints where channel is null and created_at < ${recent} order by id limit ${PRUNE_BATCH}`.execute(db)).rows,
           sql`channel is null and created_at < ${recent}`,
@@ -526,13 +512,13 @@ export class DatabaseLiveBackend implements LiveBackend {
     }
   }
 
-  async #use(): Promise<DatabaseLiveConnection & { sql: Sql }> {
+  async #use(): Promise<DatabaseLiveConnection & { sql: Sql; retryDeadlock: Internal['retryDeadlock'] }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of live.
-    this.#sql ??= import('@marmeon/database').then((module) => module.sql);
-    const [connection, sql] = await Promise.all([this.#connection(), this.#sql]);
+    this.#sql ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(([module, internal]) => ({ sql: module.sql, retryDeadlock: internal.retryDeadlock }));
+    const [connection, { sql, retryDeadlock }] = await Promise.all([this.#connection(), this.#sql]);
     // Before any statement: on MySQL its SQL rests on the exact table the migration creates (`AUTO_INCREMENT` id, byte-exact `channel`).
     if (connection.driver === 'mysql') await this.#requireShape(connection.db);
-    return { ...connection, sql };
+    return { ...connection, sql, retryDeadlock };
   }
 
   /** A failed check is made again on the next call; calls that arrive while one runs share it. */

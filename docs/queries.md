@@ -425,7 +425,7 @@ return ok(imported.value);
 `insertMissing()` writes a catalogue that may already be there. `on` names the columns of one unique index (a `TypeError`
 without it), and a row whose values the table holds is skipped instead of failing, so running it again writes nothing, and two
 calls at the same moment write each row once. The rows are written in the order of their `on` values, so two calls with the same
-keys in another order take the locks in the same order and cannot deadlock (the second still waits for the first's uncommitted rows). A secret column is no `on` column, as it is no column of
+keys in another order take the locks in the same order and cannot deadlock on Postgres (the second still waits for the first's uncommitted rows; MySQL is below). A secret column is no `on` column, as it is no column of
 `findBy()`: it would tell whether a value exists. Every row needs a value in each `on` column, never `null`: a NULL never conflicts, so such a
 row would be written again on every run, and a `TypeError` says so before a statement. It is stamped, chunked and atomic like `insertMany()`. A unique violation on any
 *other* index still throws, with every chunk rolled back: an address that belongs to another account does not pass as "already
@@ -481,6 +481,13 @@ the row's exactly (text with text, and a number or bigint with the same whole nu
 written. It uses no `INSERT IGNORE`, which would also hide other errors. An `on` column that MySQL generates (auto-increment) needs a positive
 whole number in every row, since `0` would become a new id on every run: any other value is a `TypeError`. With `managed: false` only the primary key can be `on`, any
 other columns are refused with D29, and every primary key value in `on` must be a positive whole number: Marmeon cannot tell a key column from an auto-increment one there, so any other value is a `TypeError`.
+
+`insertMissing()` can deadlock on MySQL, also when every call writes its rows in the same order. Two calls with the same keys, or one call and a
+transaction that writes one of the keys, can wait for each other. InnoDB then ends one of them with a deadlock error and rolls back everything it wrote.
+Outside a transaction, `insertMissing()` runs again, at most three times in all, and skips the rows that the other writer committed meanwhile. If the
+third run deadlocks too, you get the deadlock error and the call has written nothing. Inside your own transaction (`connections.transaction()` or
+`using(trx)`), the error reaches you at once, because InnoDB rolled back your whole transaction. You run the transaction again, as
+[On MySQL](transactions.md#on-mysql) describes.
 
 The builder's `returning()`, `onConflict()` and merge are refused with D29 before they are sent, and so is the operator `#`, which
 Kysely accepts as Postgres's XOR: on MySQL `#` starts a comment to the end of the line. XOR on MySQL is `^`.
