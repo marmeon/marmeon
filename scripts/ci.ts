@@ -8,7 +8,7 @@
  *   pnpm run ci --only test --shard 2/3  # a third of the test files (Vitest's --shard) — how ci.yml spreads a suite over runners
  *
  * The suites that need a database start only this repository's `compose.yaml` containers (`marmeon-*`, `docker compose up -d
- * --wait`), never another project's, and the Postgres, Redis and MySQL suites run one after the other: they share their databases.
+ * --wait`), never another project's, and the parts run one after the other.
  * A new check is one more entry in `parts`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';

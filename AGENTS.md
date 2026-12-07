@@ -19,8 +19,9 @@ pnpm check:source                     # the repository rules below
 pnpm run ci                           # everything CI runs; `pnpm ci` without `run` is a clean install, not a check
 ```
 
-Postgres/Redis suites (`pnpm test:pgsql`, `pnpm test:redis`) need `docker compose up -d --wait <service>` and never run at
-the same time — they share their databases.
+Postgres/Redis suites (`pnpm test:pgsql`, `pnpm test:redis`) need `docker compose up -d --wait <service>`. Suites may run in
+parallel: big runs wait for one of two machine-wide test slots (`MARMEON_TEST_SLOTS`), and a test keeps to its own names and
+markers because the servers are shared.
 
 ## Rules that fail CI
 
@@ -82,7 +83,7 @@ By path:
   in logs or errors), then races and ordering. Strings an app developer reads speak to that developer. An import of
   `kysely` belongs in `packages/database/src` only, `@marmeon/<name>/internal` in `packages/*/src` only.
 - Tests: the root of an app whose modules take migrations from the repository's fixtures comes from
-  `workspaceTempDir('marmeon-…')`. Postgres and Redis suites share their databases, so a test matches its own marker.
+  `workspaceTempDir('marmeon-…')`. The servers are shared between parallel runs, so a test uses its own names and matches its own marker.
   Prefer counting work over measuring time.
 - `docs/`: address the reader as "you", present tense, active voice, one idea per sentence; links to other pages are
   relative (`routing.md#route-model-binding`). Details: CONTRIBUTING.md › "Writing documentation".

@@ -174,21 +174,69 @@ see fails in the plain `pnpm test` instead of silently dropping out of the servi
 rule in `scripts/test/services.ts` — do not change the test.
 
 Tests that assert something about wall-clock time (a ratio, an upper bound) live in a file `<name>.timing.test.ts`. These files run
-in the `timing` project on SQLite, after all others and one at a time, so nothing competes with the measurement; they need no
+in the `timing` project on SQLite, after all others and one at a time, so nothing of this run competes with the measurement; they need no
 service, and `pnpm test:pgsql` and its siblings leave them out.
 
 Tests that start processes — a file that, or a relative import it reaches, imports `node:child_process`, starts a nested Vitest,
 imports `vite` as a value or builds a test app with the `ssr` option — run in their own projects, `<services>-process` (for
 example `plain-process`, `pgsql-process`; `--project '*pgsql*'` takes both). They run after the other projects with half as many
-workers as the machine has cores (`MARMEON_TEST_PROCESS_WORKERS` sets the number), a 30 s test timeout and a 60 s hook timeout,
+workers as the machine has cores, or half the run's share under test slots (`MARMEON_TEST_PROCESS_WORKERS` sets the number), a 30 s test timeout and a 60 s hook timeout,
 so what they take depends on their own work, not on the load next to them. The rule is in `scripts/test/services.ts`
 (`startsProcesses`); a new file lands in the right project without being marked.
 
 With `DB_DRIVER=pgsql` and `DB_URL` in the environment, refreshed test apps of any app use Postgres: the role needs the
 right to create databases (one per worker, next to the configured one). Run `test:pgsql` for every change to the database,
-sessions, auth, queues or locks — Postgres finds races SQLite hides. Never run two Postgres, Redis or MySQL suites at once: they share
-their test databases. A session store of the framework is held to the shared suite in
+sessions, auth, queues or locks — Postgres finds races SQLite hides. A session store of the framework is held to the shared suite in
 `packages/session/src/stores/stores.test.ts`, the contract's test: compare and write in one atomic step.
+
+### Test runs side by side
+
+Runs of any suites may run at the same time, in one checkout or in several, against the one set of `compose.yaml` containers. Each
+run tags the databases it creates with its host and process (`MARMEON_TEST_DATABASE_TAG`), drops its own at the end, and then
+drops those of runs on this host whose process is gone. A database that starts with the configured name and an underscore and
+contains `_<tag>_` is swept this way; a database without a tag is never dropped. Remove a database without a tag with
+`docker compose down && docker compose up -d --wait` while nothing runs.
+
+The servers are shared, so a test keeps to its own names:
+
+- Every database, role, user, Redis prefix and S3 root a test creates carries the run's tag or a random part.
+- A test that looks at `pg_stat_activity` or the MySQL `processlist` filters by its own database or marker.
+- No test runs a statement that reaches the whole server, such as `set password` or `set global` in MySQL, `alter system` in Postgres, `SCRIPT FLUSH` or `FLUSHALL` in Redis. Ending a connection (`pg_terminate_backend`, `CLIENT KILL ID`) is fine only for a connection the test opened itself.
+- A test of a guard aims at a nonexistent account or at its own tables, so a guard that lets the statement through harms nothing.
+
+A timing test can fail while another run is working; run its file again alone.
+
+A big local run waits for one of the machine's test slots, so that parallel runs do not starve each other of cores. A run with at
+least 50 test files takes a slot; a smaller one takes none. No run takes a slot in CI (`CI` or `GITHUB_ACTIONS` is `true`), with
+`MARMEON_TEST_SLOTS=0`, in watch mode, or when another run that holds a slot started it. The last case sets `MARMEON_TEST_SLOT_HELD`;
+do not set it by hand.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `MARMEON_TEST_SLOTS` | `2` | The number of slots on the machine; `0` turns slots and the worker share off. |
+| `MARMEON_TEST_SLOT_PORT` | `47130` | The first of the ports on 127.0.0.1 that stand for the slots. |
+| `MARMEON_TEST_SLOT_WAIT` | `1800` | The seconds a run waits for a slot; `0` waits without limit. |
+| `MARMEON_TEST_SLOT_FILES` | `50` | The number of test files from which a run takes a slot. |
+
+A run with slots gets `floor((cores - 1) / slots)` workers for its projects, and half of that, at least one, for the process
+projects. `MARMEON_TEST_SLOTS=1` gives a run all cores but one. `VITEST_MAX_WORKERS` replaces the share for the other projects. A
+run below the file threshold takes no slot but gets the share. Without slots, a run uses half the cores for the process projects.
+
+While every slot is taken, the run prints who holds them, now and every 30 seconds:
+
+```text
+Waiting for a test slot (2 of 2 taken): pid 4711 runs "test --configLoader native --project *pgsql*" in /work/marmeon for 3m12s; pid 4720 runs "test --configLoader native" in /work/marmeon-2 for 0m41s.
+```
+
+A port that is taken by something that is not a run shows as "taken by something unknown", and a port that cannot be bound while
+nobody answers shows as "cannot be bound and nobody answers". On Linux the default port 47130 lies in the range of ephemeral
+ports (32768–60999), where any outgoing connection may hold it; set `MARMEON_TEST_SLOT_PORT` to a free range there. When no slot
+comes free within the wait, the run fails with the same list and the advice: end a run (the message names the pids to `kill`),
+raise `MARMEON_TEST_SLOTS`, set `MARMEON_TEST_SLOTS=0` to run without a slot, or give `MARMEON_TEST_SLOT_WAIT` more seconds (`0` for
+no limit).
+
+A run makes the docs copy of the CLI (`packages/cli/docs`) when it is missing, under a lock (`packages/cli/.docs-ship.lock`), so two runs that start
+together do not write it at the same time. `pnpm build` and `pnpm pack:check` do not take the lock.
 
 ### Benchmarks
 
