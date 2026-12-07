@@ -169,7 +169,7 @@ export class SocialAccounts {
    * user is to be found or made and the app bound no {@link SocialUserProvider}. The accounts are read under a row lock inside a transaction, but
    * what your `UserProvider` and `SocialUserProvider` read inside a caller's repeatable-read transaction (MySQL) is the snapshot of that transaction: call it
    * outside one. On Postgres, inside a repeatable-read or serializable transaction, the locking read of an account throws a serialization error (`40001`) for a row
-   * changed since the snapshot (docs/oauth.md#mysql). See docs/oauth.md#signing-users-in.
+   * changed since the snapshot (docs/oauth.md#storing-tokens). See docs/oauth.md#signing-users-in.
    */
   async signIn(given: SocialUser): Promise<Result<SocialSignIn, SocialSignInError>> {
     const info = verifiedInfo(given);
@@ -265,23 +265,33 @@ export class SocialAccounts {
     try {
       claimed = await this.#auth[ACCOUNT_STILL_CLAIMED]();
     } catch (error) {
-      if (created) await this.#takeOut(userId, record.id, subject.provider).catch(() => {}); // logged there; the original error is the one that counts
+      if (created) await this.#takeOut(record.userId, record.id, subject.provider).catch(() => {}); // logged there; the original error is the one that counts
       throw error;
     }
     if (!claimed) {
-      if (created) await this.#takeOut(userId, record.id, subject.provider);
+      if (created) await this.#takeOut(record.userId, record.id, subject.provider);
       return err({ kind: 'signed-out' });
     }
     if (created) await this.#events.dispatch(new SocialAccountLinked(user, subject.provider, subject.email, social.nickname));
     return ok(this.#summary(record));
   }
 
-  /** Takes the link just written out again (by its id); a failure is logged and thrown: the link may be on without its owner having added it. */
+  /**
+   * Takes the link just written out again (by its id), for the user as the row stores it (`record.userId`: the form `auth.id()` carries may differ).
+   * It is gone only when this call deleted it: a failure, and a row that was already gone (`false`: a parallel unlink took it), are logged and thrown,
+   * since nothing says who removed it and the link may be on without its owner having added it.
+   */
   async #takeOut(userId: AuthUserId, id: number, provider: string): Promise<void> {
+    let removed: boolean;
     try {
-      await removeLinkById(this.#connections, userId, id);
+      removed = await removeLinkById(this.#connections, userId, id);
     } catch (error) {
       this.#logger.error('A provider account was linked for a session that had ended or could not be checked, and taking it out again failed: the link may be on without its owner having added it', { user: userId, provider, error });
+      throw error;
+    }
+    if (!removed) {
+      const error = new Error('The link that was just written was already gone when it was to be taken out again.');
+      this.#logger.error('A provider account was linked for a session that had ended or could not be checked, and the link was already gone when it was to be taken out again (removed by another request): nothing says that this request is what removed it', { user: userId, provider, error });
       throw error;
     }
   }

@@ -330,6 +330,27 @@ describe.each(driversWithMysql)('SocialAccounts link and unlink on %s', (driver)
       expect(w.state.signedIn).toBeUndefined();
     });
 
+    it('takes the link out for the user as the row stores it when auth.id() has another form: signed-out, no row left, no event', async () => {
+      const ada = await w.add({ id: 1 });
+      w.signInAs({ ...ada, id: '01' as unknown as number });
+      w.state.stillClaimed = [false];
+      expect(await w.accounts.link(link('gh-1', 'github', '01'))).toEqual({ ok: false, error: { kind: 'signed-out' } });
+      expect(await providersOf(1)).toEqual([]);
+      expect(w.state.events).toEqual([]);
+      // The stored form (the number the row holds), not the one of `auth.id()`.
+      const lastCall = vi.mocked(removeLinkById).mock.calls.at(-1)!;
+      expect(lastCall[1]).toBe(1);
+    });
+
+    it('throws and logs, and dispatches no event, when the link just written was already gone at the take-out', async () => {
+      w.signInAs(await w.add({ id: 1 }));
+      w.state.stillClaimed = [false];
+      vi.mocked(removeLinkById).mockResolvedValueOnce(false);
+      await expect(w.accounts.link(link('gh-1'))).rejects.toThrow(/already gone/);
+      expect(w.state.logs.some((entry) => entry.level === 'error' && /already gone/.test(entry.message))).toBe(true);
+      expect(w.state.events).toEqual([]);
+    });
+
     it('keeps a link that was there before when the session ended after a repeated link', async () => {
       w.signInAs(await w.add({ id: 1 }));
       await w.accounts.link(link('gh-1'));

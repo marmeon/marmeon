@@ -127,18 +127,19 @@ describe.each(folding)('a database that equates provider ids that differ in case
     expect(w.state.events).toEqual([]);
   });
 
-  it.runIf(driver === 'mysql')('refuses a user id that MySQL matches loosely, for every read and delete by user', async () => {
+  it.runIf(driver === 'mysql')('refuses a user id that MySQL matches loosely with A10, for every read and delete by user, and deletes nothing', async () => {
     // The tokens of user 1 are stored by a store that keeps them: a store that does not answers undefined before it asks the database.
     const storing = new SocialAccountStore(connections, clock, keyed, { registration: true, storeTokens: true });
     expect(await storing.touch(owned, user())).toBe(true);
     expect(await storing.tokens(1 as AuthUserId, 'github')).toMatchObject({ accessToken: 'access', refreshToken: 'refresh' });
     const stored = await rows();
     for (const loose of ['01', '1abc', ' 1', '1.0'] as unknown as AuthUserId[]) {
-      expect(await store.forUser(loose), String(loose)).toEqual([]);
-      expect(await storing.tokens(loose, 'github'), String(loose)).toBeUndefined();
-      expect(await store.remove(loose, 'github', async () => true), String(loose)).toMatchObject({ ok: false, error: { kind: 'not-found' } });
-      expect(await store.removeAll(loose), String(loose)).toBe(0);
-      expect(await removeLinkById(connections, loose, owned), String(loose)).toBe(false);
+      const refused = (promise: Promise<unknown>) => expect(promise, String(loose)).rejects.toThrow(/A10/);
+      await refused(store.forUser(loose));
+      await refused(storing.tokens(loose, 'github'));
+      await refused(store.remove(loose, 'github', async () => true));
+      await refused(store.removeAll(loose));
+      await refused(removeLinkById(connections, loose, owned));
     }
     expect(await rows()).toEqual(stored);
     expect(await store.forUser(1 as AuthUserId)).toHaveLength(1);

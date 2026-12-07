@@ -31,18 +31,20 @@ class Users {
   readonly accounts = new Map<number, Account>();
   /** What a write of the hash also does to the account: an app whose reset writes confirm the address. */
   confirmOnWrite = false;
+  /** How the app hands out the id of a user: another form than the column stores it (`'01'` for 1). */
+  idForm: ((id: number) => number | string) | undefined;
 
   #credentials(account: Account | undefined) {
-    return account && { user: { id: account.id, email: account.email, email_verified_at: account.email_verified_at }, passwordHash: account.hash, sessionKey: account.key };
+    return account && { user: { id: this.idForm?.(account.id) ?? account.id, email: account.email, email_verified_at: account.email_verified_at }, passwordHash: account.hash, sessionKey: account.key };
   }
   async findById(id: number) {
-    return this.#credentials(this.accounts.get(id));
+    return this.#credentials(this.accounts.get(Number(id)));
   }
   async findForSignIn(email: string) {
     return this.#credentials([...this.accounts.values()].find((account) => account.email === email));
   }
   async updatePasswordHash(id: number, hash: PasswordHash, options: { sessionKey?: string } = {}) {
-    const account = this.accounts.get(id);
+    const account = this.accounts.get(Number(id));
     if (account === undefined) return false;
     account.hash = hash;
     if (options.sessionKey !== undefined) account.key = options.sessionKey;
@@ -94,6 +96,7 @@ describe.each(drivers)('a password reset on a booted app on %s removes the linke
   beforeEach(async () => {
     users.accounts.clear();
     users.confirmOnWrite = false;
+    users.idForm = undefined;
     hooks.later = undefined;
     hooks.ran.length = 0;
     // Postgres: a database of its own per run and the pool of the app, so the removal has to join the transaction of the reset to roll back with it.
@@ -159,6 +162,13 @@ describe.each(drivers)('a password reset on a booted app on %s removes the linke
     };
     await expect(resetFor(squatter)).rejects.toThrow('second hook failed');
     // The removal ran first and was rolled back with the rest of the reset.
+    expect(await linked(1)).toBe(1);
+  });
+
+  it('fails the reset and keeps the links when the id of the user is not in the form the column stores it (A10), rather than removing nothing and succeeding', async () => {
+    const squatter = await add({ id: 1, email_verified_at: null });
+    users.idForm = (id) => `0${id}`;
+    await expect(resetFor(squatter)).rejects.toThrow(/A10/);
     expect(await linked(1)).toBe(1);
   });
 });

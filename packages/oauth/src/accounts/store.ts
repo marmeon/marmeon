@@ -1,7 +1,9 @@
 import { Clock, err, inTransaction, ok, type Result } from '@marmeon/core';
 import { Connections, isUniqueViolation, secret, uniqueViolationColumns, type Generated, type RowOf, type Secret } from '@marmeon/database';
 import { DecryptError, Encrypter } from '@marmeon/encryption';
+import { withCode } from '@marmeon/core/internal';
 import type { AuthUserId } from '@marmeon/auth';
+import { OAuthSetupError } from '../config.ts';
 import type { OAuthTokens, SocialUser } from '../definition.ts';
 import { SocialAccountsConfig } from './config.ts';
 
@@ -58,6 +60,21 @@ function isAccount(row: { provider: unknown; provider_id: unknown }, provider: s
 /** Whether a row belongs to `userId`, compared as text: MySQL matches `'05'` and `'5abc'` to user 5 in a numeric column, so every row read by user is checked again here. */
 const ownedBy = (row: { user_id: unknown }, userId: AuthUserId): boolean => String(row.user_id) === String(userId);
 
+/**
+ * The rows the database matched by `userId`, every one of them checked with {@link ownedBy}. A row the database matched that is not
+ * the user's means the id is in another form than the column stores it (`'05'` for a number, an upper-case uuid): a setup error (A10),
+ * never an empty answer, which a deletion would take for "nothing to do". The message names the method and the type of the id, never a row.
+ */
+function ownRows<R extends { user_id: unknown }>(rows: readonly R[], userId: AuthUserId, method: string): readonly R[] {
+  if (rows.every((row) => ownedBy(row, userId))) return rows;
+  throw new OAuthSetupError(
+    withCode(
+      'A10',
+      `SocialAccountStore.${method}() was given a user id (a ${typeof userId}) that matched accounts whose user id is not exactly it: it is not in the form the users table stores the id (a number as text with a leading zero, a uuid in another case on a uuid column). Nothing was read or changed. Pass the id the way the user object and auth.id() carry it; an id that the database matches to no row at all reads as no accounts, so what your UserProvider and SocialUserProvider hand out has to be the stored form. See docs/oauth.md#storing-tokens.`,
+    ),
+  );
+}
+
 function recordOf(row: RowOf<SocialAccountTable>): SocialAccountRecord {
   return {
     id: Number(row.id),
@@ -108,7 +125,7 @@ export class SocialAccountStore {
    * (`FOR UPDATE` on its row, since the caller usually writes it next), and a row that was unlinked since the transaction's snapshot (MySQL,
    * repeatable read) is none; a link that committed since is not seen (a following `create()` answers `taken`). On Postgres, inside a
    * repeatable-read or serializable transaction, the locking read throws a serialization error (`40001`) for a row changed since the snapshot
-   * (docs/oauth.md#mysql). Throws a `TypeError` when the provider or the id is empty, the id is not well-formed text, or it is longer than 255 characters.
+   * (docs/oauth.md#storing-tokens). Throws a `TypeError` when the provider or the id is empty, the id is not well-formed text, or it is longer than 255 characters.
    */
   async find(provider: string, providerId: string): Promise<SocialAccountRecord | undefined> {
     checkName(provider, providerId);
@@ -131,10 +148,13 @@ export class SocialAccountStore {
     return locked !== undefined && isAccount(locked, provider, providerId) ? recordOf(locked) : undefined;
   }
 
-  /** The user's accounts, oldest first. A plain read for display: inside a repeatable-read transaction it may show the snapshot, so nothing is decided on it. */
+  /**
+   * The user's accounts, oldest first. A plain read for display: inside a repeatable-read transaction it may show the snapshot, so nothing is decided on it.
+   * Throws an `OAuthSetupError` (A10) when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens).
+   */
   async forUser(userId: AuthUserId): Promise<readonly SocialAccountRecord[]> {
     const rows = await this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('user_id', '=', userId).orderBy('id', 'asc').execute();
-    return rows.filter((row) => ownedBy(row, userId)).map(recordOf);
+    return ownRows(rows, userId, 'forUser').map(recordOf);
   }
 
   /**
@@ -142,7 +162,7 @@ export class SocialAccountStore {
    * it is never moved), `provider-linked` when this user already has an account at the provider. Throws a `TypeError` when the provider or
    * the provider's id of `user` is empty, the id is not well-formed text, or it is longer than 255 characters, and a plain `Error` (rolling the
    * insert back) when the row it wrote is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column
-   * does not store the provider ID as given (docs/oauth.md#mysql).
+   * does not store the provider ID as given (docs/oauth.md#storing-tokens).
    */
   async create(userId: AuthUserId, user: SocialUser): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> {
     checkName(user.provider, user.id);
@@ -182,7 +202,7 @@ export class SocialAccountStore {
       const rows = await this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('provider', '=', user.provider).where('provider_id', '=', user.id).limit(2).execute();
       const exact = rows.filter((row) => isAccount(row, user.provider, user.id));
       if (exact.length !== 1) {
-        throw new Error('The social account that was just inserted is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column does not store the provider ID as given. See docs/oauth.md#mysql.');
+        throw new Error('The social account that was just inserted is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column does not store the provider ID as given. See docs/oauth.md#storing-tokens.');
       }
       return ok(recordOf(exact[0]!));
     });
@@ -229,12 +249,13 @@ export class SocialAccountStore {
    * provider that is still active. `false` rolls the delete back; so does an `otherMethod` that throws.
    *
    * The user's rows are locked first, so two removals at once cannot both see another account still there. `otherMethod` reads a password
-   * or a passkey outside that lock: removing a passkey at the same moment is a limit, and the password reset remains the way back in.
+   * or a passkey outside that lock: removing a passkey at the same moment is a limit, and the password reset remains the way back in. Throws an
+   * `OAuthSetupError` (A10), and deletes nothing, when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens).
    */
   async remove(userId: AuthUserId, provider: string, otherMethod: (remaining: readonly SocialAccountRecord[]) => Promise<boolean>): Promise<Result<SocialAccountRecord, { kind: 'not-found' } | { kind: 'last-method' }>> {
     return this.#connections.transaction(async () => {
       const db = this.#db();
-      const locked = (await db.selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute()).filter((candidate) => ownedBy(candidate, userId));
+      const locked = ownRows(await db.selectFrom(SOCIAL_ACCOUNTS_TABLE).selectAll().where('user_id', '=', userId).orderBy('id', 'asc').forUpdate().execute(), userId, 'remove');
       const row = locked.find((candidate) => candidate.provider === provider);
       if (row === undefined) return err({ kind: 'not-found' as const });
       await db.deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', '=', row.id).execute();
@@ -246,12 +267,15 @@ export class SocialAccountStore {
 
   /**
    * Deletes every account of the user, whatever it is worth as a way in. It joins the transaction it is called in: the password reset of
-   * an account with an unconfirmed address calls it in its own. Resolves with how many rows went.
+   * an account with an unconfirmed address calls it in its own. Resolves with how many rows went. Throws an `OAuthSetupError` (A10), and
+   * deletes nothing, when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (a
+   * number as text with a leading zero): a reset that could not take the links away does not go through. A form it matches to no row reads as
+   * no accounts, so the ids your providers hand out must be the stored form (docs/oauth.md#storing-tokens).
    */
   async removeAll(userId: AuthUserId): Promise<number> {
     return this.#connections.transaction(async () => {
       const rows = await this.#db().selectFrom(SOCIAL_ACCOUNTS_TABLE).select(['id', 'user_id']).where('user_id', '=', userId).forUpdate().execute();
-      const ids = rows.filter((row) => ownedBy(row, userId)).map((row) => row.id);
+      const ids = ownRows(rows, userId, 'removeAll').map((row) => row.id);
       if (ids.length === 0) return 0;
       const result = await this.#db().deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', 'in', ids).executeTakeFirst();
       return Number(result.numDeletedRows);
@@ -260,8 +284,8 @@ export class SocialAccountStore {
 
   /**
    * The stored tokens of the user's account at `provider`, decrypted; `undefined` when there are none: `OAUTH_STORE_TOKENS` is off (nothing
-   * is read then), or the account has no tokens. Throws `DecryptError` when a token does not decrypt: it was moved to another row, or
-   * its key is no longer in `APP_PREVIOUS_KEYS`. Inside a transaction the row is read under a share lock only: do not write it after in the same transaction. On Postgres, inside a repeatable-read or serializable transaction, a locking read throws a serialization error (`40001`) for a row changed since the snapshot (docs/oauth.md#mysql). See docs/oauth.md#storing-tokens.
+   * is read then), or the account has no tokens. Throws an `OAuthSetupError` (A10) when `userId` is not in the form the users table stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens). Throws `DecryptError` when a token does not decrypt: it was moved to another row, or
+   * its key is no longer in `APP_PREVIOUS_KEYS`. Inside a transaction the row is read under a share lock only: do not write it after in the same transaction. On Postgres, inside a repeatable-read or serializable transaction, a locking read throws a serialization error (`40001`) for a row changed since the snapshot (docs/oauth.md#storing-tokens). See docs/oauth.md#storing-tokens.
    */
   async tokens(userId: AuthUserId, provider: string): Promise<OAuthTokens | undefined> {
     if (!this.#config.storeTokens) return undefined;
@@ -273,7 +297,7 @@ export class SocialAccountStore {
     // Inside a transaction a share lock reads the committed row, not the snapshot of a repeatable-read transaction.
     const row = await (inTransaction() ? query.forShare() : query)
       .execute()
-      .then((found) => found.find((candidate) => ownedBy(candidate, userId) && candidate.provider === provider));
+      .then((found) => ownRows(found, userId, 'tokens').find((candidate) => candidate.provider === provider));
     if (row === undefined || row.access_token === null) return undefined;
     const refreshToken = row.refresh_token === null ? undefined : await this.#encrypter.decrypt(row.refresh_token, contextOf(row.provider, row.provider_id, 'refresh_token'));
     return {
@@ -329,13 +353,16 @@ export class SocialAccountStore {
 /**
  * Deletes the row `id` of `userId` and nothing else, whatever it is worth as a way in: for taking out a link that was just written and
  * must not stay (the session that wrote it ended). Unlike `SocialAccountStore.remove()` it looks for no other way in. Resolves with
- * whether a row went. Not part of the store's API; `SocialAccounts.link()` is its only caller.
+ * whether a row went (`false`: there is none of that id for that user). Throws an `OAuthSetupError` (A10), deleting nothing, when the row is not `userId`'s because the id is
+ * not in the form the column stores it and the database still matches it to the user's rows (docs/oauth.md#storing-tokens). Not part of the store's API; `SocialAccounts.link()` is its only caller.
  */
 export async function removeLinkById(connections: Connections, userId: AuthUserId, id: number): Promise<boolean> {
   return connections.transaction(async () => {
     const db = connections.get<Tables>();
-    const row = await db.selectFrom(SOCIAL_ACCOUNTS_TABLE).select(['id', 'user_id']).where('id', '=', id).forUpdate().executeTakeFirst();
-    if (row === undefined || Number(row.id) !== id || !ownedBy(row, userId)) return false;
+    const row = await db.selectFrom(SOCIAL_ACCOUNTS_TABLE).select(['id', 'user_id']).where('id', '=', id).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+    if (row === undefined || Number(row.id) !== id) return false;
+    // The database matched the row by `userId` and it is not exactly that user's: the id is not in the form the column stores it, and the link would stay (A10).
+    ownRows([row], userId, 'removeLinkById');
     const result = await db.deleteFrom(SOCIAL_ACCOUNTS_TABLE).where('id', '=', row.id).executeTakeFirst();
     return result.numDeletedRows > 0n;
   });
