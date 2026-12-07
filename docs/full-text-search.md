@@ -213,9 +213,10 @@ To take a row out that stays, let `includes()` refuse it and call `index()`.
 ### Keeping writes apart on MySQL
 
 With a provider driver that writes in the transaction, `search.index()` and `search.remove()` take no lock on MySQL, where they take
-one on Postgres. Drivers that write through the queue or after the commit are not affected: they read the rows again after they
-wrote and write once more while the rows changed. The `database` driver does not run on MySQL, and MySQL cannot be selected yet
-([MySQL](database.md#mysql)).
+one on Postgres. Drivers that write through the queue are not affected: the job reads the rows again after it wrote and writes once
+more while the rows changed. A driver that writes after the commit does this for `index()` only. Its `remove()` deletes after the
+commit without reading the rows again, on every database: a removal that lands late can take out the document a newer `index()` of
+the restored row wrote. The `database` driver does not run on MySQL, and MySQL cannot be selected yet ([MySQL](database.md#mysql)).
 
 Without a lock, two writes of one document can interleave. A write that read the row earlier can land after a newer write and
 overwrite it. A row that `includes()` now refuses can come back, and a removed document can return.
