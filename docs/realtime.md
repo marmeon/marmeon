@@ -289,8 +289,8 @@ first hint.
 
 The `database` driver needs its table. Without it the app starts, but `/up/ready` and `marmeon check` (readiness) are red and say
 `marmeon make:live-table && marmeon migrate`. They are red as well for a `live_hints` table whose `id` does not count up for good
-(`AUTOINCREMENT` on SQLite, an identity or serial column on Postgres, `AUTO_INCREMENT` on MySQL): a table made by hand with a plain `integer primary key` would hand out
-the id of a deleted row again, and a process would skip the new hint. Create the table again from the migration of the command.
+(on SQLite the table's only primary key, declared `INTEGER` and `AUTOINCREMENT`; an identity or serial column on Postgres; `AUTO_INCREMENT` on MySQL): a table made by hand with a plain `integer primary key` would hand out
+the id of a deleted row again, and a process would skip the new hint. Give the table the shape of the migration of the command ([the database driver](#the-database-driver) says how).
 
 ### Limits
 
@@ -349,6 +349,14 @@ While polls fail, such as when the database is down, the streams stay open, the 
 A row that is deleted can no longer be read. A process deletes the rows of ended sessions, and the hints a newer one of their channel replaced, once they are five minutes old. So a process whose polls pause for four minutes or more may find rows gone that it never read. The pause can come from failed polls, a query that hangs, or a frozen process. A table made anew (`migrate:fresh`) loses its rows the same way. Once polling works again, the process tells every open stream to connect anew. The browser checks each stream and loads what has moved. A session that ended meanwhile is noticed at that check, not only when the stream's maximum time (`LIVE_MAX_STREAM_SECONDS`) runs out. The four minutes leave one minute for the difference between the clocks of your processes and the time an insert takes. If the clocks differ by more, a shorter pause can cost rows without that signal.
 
 Two cases give no such signal. An id that never shows up (often a rolled-back insert) is waited for ten seconds and then given up. The next hint tells every prop to reload, but no stream connects anew, so a hint or an `end` behind that id may go unheard. A process also finds a table made anew only through the table's id counter. A role that cannot read the counter (on Postgres, one without `SELECT` on the id sequence) notices nothing, as [MySQL](#mysql) describes for that database. Your app must not depend on every `end` arriving: the stream's maximum time bounds one that went missing.
+
+On every database, readiness tells a table that is missing from a table that exists without its `id` column. Both say D6: the first
+tells you to run `marmeon make:live-table && marmeon migrate`. A table of another shape, and an `id` that does not count up (H7), need
+the shape the migration of `marmeon make:live-table` creates. Give the table that shape, for example in a new migration that drops
+`live_hints` and creates it as that migration's `up()` does (its rows are short-lived hints, nothing worth keeping). If that migration never
+ran, drop the table and run `marmeon migrate`. On SQLite, the `id` must be the table's only primary key, declared `INTEGER`, and
+`AUTOINCREMENT`. On Postgres, a role that lacks `SELECT` on the columns the driver reads, `INSERT` on the ones it writes (`channel`, `message`, `created_at`) or `DELETE` on the table gets D6 with the grants it lacks (a role without `USAGE` on the schema does not see the table at all and gets the message for a missing one). On MySQL, a table without `id` gets the difference and the statement that fixes it, like any other difference from the
+migration.
 
 ### MySQL
 
