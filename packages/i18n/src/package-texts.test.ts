@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createApplication } from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
@@ -6,7 +6,7 @@ import { HttpServiceProvider } from '@marmeon/http';
 import { marmeon } from '@marmeon/vite';
 import { SessionServiceProvider } from '@marmeon/session';
 import { createServer } from 'vite';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { I18nServiceProvider, Translator } from './index.ts';
 import { createMessageLoader } from './loader.ts';
@@ -115,6 +115,18 @@ describe('lang/<namespace>/<locale>.ts — the app rewords a package’s texts k
     await expect(boot({ files: { 'lang/status/en.ts': `export default 'x';` } })).rejects.toThrow(/must export an object of messages/);
   });
 
+  it('checks an override against the package’s English file in any spelling', async () => {
+    await expect(
+      boot({ packageFiles: { 'dist/lang/EN.js': EN, 'dist/lang/de.js': DE }, files: { 'lang/status/de.ts': `export default { entries: { count: 'Einträge' } };` } }),
+    ).rejects.toThrow(/drops the placeholder \{count\}/);
+  });
+
+  it('lays an override in another spelling over the package’s file of that locale', async () => {
+    const { text } = await boot({ packageFiles: { 'dist/lang/en.js': EN, 'dist/lang/DE.js': DE }, files: { 'lang/status/de.ts': `export default { title: 'Lage' };` } });
+    expect(text('status.title', 'de')).toBe('Lage');
+    expect(text('status.saved', 'de', { name: 'A' })).toBe('A gespeichert.');
+  });
+
   it('a locale the package lacks is the app’s own translation, without the placeholder check', async () => {
     const { text } = await boot({ files: { 'lang/status/fr.ts': `export default { title: 'Etat', saved: 'Enregistre.' };` }, env: { APP_LOCALES: 'en,de,fr' } });
     expect(text('status.title', 'fr')).toBe('Etat');
@@ -171,6 +183,25 @@ describe('lang/<namespace>/<locale>.ts — the app rewords a package’s texts k
     });
     expect(text('status.title', 'fr')).toBe('Status');
     expect(text('status.title')).toBe('Status');
+  });
+
+  describe('with two language files for one locale', () => {
+    let caseInsensitive = true;
+    beforeAll(() => {
+      const probe = realpathSync(tempDir('marmeon-package-texts-case-'));
+      writeFileSync(join(probe, 'probe'), '');
+      caseInsensitive = existsSync(join(probe, 'PROBE'));
+    });
+
+    it('stops the start for a package with two language files for one locale', async ({ skip }) => {
+      skip(caseInsensitive);
+      // Both paths, in the order the file system lists them.
+      const error = await boot({ packageFiles: { ...PACKAGE_FILES, 'dist/lang/DE.js': DE } }).then(
+        () => undefined,
+        (caught: unknown) => caught as Error,
+      );
+      expect(error?.message).toMatch(/has two language files for one locale: .*dist\/lang\/DE\.js and .*dist\/lang\/de\.js\. Keep one file per locale\./);
+    });
   });
 
   it('is defined once per locale', async () => {
@@ -257,6 +288,15 @@ describe('the texts of a package in the browser', () => {
 
   it('are the same as the server\'s for a package without an entry, in the app\'s own module', async () => {
     await same({ files: OVERRIDES }, 'virtual:marmeon/lang');
+  });
+
+  it('are the same as the server\'s with overrides in another spelling than the package\'s files', async () => {
+    const files = {
+      'lang/status/EN.ts': `export default { title: 'Health', entries: { count: '{count} items' } };`,
+      'lang/status/De.ts': `export default { title: 'Lage' };`,
+      'lang/status/fr.ts': `export default { title: 'Etat' };`,
+    };
+    await same({ files }, 'virtual:marmeon/lang');
   });
 
   it('show the override, not the package\'s wording', async () => {

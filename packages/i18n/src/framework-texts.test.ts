@@ -36,6 +36,12 @@ describe('lang/marmeon — the app rewords and translates the framework’s text
     expect(text('marmeon.errors.csrf')).toBe('CSRF token mismatch.');
   });
 
+  it('rewords German over the framework’s German when APP_LOCALES spells it DE', async () => {
+    const { text } = await boot({ 'lang/marmeon/de.ts': `export default { status: { '404': 'Seite weg' } };` }, { APP_LOCALES: 'en,DE' });
+    expect(text('marmeon.status.404', 'DE')).toBe('Seite weg');
+    expect(text('marmeon.status.403', 'DE')).toBe('Zugriff verweigert');
+  });
+
   it('leaves German as the framework has it when the app has no file for it', async () => {
     const { text } = await boot({ 'lang/marmeon/en.ts': `export default { status: { '404': 'Nothing here' } };` }, { APP_LOCALES: 'en,de' });
     expect(text('marmeon.status.404', 'de')).toBe('Nicht gefunden');

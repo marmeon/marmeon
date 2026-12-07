@@ -1,5 +1,5 @@
 import { dayOptions, formatParts, LocaleFormats, MessageSyntaxError, parseMessage, type Part } from './format.ts';
-import { baseLanguage } from './locale.ts';
+import { baseLanguage, localeKey } from './locale.ts';
 import type { Translate } from './messages.ts';
 
 /** Numbers, dates and relative times for one locale — `Intl`, with its formatters reused. */
@@ -70,23 +70,38 @@ function zoneKey(locale: string, timeZone: string | undefined): string {
 /**
  * Messages of several locales, by namespace — looked up by key (`auth.login.title`) in a locale, else its language
  * (`de-AT` → `de`), else the fallback locale. Messages are parsed when added (a malformed one fails then, with its
- * key and file), and only read afterwards: one catalog serves every request, the locale is the caller's.
+ * key and file), and only read afterwards: one catalog serves every request, the locale is the caller's. Locales are matched
+ * case-insensitively (`DE` finds `de`).
  */
 export class Catalog {
   readonly fallback: string;
-  readonly #messages = new Map<string, Map<string, Map<string, Entry>>>(); // locale → namespace → key → entry
+  readonly #messages = new Map<string, Map<string, Map<string, Entry>>>(); // locale key → namespace → key → entry
+  readonly #spelling = new Map<string, string>(); // locale key → the spelling `locales()` shows
+  readonly #fallbackKeys: readonly string[];
   readonly #formats = new Map<string, LocaleFormats>();
   readonly #formatters = new Map<string, Formatter>();
 
   constructor({ fallback }: { fallback: string }) {
     this.fallback = fallback;
+    this.#fallbackKeys = [localeKey(fallback), baseLanguage(localeKey(fallback))].filter((candidate) => candidate !== undefined);
   }
 
-  /** Adds a namespace's messages in `locale` (a module's `lang/<locale>.ts`). `source` names the file in errors. */
+  /**
+   * Adds a namespace's messages in `locale` (a module's `lang/<locale>.ts`). `source` names the file in errors. Throws `MessageError`
+   * when `namespace` already has messages in `locale` or in another spelling of it (`de` and `DE`).
+   */
   add(locale: string, namespace: string, messages: unknown, source = `${namespace} (${locale})`): this {
     if (!/^[\w-]+$/.test(namespace)) throw new MessageError(`Invalid namespace "${namespace}" in ${source}.`);
-    const namespaces = this.#messages.get(locale) ?? new Map<string, Map<string, Entry>>();
-    if (namespaces.has(namespace)) throw new MessageError(`The ${namespace} messages in ${locale} are defined twice (${source}).`);
+    const code = localeKey(locale);
+    const namespaces = this.#messages.get(code) ?? new Map<string, Map<string, Entry>>();
+    if (namespaces.has(namespace)) {
+      const earlier = this.#spelling.get(code)!;
+      throw new MessageError(
+        earlier === locale
+          ? `The ${namespace} messages in ${locale} are defined twice (${source}).`
+          : `The ${namespace} messages in ${locale} are defined twice (${source}; ${earlier} and ${locale} are one locale).`,
+      );
+    }
     const entries = new Map<string, Entry>();
     const walk = (tree: unknown, path: string) => {
       if (typeof tree !== 'object' || tree === null || Array.isArray(tree)) {
@@ -109,24 +124,32 @@ export class Catalog {
     };
     walk(messages, '');
     namespaces.set(namespace, entries);
-    this.#messages.set(locale, namespaces);
+    this.#messages.set(code, namespaces);
+    if (!this.#spelling.has(code)) this.#spelling.set(code, locale);
+    return this;
+  }
+
+  /** @internal Names `locale` in this spelling, when it has messages (in any spelling): what {@link Catalog.locales} then shows. */
+  spell(locale: string): this {
+    const code = localeKey(locale);
+    if (this.#messages.has(code)) this.#spelling.set(code, locale);
     return this;
   }
 
   /** @internal Adds a namespace's messages in `locale`, in place of the ones it has (the framework's texts with an app's wording). */
   replace(locale: string, namespace: string, messages: unknown, source = `${namespace} (${locale})`): this {
-    this.#messages.get(locale)?.delete(namespace);
+    this.#messages.get(localeKey(locale))?.delete(namespace);
     return this.add(locale, namespace, messages, source);
   }
 
-  /** The locales with messages. */
+  /** The locales with messages, each in the spelling it was added in; `spell` renames it, and on the server that is the spelling of `Locales`. */
   locales(): string[] {
-    return [...this.#messages.keys()];
+    return [...this.#messages.keys()].map((code) => this.#spelling.get(code)!);
   }
 
   /** @internal The namespaces `locale` has messages for. */
   namespaces(locale: string): string[] {
-    return [...(this.#messages.get(locale)?.keys() ?? [])];
+    return [...(this.#messages.get(localeKey(locale))?.keys() ?? [])];
   }
 
   #find(locale: string, key: string): Entry | undefined {
@@ -134,7 +157,8 @@ export class Catalog {
     if (dot === -1) return undefined;
     const namespace = key.slice(0, dot);
     const path = key.slice(dot + 1);
-    for (const candidate of new Set([locale, baseLanguage(locale), this.fallback, baseLanguage(this.fallback)])) {
+    const code = localeKey(locale);
+    for (const candidate of new Set([code, baseLanguage(code), ...this.#fallbackKeys])) {
       const entry = candidate === undefined ? undefined : this.#messages.get(candidate)?.get(namespace)?.get(path);
       if (entry) return entry;
     }

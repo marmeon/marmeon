@@ -14,13 +14,40 @@ export function baseLanguage(locale: string): string | undefined {
 }
 
 /**
+ * The identity of a locale: tags are case-insensitive, so `de-AT`, `de-at` and `DE-AT` are one locale. What catalogs and lookups
+ * key by; what an app sees keeps its spelling.
+ */
+export function localeKey(locale: string): string {
+  // ASCII only, as BCP 47 has it: `toLowerCase()` would fold U+212A (the Kelvin sign) to `k`.
+  return locale.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/** Every locale of `locales` once, in the spelling it has first, in order. */
+export function uniqueLocales(locales: readonly string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const locale of locales) if (!seen.has(localeKey(locale))) seen.set(localeKey(locale), locale);
+  return [...seen.values()];
+}
+
+/** The first two spellings of one locale in `locales` (`en-US`, `en-us`) — a locale repeated in one spelling is no pair. */
+export function twoSpellings(locales: readonly string[]): readonly [string, string] | undefined {
+  const first = new Map<string, string>();
+  for (const locale of locales) {
+    const earlier = first.get(localeKey(locale));
+    if (earlier === undefined) first.set(localeKey(locale), locale);
+    else if (earlier !== locale) return [earlier, locale];
+  }
+  return undefined;
+}
+
+/**
  * The supported locale `value` names, in the spelling of `supported` (`DE` → `de`) — or undefined. The only way a
  * value from outside (a session, a header, a form) becomes a locale: anything not in the list is no locale at all.
  */
 export function supportedLocale(value: unknown, supported: readonly string[]): string | undefined {
   if (!isLanguageTag(value)) return undefined;
-  const wanted = value.toLowerCase();
-  return supported.find((locale) => locale.toLowerCase() === wanted);
+  const wanted = localeKey(value);
+  return supported.find((locale) => localeKey(locale) === wanted);
 }
 
 /** At most this many languages of an `Accept-Language` header are considered (the header is the client's). */
@@ -52,7 +79,7 @@ export function negotiateLocale(header: string | null | undefined, supported: re
     const base = baseLanguage(tag);
     const language = base ? supportedLocale(base, supported) : undefined;
     if (language) return language;
-    const region = supported.find((locale) => baseLanguage(locale)?.toLowerCase() === tag.toLowerCase());
+    const region = supported.find((locale) => localeKey(baseLanguage(locale) ?? '') === localeKey(tag));
     if (region) return region;
   }
   return undefined;
