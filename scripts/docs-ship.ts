@@ -9,7 +9,8 @@
  *
  * `file` is relative to the package (`docs/routing.md`, `UPGRADING.md`), `title` is the page's `#` heading.
  */
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { DocsDefinition } from '../apps/website/docs.config.ts';
@@ -39,8 +40,9 @@ export async function expectedDocs(root: string): Promise<Map<string, Buffer>> {
   const docs = ((await import(pathToFileURL(join(root, 'apps/website/docs.config.ts')).href)) as { default: DocsDefinition }).default;
   const version = (JSON.parse(readFileSync(join(root, 'packages/cli/package.json'), 'utf8')) as { version: string }).version;
   const index = docsIndex(docs, files, version);
-  files.set('docs/index.json', Buffer.from(`${JSON.stringify(index, null, 2)}\n`));
+  // index.json goes last: its presence tells a second run that every page is written (see `shipOnce`).
   files.set('docs/llms.txt', Buffer.from(llmsText(index.sections)));
+  files.set('docs/index.json', Buffer.from(`${JSON.stringify(index, null, 2)}\n`));
   return files;
 }
 
@@ -50,9 +52,146 @@ export async function shipDocs(root: string, target: string): Promise<string[]> 
   for (const name of SHIPPED) rmSync(join(target, name), { recursive: true, force: true });
   for (const [path, bytes] of files) {
     mkdirSync(dirname(join(target, path)), { recursive: true });
-    writeFileSync(join(target, path), bytes);
+    // The marker is renamed into place, so a reader that finds it never finds a half-written file.
+    if (path === 'docs/index.json') {
+      writeFileSync(join(target, `${path}.tmp`), bytes);
+      renameSync(join(target, `${path}.tmp`), join(target, path));
+    } else writeFileSync(join(target, path), bytes);
   }
   return [...files.keys()];
+}
+
+export type ShipOnceOptions = {
+  /** Whether the process with this id still runs; the default asks the operating system. */
+  isAlive?: (pid: number) => boolean;
+  /** Waits between two looks at the lock; the default sleeps for `pollMilliseconds`. */
+  sleep?: (milliseconds: number) => Promise<void>;
+  pollMilliseconds?: number;
+  timeoutMilliseconds?: number;
+  /** Test seam: moves the fresh lock directory onto the lock path; the default is `renameSync`. */
+  rename?: (from: string, to: string) => void;
+};
+
+/** Only ESRCH proves the process gone; any other answer (EPERM, an invalid pid, …) keeps the lock. */
+const processAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+};
+
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code;
+
+/**
+ * Runs `ship` once for the vitest runs of one checkout that start together (`scripts/test/ship-docs.ts`; `pnpm build` and
+ * `pnpm pack:check` call `shipDocs` directly and are not guarded). A run takes `<target>/.docs-ship.lock` by writing its `pid` into
+ * a fresh directory `<lock>.new-*` and renaming that onto the lock path, so the lock never exists without its pid and only one
+ * rename wins. The others wait until `docs/index.json` exists — `shipDocs` writes it last and renames it into place — or the lock
+ * names a process that is gone. One waiter takes such a lock over, holding `<lock>.takeover` exclusively and checking again that
+ * it still names the same dead process. A lock without a readable pid is not ours to judge: waiters time out and name it.
+ * A lock is deleted by renaming it to `<lock>.gone-*` first, so the lock path is never an empty directory. Returns at once when
+ * `docs/index.json` is already there.
+ */
+export async function shipOnce(target: string, ship: () => Promise<unknown>, options: ShipOnceOptions = {}): Promise<void> {
+  const { isAlive = processAlive, pollMilliseconds = 100, timeoutMilliseconds = 120_000 } = options;
+  const sleep = options.sleep ?? ((milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
+  const index = join(target, 'docs/index.json');
+  const lock = join(target, '.docs-ship.lock');
+  const takeover = `${lock}.takeover`;
+  const pidFile = join(lock, 'pid');
+  const rename = options.rename ?? renameSync;
+
+  /** `undefined`: no lock. `'live'`: keep waiting. Otherwise the pid of a dead holder, which the takeover checks again. */
+  const lockState = (): string | undefined => {
+    let text: string;
+    try {
+      text = readFileSync(pidFile, 'utf8');
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT') return 'live'; // unreadable is not gone
+      try {
+        lstatSync(lock);
+        return 'live'; // something is there without a pid: only outside hands make that
+      } catch (statError) {
+        return codeOf(statError) === 'ENOENT' ? undefined : 'live';
+      }
+    }
+    const pid = Number(text);
+    if (!Number.isInteger(pid) || pid <= 0) return 'live';
+    return isAlive(pid) ? 'live' : String(pid);
+  };
+
+  /** Makes the lock with its pid inside; false when the lock path is taken. */
+  const acquire = (): boolean => {
+    const fresh = mkdtempSync(`${lock}.new-`);
+    try {
+      writeFileSync(join(fresh, 'pid'), String(process.pid));
+      rename(fresh, lock);
+      return true;
+    } catch (error) {
+      rmSync(fresh, { recursive: true, force: true });
+      if (['ENOTEMPTY', 'EEXIST', 'ENOTDIR', 'EISDIR'].includes(codeOf(error) ?? '')) return false;
+      throw error;
+    }
+  };
+
+  /** Moves the lock away under a name of its own before deleting it: deleting in place would leave the lock path an empty directory that a rename onto it replaces. */
+  const removeLock = (): void => {
+    const gone = `${lock}.gone-${process.pid}-${randomUUID()}`;
+    try {
+      renameSync(lock, gone);
+    } catch (error) {
+      if (codeOf(error) === 'ENOENT') return;
+      throw error;
+    }
+    rmSync(gone, { recursive: true, force: true });
+  };
+
+  /** Replaces the lock of the dead process `dead` by ours; false when someone else was quicker. */
+  const takeOver = (dead: string): boolean => {
+    try {
+      mkdirSync(takeover);
+    } catch (error) {
+      if (codeOf(error) !== 'EEXIST') throw error;
+      return false;
+    }
+    try {
+      if (lockState() !== dead) return false;
+      removeLock();
+      return acquire();
+    } finally {
+      rmSync(takeover, { recursive: true, force: true });
+    }
+  };
+
+  /** Removes the lock only when it still names this process. */
+  const releaseOwn = (): void => {
+    try {
+      if (readFileSync(pidFile, 'utf8') === String(process.pid)) removeLock();
+    } catch (error) {
+      if (codeOf(error) !== 'ENOENT') throw error;
+    }
+  };
+
+  let waited = 0;
+  for (;;) {
+    if (existsSync(index)) return;
+    const state = lockState();
+    const owned = state === undefined ? acquire() : state === 'live' ? false : takeOver(state);
+    if (!owned) {
+      if (waited >= timeoutMilliseconds) throw new Error(`docs-ship: ${lock} (or ${takeover}) is held by another run for more than ${timeoutMilliseconds / 1000} s — remove them if no run is left`);
+      await sleep(pollMilliseconds);
+      waited += pollMilliseconds;
+      continue;
+    }
+    try {
+      if (!existsSync(index)) await ship();
+    } finally {
+      releaseOwn();
+    }
+    return;
+  }
 }
 
 /** `docs/index.json` (format 1) of `definition` over `files` (path relative to the package → bytes): every listed page has to be among them. */
