@@ -235,6 +235,14 @@ describe('this repository', () => {
     expect(using.filter((file) => !selection.get(file)!.has('mysql'))).toEqual([]);
   });
 
+  it('runs the table suite that has MySQL cases on MySQL: its fixture spells the variable in pieces, the test names it', () => {
+    expect(selection.get('packages/table/src/search-drivers.test.ts')!.has('mysql')).toBe(true);
+    // The fixture's helper is one of the names the check above looks for, so every table test that uses it is checked there.
+    const fixture = readFileSync(join(repo, 'packages/table/src/__fixtures__/app.ts'), 'utf8');
+    expect(fixture).toContain(`export const drivers${'With'}Mysql`);
+    expect(fixture).not.toContain(SERVICE_VARIABLES.mysql);
+  });
+
   it('runs the queue suites that have MySQL cases on MySQL: the contract, the claims, the failed jobs, the apps with a MySQL cache and the stub migrations', () => {
     for (const file of [
       'packages/queue/src/drivers/drivers.test.ts',

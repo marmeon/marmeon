@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Gate, PolicyClass } from '@marmeon/auth';
 import { cursorPaginate, outsideTransaction, paginate, sql, type Connection, type CursorEncrypter, type SelectQuery } from '@marmeon/database';
-import { leaveOutSelections, selectionsOf } from '@marmeon/database/internal';
+import { driverOf, leaveOutSelections, selectionsOf, unknownDriver } from '@marmeon/database/internal';
 import { SystemClock, type Clock, type Translator } from '@marmeon/core';
 import { json, RedirectResult, type JsonResult } from '@marmeon/http';
 import { ACTION_HEADER, isConflictResult, isJsonResult, isRedirectResult, PAGE_HEADER } from '@marmeon/http/internal';
@@ -604,9 +604,11 @@ export class DataTables {
           `Table "${definition.name}": the column '${value[0]}' is a value its query selects — it can be shown and sorted by, not searched: the search runs in the query's WHERE, which cannot see it. Or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be searched.`,
         );
       }
-      // Cast to text: a number column is searched as its digits (Postgres has no `lower(integer)`).
-      const pattern = `%${state.search.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      query = query.where((eb) => eb.or(searched.map(([, col]) => sql<boolean>`lower(cast(${sql.ref(col.ref)} as text)) like ${pattern} escape '\\'`)));
+      // Cast to text: a number column is searched as its digits (Postgres has no `lower(integer)`). `!` escapes, not a backslash:
+      // a backslash is MySQL's own escape in text, so a one-character `escape` of it is no portable literal.
+      const pattern = `%${state.search.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
+      const text = textType(driverOf(this.#db));
+      query = query.where((eb) => eb.or(searched.map(([, col]) => sql<boolean>`lower(cast(${sql.ref(col.ref)} as ${text})) like ${pattern} escape '!'`)));
     }
     return query;
   }
@@ -662,6 +664,20 @@ export class DataTables {
         return `${url('export', 'tableExport', name)}${search ? `?${search}` : ''}`;
       },
     };
+  }
+}
+
+/** The type a search casts a value to: MySQL has no `cast(… as text)`. */
+function textType(driver: 'sqlite' | 'pgsql' | 'mysql' | undefined) {
+  switch (driver) {
+    case 'mysql':
+      return sql.raw('char');
+    case 'sqlite':
+    case 'pgsql':
+    case undefined:
+      return sql.raw('text');
+    default:
+      return unknownDriver(driver);
   }
 }
 

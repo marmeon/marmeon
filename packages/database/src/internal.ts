@@ -14,6 +14,6 @@ export { watchMigrations } from './migrations/watch.ts';
 export { tableColumns } from './introspection.ts';
 export { tableHasColumn } from './schema-columns.ts';
 export { isMigratorTable } from './migration-state.ts';
-export { nowOf } from './schema-resolver.ts';
-export { requireDriver } from './supported-driver.ts';
+export { driverOf, nowOf } from './schema-resolver.ts';
+export { requireDriver, unknownDriver } from './supported-driver.ts';
 export { requireMysqlTables, type MysqlColumnShape, type MysqlTableShape } from './mysql-table-shape.ts';

@@ -141,18 +141,20 @@ export class NoteSearch {
   }
 
   search(userId: number, term: string) {
-    const pattern = `%${term.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const pattern = `%${term.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
     return this.#db
       .selectFrom('notes')
       .select(['id', 'title'])
       .where('user_id', '=', userId)
-      .where(sql<boolean>`lower(title) like ${pattern} escape '\\'`)
+      .where(sql<boolean>`lower(title) like ${pattern} escape '!'`)
       .orderBy('title')
       .orderBy('id')
       .execute();
   }
 }
 ```
+
+The pattern escapes `!`, `%` and `_` with `!` and names it in `escape '!'`. Do not use a backslash there: MySQL reads a backslash in text as its own escape, so `escape '\'` is an unterminated string on it. MySQL cannot be selected yet, see [MySQL](database.md#mysql).
 
 `sql` is Kysely's template, so your app needs no import of Kysely itself. A value in the template, such as `${pattern}`, is sent
 as a parameter and never becomes part of the SQL text. `sql.raw()` is the exception: it puts a string into the SQL as it is, so

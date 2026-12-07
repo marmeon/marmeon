@@ -97,8 +97,8 @@ export class ProfileDirectory implements RouteBinder<Profile> {
       .select(['users.id', 'users.public_id', 'users.name', 'users.avatar_path'])
       .with('login_activity', { as: 'activity' }, (activity) => activity.select('last_login_at'));
     if (q) {
-      const pattern = `%${q.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      query = query.where(sql<boolean>`lower(users.name) like ${pattern} escape '\\'`);
+      const pattern = `%${q.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
+      query = query.where(sql<boolean>`lower(users.name) like ${pattern} escape '!'`);
     }
     const direction = sort.startsWith('-') ? 'desc' : 'asc';
     query = sort.endsWith('name') ? query.orderBy('users.name', direction).orderBy('users.id', direction) : query.orderBy('users.id', direction);

@@ -1,6 +1,6 @@
 import { can, Gate, type Auth, type Authenticated } from '@marmeon/auth';
 import { withRequestGuard } from '@marmeon/auth/internal';
-import { Clock, createApplication, defineModule, Logger, Translator, type Application } from '@marmeon/core';
+import { Clock, createApplication, defineModule, Logger, Translator, Application } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, Repository, sql, type QueryEvent } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
@@ -18,7 +18,11 @@ import './schema.ts';
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`). */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 export const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
-export type TestDriver = (typeof drivers)[number];
+/** MySQL runs when the variable named in `test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test. */
+export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
+/** The drivers of a suite that also runs on MySQL: the file that uses it names the variable of `test:mysql` itself. */
+export const driversWithMysql = MYSQL_URL ? ([...drivers, 'mysql'] as const) : drivers;
+export type TestDriver = (typeof driversWithMysql)[number];
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
@@ -1013,9 +1017,10 @@ export interface TableTestApp {
   close(): Promise<void>;
 }
 
-/** A fresh database per app: SQLite in memory, or a new Postgres database (dropped by `close()`). */
-async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
+/** A fresh database per app: SQLite in memory, or a new Postgres or MySQL database (dropped by `close()`). */
+async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, string>; drop: () => Promise<void>; url?: string }> {
   if (driver === 'sqlite') return { env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' }, drop: async () => {} };
+  if (driver === 'mysql') return freshMysqlDatabase();
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL! } }, root: '/', logger: silent });
   await sql`create database ${sql.id(name)}`.execute(admin.get());
@@ -1025,6 +1030,26 @@ async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, 
     env: { DB_MANAGED: 'false', DB_DRIVER: 'pgsql', DB_URL: url.href, DB_POOL_MAX: '3' },
     drop: async () => {
       await sql`drop database ${sql.id(name)} with (force)`.execute(admin.get());
+      await admin.destroy();
+    },
+  };
+}
+
+/**
+ * A new MySQL database, dropped by `drop()`. An app cannot select MySQL yet, so the app runs on SQLite's settings and the `Connections`
+ * override in `tableApp` puts the MySQL connection in its place.
+ */
+async function freshMysqlDatabase(): Promise<{ env: Record<string, string>; drop: () => Promise<void>; url: string }> {
+  const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const admin = new Connections({ connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } }, root: '/', logger: silent });
+  await sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin.get());
+  const url = new URL(MYSQL_URL!);
+  url.pathname = `/${name}`;
+  return {
+    env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' },
+    url: url.href,
+    drop: async () => {
+      await sql`drop database ${sql.id(name)}`.execute(admin.get());
       await admin.destroy();
     },
   };
@@ -1066,6 +1091,10 @@ export async function tableApp(driver: TestDriver, options: { readonly translato
   }, {
     env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
     override: (container) => {
+      // The provider refuses MySQL for an app: the app's connections are built here.
+      if (database.url !== undefined) {
+        container.singleton(Connections, (c) => new Connections({ connections: { default: { driver: 'mysql', url: database.url!, poolMax: 3, managed: false } }, root: c.make(Application).root, logger: silent, app: c.make(Application), now: () => c.make(Clock).now() }));
+      }
       container.instance(Logger, silent);
       container.instance(Recorder, recorder);
       // A translator speaking the request's `x-test-locale` (English without it).
@@ -1126,6 +1155,7 @@ export async function tableApp(driver: TestDriver, options: { readonly translato
   const insert: TableTestApp['insert'] = async (rows) => {
     if (rows.length === 0) return;
     for (let at = 0; at < rows.length; at += 200) await db.insertInto('members').values(rows.slice(at, at + 200) as never).execute();
+    // Postgres keeps its own counter for `id`, so it is set past the ids inserted above. An insert with an id moves MySQL's `auto_increment` on its own.
     if (driver === 'pgsql') await sql`select setval(pg_get_serial_sequence('members', 'id'), (select max(id) from members))`.execute(db);
   };
   await insert(MEMBERS);

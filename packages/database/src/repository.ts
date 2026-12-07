@@ -402,6 +402,25 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     }
   }
 
+  /**
+   * @internal What `exists()` and `unique()` of @marmeon/validation compare `column` with, for `value`. `undefined` off MySQL: compare
+   * `value` as it is. On MySQL, which compares a number with text as numbers (`'5abc' = 5`): the value in the form of the column and a
+   * check of what a row stores; `none` when no stored value can be `value`; `unsupported` (the column's type) when the column's type
+   * cannot be compared exactly. `value` is what to ask the server for in every case.
+   */
+  async exactComparison(column: string, value: unknown): Promise<{ readonly value: unknown; readonly matches?: (stored: unknown) => boolean; readonly none?: true; readonly unsupported?: string } | undefined> {
+    if (metadataOf(this.#db)?.driver !== 'mysql') return undefined;
+    const kind = await this.#kind(column);
+    const type = metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '';
+    const keyClass = keyClassOf(kind, type);
+    if (keyClass === undefined) return { value, unsupported: type };
+    // A number on a text column is its canonical string, as `String()` writes it.
+    const given = keyClass === 'text' && typeof value === 'number' && Number.isFinite(value) ? String(value) : value;
+    const key = mysqlKey(keyClass, given);
+    if (key === undefined) return { value, none: true };
+    return { value: keyClass === 'decimal' ? this.#decimalBound(column)(key) : key, matches: (stored) => sameMysqlKey(keyClass, key, stored) };
+  }
+
   async exists(id: PrimaryKeyOf<T, DB>): Promise<boolean> {
     const key = await this.#lookup(id);
     if (key === undefined) return false;
