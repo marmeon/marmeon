@@ -3,9 +3,10 @@ import { Connections, sql, type Connection, type Database } from '@marmeon/datab
 import { afterEach, describe, expect, it } from 'vitest';
 import { migratedApp, PGSQL_URL } from './__fixtures__/databases.ts';
 import { SearchDriver } from './driver.ts';
+import { keyId } from './key.ts';
 import { Rebuilder } from './rebuild.ts';
 import { SearchIndexes } from './registry.ts';
-import { IndexReader, Search } from './search.ts';
+import { hasCode, IndexReader, LOCK_CLASS, Search } from './search.ts';
 import { SearchIndex, type SearchDocument } from './search-index.ts';
 
 // On Postgres, a transaction of the app at REPEATABLE READ or SERIALIZABLE reads from the snapshot of its first statement. The database
@@ -45,6 +46,30 @@ class BrokenPageIndex extends IsolationPageIndex {
   override toDocument(row: PageRow): SearchDocument<typeof IsolationPageIndex> {
     return broken.on ? ({ fields: { title: row.title }, surprise: true } as never) : super.toDocument(row);
   }
+}
+
+/** A row titled `BREAK` builds a document that breaks the checks. */
+class MixedPageIndex extends IsolationPageIndex {
+  override toDocument(row: PageRow): SearchDocument<typeof IsolationPageIndex> {
+    return row.title === 'BREAK' ? ({ fields: { title: row.title }, surprise: true } as never) : super.toDocument(row);
+  }
+}
+
+/** Distinct hyphenated words, more than a tsvector of Postgres holds. */
+function tooLongText(): string {
+  let next = 0;
+  const word = (): string => {
+    let value = next++;
+    let text = '';
+    for (let i = 0; i < 4; i++) {
+      text += String.fromCodePoint(0x4e00 + (value % 20000));
+      value = Math.floor(value / 20000);
+    }
+    return text;
+  };
+  const parts: string[] = [];
+  for (let i = 0; i < 19_900; i++) parts.push(`${word()}-${word()}`);
+  return parts.join(' ');
 }
 
 /** Left join: the authors table is on the nullable side. */
@@ -351,12 +376,15 @@ describe.skipIf(!PGSQL_URL)('a write after the commit that fails, at REPEATABLE 
     const down = new Error('delete down');
     const driver = scene.app.container.make(SearchDriver);
     const remove = driver.delete.bind(driver);
-    // Only the first delete fails: the cleanup that follows it removes the document.
     let calls = 0;
-    driver.delete = (index, keys) => (calls++ === 0 ? Promise.reject(down) : remove(index, keys));
+    // The first delete is the one inside the transaction; the second, after the commit, fails; the cleanup after it succeeds.
+    driver.delete = (index, keys) => (calls++ === 1 ? Promise.reject(down) : remove(index, keys));
     const result = await raced(scene, 'repeatable read', () => Promise.resolve(), (search) => search.remove(IsolationPageIndex, 1));
     expect(result.documents).toEqual([]);
+    // The delete in the transaction, the failed one after the commit, and the cleanup that follows it.
+    expect(calls).toBe(3);
     expect((result.error as Error).cause).toBe(down);
+    expect((result.error as Error).message).toContain('The documents of 1 key was removed from the index');
     expect((result.error as Error).message).toContain('search.remove() could not write');
     expect('code' in (result.error as Error)).toBe(false);
   });
@@ -384,6 +412,204 @@ describe.skipIf(!PGSQL_URL)('a write after the commit that fails, at REPEATABLE 
     const result = await raced(scene, 'repeatable read', () => Promise.resolve(), (search) => search.index(BrokenPageIndex, 1)).finally(() => (broken.on = false));
     expect((result.error as Error).cause).toBeInstanceOf(TypeError);
     expect(result.documents).toEqual([]);
+  });
+});
+
+describe.skipIf(!PGSQL_URL).each(['repeatable read', 'serializable'] as const)('a key in another spelling in a transaction at %s', (level) => {
+  async function redacted() {
+    const scene = await start();
+    await scene.search.index(IsolationPageIndex, 1);
+    expect((await documents(scene.db)).map((document) => document.a)).toEqual(['Old title']);
+    const result = await raced(scene, level, () => Promise.resolve(), async (search) => {
+      await sql`update pages set title = 'Redacted' where id = 1`.execute(scene.connections.get());
+      await search.index(IsolationPageIndex, '1' as never);
+    });
+    return { scene, result };
+  }
+
+  it('leaves no document of the old text, and the error names what was removed', async () => {
+    const { scene, result } = await redacted();
+    expect(result.documents).toEqual([]);
+    const found = await scene.search.query({ in: IsolationPageIndex, term: 'Old' });
+    expect(found.ok && found.value.data).toEqual([]);
+    const message = (result.error as Error).message;
+    expect(message).toContain('could not build the documents of 1 of the keys of "isolation-pages" after your transaction committed (keys 1)');
+    expect(message).toContain('do not run it again');
+    expect('code' in (result.error as Error)).toBe(false);
+    expect((result.error as Error).cause).toBeInstanceOf(TypeError);
+  });
+
+  it('remove() with the key in another spelling removes nothing and claims nothing', async () => {
+    const scene = await start();
+    await scene.search.index(IsolationPageIndex, 1);
+    const result = await raced(scene, level, () => Promise.resolve(), (search) => search.remove(IsolationPageIndex, '1' as never));
+    expect(result.error).toBeUndefined();
+    expect(result.documents).toHaveLength(1);
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('one error that names every key that failed after the commit, at REPEATABLE READ', () => {
+  it('names a broken row and a document too long of the same call, with both causes', async () => {
+    const scene = await start(MixedPageIndex);
+    await sql`insert into pages (id, slug, title, audience, tenant) values (2, 'two', 'BREAK', 'public', 1), (3, 'three', ${tooLongText()}, 'public', 1)`.execute(scene.db);
+    const result = await raced(scene, 'repeatable read', () => Promise.resolve(), (search) => search.index(MixedPageIndex, [1, 2, 3]));
+    const error = result.error as Error;
+    expect(error.message).toContain('(keys 2)');
+    expect(error.message).toContain('the documents of the key 3 are too long for Postgres');
+    expect('code' in error).toBe(false);
+    expect((error.cause as AggregateError).errors).toHaveLength(2);
+    expect(result.documents.map((document) => document.key)).toEqual(['1']);
+  });
+
+  it('names the keys of earlier batches when a later batch fails', async () => {
+    const scene = await start(MixedPageIndex);
+    await sql`update pages set title = 'BREAK' where id = 1`.execute(scene.db);
+    await sql`insert into pages (id, slug, title, audience, tenant) select g, 'p' || g, 'Title ' || g, 'public', 1 from generate_series(2, 600) as g`.execute(scene.db);
+    const driver = scene.app.container.make(SearchDriver);
+    const upsert = driver.upsert.bind(driver);
+    const down = new Error('driver down');
+    let calls = 0;
+    driver.upsert = (index, found) => (calls++ === 1 ? Promise.reject(down) : upsert(index, found));
+    const keys = Array.from({ length: 600 }, (_, at) => at + 1);
+    const result = await raced(scene, 'repeatable read', () => Promise.resolve(), (search) => search.index(MixedPageIndex, keys));
+    const error = result.error as Error;
+    expect(error.message).toContain('Also: the key 1 failed a check');
+    expect(error.message).toContain('The documents of 100 keys were removed from the index');
+    expect('code' in error).toBe(false);
+    expect((error.cause as AggregateError).errors).toContain(down);
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('a failed cleanup after earlier failed keys, at REPEATABLE READ', () => {
+  it('does not say the earlier failed key has no document when removing the documents failed too', async () => {
+    const scene = await start(MixedPageIndex);
+    await sql`update pages set title = 'BREAK' where id = 1`.execute(scene.db);
+    await sql`insert into pages (id, slug, title, audience, tenant) select g, 'p' || g, 'Title ' || g, 'public', 1 from generate_series(2, 600) as g`.execute(scene.db);
+    const driver = scene.app.container.make(SearchDriver);
+    const upsert = driver.upsert.bind(driver);
+    let calls = 0;
+    driver.upsert = (index, found) => (calls++ === 1 ? Promise.reject(new Error('driver down')) : upsert(index, found));
+    const remove = driver.delete.bind(driver);
+    let deletes = 0;
+    // The first batch removes the document of the broken row; every delete after it, the cleanup's included, fails.
+    driver.delete = (index, keys) => (deletes++ === 0 ? remove(index, keys) : Promise.reject(new Error('delete down')));
+    const keys = Array.from({ length: 600 }, (_, at) => at + 1);
+    const result = await raced(scene, 'repeatable read', () => Promise.resolve(), (search) => search.index(MixedPageIndex, keys));
+    const message = (result.error as Error).message;
+    expect(message).toContain('Removing them failed too (delete down)');
+    expect(message).toContain('the key 1 failed a check');
+    expect(message).not.toContain('has no document');
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('the slot of a key in the spelling the table stores, at REPEATABLE READ', () => {
+  it('makes the removal of the stored document wait for a write of that key that is under way', async () => {
+    const scene = await start();
+    await scene.search.index(IsolationPageIndex, 1);
+    const url = new URL(PGSQL_URL!);
+    url.pathname = `/${(await sql<{ name: string }>`select current_database() as name`.execute(scene.db)).rows[0]!.name}`;
+    const other = new Connections({ connections: { default: { driver: 'pgsql', url: url.href } }, root: '/', logger: silent });
+    let racing: ReturnType<typeof raced> | undefined;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held!: () => void;
+    const holding = new Promise<void>((resolve) => (held = resolve));
+    // A writer of the key 1 (an integer) that has taken its slot and has not written yet.
+    const writer = other.transaction(async () => {
+      const db = other.get();
+      await sql`select pg_advisory_xact_lock(${LOCK_CLASS}, (hashtext('isolation-pages') & ${~127}) | (hashtext('isolation-pages' || chr(1) || ${keyId(1)}) & 127))`.execute(db);
+      held();
+      await gate;
+      // Then it asks for the slot of the spelling the call asked for: a deadlock if the call held that slot while it waited for this one.
+      await sql`select pg_advisory_xact_lock(${LOCK_CLASS}, (hashtext('isolation-pages') & ${~127}) | (hashtext('isolation-pages' || chr(1) || ${keyId('1')}) & 127))`.execute(db);
+    });
+    try {
+      await holding;
+      racing = raced(scene, 'repeatable read', () => sql`update pages set title = 'Redacted' where id = 1`.execute(scene.db), (search) => search.index(IsolationPageIndex, '1' as never));
+      let waited = false;
+      for (let attempt = 0; attempt < 500 && !waited; attempt++) {
+        const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`.execute(scene.db);
+        waited = rows[0]!.n > 0;
+        if (!waited) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waited).toBe(true);
+      expect(await documents(scene.db)).toHaveLength(1);
+      release();
+      await writer;
+      const result = await racing!;
+      // The call reports the key as failed, and neither side was the victim of a deadlock.
+      expect(hasCode(result.error, '40P01')).toBe(false);
+      expect((result.error as Error).message).toContain('(keys 1)');
+      expect(result.documents).toEqual([]);
+    } finally {
+      release();
+      await racing?.catch(() => undefined);
+      await writer.catch(() => undefined);
+      await other.destroy();
+    }
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('a failed write after a key in another spelling, at REPEATABLE READ', () => {
+  it('removes the stored document and says what it removed', async () => {
+    const scene = await start();
+    await scene.search.index(IsolationPageIndex, 1);
+    const driver = scene.app.container.make(SearchDriver);
+    const remove = driver.delete.bind(driver);
+    const down = new Error('delete down');
+    let calls = 0;
+    driver.delete = (index, keys) => (calls++ === 0 ? Promise.reject(down) : remove(index, keys));
+    const result = await raced(scene, 'repeatable read', () => sql`update pages set title = 'Redacted' where id = 1`.execute(scene.db), (search) => search.index(IsolationPageIndex, '1' as never));
+    const error = result.error as Error;
+    expect(error.cause).toBe(down);
+    expect(error.message).toContain('The documents of 2 keys were removed from the index');
+    expect(result.documents).toEqual([]);
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('remove() in a transaction at REPEATABLE READ', () => {
+  it('fails with a serialization failure when another transaction wrote the document since the snapshot, and commits nothing (accepted: the app retries)', async () => {
+    const scene = await start();
+    await scene.search.index(IsolationPageIndex, 1);
+    const result = await raced(
+      scene,
+      'repeatable read',
+      async (db) => {
+        await sql`update pages set title = 'New title' where id = 1`.execute(db);
+        await scene.search.index(IsolationPageIndex, 1);
+      },
+      async (search) => {
+        // A write that does not touch the row the other transaction rewrote: the failure must come from the delete of remove().
+        await sql`insert into isolation_takedowns (page_id) values (99)`.execute(scene.connections.get());
+        await search.remove(IsolationPageIndex, 1);
+      },
+    );
+    expect(hasCode(result.error, '40001')).toBe(true);
+    expect((await sql<{ n: number }>`select count(*)::int as n from isolation_takedowns`.execute(scene.db)).rows[0]!.n).toBe(0);
+    expect(result.documents.map((document) => document.a)).toEqual(['New title']);
+  });
+
+  it('deletes inside the transaction: a search inside it no longer finds the document', async () => {
+    const scene = await start();
+    await scene.search.index(IsolationPageIndex, 1);
+    const seen: number[] = [];
+    await raced(scene, 'repeatable read', () => Promise.resolve(), async (search) => {
+      await search.remove(IsolationPageIndex, 1);
+      const result = await search.query({ in: IsolationPageIndex, term: 'Old' });
+      seen.push(result.ok ? result.value.data.length : -1);
+    });
+    expect(seen).toEqual([0]);
+  });
+
+  it('keeps the document when the transaction rolls back', async () => {
+    const scene = await start();
+    await scene.search.index(IsolationPageIndex, 1);
+    const result = await raced(scene, 'repeatable read', () => Promise.resolve(), async (search) => {
+      await search.remove(IsolationPageIndex, 1);
+      throw new Error('rolled back');
+    });
+    expect((result.error as Error).message).toBe('rolled back');
+    expect(result.documents).toHaveLength(1);
   });
 });
 

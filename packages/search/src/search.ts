@@ -305,6 +305,14 @@ export function hasCode(error: unknown, code: string): boolean {
   return false;
 }
 
+/** What earlier batches of a call left behind, for the message of the error that ends it: the keys that failed a check and the documents too long. */
+function earlierText(failed: readonly { readonly key: SearchKey }[], tooLong: readonly SearchKey[], cleared = true): string {
+  const parts: string[] = [];
+  if (failed.length > 0) parts.push(`${failed.length === 1 ? 'the key' : 'the keys'} ${failed.map((entry) => JSON.stringify(entry.key)).join(', ')} failed a check${cleared ? ` and ${failed.length === 1 ? 'has' : 'have'} no document` : ''}`);
+  if (tooLong.length > 0) parts.push(`the documents of ${tooLong.length === 1 ? 'the key' : 'the keys'} ${tooLong.map((key) => JSON.stringify(key)).join(', ')} are too long for Postgres and ${tooLong.length === 1 ? 'was' : 'were'} removed`);
+  return parts.length === 0 ? '' : `Also: ${parts.join('; ')}. `;
+}
+
 /**
  * @internal Whether the current transaction reads from a snapshot older than its statements: on Postgres, inside a transaction at
  * REPEATABLE READ or SERIALIZABLE. There a read after the slot locks can miss a row that another transaction committed after the
@@ -519,26 +527,59 @@ export class Search {
    */
   async #indexBatches(Index: SearchIndexClass, info: IndexInfo, driver: SearchDriver, keys: readonly SearchKey[], committed?: 'index'): Promise<void> {
     const tooLong: { keys: SearchKey[]; cause?: DocumentsTooLongError } = { keys: [] };
+    // After the commit the read is tolerant, as the job's is: a key the database matched in another spelling, or a row that breaks a
+    // check, removes its document in the spelling the table stores (`removed`) and is reported at the end, not thrown first.
+    const failed: { readonly key: SearchKey; readonly error: unknown }[] = [];
     const all = batches(keys);
     for (const [at, batch] of all.entries()) {
+      let batchFailed: readonly { readonly key: SearchKey; readonly error: unknown }[] = [];
+      // The keys the read found in the spelling the table stores, when the batch asked for another one.
+      let stored: SearchKey[] = [];
+      let committedBatch = false;
       try {
         await this.#inTransaction(async () => {
           await lockDocuments(this.#parts.connections(), info.name, batch);
-          const found = await this.#parts.reader.read(Index, batch);
+          const found = await this.#parts.reader.read(Index, batch, committed === undefined ? {} : { tolerant: true });
+          batchFailed = found.failed;
+          const asked = new Set(batch.map(keyId));
+          stored = found.removed.filter((key) => !asked.has(keyId(key)));
           try {
-            await write(driver, info, found);
+            // The stored spellings are left to the delete under their own slots below.
+            await write(driver, info, stored.length === 0 ? found : { ...found, removed: found.removed.filter((key) => asked.has(keyId(key))) });
           } catch (error) {
             if (!(error instanceof DocumentsTooLongError)) throw error;
             tooLong.keys.push(...error.keys);
             tooLong.cause ??= error;
           }
         });
+        failed.push(...batchFailed);
+        committedBatch = true;
+        // The writers of a stored spelling lock another slot than the batch's: its document is removed again under its own slots, in a
+        // transaction after the batch, so the slots of one transaction stay in one sorted call and cannot deadlock with another.
+        if (stored.length > 0) await this.#removeStored(info, driver, stored);
       } catch (error) {
         if (committed === undefined) throw error;
-        return this.#clearAfterFailure(info, driver, all.slice(at), error, committed);
+        // A batch that rolled back removed none of its stored spellings; one that committed may not have removed them under their slots:
+        // both are removed again with the rest of the call.
+        return this.#clearAfterFailure(info, driver, all.slice(committedBatch ? at + 1 : at), error, committed, failed, tooLong, stored);
       }
     }
+    if (failed.length > 0) {
+      const [first] = failed;
+      throw new Error(
+        `search.index() could not build the documents of ${failed.length} of the keys of "${info.name}" after your transaction committed (keys ${failed.map((entry) => JSON.stringify(entry.key)).join(', ')}): ${first!.error instanceof Error ? first!.error.message : String(first!.error)} ${earlierText([], tooLong.keys)}Your transaction is committed: do not run it again. The index holds no document for those keys; fix the cause and call search.index() for them again, or run marmeon search:rebuild ${info.name}.`,
+        { cause: tooLong.cause === undefined ? first!.error : new AggregateError([...failed.map((entry) => entry.error), tooLong.cause], 'The documents of these keys failed.') },
+      );
+    }
     if (tooLong.cause !== undefined) throw tooLong.keys.length === tooLong.cause.keys.length ? tooLong.cause : new DocumentsTooLongError(info.name, tooLong.keys, tooLong.cause.cause);
+  }
+
+  /** Deletes documents of keys in the spelling the table stores, in a transaction of search's own under their slots. */
+  async #removeStored(info: IndexInfo, driver: SearchDriver, keys: readonly SearchKey[]): Promise<void> {
+    await this.#inTransaction(async () => {
+      await lockDocuments(this.#parts.connections(), info.name, keys);
+      await driver.delete(info, keys);
+    });
   }
 
   /**
@@ -546,7 +587,7 @@ export class Search {
    * stale; a failure of its own is reported, not thrown first), then throws an error of search's own. It has no `code`, so a retry
    * wrapper of the app never mistakes it for a failure of its own transaction, which is committed.
    */
-  async #clearAfterFailure(info: IndexInfo, driver: SearchDriver, rest: readonly (readonly SearchKey[])[], cause: unknown, call: 'index' | 'remove'): Promise<never> {
+  async #clearAfterFailure(info: IndexInfo, driver: SearchDriver, rest: readonly (readonly SearchKey[])[], cause: unknown, call: 'index' | 'remove', failed: readonly { readonly key: SearchKey; readonly error: unknown }[] = [], tooLong?: { readonly keys: readonly SearchKey[]; readonly cause?: DocumentsTooLongError }, stored: readonly SearchKey[] = []): Promise<never> {
     let cleanup: unknown;
     try {
       for (const batch of rest) {
@@ -555,15 +596,19 @@ export class Search {
           await driver.delete(info, batch);
         });
       }
+      if (stored.length > 0) await this.#removeStored(info, driver, stored);
     } catch (error) {
       cleanup = error;
     }
-    const count = rest.reduce((sum, batch) => sum + batch.length, 0);
+    const count = rest.reduce((sum, batch) => sum + batch.length, 0) + stored.length;
     const outcome =
       cleanup === undefined
         ? `The documents of ${count === 1 ? '1 key was' : `${count} keys were`} removed from the index${call === 'index' ? '; call search.index() for them again, or run marmeon search:rebuild ' + info.name : ''}.`
         : `Removing them failed too (${cleanup instanceof Error ? cleanup.message : String(cleanup)}), so the index may still hold their old documents: run marmeon search:rebuild ${info.name}.`;
-    throw new Error(`search.${call}() could not write "${info.name}" after your transaction committed (the cause is the first error). Your transaction is committed: do not run it again. ${outcome}`, { cause });
+    const earlier = failed.length > 0 || (tooLong?.keys.length ?? 0) > 0;
+    throw new Error(`search.${call}() could not write "${info.name}" after your transaction committed (the cause is the first error). ${earlierText(failed, tooLong?.keys ?? [], cleanup === undefined)}Your transaction is committed: do not run it again. ${outcome}`, {
+      cause: earlier ? new AggregateError([cause, ...failed.map((entry) => entry.error), ...(tooLong?.cause === undefined ? [] : [tooLong.cause])], 'The write failed, and earlier batches of the call failed for some keys.') : cause,
+    });
   }
 
   /**
@@ -577,7 +622,7 @@ export class Search {
    * is thrown as it is and several as an `AggregateError`. Pass each key exactly as the key column holds it: on a driver that
    * writes in the transaction, and once the row is deleted on any driver, `"42"` for `42` or `"About"` for `"about"` removes
    * nothing. An unregistered index or an invalid key is a `TypeError`. In a transaction at REPEATABLE READ or SERIALIZABLE on Postgres, a
-   * driver that writes in the transaction deletes after the commit, and fails as `index()` does. See
+   * driver that writes in the transaction deletes in the transaction and again after the commit, which fails as `index()` does. See
    * `docs/full-text-search.md#keeping-the-index-current`.
    */
   async remove<I extends SearchIndexClass>(Index: I, keys: KeyOf<I> | readonly KeyOf<I>[]): Promise<void> {
@@ -585,10 +630,11 @@ export class Search {
     const list = this.#keys(Index, info, keys, false);
     const driver = this.#parts.driver();
     if (driver.writes === 'transaction') {
-      // As in index(): a delete in a transaction at REPEATABLE READ cannot see a document committed after its snapshot.
-      if (!(await afterCommitOfApp(this.#parts.connections(), () => this.#removeBatches(info, driver, list, 'remove')))) {
-        await this.#removeBatches(info, driver, list);
-      }
+      // At REPEATABLE READ a delete cannot see a document another transaction committed after the snapshot, so it runs again after the
+      // commit; the delete in the transaction stays, so a process that stops between the commit and the second delete leaves no row
+      // findable that this transaction removed.
+      await afterCommitOfApp(this.#parts.connections(), () => this.#removeBatches(info, driver, list, 'remove'));
+      await this.#removeBatches(info, driver, list);
       return;
     }
     // Outside a transaction a batch that fails must not keep the deletes of the later batches from running.

@@ -186,7 +186,7 @@ The driver decides how a change reaches its index:
 
 | Driver writes | Drivers | What happens |
 | --- | --- | --- |
-| In the transaction | `database` | The documents are written inside your [transaction](transactions.md). Outside one, each batch is written in a transaction of its own. On Postgres, in a transaction at REPEATABLE READ or SERIALIZABLE they are written after the commit ([Postgres](#postgres)). |
+| In the transaction | `database` | The documents are written inside your [transaction](transactions.md). Outside one, each batch is written in a transaction of its own. On Postgres, in a transaction at REPEATABLE READ or SERIALIZABLE `index()` writes them after the commit, and `remove()` deletes again after it ([Postgres](#postgres)). |
 | Through the queue | `meilisearch` | Search queues the job `marmeon.search.sync` with the name of the index and the keys, never the text. Inside a transaction the job is held for the commit, like [any dispatch](queues.md#inside-a-transaction). |
 | After the commit | the fake in tests | Search reads the documents at the call and hands them to the driver once the transaction has committed. Then it reads the rows again and writes once more while they changed, up to three writes, so a slower write of an older state never stays in the index. A row that changes again after each of the three writes makes the call throw, after the commit. `remove()` does the same: its first write is the delete, and a row that still exists and that `includes()` keeps is written back. |
 
@@ -481,25 +481,33 @@ document, it reads the text of each weight with the text search configuration of
   lock with one 64-bit key, such as the one of `marmeon migrate`. Each index has 128 locks that its documents share, so one
   transaction holds at most 128 of them per index, however many keys it writes. Two documents that share a lock wait for each
   other too: a large import that indexes its rows inside one long transaction holds most of the locks of that index until it
-  commits, and the other writes of that index wait for it. At REPEATABLE READ or SERIALIZABLE the locks are held only while
-  the write after the commit runs.
+  commits, and the other writes of that index wait for it. At REPEATABLE READ or SERIALIZABLE, `index()` holds them only while
+  the write after the commit runs, and `remove()` holds them in your transaction too.
 - **Isolation levels.** The transactions that search opens itself, for a call outside a transaction and for each rebuild batch and
   sweep, run at READ COMMITTED whatever default your server, role or database sets, so the read after the locks sees every row that
   has committed while it waited. Inside your own transaction at REPEATABLE READ or SERIALIZABLE, a read sees only what had committed
-  when your transaction made its first query, whatever shape `source()` has. So there `index()` and `remove()` write after your
-  transaction commits, in a transaction of their own, and a rollback writes nothing. Until the commit, a search does not find the
-  change, not even inside your transaction. The read of `source()` happens then too, so its errors, such as a `TypeError` for a
-  broken document or a key in another spelling, arrive after the commit as well. Your data is committed by then, and so
-  `transaction()` throws what failed: an `Error` of search without a `code` property, whose `cause` is the failure, and an
-  `AggregateError` when several calls failed. Search first removes the documents of the keys it did not write, so a row you took
-  down is not left searchable, unless removing them fails too, which the error then says, advising `marmeon search:rebuild`. Otherwise the message says to call `index()` for those keys again or run `marmeon search:rebuild`; do not
-  run your transaction again, which a retry wrapper would do for a database error. A document too long for Postgres is thrown as
-  described under Size. A process that stops between the commit and the write leaves the index without the change and without an
-  error until the next rebuild, and after `remove()` the deleted row stays findable. A transaction on the default connection that runs inside a transaction of another connection is a `TypeError` at these levels, since the
-  write would be dropped when the other transaction rolls back; a transaction of another connection inside yours changes nothing. A
-  rebuild, or a flush, refuses to run inside a transaction at these levels, with an error that tells you to run it outside a
-  transaction or at READ COMMITTED. Inside a transaction at READ COMMITTED, the default, the documents are written in your
-  transaction and a search finds them before the commit.
+  when your transaction made its first query, whatever shape `source()` has. So there `index()` writes after your transaction
+  commits, in a transaction of its own, and a rollback writes nothing. Until the commit, a search does not find what `index()`
+  wrote, not even inside your transaction. `remove()` deletes inside your transaction, so a search inside it no longer finds the
+  document and a rollback keeps it, and deletes again after the commit, which removes a document that another transaction
+  committed after your snapshot; that delete can raise a serialization failure (SQLSTATE `40001`) inside your transaction, which
+  you retry as any other. The read of `source()` happens after the commit as well. Your data is committed by then, and so
+  `transaction()` throws what failed: an `Error` of search without a `code` property, and an `AggregateError` when several calls
+  failed. When a row breaks a check, such as a broken `toDocument()`, or a key is in another spelling than the table stores
+  (`"1"` for `1`), the other documents are written, the documents of the matched keys are removed in the spelling the table
+  stores, and the `Error` names the keys and has the first `TypeError` as its `cause`. Documents too long for Postgres in the same call are named in that `Error` too, with an `AggregateError` of all failures as its `cause`; with no other failure the error described under Size is thrown as it is. When the write fails, such as a database
+  error, search removes the documents of the keys it did not write, so a row you took down is not left searchable, unless removing
+  them fails too, which the error then says. In every case the message tells you to call `index()` for those keys again or run
+  `marmeon search:rebuild`; do not run your transaction again, which a retry wrapper would do for a database error. A process that stops between the commit and the write leaves the index
+  without the change of `index()`, and without an error, until the next rebuild; `remove()` leaves only a document that another
+  transaction committed after your snapshot. The delete after the commit does not read the rows again: a row that another transaction
+  restores and indexes between your commit and that delete loses its document until the next `index()` or rebuild, since a missing
+  document is better than a stale one. When the document existed at your snapshot and another transaction wrote it again since, the delete
+  in your transaction raises the serialization failure `40001`, and nothing of your transaction is committed. A transaction on the default connection that runs inside a transaction of another
+  connection is a `TypeError` at these levels, since the write would be dropped when the other transaction rolls back; a
+  transaction of another connection inside yours changes nothing. A rebuild, or a flush, refuses to run inside a transaction at
+  these levels, with an error that tells you to run it outside a transaction or at READ COMMITTED. Inside a transaction at READ
+  COMMITTED, the default, the documents are written in your transaction and a search finds them before the commit.
 - **Deadlocks.** Search locks the keys of one batch, up to 500, in a fixed order, so one call of up to 500 keys never deadlocks
   with another call. Several `index()` or `remove()` calls on one index in one transaction, or a call of more than 500 keys in
   yours, can deadlock with another transaction that holds a lock they need, even one that writes none of the same documents, since
