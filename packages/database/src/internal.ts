@@ -17,4 +17,4 @@ export { isMigratorTable } from './migration-state.ts';
 export { driverOf, nowOf } from './schema-resolver.ts';
 export { requireDriver, unknownDriver } from './supported-driver.ts';
 export { requireMysqlTables, type MysqlColumnShape, type MysqlTableShape } from './mysql-table-shape.ts';
-export { DEADLOCK_ATTEMPTS, isDeadlock, isLockUnavailable, retryDeadlock } from './deadlock.ts';
+export { DEADLOCK_ATTEMPTS, isLockUnavailable, isRetryableDeadlock, markEndedIsolation, retryDeadlock } from './deadlock.ts';

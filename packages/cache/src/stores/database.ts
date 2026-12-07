@@ -86,7 +86,7 @@ export class DatabaseStore implements CacheStore, LockStore {
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
     const text = encodeValue(entry.value, key);
-    const { db, sql, driver, isUniqueViolation, isDeadlock, DEADLOCK_ATTEMPTS } = await this.#use();
+    const { db, sql, driver, isUniqueViolation, isRetryableDeadlock, DEADLOCK_ATTEMPTS } = await this.#use();
     const k = storedKey(driver, key);
     const now = this.#clock.now();
     if (driver === 'mysql') {
@@ -100,7 +100,7 @@ export class DatabaseStore implements CacheStore, LockStore {
           return true;
         } catch (error) {
           if (isUniqueViolation(error)) return false;
-          if (!isDeadlock(error)) throw error;
+          if (!isRetryableDeadlock(error)) throw error;
           const { rows } = await sql`select 1 as found from cache where "key" = ${k} and (expiration is null or expiration > ${now})`.execute(db);
           if (rows.length > 0) return false;
           if (attempt >= DEADLOCK_ATTEMPTS) throw error;
@@ -186,7 +186,7 @@ export class DatabaseStore implements CacheStore, LockStore {
   }
 
   async lock(name: string, owner: string, expires: number): Promise<boolean> {
-    const { db, sql, driver, isUniqueViolation, isDeadlock, DEADLOCK_ATTEMPTS } = await this.#use();
+    const { db, sql, driver, isUniqueViolation, isRetryableDeadlock, DEADLOCK_ATTEMPTS } = await this.#use();
     const k = storedKey(driver, name);
     const now = this.#clock.now();
     if (driver === 'mysql') {
@@ -201,10 +201,10 @@ export class DatabaseStore implements CacheStore, LockStore {
           await sql`insert into cache_locks ("key", owner, expiration) values (${k}, ${owner}, ${expires})`.execute(db);
           return true;
         } catch (error) {
-          if (!isUniqueViolation(error) && !isDeadlock(error)) throw error;
+          if (!isUniqueViolation(error) && !isRetryableDeadlock(error)) throw error;
           const refreshed = await sql`update cache_locks set expiration = ${expires} where "key" = ${k} and owner = ${owner}`.execute(db);
           if (refreshed.numAffectedRows === 1n) return true;
-          if (!isDeadlock(error)) return false;
+          if (!isRetryableDeadlock(error)) return false;
           if (attempt >= DEADLOCK_ATTEMPTS) throw error;
         }
       }
@@ -260,13 +260,13 @@ export class DatabaseStore implements CacheStore, LockStore {
     return Number(entries.numAffectedRows ?? 0n) + Number(locks.numAffectedRows ?? 0n);
   }
 
-  async #use(): Promise<DatabaseStoreConnection & { sql: Sql; isUniqueViolation: Database['isUniqueViolation']; isDeadlock: Internal['isDeadlock']; retryDeadlock: Internal['retryDeadlock']; DEADLOCK_ATTEMPTS: number }> {
+  async #use(): Promise<DatabaseStoreConnection & { sql: Sql; isUniqueViolation: Database['isUniqueViolation']; isRetryableDeadlock: Internal['isRetryableDeadlock']; retryDeadlock: Internal['retryDeadlock']; DEADLOCK_ATTEMPTS: number }> {
     // Imported here, not at the top: @marmeon/database is an optional peer of the cache.
     this.#database ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]);
     const [connection, [database, internal]] = await Promise.all([this.#connection(), this.#database]);
     // Before any statement: on MySQL a key is the same key only in a table of exactly the shape the migration creates.
     if (connection.driver === 'mysql') await this.#requireShape(connection.db);
-    return { ...connection, sql: database.sql, isUniqueViolation: database.isUniqueViolation, isDeadlock: internal.isDeadlock, retryDeadlock: internal.retryDeadlock, DEADLOCK_ATTEMPTS: internal.DEADLOCK_ATTEMPTS };
+    return { ...connection, sql: database.sql, isUniqueViolation: database.isUniqueViolation, isRetryableDeadlock: internal.isRetryableDeadlock, retryDeadlock: internal.retryDeadlock, DEADLOCK_ATTEMPTS: internal.DEADLOCK_ATTEMPTS };
   }
 
   /** A failed check is made again on the next call; calls that arrive while one runs share it. */

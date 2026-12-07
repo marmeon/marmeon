@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEADLOCK_ATTEMPTS, isDeadlock, isLockUnavailable, retryDeadlock } from './deadlock.ts';
+import { DEADLOCK_ATTEMPTS, isDeadlock, isLockUnavailable, isRetryableDeadlock, markEndedIsolation, retryDeadlock } from './deadlock.ts';
 
 const deadlock = () => Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), { errno: 1213, sqlState: '40001' });
 
@@ -36,7 +36,34 @@ describe('isLockUnavailable', () => {
   });
 });
 
+describe('markEndedIsolation', () => {
+  it('makes a deadlock one that is not retried, and leaves it a deadlock', () => {
+    const ended = deadlock();
+    expect(isRetryableDeadlock(ended)).toBe(true);
+    markEndedIsolation(ended);
+    expect(isDeadlock(ended)).toBe(true);
+    expect(isRetryableDeadlock(ended)).toBe(false);
+    expect(isRetryableDeadlock(deadlock())).toBe(true);
+  });
+
+  it('marks nothing that is not a deadlock', () => {
+    const other = Object.assign(new Error('x'), { errno: 1205, sqlState: 'HY000' });
+    markEndedIsolation(other);
+    markEndedIsolation('deadlock');
+    markEndedIsolation(null);
+    expect(isRetryableDeadlock(other)).toBe(false);
+  });
+});
+
 describe('retryDeadlock', () => {
+  it('throws a deadlock that ended an isolation at once, without a retry', async () => {
+    const ended = deadlock();
+    markEndedIsolation(ended);
+    const operation = failing([ended, deadlock()]);
+    await expect(retryDeadlock(operation.run)).rejects.toBe(ended);
+    expect(operation.calls()).toBe(1);
+  });
+
   it('runs the work again after a deadlock, and returns its result', async () => {
     const operation = failing([deadlock()]);
     expect(await retryDeadlock(operation.run)).toBe('done');

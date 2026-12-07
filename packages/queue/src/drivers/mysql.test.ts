@@ -5,7 +5,7 @@ import { connectionOptions, databaseConnections, mysqlManaged, mysqlMigrator, op
 import type { FailedJob, ReservedJob } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { queueTransaction } from '../connections.ts';
-import { DEADLOCK_ATTEMPTS, isDeadlock } from '@marmeon/database/internal';
+import { DEADLOCK_ATTEMPTS } from '@marmeon/database/internal';
 import { COMPOSITION_TABLE_SHAPES, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
@@ -469,7 +469,7 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
             ),
           );
           // A deadlock victim that ran out of attempts is told so; nothing else may fail.
-          for (const result of settled) if (result.status === 'rejected') expect(isDeadlock(result.reason), String(result.reason)).toBe(true);
+          for (const result of settled) if (result.status === 'rejected') expect(result.reason, String(result.reason)).toMatchObject({ errno: 1213, sqlState: '40001' });
           expect(settled.some((result) => result.status === 'fulfilled')).toBe(true);
           const { rows } = await sql<{ n: number | string; exception: string }>`select count(*) as n, min(exception) as exception from failed_jobs`.execute(connections!.get());
           expect(Number(rows[0]!.n)).toBe(1);
