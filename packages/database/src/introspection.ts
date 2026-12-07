@@ -122,7 +122,7 @@ export async function tableColumns(run: CatalogQuery, driver: Driver): Promise<{
             join pg_catalog.pg_namespace n on n.oid = c.relnamespace
             join pg_catalog.pg_attribute a on a.attrelid = c.oid
             join pg_catalog.pg_type t on t.oid = a.atttypid
-          where n.nspname = any(current_schemas(false)) and c.oid = pg_catalog.to_regclass(quote_ident(c.relname))
+          where n.nspname = any(pg_catalog.current_schemas(false)) and c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(c.relname))
             and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
           order by c.relname, a.attnum`);
   } else if (driver === 'mysql') {
@@ -226,10 +226,10 @@ async function foreignKeyRows(run: CatalogQuery, driver: Driver): Promise<{ tabl
   if (driver !== 'pgsql') return unknownDriver(driver);
   const rows = await run<{ table_name: string; foreign_table: string; columns: string[]; foreign_columns: string[] }>(`
     select c.conrelid::regclass::text as table_name, c.confrelid::regclass::text as foreign_table,
-      array(select a.attname::text from unnest(c.conkey) with ordinality k(n, i) join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n order by k.i) as columns,
-      array(select a.attname::text from unnest(c.confkey) with ordinality k(n, i) join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.n order by k.i) as foreign_columns
-    from pg_constraint c join pg_namespace n on n.oid = c.connamespace join pg_class t on t.oid = c.conrelid
-    where n.nspname = any(current_schemas(false)) and t.oid = to_regclass(quote_ident(t.relname)) and c.contype = 'f'`);
+      array(select a.attname::text from pg_catalog.unnest(c.conkey) with ordinality k(n, i) join pg_catalog.pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.n order by k.i) as columns,
+      array(select a.attname::text from pg_catalog.unnest(c.confkey) with ordinality k(n, i) join pg_catalog.pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.n order by k.i) as foreign_columns
+    from pg_catalog.pg_constraint c join pg_catalog.pg_namespace n on n.oid = c.connamespace join pg_catalog.pg_class t on t.oid = c.conrelid
+    where n.nspname = any(pg_catalog.current_schemas(false)) and t.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(t.relname)) and c.contype = 'f'`);
   return rows
     .filter((row) => row.columns.length === 1)
     .map((row) => ({ table: unquote(row.table_name), column: row.columns[0]!, references: unquote(row.foreign_table), referenced: row.foreign_columns[0]! }));
@@ -285,9 +285,9 @@ async function uniqueSets(run: CatalogQuery, driver: Driver): Promise<Map<string
     if (driver !== 'pgsql') return unknownDriver(driver);
     const rows = await run<{ table_name: string; columns: string[] }>(`
       select i.indrelid::regclass::text as table_name,
-        array(select a.attname::text from unnest(i.indkey) with ordinality k(n, o) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
-      from pg_index i join pg_class t on t.oid = i.indrelid join pg_namespace n on n.oid = t.relnamespace
-      where n.nspname = any(current_schemas(false)) and t.oid = to_regclass(quote_ident(t.relname)) and (i.indisunique or i.indisprimary) and i.indpred is null and i.indexprs is null`);
+        array(select a.attname::text from pg_catalog.unnest(i.indkey) with ordinality k(n, o) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
+      from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace
+      where n.nspname = any(pg_catalog.current_schemas(false)) and t.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(t.relname)) and (i.indisunique or i.indisprimary) and i.indpred is null and i.indexprs is null`);
     for (const row of rows) add(unquote(row.table_name), row.columns);
   }
   for (const list of sets.values()) list.sort((a, b) => byCodePoint(a.join('\0'), b.join('\0')));
@@ -315,9 +315,9 @@ async function primaryKeyColumns(run: CatalogQuery, driver: Driver): Promise<Map
     if (driver !== 'pgsql') return unknownDriver(driver);
     const rows = await run<{ table_name: string; columns: string[] }>(`
       select i.indrelid::regclass::text as table_name,
-        array(select a.attname::text from unnest(i.indkey) with ordinality k(n, o) join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
-      from pg_index i join pg_class t on t.oid = i.indrelid join pg_namespace n on n.oid = t.relnamespace
-      where n.nspname = any(current_schemas(false)) and t.oid = to_regclass(quote_ident(t.relname)) and i.indisprimary`);
+        array(select a.attname::text from pg_catalog.unnest(i.indkey) with ordinality k(n, o) join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.n order by k.o) as columns
+      from pg_catalog.pg_index i join pg_catalog.pg_class t on t.oid = i.indrelid join pg_catalog.pg_namespace n on n.oid = t.relnamespace
+      where n.nspname = any(pg_catalog.current_schemas(false)) and t.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(t.relname)) and i.indisprimary`);
     for (const row of rows) keys.set(unquote(row.table_name), row.columns);
   }
   return new Map([...keys].sort(([a], [b]) => byCodePoint(a, b)));

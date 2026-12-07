@@ -42,7 +42,7 @@ describe('emptyWorkerDatabase() on Postgres', () => {
     const app = { container: { make: () => new Connections() } } as unknown as Application;
     const database = { Connections, sql, isMigratorTable: () => false, tableColumns, requireDriver } as never;
     await expect(emptyWorkerDatabase(database, app, worker)).rejects.toThrow('the server answers for another one');
-    expect(executed).toEqual(['select current_database() as name']);
+    expect(executed).toEqual(['select pg_catalog.current_database() as name']);
     expect(tableColumns).not.toHaveBeenCalled();
   });
 });

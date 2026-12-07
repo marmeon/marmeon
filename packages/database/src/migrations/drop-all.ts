@@ -62,21 +62,21 @@ type Row = { name: string; kind?: string };
  * drop, and `drop` would fail on it. Only the schemas of the app's tables and `current_schema()` are looked at.
  */
 async function dropPostgres(db: Kysely<any>, tableSchemas: string[], tables: { name: string; schema?: string; isView: boolean; isForeign?: boolean }[]): Promise<void> {
-  const current = (await sql<{ schema: string | null }>`select current_schema() as schema`.execute(db)).rows[0]?.schema;
+  const current = (await sql<{ schema: string | null }>`select pg_catalog.current_schema() as schema`.execute(db)).rows[0]?.schema;
   const schemas = [...new Set([...tableSchemas, ...(current ? [current] : [])])].filter((schema) => !SYSTEM_SCHEMA.test(schema));
   // `sql.id` keeps a dot in a name; `sql.table` would read it as a schema separator.
   const qualified = (t: { name: string; schema?: string }) => (t.schema ? sql.id(t.schema, t.name) : sql.id(t.name));
   const owned = (classId: string, oid: string, owner: string) =>
-    sql`${sql.ref(owner)} = (select oid from pg_roles where rolname = current_user)
-      and not exists (select 1 from pg_depend d where d.classid = ${sql.lit(classId)}::regclass and d.objid = ${sql.ref(oid)} and d.deptype = 'e')`;
+    sql`${sql.ref(owner)} = (select oid from pg_catalog.pg_roles where rolname = current_user)
+      and not exists (select 1 from pg_catalog.pg_depend d where d.classid = ${sql.lit(classId)}::regclass and d.objid = ${sql.ref(oid)} and d.deptype = 'e')`;
   const run = async (statement: string, rows: Row[]) => {
     for (const row of rows) await sql`${sql.raw(statement)} ${sql.raw(row.name)} cascade`.execute(db);
   };
 
   // Views first: a view can stand on a table, and `drop table` on a view fails.
   const views = await sql<Row>`
-    select c.oid::regclass::text as name, c.relkind as kind from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    where c.relkind in ('v', 'm') and n.nspname = any(${schemas}::text[]) and ${owned('pg_class', 'c.oid', 'c.relowner')}`.execute(db);
+    select c.oid::regclass::text as name, c.relkind as kind from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where c.relkind in ('v', 'm') and n.nspname = any(${schemas}::text[]) and ${owned('pg_catalog.pg_class', 'c.oid', 'c.relowner')}`.execute(db);
   for (const view of views.rows) await sql`${sql.raw(view.kind === 'm' ? 'drop materialized view if exists' : 'drop view if exists')} ${sql.raw(view.name)} cascade`.execute(db);
 
   // `getTables()` lists foreign tables with the tables; `drop table` refuses them. These drops are not limited to the role's own
@@ -87,22 +87,22 @@ async function dropPostgres(db: Kysely<any>, tableSchemas: string[], tables: { n
 
   // Constructors of a range or multirange type depend on it internally and go with it.
   const routines = await sql<Row>`
-    select p.oid::regprocedure::text as name from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = any(${schemas}::text[]) and ${owned('pg_proc', 'p.oid', 'p.proowner')}
-    and not exists (select 1 from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'i')`.execute(db);
+    select p.oid::regprocedure::text as name from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = any(${schemas}::text[]) and ${owned('pg_catalog.pg_proc', 'p.oid', 'p.proowner')}
+    and not exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_proc'::regclass and d.objid = p.oid and d.deptype = 'i')`.execute(db);
   await run('drop routine if exists', routines.rows);
 
   // Enum, domain, range and a composite no table stands behind. Array and multirange types go with their element or range.
   const types = await sql<Row>`
-    select t.oid::regtype::text as name from pg_type t join pg_namespace n on n.oid = t.typnamespace
-    where (t.typtype in ('e', 'd', 'r') or (t.typtype = 'c' and exists (select 1 from pg_class c where c.oid = t.typrelid and c.relkind = 'c')))
-    and n.nspname = any(${schemas}::text[]) and ${owned('pg_type', 't.oid', 't.typowner')}`.execute(db);
+    select t.oid::regtype::text as name from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+    where (t.typtype in ('e', 'd', 'r') or (t.typtype = 'c' and exists (select 1 from pg_catalog.pg_class c where c.oid = t.typrelid and c.relkind = 'c')))
+    and n.nspname = any(${schemas}::text[]) and ${owned('pg_catalog.pg_type', 't.oid', 't.typowner')}`.execute(db);
   await run('drop type if exists', types.rows);
 
   // A sequence a column owns (serial, identity) went with its table.
   const sequences = await sql<Row>`
-    select c.oid::regclass::text as name from pg_class c join pg_namespace n on n.oid = c.relnamespace
-    where c.relkind = 'S' and n.nspname = any(${schemas}::text[]) and ${owned('pg_class', 'c.oid', 'c.relowner')}
-    and not exists (select 1 from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype in ('a', 'i'))`.execute(db);
+    select c.oid::regclass::text as name from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where c.relkind = 'S' and n.nspname = any(${schemas}::text[]) and ${owned('pg_catalog.pg_class', 'c.oid', 'c.relowner')}
+    and not exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype in ('a', 'i'))`.execute(db);
   await run('drop sequence if exists', sequences.rows);
 }

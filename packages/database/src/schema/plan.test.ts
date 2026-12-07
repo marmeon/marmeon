@@ -4,7 +4,7 @@ import type { Application } from '@marmeon/core';
 import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql, type RawBuilder } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { drivers, freshConnections, type TestDriver } from '../__fixtures__/databases.ts';
+import { drivers, freshConnections, PGSQL_URL, type TestDriver } from '../__fixtures__/databases.ts';
 import type { Connections } from '../connections.ts';
 import { Migrator } from '../index.ts';
 import { runMigration } from '../migrations/run.ts';
@@ -959,5 +959,28 @@ describe('asking Postgres whether the names of a plan fit', () => {
         schema.alter('made', (table: any) => table.dropColumn('x'));
       })).toEqual([entry('table', 'made', 'alter()'), entry('column', 'x', 'dropColumn()')]);
     });
+  });
+});
+
+describe.runIf(PGSQL_URL !== undefined)('the cuts of a plan on Postgres, with a search_path that names pg_catalog after another schema', () => {
+  it('asks for the encoding of the database, not of a current_setting in the schema before pg_catalog', async () => {
+    const { connections, close } = await freshConnections('pgsql', { managed: false });
+    const shadow = `shadow_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    try {
+      const db = connections.get<any>();
+      await sql`create schema ${sql.id(shadow)}`.execute(db);
+      await sql`create function ${sql.id(shadow, 'current_setting')}(text) returns text language sql as $$ select 'LATIN1'::text $$`.execute(db);
+      const steps = planOf({ up: (schema) => { schema.create('café', (table: any) => table.string('a')); } }, 'up');
+      const cuts = await connections.transaction(async (trx) => {
+        await sql`select set_config('search_path', ${`${shadow}, pg_catalog, public`}, true)`.execute(trx);
+        // The shadow answers: an unqualified call would cut `café` as LATIN1 (`636166e9`).
+        expect((await sql<{ v: string }>`select current_setting('server_encoding') as v`.execute(trx)).rows[0]!.v).toBe('LATIN1');
+        return pgsqlCuts(trx, steps);
+      });
+      expect(cuts.get('café')).toBe(Buffer.from('café').toString('hex'));
+    } finally {
+      await sql`drop schema if exists ${sql.id(shadow)} cascade`.execute(connections.get<any>()).catch(() => undefined);
+      await close();
+    }
   });
 });

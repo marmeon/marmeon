@@ -294,7 +294,7 @@ export async function pgsqlCuts(db: Kysely<any>, steps: readonly PlanStep[]): Pr
   if (asked.length === 0) return cuts;
   let rows: { c: string }[];
   try {
-    ({ rows } = await sql<{ c: string }>`select encode(convert_to(n::name::text, current_setting('server_encoding')), 'hex') as c from unnest(${asked}::text[]) with ordinality as t(n, i) order by i`.execute(db));
+    ({ rows } = await sql<{ c: string }>`select pg_catalog.encode(pg_catalog.convert_to(n::name::text, pg_catalog.current_setting('server_encoding')), 'hex') as c from pg_catalog.unnest(${asked}::text[]) with ordinality as t(n, i) order by i`.execute(db));
   } catch (error) {
     throw untranslatable(error, asked);
   }
@@ -327,7 +327,7 @@ export async function assertNamesFitPgsql(db: Kysely<any>, names: readonly Pgsql
   if (names.length === 0) return;
   let rows: { n: string }[];
   try {
-    ({ rows } = await sql<{ n: string }>`select n from unnest(${names.map((entry) => entry.name)}::text[]) with ordinality as t(n, i) where n::name::text is distinct from n order by i limit 1`.execute(db));
+    ({ rows } = await sql<{ n: string }>`select n from pg_catalog.unnest(${names.map((entry) => entry.name)}::text[]) with ordinality as t(n, i) where n::name::text is distinct from n order by i limit 1`.execute(db));
   } catch (error) {
     throw untranslatable(error, names.map((entry) => entry.name));
   }
@@ -574,15 +574,15 @@ async function createIndexes(db: Kysely<any>, blueprint: Blueprint): Promise<voi
 async function renameNamesPgsql(db: Kysely<any>, from: string, to: string): Promise<void> {
   const prefix = `${from}_`;
   const renamed = (name: string) => `${to}_${name.slice(prefix.length)}`;
-  const table = sql`t.oid = to_regclass(quote_ident(${to}::text))`;
+  const table = sql`t.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(${to}::text))`;
   // Every name is read before the first is changed: `to` may itself begin with `<from>_`, and a name already renamed must not be taken for an old one.
   const names = async (query: ReturnType<typeof sql<{ name: string }>>) => (await query.execute(db)).rows.map((row) => row.name).filter((name) => name.startsWith(prefix));
-  const constraints = await names(sql<{ name: string }>`select c.conname as name from pg_constraint c join pg_class t on t.oid = c.conrelid where ${table} order by c.conname`);
-  const indexes = await names(sql<{ name: string }>`select i.relname as name from pg_index x join pg_class t on t.oid = x.indrelid join pg_class i on i.oid = x.indexrelid where ${table} order by i.relname`);
+  const constraints = await names(sql<{ name: string }>`select c.conname as name from pg_catalog.pg_constraint c join pg_catalog.pg_class t on t.oid = c.conrelid where ${table} order by c.conname`);
+  const indexes = await names(sql<{ name: string }>`select i.relname as name from pg_catalog.pg_index x join pg_catalog.pg_class t on t.oid = x.indrelid join pg_catalog.pg_class i on i.oid = x.indexrelid where ${table} order by i.relname`);
   const sequences = await names(sql<{ name: string }>`
-    select s.relname as name from pg_class s
-    join pg_depend d on d.objid = s.oid and d.classid = 'pg_class'::regclass and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')
-    join pg_class t on t.oid = d.refobjid
+    select s.relname as name from pg_catalog.pg_class s
+    join pg_catalog.pg_depend d on d.objid = s.oid and d.classid = 'pg_catalog.pg_class'::regclass and d.refclassid = 'pg_catalog.pg_class'::regclass and d.deptype in ('a', 'i')
+    join pg_catalog.pg_class t on t.oid = d.refobjid
     where s.relkind = 'S' and ${table}
     order by s.relname`);
   await assertNamesFitPgsql(db, [...constraints, ...indexes, ...sequences].map((name) => ({ name: renamed(name), what: 'name after the rename', hint: DEFAULT_NAME_HINT })));

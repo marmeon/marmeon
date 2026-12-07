@@ -166,7 +166,7 @@ export async function emptyWorkerDatabase(database: EmptyingModule, app: Applica
   const db = connections.get();
   const { sql, isMigratorTable, tableColumns } = database;
   if (driver === 'pgsql') {
-    const { rows } = await sql<{ name: string }>`select current_database() as name`.execute(db);
+    const { rows } = await sql<{ name: string }>`select pg_catalog.current_database() as name`.execute(db);
     if (rows[0]?.name !== decodeURI(new URL(worker.key).pathname.slice(1))) throw new Error("A test app with a database must use the worker's own test database; the server answers for another one.");
   }
   // The tables the app's search path finds (Postgres: `current_schema()` can be an empty schema named like the role).
@@ -235,9 +235,9 @@ export async function emptyWorkerDatabase(database: EmptyingModule, app: Applica
     // The tables as an unqualified name finds them (see `tableColumns`), with what the role may do to each.
     const tables = (
       await sql<{ oid: number; name: string; truncate: boolean; usable: boolean }>`
-        select c.oid, c.relname::text as name, has_table_privilege(c.oid, 'TRUNCATE') as truncate, pg_has_role(c.relowner, 'USAGE') as usable
+        select c.oid, c.relname::text as name, pg_catalog.has_table_privilege(c.oid, 'TRUNCATE') as truncate, pg_catalog.pg_has_role(c.relowner, 'USAGE') as usable
         from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-        where c.relname::text = any(${names}::text[]) and n.nspname = any(current_schemas(false)) and c.oid = pg_catalog.to_regclass(quote_ident(c.relname))
+        where c.relname::text = any(${names}::text[]) and n.nspname = any(pg_catalog.current_schemas(false)) and c.oid = pg_catalog.to_regclass(pg_catalog.quote_ident(c.relname))
           and c.relkind in ('r', 'p')`.execute(trx)
     ).rows;
     // Truncate triggers (bit 5 of `tgtype`) that are on: `D` is off already, and `R` fires only in the replica role.
@@ -379,7 +379,7 @@ async function recreateFrom(database: DatabaseModule, app: Application, name: st
     const server = `${new URL(adminUrl).host}/${name.replace(/\d+_\d+$/, '')}`;
     if (!swept.has(server)) {
       swept.add(server);
-      const { rows } = await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get()).catch(() => ({ rows: [] }));
+      const { rows } = await sql<{ datname: string }>`select datname from pg_catalog.pg_database`.execute(admin.get()).catch(() => ({ rows: [] }));
       await dropStaleDatabases(
         rows.map((row) => row.datname),
         (stale) => sql`drop database if exists ${sql.id(stale)} with (force)`.execute(admin.get()),

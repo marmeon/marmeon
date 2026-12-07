@@ -119,7 +119,7 @@ export async function hasRebuildsTable(connections: Connections): Promise<boolea
   const driver = connections.options('default').driver as string;
   const query =
     driver === 'pgsql'
-      ? sql<{ present: unknown }>`select 1 as present where to_regclass('search_rebuilds') is not null`
+      ? sql<{ present: unknown }>`select 1 as present where pg_catalog.to_regclass('search_rebuilds') is not null`
       : driver === 'mysql'
         ? sql<{ present: unknown }>`select 1 as present from information_schema.tables where table_schema = database() and table_name = 'search_rebuilds'`
         : sql<{ present: unknown }>`select 1 as present from sqlite_master where type = 'table' and name = 'search_rebuilds'`;

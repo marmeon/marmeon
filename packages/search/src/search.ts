@@ -397,25 +397,25 @@ export async function lockDocuments(connections: Connections, index: string, key
   const ids = keys.map(keyId);
   // The high bits come from the index name, the low 7 from the key: each index has 128 slots of its own, and two indexes meet only
   // when the high bits of their names' hashes are equal.
-  const slots = sql`select distinct (hashtext(${index}) & ${~(LOCK_SLOTS - 1)}) | (hashtext(${index} || chr(1) || k) & ${LOCK_SLOTS - 1}) as slot from unnest(${ids}::text[]) as k`;
+  const slots = sql`select distinct (pg_catalog.hashtext(${index}) & ${~(LOCK_SLOTS - 1)}) | (pg_catalog.hashtext(${index} || pg_catalog.chr(1) || k) & ${LOCK_SLOTS - 1}) as slot from pg_catalog.unnest(${ids}::text[]) as k`;
   // A volatile function of the select list runs after the sort, so the slots are locked in their order.
-  const lock = sql`select pg_advisory_xact_lock(${LOCK_CLASS}, slot) from (${slots}) as slots order by slot`;
+  const lock = sql`select pg_catalog.pg_advisory_xact_lock(${LOCK_CLASS}, slot) from (${slots}) as slots order by slot`;
   const db = connections.get('default');
   if (!options.brief) {
     await lock.execute(db);
     return true;
   }
   const { rows } = await sql<{ lock: string; statement: string; deadlock: number | string; lockMs: number | string; statementMs: number | string }>`select
-    current_setting('lock_timeout') as lock, current_setting('statement_timeout') as statement,
-    extract(epoch from current_setting('deadlock_timeout')::interval) * 1000 as deadlock,
-    extract(epoch from current_setting('lock_timeout')::interval) * 1000 as "lockMs",
-    extract(epoch from current_setting('statement_timeout')::interval) * 1000 as "statementMs"`.execute(db);
+    pg_catalog.current_setting('lock_timeout') as lock, pg_catalog.current_setting('statement_timeout') as statement,
+    extract(epoch from pg_catalog.current_setting('deadlock_timeout')::interval) * 1000 as deadlock,
+    extract(epoch from pg_catalog.current_setting('lock_timeout')::interval) * 1000 as "lockMs",
+    extract(epoch from pg_catalog.current_setting('statement_timeout')::interval) * 1000 as "statementMs"`.execute(db);
   const previous = rows[0]!;
   const half = Math.max(1, Math.floor(Number(previous.deadlock) / 2));
   // A shorter limit the database or the role sets stays in force; 0 means none.
   const shorter = (configured: number | string, limit: number) => (Number(configured) > 0 ? Math.max(1, Math.min(limit, Math.floor(Number(configured)))) : limit);
-  await sql`select set_config('lock_timeout', ${`${shorter(previous.lockMs, Math.min(200, half))}ms`}, true),
-    set_config('statement_timeout', ${`${shorter(previous.statementMs, half)}ms`}, true)`.execute(db);
+  await sql`select pg_catalog.set_config('lock_timeout', ${`${shorter(previous.lockMs, Math.min(200, half))}ms`}, true),
+    pg_catalog.set_config('statement_timeout', ${`${shorter(previous.statementMs, half)}ms`}, true)`.execute(db);
   try {
     await lock.execute(db);
   } catch (error) {
@@ -423,7 +423,7 @@ export async function lockDocuments(connections: Connections, index: string, key
     if (hasCode(error, '55P03') || hasCode(error, '57014')) return false;
     throw error;
   }
-  await sql`select set_config('lock_timeout', ${previous.lock}, true), set_config('statement_timeout', ${previous.statement}, true)`.execute(db);
+  await sql`select pg_catalog.set_config('lock_timeout', ${previous.lock}, true), pg_catalog.set_config('statement_timeout', ${previous.statement}, true)`.execute(db);
   return true;
 }
 

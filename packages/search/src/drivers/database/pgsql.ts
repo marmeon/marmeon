@@ -17,7 +17,7 @@ const FILTER_NAME = /^[a-z][a-z0-9_]{0,63}$/;
  */
 const RANK = sql`'{0.1, 0.2, 0.4, 1.0}'::float4[]`;
 /** How `ts_headline` marks a match (the private-use characters 0xE000 and 0xE001, which `cleanText` keeps out of indexed text) and how much text it keeps. */
-const HEADLINE_OPTIONS = sql`'StartSel=' || chr(57344) || ',StopSel=' || chr(57345) || ',MaxFragments=1,MaxWords=24,MinWords=8'`;
+const HEADLINE_OPTIONS = sql`'StartSel=' || pg_catalog.chr(57344) || ',StopSel=' || pg_catalog.chr(57345) || ',MaxFragments=1,MaxWords=24,MinWords=8'`;
 
 /**
  * The query of one configuration. Without `prefix`, `plainto_tsquery` over the tokens joined by spaces: it reads no operator at all
@@ -27,8 +27,8 @@ const HEADLINE_OPTIONS = sql`'StartSel=' || chr(57344) || ',StopSel=' || chr(573
  * an empty query that matches nothing.
  */
 function tsquery(config: string, request: DriverQuery) {
-  if (request.prefix) return sql`to_tsquery(${config}::regconfig, ${postgresPrefixQuery(request.tokens)})`;
-  return sql`plainto_tsquery(${config}::regconfig, ${request.tokens.join(' ')})`;
+  if (request.prefix) return sql`pg_catalog.to_tsquery(${config}::regconfig, ${postgresPrefixQuery(request.tokens)})`;
+  return sql`pg_catalog.plainto_tsquery(${config}::regconfig, ${request.tokens.join(' ')})`;
 }
 
 /**
@@ -106,7 +106,7 @@ export async function checkConfigurations(db: Connection<any>, map: ReadonlyMap<
 
 /** The configurations the language map gives that the database does not have, as a statement of the driver finds them. */
 export async function missingConfigurations(db: Connection<any>, map: ReadonlyMap<string, string>): Promise<string[]> {
-  const { rows } = await sql<{ name: string }>`select cfgname::text as name from pg_ts_config where pg_ts_config_is_visible(oid)`.execute(db);
+  const { rows } = await sql<{ name: string }>`select cfgname::text as name from pg_catalog.pg_ts_config where pg_catalog.pg_ts_config_is_visible(oid)`.execute(db);
   const known = new Set(rows.map((row) => row.name));
   return configurations(map).filter((name) => !known.has(name));
 }
@@ -131,26 +131,27 @@ const PGSQL_INDEXES = [
  * `vector` of type `tsvector`, the unique index of the upserts and the GIN indexes. Each name is looked up through the search path, as the driver's statements find it.
  */
 export async function pgsqlSchemaGaps(db: Connection<any>): Promise<{ readonly name: string; readonly problem: 'missing' | 'other-type' | 'other-definition' }[]> {
-  const { rows } = await sql<{ documents: boolean; rebuilds: boolean; vector: string | null }>`select
-      to_regclass('search_documents') is not null as documents,
-      to_regclass('search_rebuilds') is not null as rebuilds,
-      (select format_type(a.atttypid, a.atttypmod) from pg_attribute a
-        where a.attrelid = to_regclass('search_documents') and a.attname = 'vector' and a.attnum > 0 and not a.attisdropped) as vector`.execute(db);
+  // Numbers, not booleans, below: an app's own parser for booleans (global to `pg`) may turn the answer into a string.
+  const { rows } = await sql<{ documents: number; rebuilds: number; vector: string | null }>`select
+      (pg_catalog.to_regclass('search_documents') is not null)::int as documents,
+      (pg_catalog.to_regclass('search_rebuilds') is not null)::int as rebuilds,
+      (select pg_catalog.format_type(a.atttypid, a.atttypmod) from pg_catalog.pg_attribute a
+        where a.attrelid = pg_catalog.to_regclass('search_documents') and a.attname = 'vector' and a.attnum > 0 and not a.attisdropped) as vector`.execute(db);
   const [state] = rows;
   const gaps: { name: string; problem: 'missing' | 'other-type' | 'other-definition' }[] = [];
-  if (state?.rebuilds !== true) gaps.push({ name: 'search_rebuilds', problem: 'missing' });
-  if (state?.documents !== true) return [{ name: 'search_documents', problem: 'missing' }, ...gaps];
+  if (Number(state?.rebuilds) !== 1) gaps.push({ name: 'search_rebuilds', problem: 'missing' });
+  if (state === undefined || Number(state.documents) !== 1) return [{ name: 'search_documents', problem: 'missing' }, ...gaps];
   if (state.vector === null) gaps.push({ name: 'search_documents.vector', problem: 'missing' });
   else if (state.vector !== 'tsvector') gaps.push({ name: 'search_documents.vector', problem: 'other-type' });
   // An index a failed concurrent build left behind is invalid: its definition reads right, but no query uses it. A deferrable unique
   // constraint reads right too, but `on conflict` refuses it as an arbiter.
-  const { rows: indexes } = await sql<{ name: string; definition: string; usable: boolean; unique: boolean }>`select c.relname::text as name, pg_get_indexdef(i.indexrelid) as definition, i.indisvalid and i.indisready and i.indimmediate as usable, i.indisunique as unique
-    from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = to_regclass('search_documents')`.execute(db);
+  const { rows: indexes } = await sql<{ name: string; definition: string; usable: number; unique: number }>`select c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as definition, (case when i.indisvalid and i.indisready and i.indimmediate then 1 else 0 end) as usable, (case when i.indisunique then 1 else 0 end) as unique
+    from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = pg_catalog.to_regclass('search_documents')`.execute(db);
   const found = new Map(indexes.map((index) => [index.name, index]));
   for (const { name, definition, unique } of PGSQL_INDEXES) {
     const index = found.get(name);
     if (index === undefined) gaps.push({ name, problem: 'missing' });
-    else if (!index.usable || index.unique !== unique || !index.definition.endsWith(definition)) gaps.push({ name, problem: 'other-definition' });
+    else if (Number(index.usable) !== 1 || Number(index.unique) !== Number(unique) || !index.definition.endsWith(definition)) gaps.push({ name, problem: 'other-definition' });
   }
   return gaps;
 }
@@ -163,10 +164,10 @@ export async function pgsqlSchemaGaps(db: Connection<any>): Promise<{ readonly n
  */
 export async function queryPgsql(db: Connection<any>, request: DriverQuery, map: ReadonlyMap<string, string>): Promise<DriverPage> {
   const headline = request.excerpts
-    ? sql`, ts_headline(page.config::regconfig, d.a || E'\\n' || d.b || E'\\n' || d.c || E'\\n' || d.d, page.query, ${HEADLINE_OPTIONS}) as excerpt`
+    ? sql`, pg_catalog.ts_headline(page.config::regconfig, d.a || E'\\n' || d.b || E'\\n' || d.c || E'\\n' || d.d, page.query, ${HEADLINE_OPTIONS}) as excerpt`
     : sql``;
   const { rows } = await sql<Row>`with page as materialized (
-      select d.id, d.index_name, d.key, d.config, q.query, ts_rank_cd(${RANK}, d.vector, q.query, 32) as score
+      select d.id, d.index_name, d.key, d.config, q.query, pg_catalog.ts_rank_cd(${RANK}, d.vector, q.query, 32) as score
       from ${matches(request, map)}
       order by score desc, d.id desc
       limit ${request.limit} offset ${request.offset}
