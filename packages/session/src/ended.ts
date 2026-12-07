@@ -28,8 +28,8 @@ export type SessionEndedListener = (scope: string) => void | Promise<void>;
 /**
  * Who wants to know when a session ends — signed out (`invalidate()`) or signed in (`regenerate()`): its old id is
  * destroyed when the request saves the session, and the listeners hear its scope (a hash of the session's id) once the store destroyed
- * it — also when writing the new session then fails (`docs/session.md#when-saving-a-sign-in-or-sign-out-fails`). The live package closes
- * the streams of that session, in every process. One per application.
+ * it — also when writing the new session then fails (`docs/session.md#when-saving-a-sign-in-or-sign-out-fails`). An id whose `destroy`
+ * failed is not heard: its streams end by `LIVE_MAX_STREAM_SECONDS`. The live package closes the streams of that session, in every process. One per application.
  */
 export class SessionEndings {
   readonly #listeners = new Set<SessionEndedListener>();

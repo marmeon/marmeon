@@ -676,6 +676,25 @@ describe('when the store fails while the session is settled', () => {
     expect(heard).toEqual([sessionScope(id)]);
   });
 
+  it('closes the body of the route\'s answer when the session cannot be saved', async () => {
+    const { application, id, store } = await visitor();
+    const cancelled = vi.fn();
+    const scope = application.container.createScope();
+    const session = scope.make(Session);
+    const ctx = { cookies: new CookieJar(`marmeon_session=${id}`), request: new Request('http://localhost/x'), route: undefined } as unknown as HttpContext;
+    const write = vi.spyOn(store, 'write').mockRejectedValue(new Error('store down'));
+    try {
+      const outcome = scope.make(StartSession).handle(ctx, async () => {
+        session.put('visits', 7);
+        return new Response(new ReadableStream({ cancel: cancelled }));
+      });
+      await expect(outcome).rejects.toThrow('store down');
+    } finally {
+      write.mockRestore();
+    }
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
   /** The middleware called directly: the router turns every error of a layer into a response, so only a caller of `handle()` sees `next()` reject. */
   async function callDirectly(application: Awaited<ReturnType<typeof boot>>['application'], id: string, route: (session: Session, ctx: HttpContext) => void, fails: unknown = new Error('route broke')) {
     const scope = application.container.createScope();

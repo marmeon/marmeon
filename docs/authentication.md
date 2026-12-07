@@ -464,7 +464,7 @@ export class LogoutController extends Controller {
 
 The language the visitor chose outlives the session it was stored in, because the controller puts it into the new one.
 
-A sign-out whose session cannot be saved answers with the error and still expires the session and remember-me cookies (see [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
+A sign-out whose session cannot be saved answers with the error (on a client-side visit or action, the `409` that reloads the page) and still expires the session and remember-me cookies (see [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails)).
 
 The response also tells the browser to forget the site's storage with `Clear-Site-Data: "storage"`, and
 the next page loads in full. A sign-out from the client side answers `409` with `x-marmeon-location` and `x-marmeon-reload: history`:
@@ -512,7 +512,7 @@ to stay signed in after a browser restart: the session cookie ends when the brow
 gets a cookie, `marmeon_remember`, that is encrypted, `HttpOnly`, and `Secure` and `SameSite` like the session cookie. When cookies are `Secure` both cookies carry the `__Host-` prefix, which makes a browser refuse them unless they are `Secure`, have `Path=/` and no `Domain`. `rememberCookieName(authConfig, sessionConfig)` returns the name; only that name is read, never the bare one beside it. It is valid for
 `AUTH_REMEMBER_DAYS` days from the sign-in (30 at most) and using it never extends it.
 
-If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error and the browser gets no remember-me cookie. A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
+If the session store fails while a sign-in with `remember: true` is saved, the request answers with the error (a `409` reload on a client-side visit or action) and the browser gets no remember-me cookie. A sign-in by the cookie itself still sets its rotated cookie, because after the grace period of the old validator it is the only one that works. See [When saving a sign-in or sign-out fails](session.md#when-saving-a-sign-in-or-sign-out-fails).
 
 `AUTH_REMEMBER_DAYS=0` turns remember me off: `remember: true` still signs in, without a token or cookie, and the starter kit
 hides the checkbox. No cookie signs in any more, and a cookie that is presented has its token deleted. The bound also holds for

@@ -124,6 +124,7 @@ export class StartSession {
       // flash into a session that cannot be saved.
       if (settled.outcome === 'failed') {
         if (routeFailed) this.#report('The route failed as well, after the session could not be saved', routeError);
+        void response?.body?.cancel().catch(() => {}); // the answer is dropped: its stream is not left open, nor waited for
         throw settled.error;
       }
       if (routeFailed) throw routeError;

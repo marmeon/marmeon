@@ -349,8 +349,10 @@ framework close the streams of an ended session this way, in every process.
 
 ### When saving a sign-in or sign-out fails
 
-When the store fails while a request signs in or out, the request answers with the error (500) and marks the answer private. The
-old ids that the store already destroyed count as ended: `SessionEndings` hears them, and live streams close. The new session is not
+When the store fails while a request signs in or out, the request answers with the error (500) and marks the answer private. On a
+client-side visit or action the 500 becomes the `409` that reloads the page, as for a sign-in with a password or passkey and a
+sign-out; the cookie expiries, the private marking and, for a sign-out, `Clear-Site-Data` still reach the browser. The old ids that the store already destroyed count as ended: `SessionEndings` hears them, and live streams close. An id whose `destroy`
+failed is heard by nobody: its streams end at the latest after `LIVE_MAX_STREAM_SECONDS` (15 minutes, see [Real-time Updates](realtime.md#configuration)). The new session is not
 written, and no session cookie with a value is set. The browser's session cookie is expired instead, together with the cookies that
 belong to the new session, such as `XSRF-TOKEN` and the remember-me cookie of a sign-in with `remember: true`. A sign-in by the
 remember-me cookie itself is the exception: it keeps the rotated cookie it sets, because that is the only one that still works. If the
@@ -359,8 +361,9 @@ cookie. A copy of that cookie elsewhere keeps working until then. A copy of the 
 expires, at most `AUTH_REMEMBER_DAYS` days after the sign-in, when the sign-in row cannot be ended either (a database session store
 during a database outage).
 
-A failed save of an ordinary request, without a sign-in or sign-out, also answers 500 and keeps the session cookie. A short outage
-of the store signs nobody out. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
+A failed save of an ordinary request, without a new session id, also answers 500 and keeps the session cookie, so a short outage
+of the store signs nobody out. A request that gives the session a new id is no ordinary request: signing in or out (also when
+auth ends a session that is over) and confirming a password or a re-authentication lose their session cookie when the store fails. Cookies that the request set for the new session, such as a new `XSRF-TOKEN`, are still expired.
 
 ## Requests that only read
 
