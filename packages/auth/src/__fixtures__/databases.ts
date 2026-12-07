@@ -24,8 +24,8 @@ export type AuthDriver = 'sqlite' | 'pgsql' | 'mysql';
 
 const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 
-/** Connections on a fresh, migrated database (the auth fixture migrations, and with `withOffice` the `office_*` set of the same tables, named by prefix); `close()` drops it. */
-export async function migratedConnections(driver: AuthDriver, migrations = new URL('./migrations/', import.meta.url), now?: () => number, withOffice = false): Promise<{ connections: Connections; close: () => Promise<void> }> {
+/** Connections on a fresh, migrated database (the auth fixture migrations, and with `withOffice` the `office_*` set of the same tables, named by prefix; a URL there is that set, e.g. {@link officeHashShapeMigrations}); `close()` drops it. */
+export async function migratedConnections(driver: AuthDriver, migrations = new URL('./migrations/', import.meta.url), now?: () => number, withOffice: boolean | URL = false): Promise<{ connections: Connections; close: () => Promise<void> }> {
   let options: ConnectionOptions = { driver: 'sqlite', database: ':memory:' };
   let drop = async () => {};
   if (driver === 'pgsql') {
@@ -47,7 +47,7 @@ export async function migratedConnections(driver: AuthDriver, migrations = new U
   }
   const connections = new Connections({ connections: { default: options }, root: '/', logger: silent, ...(now ? { now } : {}) });
   // One run for both: the secret columns of the tables are known from the migrations of the run that made them.
-  const modules = [{ name: 'auth', migrations }, ...(withOffice ? [{ name: 'office', migrations: new URL('./office-migrations/', import.meta.url) }] : [])];
+  const modules = [{ name: 'auth', migrations }, ...(withOffice ? [{ name: 'office', migrations: withOffice instanceof URL ? withOffice : new URL('./office-migrations/', import.meta.url) }] : [])];
   await new Migrator({ modules, root: '/' } as unknown as Application, connections).migrate();
   return {
     connections,
@@ -112,6 +112,17 @@ export function hashShapeMigrations(): URL {
   link(directory, new URL('./migrations/', import.meta.url), 'passkeys');
   link(directory, new URL('./passkeys-hash/', import.meta.url));
   return (hashShape = pathToFileURL(`${directory}/`));
+}
+
+let officeHashShape: URL | undefined;
+/** The `office_*` fixture migrations with `office_passkeys` in the hash shape; same rule for the call as {@link hashShapeMigrations}. */
+export function officeHashShapeMigrations(): URL {
+  if (officeHashShape) return officeHashShape;
+  const directory = workspaceTempDir('marmeon-auth-office-hash-shape-');
+  mkdirSync(directory, { recursive: true });
+  link(directory, new URL('./office-migrations/', import.meta.url), 'passkeys');
+  link(directory, new URL('./office-passkeys-hash/', import.meta.url));
+  return (officeHashShape = pathToFileURL(`${directory}/`));
 }
 
 /** The fixture migrations (old passkeys shape) and the files of `extra` next to them, in a directory of their own; same rule for the call as {@link hashShapeMigrations}. */

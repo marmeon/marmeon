@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { driversWithMysql, hashShapeMigrations, migratedConnections, migrationsWith } from '../__fixtures__/databases.ts';
+import { driversWithMysql, hashShapeMigrations, migratedConnections, migrationsWith, officeHashShapeMigrations } from '../__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from '../__fixtures__/table-sets.ts';
 import { combineFactors } from '../two-factor/state.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from '../two-factor/store.ts';
@@ -439,6 +439,114 @@ describe.each(driversWithMysql)('PasskeyStore on %s, on a table with credential_
       const row = await named.get<any>().selectFrom('staff_passkeys').selectAll().executeTakeFirstOrThrow();
       expect(row.credential_id_hash).toBe(sha256('cred-1'));
       expect(await staff.findByCredentialId('cred-1')).toMatchObject({ credentialId: 'cred-1' });
+    });
+  });
+});
+
+const LONGEST_ID = `${'Ab_-9'.repeat(272)}Ab_-`; // 1364 base64url characters, the longest a credential id is
+const BACK_OFFICE_STUBS = new URL('../../../../fixtures/back-office/stubs/migrations/', import.meta.url);
+
+// The guard of a package keeps its passkeys in `office_passkeys`, in the shape of the old kit table or with `credential_id_hash`. The app's own table has the hash shape in the
+// old-shape case, so a store that asked about the wrong table would write the hash into a column that is not there.
+describe.each(driversWithMysql)('PasskeyStore on the office_passkeys table of a guard on %s', (driver) => {
+  const sha256 = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex');
+  const tables = { passkeys: 'office_passkeys', twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' };
+  const passkey = (overrides: Partial<NewPasskey> = {}): NewPasskey => ({
+    userId: 1,
+    userHandle: 'handle-1',
+    credentialId: 'cred-1',
+    publicKey: 'key-1',
+    algorithm: -7,
+    signCount: 0,
+    transports: ['internal'],
+    aaguid: '00000000-0000-0000-0000-000000000000',
+    backupEligible: true,
+    backedUp: false,
+    name: 'Laptop',
+    ...overrides,
+  });
+  const rawRow = (credentialId: string, hash: string | undefined) => {
+    const now = new Date();
+    return { user_id: 1, user_handle: 'h', credential_id: credentialId, ...(hash === undefined ? {} : { credential_id_hash: hash }), public_key: 'k', algorithm: -7, sign_count: 0, transports: '[]', aaguid: 'a', backup_eligible: true, backed_up: false, name: 'n', last_used_at: null, suspended_at: null, created_at: now, updated_at: now };
+  };
+
+  describe('with credential_id_hash', () => {
+    let connections: Connections;
+    let close: () => Promise<void>;
+    let store: PasskeyStore;
+    beforeAll(async () => {
+      ({ connections, close } = await migratedConnections(driver, undefined, undefined, officeHashShapeMigrations()));
+      store = new PasskeyStore(connections, new SystemClock(), { tables });
+    }, 120_000);
+    afterAll(() => close(), 60_000);
+    beforeEach(async () => {
+      await connections.get<any>().deleteFrom('office_passkeys').execute();
+    });
+
+    it('writes the hash of a 1364-character credential id, finds the passkey and refuses a duplicate', async () => {
+      expect((await store.create(passkey({ credentialId: LONGEST_ID }))).ok).toBe(true);
+      const row = await connections.get<any>().selectFrom('office_passkeys').selectAll().executeTakeFirstOrThrow();
+      expect(row.credential_id_hash).toBe(sha256(LONGEST_ID));
+      expect(await store.findByCredentialId(LONGEST_ID)).toMatchObject({ credentialId: LONGEST_ID, userId: 1 });
+      expect(await store.create(passkey({ userId: 2, userHandle: 'handle-2', credentialId: LONGEST_ID }))).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().execute()).toHaveLength(1);
+    });
+
+    it('compares the credential id itself: a row whose hash is that of "A" and whose id is "B" is found by neither', async () => {
+      await connections.get<any>().insertInto('office_passkeys').values(rawRow('B', sha256('A'))).execute();
+      expect(await store.findByCredentialId('A')).toBeUndefined();
+      expect(await store.findByCredentialId('B')).toBeUndefined();
+    });
+  });
+
+  describe('without credential_id_hash, next to an app table that has it', () => {
+    let connections: Connections;
+    let close: () => Promise<void>;
+    let store: PasskeyStore;
+    beforeAll(async () => {
+      ({ connections, close } = await migratedConnections(driver, hashShapeMigrations(), undefined, true));
+      store = new PasskeyStore(connections, new SystemClock(), { tables });
+    }, 120_000);
+    afterAll(() => close(), 60_000);
+    beforeEach(async () => {
+      for (const table of [PASSKEYS_TABLE, 'office_passkeys']) await connections.get<any>().deleteFrom(table).execute();
+    });
+
+    it('writes and finds by the credential id and refuses a duplicate, without a hash', async () => {
+      expect((await store.create(passkey({ credentialId: 'Abc_-9' }))).ok).toBe(true);
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().executeTakeFirstOrThrow()).not.toHaveProperty('credential_id_hash');
+      expect(await connections.get<any>().selectFrom(PASSKEYS_TABLE).selectAll().execute()).toHaveLength(0);
+      expect(await store.findByCredentialId('Abc_-9')).toMatchObject({ credentialId: 'Abc_-9', userId: 1 });
+      expect(await store.create(passkey({ userId: 2, userHandle: 'handle-2', credentialId: 'Abc_-9' }))).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+    });
+
+    // SQLite does not enforce the length of a varchar.
+    it.skipIf(driver === 'sqlite')('refuses a 1364-character credential id, which the 768-character column cannot hold', async () => {
+      await expect(store.create(passkey({ credentialId: LONGEST_ID }))).rejects.toThrow();
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().execute()).toHaveLength(0);
+    });
+  });
+
+  describe('as the back-office package ships it', () => {
+    let connections: Connections;
+    let close: () => Promise<void>;
+    let store: PasskeyStore;
+    beforeAll(async () => {
+      ({ connections, close } = await migratedConnections(driver, BACK_OFFICE_STUBS));
+      const now = new Date();
+      await connections.get<any>().insertInto('office_users').values([{ id: 1, name: 'A', email: 'a@example.com', password: 'x', created_at: now, updated_at: now }, { id: 2, name: 'B', email: 'b@example.com', password: 'x', created_at: now, updated_at: now }]).execute();
+      store = new PasskeyStore(connections, new SystemClock(), { tables });
+    }, 120_000);
+    afterAll(() => close(), 60_000);
+
+    it('keeps a 1364-character credential id: create, find, a duplicate refused, the hash read raw', async () => {
+      expect((await store.create(passkey({ credentialId: LONGEST_ID }))).ok).toBe(true);
+      const row = await connections.get<any>().selectFrom('office_passkeys').selectAll().executeTakeFirstOrThrow();
+      expect(row.credential_id_hash).toBe(sha256(LONGEST_ID));
+      expect(row.credential_id).toBe(LONGEST_ID);
+      expect(await store.findByCredentialId(LONGEST_ID)).toMatchObject({ credentialId: LONGEST_ID, userId: 1 });
+      expect(await store.create(passkey({ userId: 2, userHandle: 'handle-2', credentialId: LONGEST_ID }))).toMatchObject({ ok: false, error: { kind: 'duplicate' } });
+      expect(await connections.get<any>().selectFrom('office_passkeys').selectAll().execute()).toHaveLength(1);
     });
   });
 });

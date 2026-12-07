@@ -350,6 +350,8 @@ dialog of the browser names the app (`APP_NAME`), and `twoFactorIssuer` changes 
 the guard for the same address sees both in the browser's dialog as two entries with the same address; the browser shows the user's name and display name, not the name
 stored with the passkey, so only the server tells them apart. A package can help by giving its users a display name that says where they sign in.
 
+The guard's passkeys table may have `credential_id_hash` too: `PasskeyStore` uses it when the column exists ([the credential id hash](#the-credential-id-hash)).
+
 The package ships the migration of the `office_passkeys` table with the shape of the table [above](#setting-up) (`user_id` is the type of the guard's user id). The
 readiness check waits for it with every column. Everything is apart from the app's passkeys, and from another guard's:
 

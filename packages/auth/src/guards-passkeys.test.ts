@@ -6,7 +6,9 @@ import { Controller, HttpServiceProvider, type HttpContext } from '@marmeon/http
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionEndings, SessionServiceProvider, SessionStore, sessionKey } from '@marmeon/session';
 import { Encrypter } from '@marmeon/encryption';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashShapeMigrations, officeHashShapeMigrations } from './__fixtures__/databases.ts';
 import { defineGuard, type GuardAuth, type GuardPasskeys, type GuardTwoFactor } from './define-guard.ts';
 import { AUTH_SESSION_KEYS } from './auth.ts';
 import * as appEvents from './events.ts';
@@ -156,7 +158,7 @@ const routes = openRoutes((Route) => {
 
 type Who = 'app' | 'office';
 
-async function boot(options: { appPasskeys?: boolean } = {}) {
+async function boot(options: { appPasskeys?: boolean; officeMigrations?: URL; appMigrations?: URL } = {}) {
   const appPasskeys = options.appPasskeys !== false;
   const failures: string[] = [];
   const logger: Logger = { debug() {}, info() {}, warn() {}, error: (message, context) => void failures.push(`${message} ${JSON.stringify(context)}`), child: () => logger } as Logger;
@@ -168,8 +170,8 @@ async function boot(options: { appPasskeys?: boolean } = {}) {
       discover: false,
       providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, OfficeProvider, AuthServiceProvider, ...(appPasskeys ? [PasskeyServiceProvider] : [])],
       modules: [
-        defineModule({ name: 'guards-passkeys-test', routes, migrations: new URL('./__fixtures__/migrations/', import.meta.url) }),
-        defineModule({ name: 'office-test', migrations: new URL('./__fixtures__/office-migrations/', import.meta.url) }),
+        defineModule({ name: 'guards-passkeys-test', routes, migrations: options.appMigrations ?? new URL('./__fixtures__/migrations/', import.meta.url) }),
+        defineModule({ name: 'office-test', migrations: options.officeMigrations ?? new URL('./__fixtures__/office-migrations/', import.meta.url) }),
       ],
     },
     {
@@ -504,6 +506,30 @@ describe('passkeys of a package guard', () => {
     await booted.enroll('office', officeDevice);
     expect((await booted.passkeySignIn('office', officeDevice)).result).toEqual({ ok: true, id: 1 });
     expect(await booted.db.selectFrom('office_passkeys').select('id').execute()).toHaveLength(1);
+  });
+});
+
+describe('passkeys of a package guard on the shape of its table', () => {
+  let hashShape: URL;
+  let appHashShape: URL;
+  beforeAll(() => {
+    hashShape = officeHashShapeMigrations();
+    appHashShape = hashShapeMigrations();
+  });
+  const sha256 = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex');
+
+  it.each([['with credential_id_hash', true], ['without credential_id_hash', false]] as const)('registers a passkey and signs in with it on a table %s', async (_name, withHash) => {
+    // Without the hash on the office table, the app's own table has it: a store that asked about the wrong table would write the hash into a column that is not there.
+    const booted = await boot(withHash ? { officeMigrations: hashShape } : { appMigrations: appHashShape });
+    const officeDevice = device();
+    await booted.enroll('office', officeDevice);
+    const rows = await booted.db.selectFrom('office_passkeys').selectAll().execute();
+    expect(rows).toHaveLength(1);
+    if (withHash) expect(rows[0].credential_id_hash).toBe(sha256(rows[0].credential_id));
+    else expect(rows[0]).not.toHaveProperty('credential_id_hash');
+    const signedIn = await booted.passkeySignIn('office', officeDevice);
+    expect(signedIn.result).toEqual({ ok: true, id: 1 });
+    expect(await signedIn.b.send('office', 'who')).toEqual({ id: 1 });
   });
 });
 
