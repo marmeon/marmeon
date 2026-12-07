@@ -239,3 +239,17 @@ breaks the signature match: the runner's key belongs to `claude`, so GitHub woul
 Unverified. This probe did not test that.
 
 This section was added in a follow-up commit (not an amend), so the push stays a fast-forward.
+
+## 10. Author override
+
+Git 2.43.0 in the session. Set globally, leaving `user.*` and every signing setting untouched:
+
+```
+git config --global author.name "Max Eckel"
+git config --global author.email "m.eckel@bespokecode.de"
+```
+
+`user.name`/`user.email` stay `Claude <noreply@anthropic.com>`, so the committer stays `claude`, and
+`commit.gpgsign`, `gpg.format ssh`, `user.signingkey` and `gpg.ssh.program /tmp/code-sign` are unchanged.
+This commit was made with `git commit --trailer "Signed-off-by: Max Eckel <m.eckel@bespokecode.de>"` (no `-s`)
+and no other trailer. The results follow in a second commit.
