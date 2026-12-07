@@ -147,6 +147,18 @@ describe.each(driversWithMysql)('a relation callback that joins the table it is 
     for (const join of [asRaw, withColumns, unaliased]) await expect(asked(join)[method]()).rejects.toThrow(/joins "users"|raw SQL/);
   });
 
+  // The server reads the text after the compiler wrote a line break behind the comment, so the guard has to read that text.
+  const comment = driver === 'mysql' ? '# c' : '--c';
+  it.each(methods)('refuses %s() when a line comment in raw SQL hides the outer table from a reader that glues the fragments', async (method) => {
+    const hidden = (q: any) => q.innerJoin(sql`${sql.raw(`(select 1 as two) as w cross join ${comment}`)}users cross join (select 1 as one)`.as<'y'>('y') as any, (on: any) => on.onTrue());
+    await expect(asked(hidden)[method]()).rejects.toThrow(/raw SQL/);
+  });
+
+  it('refuses a raw operand of an intersect whose union stands behind a line comment of another fragment', async () => {
+    const hidden = (q: any) => q.select('posts.title').intersect(sql<{ title: string }>`select title from posts where 1 = 0 ${sql.raw(comment)}union select title from posts`);
+    await expect(db.selectFrom('users').select('name').with('authored_posts', hidden).execute()).rejects.toThrow(/in the callback would add rows of other owners/);
+  });
+
   it('keeps a raw join working when neither its name nor its text is the outer one — also a builder subquery that reads the outer table', async () => {
     const other = (q: any) => q.innerJoin(sql`(select 1 as one)`.as<'ones'>(sql`ones`) as any, (on: any) => on.onTrue());
     expect(await asked(other).whereHas()).toEqual([{ name: 'Ada' }]);

@@ -1,3 +1,5 @@
+import { endsMysqlDashes } from '../compiler-text.ts';
+
 /**
  * The words of a MySQL statement that MySQL reads as code, outside its string literals and comments — lexed by MySQL's rules, which are not
  * those of SQLite and Postgres:
@@ -64,7 +66,7 @@ export function mysqlCode(text: string, names: 'words' | 'masked' | 'kept' = 'wo
       const newline = text.indexOf('\n', i);
       code += ' ';
       i = newline < 0 ? end : newline + 1;
-    } else if (char === '-' && text[i + 1] === '-' && (i + 2 >= end || text.charCodeAt(i + 2) <= 0x20)) {
+    } else if (char === '-' && text[i + 1] === '-' && endsMysqlDashes(i + 2 >= end ? NaN : text.charCodeAt(i + 2))) {
       const newline = text.indexOf('\n', i);
       code += ' ';
       i = newline < 0 ? end : newline + 1;

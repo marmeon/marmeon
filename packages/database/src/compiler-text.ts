@@ -4,6 +4,14 @@ import { AliasNode, BinaryOperationNode, OperatorNode, RawNode, UnaryOperationNo
 /** What starts a comment on every driver: `--` to the end of the line, `/*` to its close. */
 export const COMMENT_STARTS: readonly string[] = ['--', '/*'];
 
+/**
+ * Whether what follows `--` makes it a comment on MySQL, which wants a space or a control character there (or the end of the text):
+ * `2--1` is `2 - (-1)` to it. `next` is the character code after the `--`, `NaN` when there is none. Postgres and SQLite read every `--` as one.
+ */
+export function endsMysqlDashes(next: number): boolean {
+  return Number.isNaN(next) || next <= 0x20 || next === 0x7f;
+}
+
 /** What starts a comment to the end of the line on every driver. */
 export const LINE_COMMENT_STARTS: readonly string[] = ['--'];
 
@@ -21,16 +29,22 @@ const EXPLAIN_FORMAT = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * reading the statement back. A compiler composes one: `write()` from its `append()`, `reset()` from its `compileQuery()`, and after
  * every raw fragment `commentSince()` says whether that fragment left a line comment open, which the compiler then ends with a line
  * break so it cannot swallow what follows (a condition, `limit`, `returning`). A marker inside a string literal counts too: nothing is
- * lexed, so a literal that is split across fragments gets the break inside it. See docs/queries.md#writing-queries.
+ * lexed, so a literal that is split across fragments gets the break inside it. With `mysqlDashes`, a `--` counts only when a space or
+ * a control character follows it, which is known once the next text is written: `pendingDashSince()` says a `--` still waits for it.
+ * See docs/queries.md#writing-queries.
  */
 export class LineCommentTracker {
   readonly #markers: readonly string[];
   #length = 0;
   #commentStart = -1;
   #previous = '';
+  readonly #mysqlDashes: boolean;
+  /** Where a `--` that waits for the character after it starts, or -1. */
+  #pendingDashes = -1;
 
-  constructor(markers: readonly string[]) {
+  constructor(markers: readonly string[], mysqlDashes = false) {
     this.#markers = markers;
+    this.#mysqlDashes = mysqlDashes;
   }
 
   /** The length of what has been written since the last `reset()`. */
@@ -43,21 +57,33 @@ export class LineCommentTracker {
     this.#length = 0;
     this.#commentStart = -1;
     this.#previous = '';
+    this.#pendingDashes = -1;
   }
 
   write(text: string): void {
     for (let at = 0; at < text.length; at++) {
       const char = text[at]!;
       const position = this.#length + at;
+      if (this.#pendingDashes >= 0) {
+        if (endsMysqlDashes(char.charCodeAt(0))) this.#commentStart = this.#pendingDashes;
+        this.#pendingDashes = -1;
+      }
       if (char === '\n') this.#commentStart = -1;
       else {
         for (const marker of this.#markers) {
-          if (marker.length === 1 ? char === marker : this.#previous === marker[0] && char === marker[1]) this.#commentStart = position - (marker.length - 1);
+          if (marker.length === 1 ? char !== marker : this.#previous !== marker[0] || char !== marker[1]) continue;
+          if (this.#mysqlDashes && marker === '--') this.#pendingDashes = position - 1;
+          else this.#commentStart = position - (marker.length - 1);
         }
       }
       this.#previous = char;
     }
     this.#length += text.length;
+  }
+
+  /** Whether a `--` written since `start` waits for the character after it (MySQL only): the next text decides whether it is a comment. */
+  pendingDashSince(start: number): boolean {
+    return this.#pendingDashes >= start;
   }
 
   /** Whether the current line has a marker that starts at or after `start`, the `length` read before the fragment was written. */

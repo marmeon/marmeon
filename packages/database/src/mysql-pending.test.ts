@@ -309,7 +309,7 @@ describe('the DDL MySQL gets', () => {
         if (driver === 'mysql') expect(await inStep(driver, form), driver).toMatch(refused);
         else expect(await inStep(driver, form), driver).toBe('ran');
       }
-      expect(rawText(sql`select 1--${sql.id('a')} from t`.toOperationNode() as RawNode, 'mysql')).toBe('select 1--`a` from t\n');
+      expect(rawText(sql`select 1--${sql.id('a')} from t`.toOperationNode() as RawNode, 'mysql')).toBe('select 1--`a` from t');
       // A name that holds `$x$` opens no dollar quote on Postgres.
       expect(await inStep('pgsql', (on) => sql`select ${sql.id('$x$')} from migrations`.execute(on))).toMatch(refused);
       expect(await inStep('pgsql', (on) => sql`select ${sql.id('$x$')}, 'a' from notes where b = $$ ' $$ and c in (select 1 from migrations)`.execute(on))).toMatch(refused);

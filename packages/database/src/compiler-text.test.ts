@@ -32,6 +32,7 @@ import { LineCommentTracker, refuseExplainFormat, refuseFunctionName } from './c
 import type { Connections } from './connections.ts';
 import { rawText } from './migrator-connection.ts';
 import { createMysqlDialect } from './mysql.ts';
+import { mysqlCode } from './schema/mysql-words.ts';
 import { MarmeonMysqlCompiler } from './mysql-compiler.ts';
 import { createPostgresDialect, MarmeonPostgresCompiler } from './postgres.ts';
 import { createSqliteDialect, RowLockFreeCompiler } from './sqlite.ts';
@@ -174,12 +175,66 @@ describe.each(Object.entries(drivers))('a raw fragment that ends in a line comme
   });
 
   it('writes a break inside a string literal that is split across fragments, after the part that holds the marker', () => {
-    expect(sql`select '${sql.raw('a--b')}' as v`.compile(db).sql).toBe("select 'a--b\n' as v");
-    expect(db.selectNoFrom(sql<string>`'${sql.raw('a--b')}'`.as('v')).compile().sql).toBe(`select 'a--b\n' as ${q}v${q}`);
+    const dashes = name === 'mysql' ? 'a-- b' : 'a--b';
+    expect(sql`select '${sql.raw(dashes)}' as v`.compile(db).sql).toBe(`select '${dashes}\n' as v`);
+    expect(db.selectNoFrom(sql<string>`'${sql.raw(dashes)}'`.as('v')).compile().sql).toBe(`select '${dashes}\n' as ${q}v${q}`);
   });
 
   it('writes a marker inside a string literal of one fragment as it was, with the break after the fragment', () => {
-    expect(sql`select 'a--b' as v`.compile(db).sql).toBe("select 'a--b' as v\n");
+    // MySQL reads `--b` as no comment, so it writes no break there.
+    expect(sql`select 'a--b' as v`.compile(db).sql).toBe(name === 'mysql' ? "select 'a--b' as v" : "select 'a--b' as v\n");
+    expect(sql`select 'a-- b' as v`.compile(db).sql).toBe("select 'a-- b' as v\n");
+  });
+
+  it('reads `--` at the end of a fragment as a comment, except on MySQL where the next text decides', () => {
+    const joined = sql`select ${sql.raw('2--')}1 as v`.compile(db).sql;
+    expect(joined).toBe(name === 'mysql' ? 'select 2--1 as v' : 'select 2--\n1 as v');
+    expect(sql`select ${sql.raw('2--')} 1 as v`.compile(db).sql).toBe('select 2--\n 1 as v');
+    expect(sql`select ${sql.raw('2--')}\t1 as v`.compile(db).sql).toBe('select 2--\n\t1 as v');
+    expect(sql`select 2${sql.raw('--')}`.compile(db).sql).toBe(name === 'mysql' ? 'select 2--' : 'select 2--\n');
+  });
+
+  it('forgets a `--` at the end of the last statement, so the next one starts clean', () => {
+    const Compiler = { sqlite: RowLockFreeCompiler, pgsql: MarmeonPostgresCompiler, mysql: MarmeonMysqlCompiler }[name as 'sqlite'];
+    const compiler = new Compiler();
+    const first = sql`select 2${sql.raw('--')}`.toOperationNode() as RawNode;
+    const second = sql.raw(' 1').toOperationNode() as RawNode;
+    compiler.compileQuery(first, { queryId: 'one' } as never);
+    expect(compiler.compileQuery(second, { queryId: 'two' } as never).sql).toBe(' 1');
+  });
+
+  it.runIf(name === 'mysql')('writes exactly one line break when the text after `--` starts with one', () => {
+    expect(sql`select ${sql.raw('2--')}\n1`.compile(db).sql).toBe('select 2--\n1');
+  });
+
+  it.runIf(name === 'mysql')('writes the break exactly where MySQL reads a comment, for the character after `--`', () => {
+    // Whether MySQL reads the `--` as a comment that swallows what follows on its line (measured on the server), as literals.
+    const cases: [string, string, boolean][] = [
+      ['space', ' ', true],
+      ['tab', '\t', true],
+      ['newline', '\n', false],
+      ['control', '\x01', true],
+      ['delete', '\x7f', true],
+      ['letter', 'x', false],
+      ['digit', '1', false],
+      ['no-break space', '\u00a0', false],
+      ['minus', '-', false],
+    ];
+    for (const [label, next, swallows] of cases) {
+      const unbroken = `select 1 --${next}+ 2`;
+      const compiled = sql`select 1 ${sql.raw('--')}${sql.raw(`${next}+ 2`)}`.compile(db).sql;
+      // A break is written exactly where the comment would swallow the rest; the newline case holds one already.
+      expect({ label, broken: compiled.split('\n').length > unbroken.split('\n').length }).toEqual({ label, broken: swallows });
+      expect({ label, swallows: !mysqlCode(unbroken).includes('2') }).toEqual({ label, swallows });
+    }
+    expect(sql`select 1 ${sql.raw('--')}`.compile(db).sql).toBe('select 1 --');
+  });
+
+  it.runIf(name === 'mysql')('decides on a `--` that ends a fragment by the next text written, also after a nested fragment', () => {
+    expect(sql`select ${sql`${sql.raw('a--')}`}b from t`.compile(db).sql).toBe('select a--b from t');
+    expect(sql`select ${sql`${sql.raw('a--')}`} b from t`.compile(db).sql).toBe('select a--\n b from t');
+    expect(sql`select 1${sql.raw('-')}${sql.raw('-')}${sql.raw('')}${sql.raw('\n')}`.compile(db).sql).toBe('select 1--\n');
+    expect(sql`select a--${sql.raw('-')}b`.compile(db).sql).toBe('select a---b');
   });
 
   it('writes no break after a fragment without a marker, whatever stands before it', () => {
@@ -321,6 +376,25 @@ describe.each(driversWithMysql)('the text Kysely writes as it is, on a %s connec
       const db = connections.infrastructure();
       expect((await sql<{ v: string }>`select 'a--b' as v`.execute(db)).rows).toEqual([{ v: 'a--b' }]);
       expect(await xs(rowsOf(db as Kysely<any>).where(sql<boolean>`'a--b' = 'a--b'`).limit(1))).toEqual([1]);
+    });
+
+    it.runIf(driver === 'mysql')('reads `--` as MySQL does: arithmetic without a space after it, a comment with a space or a control character', async () => {
+      const db = connections.infrastructure();
+      const value = async (query: { execute(db: Kysely<any>): Promise<{ rows: { v: unknown }[] }> }) => Number((await query.execute(db)).rows[0]!.v);
+      expect(await value(sql`select ${sql.raw('2--')}1 as v`)).toBe(3);
+      expect(await value(sql`select ${sql.raw('2-- ')}${sql.raw('+ 1')} as v`)).toBe(3);
+      expect(await value(sql`select ${sql.raw('2--\t')}${sql.raw('+ 1')} as v`)).toBe(3);
+    });
+
+    it.runIf(driver !== 'mysql')('reads `--` as a comment wherever it stands, as the server does', async () => {
+      const db = connections.infrastructure();
+      expect((await sql<{ v: number }>`select 7 as v ${sql.raw('--')}`.execute(db)).rows).toEqual([{ v: 7 }]);
+      expect((await sql<{ v: number }>`select 2 ${sql.raw('--')}${sql.raw('+ 1')} as v`.execute(db)).rows).toEqual([{ v: 3 }]);
+    });
+
+    it.runIf(driver === 'mysql')('keeps the condition after `--` and a delete character, which MySQL reads as a comment', async () => {
+      const db = connections.infrastructure() as Kysely<any>;
+      expect(await xs(rowsOf(db).where(sql<boolean>`${sql.raw('x > 0 --\x7f')}`).where('x', '<', 3))).toEqual([1, 2]);
     });
 
     it.runIf(driver === 'mysql')('keeps what follows a # comment', async () => {

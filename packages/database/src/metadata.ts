@@ -1,3 +1,4 @@
+import { endsMysqlDashes } from './compiler-text.ts';
 import { CompiledQuery, type DatabaseConnection, type RootOperationNode } from 'kysely';
 import { deriveRelations, introspect, type Introspected, type Relation } from './introspection.ts';
 import { assertNotMigrated, checkMigrationState, MigrationStateError } from './migration-state.ts';
@@ -536,7 +537,7 @@ export function leadingWords(sql: string, count: number, executableComments: 'co
     const char = sql[i]!;
     if (/\s/.test(char)) i++;
     else if (char === '#') toNewline();
-    else if (char === '-' && sql[i + 1] === '-' && (i + 2 >= end || sql.charCodeAt(i + 2) <= 0x20)) toNewline();
+    else if (char === '-' && sql[i + 1] === '-' && endsMysqlDashes(i + 2 >= end ? NaN : sql.charCodeAt(i + 2))) toNewline();
     else if (char === '/' && sql[i + 1] === '*') {
       if (sql[i + 2] === '!' && typeof executableComments === 'number') {
         // As MySQL reads it: six digits and whitespace, or else five digits, give the version the server must have; fewer digits run always, and
@@ -600,7 +601,7 @@ export function leadingReadings(sql: string, count: number): string[][] {
   while (i < end) {
     const char = sql[i]!;
     if (/\s/.test(char)) i++;
-    else if (char === '#' || (char === '-' && sql[i + 1] === '-' && (i + 2 >= end || sql.charCodeAt(i + 2) <= 0x20))) {
+    else if (char === '#' || (char === '-' && sql[i + 1] === '-' && endsMysqlDashes(i + 2 >= end ? NaN : sql.charCodeAt(i + 2)))) {
       const newline = sql.indexOf('\n', i);
       i = newline < 0 ? end : newline + 1;
     } else if (char === '/' && sql[i + 1] === '*') {

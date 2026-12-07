@@ -169,9 +169,9 @@ builder accepts contains one. So is a JSON operator other than `->` and `->>`, w
 (`createIndex().using()`, `createTable().addIndex().using()`, `alterTable().addIndex().using()`), and the text of a node built by hand,
 such as a raw node.
 
-A fragment of raw SQL (a `sql` template, `sql.raw()` or an item of `sql.join()`) whose last line contains `--` (on MySQL also `#`) is followed by a line break, so a comment at its end stops there and cannot swallow the `where`, `limit` or `returning` that comes after it. It holds for a fragment inside another fragment (``${sql`…`}``) and for every fragment Marmeon sends, in migrations and schema pieces too. A fragment without those characters is written as it is.
+A fragment of raw SQL (a `sql` template, `sql.raw()` or an item of `sql.join()`) whose last line contains `--` (on MySQL also `#`) is followed by a line break, so a comment at its end stops there and cannot swallow the `where`, `limit` or `returning` that comes after it. It holds for a fragment inside another fragment (``${sql`…`}``) and for every fragment Marmeon sends, in migrations and schema pieces too. A fragment without those characters is written as it is. On MySQL a `--` starts a comment only when a space or a control character follows it, as MySQL reads it: `2--1` is arithmetic and gets no break.
 
-A `--` or `#` inside a string literal gets the break after the fragment, which changes nothing. Keep each string literal in one fragment: a literal that you split across fragments gets the break inside it, after the part whose last line contains the `--` or `#`.
+A `--` or `#` inside a string literal gets the break after the fragment, which changes nothing (on MySQL a `--` counts only with a space or control character after it). Keep each string literal in one fragment: a literal that you split across fragments gets the break inside it, after the part whose last line contains the `--` or `#`.
 
 A `/*` that you never close still swallows the rest of the statement. Close it yourself.
 
