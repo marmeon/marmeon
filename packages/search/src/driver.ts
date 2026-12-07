@@ -73,7 +73,7 @@ export interface SearchProblem {
 
 /**
  * Where an index lives. `writes` says how `Search` brings changes to it: `transaction` writes in the caller's database
- * transaction, `queue` queues the job `marmeon.search.sync` that reads the rows when it runs, and `after-commit` writes once the
+ * transaction (on Postgres, after its commit when it runs at REPEATABLE READ or SERIALIZABLE: `docs/full-text-search.md#postgres`), `queue` queues the job `marmeon.search.sync` that reads the rows when it runs, and `after-commit` writes once the
  * transaction committed. Every member a driver leaves out says what happens without it. See `docs/drivers.md#search-drivers`.
  */
 export interface SearchDriver {

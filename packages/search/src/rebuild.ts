@@ -8,7 +8,7 @@ import type { SearchDriver, SearchKey } from './driver.ts';
 import { DatabaseSearchDriver } from './drivers/database/index.ts';
 import { DocumentsTooLongError } from './errors.ts';
 import { WEIGHT_LEVELS, type IndexInfo, type SearchIndexes } from './registry.ts';
-import { BATCH_SIZE, checkKey, keyId, lockDocuments, lockStyle, write, type IndexReader, type ReadResult } from './search.ts';
+import { BATCH_SIZE, checkKey, keyId, lockDocuments, lockStyle, ownLevel, readsSnapshot, write, type IndexReader, type ReadResult } from './search.ts';
 import { MAX_WRITES, reconcile } from './reconcile.ts';
 import type { SearchIndex, SearchIndexClass } from './search-index.ts';
 
@@ -165,7 +165,7 @@ export class Rebuilder {
     const { name } = info;
     const driver = this.#parts.driver();
     const started = this.#parts.clock.now();
-    this.#refuseTransaction();
+    await this.#refuseTransaction();
     await this.#requireTable();
     const fingerprint = this.#fingerprint(info);
     const me = randomUUID();
@@ -233,11 +233,17 @@ export class Rebuilder {
 
   /**
    * On MySQL, the lock and its checkpoints are statements of their own: inside an app's transaction (REPEATABLE READ) a claim would
-   * decide on an old snapshot and keep its lock invisible to other runs until the app commits.
+   * decide on an old snapshot and keep its lock invisible to other runs until the app commits. The same holds on Postgres inside a
+   * transaction at REPEATABLE READ or SERIALIZABLE.
    */
-  #refuseTransaction(): void {
-    if (this.#parts.connections().options('default').driver === 'mysql' && this.#parts.connections().inTransaction()) {
+  async #refuseTransaction(): Promise<void> {
+    const connections = this.#parts.connections();
+    if (connections.options('default').driver === 'mysql' && connections.inTransaction()) {
       throw new Error('A rebuild or a flush of a search index keeps its lock in the table search_rebuilds, which must commit at once on MySQL: run it outside a transaction.');
+    }
+    // On Postgres a transaction at REPEATABLE READ or SERIALIZABLE reads from the snapshot of its first statement: the claim and the batches would miss what committed since.
+    if (await readsSnapshot(connections)) {
+      throw new Error('A rebuild or a flush of a search index must see every row that has committed, which a transaction at REPEATABLE READ or SERIALIZABLE does not: run it outside a transaction, or at READ COMMITTED.');
     }
   }
 
@@ -323,7 +329,7 @@ export class Rebuilder {
    */
   async flush(info: IndexInfo): Promise<{ readonly status: 'done'; readonly leftover?: string | undefined } | { readonly status: 'held'; readonly until: string }> {
     const driver = this.#parts.driver();
-    this.#refuseTransaction();
+    await this.#refuseTransaction();
     if (!(await this.#hasTable())) {
       await driver.flush(info);
       return { status: 'done' };
@@ -505,8 +511,9 @@ export class Rebuilder {
               return work();
             },
             // The gap lock of a key without a row, which keeps an insert of it out, exists only at REPEATABLE READ: a server or session
-            // that defaults to another level must not change that.
-            lockStyle(connections) === 'rows' ? { isolationLevel: 'repeatable read' } : {},
+            // that defaults to another level must not change that. On Postgres the read after the slots must see what committed while
+            // they were awaited, which is READ COMMITTED; a batch inside a transaction of the app (at that level, see #refuseTransaction) is a savepoint.
+            lockStyle(connections) === 'rows' ? { isolationLevel: 'repeatable read' } : ownLevel(connections),
           );
         });
       } catch (error) {
@@ -549,7 +556,8 @@ export class Rebuilder {
         const last = documents[documents.length - 1]!.id;
         await this.#beat(info.name, me, { phase: 'sweep', after: String(last) });
         return { read: documents.length, last, removed };
-      });
+        // READ COMMITTED on Postgres: at another default, the delete of a document the app wrote again would raise a serialization failure.
+      }, ownLevel(this.#parts.connections()));
       if (result.read === 0) break;
       checked += result.read;
       counts.removed += result.removed;
