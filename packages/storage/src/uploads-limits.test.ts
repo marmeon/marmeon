@@ -299,7 +299,7 @@ describe('temporary uploads: what may wait unsent', () => {
 
     const command = new PruneUploadsCommand(service, clock, { lifetimeMinutes: 120 } as never);
     const lines: string[] = [];
-    expect(await command.handle({ options: {}, args: [], output: { success: (line: string) => lines.push(line), error: () => {} } } as never)).toBe(0);
+    expect(await command.handle({ options: {}, args: [], output: { success: (line: string) => lines.push(line), warn: () => {}, error: () => {} } } as never)).toBe(0);
     expect(lines).toEqual(['Pruned 1 temporary upload.']);
     expect((await rows()).map((row) => row.id)).toEqual([open]);
     disk.assertCount(0);
@@ -383,9 +383,9 @@ describe('temporary uploads: what may wait unsent', () => {
     await service.receive(used, 'a', bytes(3), undefined);
     expect(await service.consume(used)).toBe(true);
     clock.travel({ milliseconds: LIFETIME + 1000 });
-    expect(await service.prune(clock.now() - 24 * 3_600_000)).toBe(0);
+    expect((await service.prune(clock.now() - 24 * 3_600_000)).pruned).toBe(0);
     expect(await rows()).toHaveLength(1);
-    expect(await service.prune(clock.now())).toBe(1);
+    expect((await service.prune(clock.now())).pruned).toBe(1);
   });
 
   it.skipIf(!S3_ENDPOINT)('on S3 the POST policy of a target is capped at the size it announced: 6 bytes are refused, 5 accepted', async () => {

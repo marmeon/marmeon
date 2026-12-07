@@ -271,7 +271,7 @@ describe('the avatar (uploaded ahead, a token in the form, checked by its bytes)
     expect(JSON.stringify((page.props as { errors: Record<string, unknown> }).errors.name)).toMatch(/at least/);
   });
 
-  it('uploads:prune deletes uploads older than a day — the rows, then their files; younger ones stay and still work', async () => {
+  it('uploads:prune deletes uploads older than a day — rows and files; younger ones stay and still work', async () => {
     const { ada, as } = await setUp();
     app.freeze();
     const old = await as.upload(ROUTE, 'avatar', png('old.png'), { user: ada.public_id });

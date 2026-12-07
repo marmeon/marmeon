@@ -532,7 +532,8 @@ if (!file) abort(404);
   another type or by anything else, is `undefined`. `staged()` also reads the type from the bytes again, and a file that is HTML,
   SVG or XML, or larger than the field allowed, is not returned. On a local disk the bytes arrive once, so there is nothing to swap.
 - **Use it up or drop it.** `store()` uses a kept upload up like any other. `await upload.discard()` deletes the file and the row
-  when the flow ends without storing it (`false` when it was used already).
+  when the flow ends without storing it (`false` when it was used already). If the file cannot be deleted, `discard()` throws:
+  the upload is unusable already, and the next `uploads:prune` deletes file and row.
 - **A new session id drops it.** Whatever gives the session a new id — signing in or out, confirming the password, a second factor, a
   passkey — starts a new session scope, so a flow does not carry over: the uploads kept before expire on their own.
 
@@ -597,7 +598,7 @@ or large files in one session raise the first two. Every open upload counts for 
 run into the limits. A file larger than a limit could ever take gets a 422 with the real maximum, never a 429.
 
 `uploads:prune` deletes every unused upload whose token has expired (`UPLOADS_LIFETIME_MINUTES`) and every upload made more than a day
-ago, used or not: the rows first, then their files. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
+ago, used or not. It first makes the rows unusable, then deletes each file and only then its row. A file it cannot delete keeps its row, the command ends with exit code 1, and the next run tries again; a file that is already gone counts as deleted. Rows on another disk than the one `UPLOADS_DISK` names now are dropped with a warning that names the disk, and their files stay there. With no uploads disk configured, the command fails before it touches a row. `--hours` changes the age, and a value below `UPLOADS_LIFETIME_MINUTES` would delete uploads
 whose form is still open, so it needs `--force`. A blank `--hours=` is a wrong call (exit code 2), not 0 hours. An upload kept for a later request is spared while it waits, whatever `--hours` says. Unsent files stay on the disk until it runs, so schedule it every hour:
 
 ```ts title="modules/system/schedule.ts"

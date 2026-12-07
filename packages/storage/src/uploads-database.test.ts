@@ -2,10 +2,13 @@ import { ConsoleLogger, createApplication, type Application } from '@marmeon/cor
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
+import { TestClock } from '@marmeon/core/testing';
 import { HttpError } from '@marmeon/router';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDirectory, removeDirectories } from './__fixtures__/disks.ts';
+import { MemoryDisk } from './drivers/memory.ts';
 import { StorageServiceProvider, UPLOADS_TABLE } from './index.ts';
+import { NO_TEMPORARY_URLS } from './temporary.ts';
 import { TemporaryUploads } from './uploads/service.ts';
 import type { TemporaryUpload } from './uploads/temporary-upload.ts';
 
@@ -14,6 +17,18 @@ const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 const silent = Object.assign(new ConsoleLogger(), { debug() {}, info() {}, warn() {}, error() {} });
 
 class Rollback extends Error {}
+
+/** A disk whose next `failures` deletes fail, as a disk that is unavailable for a moment. */
+class FlakyDisk extends MemoryDisk {
+  failures = 0;
+  override async delete(key: string): Promise<boolean> {
+    if (this.failures > 0) {
+      this.failures--;
+      throw new Error('disk unavailable');
+    }
+    return super.delete(key);
+  }
+}
 
 /**
  * The table of temporary uploads is infrastructure: the provider writes it on its own connection — on Postgres a pool of
@@ -127,5 +142,37 @@ describe.skipIf(!PGSQL_URL)('temporary uploads on Postgres, beside the app’s t
     expect(Number(rows[0]!.expires_at)).toBeLessThanOrEqual(Number(rows[0]!.created_at) + 24 * 3_600_000);
     expect(await staged!.discard()).toBe(true);
     expect(await uploads.staged('s', id, 'flow')).toBeUndefined();
+  });
+
+  it('a file that cannot be deleted keeps its marked row until the next prune, on Postgres', async () => {
+    const clock = new TestClock();
+    clock.freeze();
+    const disk = new FlakyDisk({ name: 'uploads', visibility: 'private', url: undefined, temporaryUrls: NO_TEMPORARY_URLS, clock });
+    const connection = app.container.make(Connections).get();
+    const uploads = new TemporaryUploads({
+      sql,
+      db: (() => connection) as never,
+      disk: () => disk,
+      clock,
+      keys: [new Uint8Array(32).fill(7)],
+      lifetimeMilliseconds: 60_000,
+      sendWithinSeconds: 30,
+      maxOpen: 20,
+      maxOpenBytes: 1024 * 1024 * 1024,
+      maxOpenTotalBytes: 0,
+      receiveUrl: (id) => `/_marmeon/uploads/${id}`,
+    });
+    const { token } = await uploads.target({ route: 'avatar.update', field: 'avatar', rule: { maxBytes: 100, mime: undefined }, session: 'prune-pg', name: 'a.bin', size: 3 });
+    const id = token.slice(3, 39);
+    await uploads.receive(id, 'prune-pg', new ReadableStream({ start: (controller) => (controller.enqueue(Uint8Array.of(1, 2, 3)), controller.close()) }), undefined);
+    clock.travel({ seconds: 61 });
+    const mine = async () => (await sql<{ field: string; consumed_at: string | null }>`select field, consumed_at from ${sql.table(UPLOADS_TABLE)} where id = ${id}`.execute(connection)).rows[0];
+    // Only its own row is asserted: the other tests of this file share the table.
+    disk.failures = 1;
+    expect((await uploads.prune(clock.now() - 24 * 3_600_000)).failed).toBe(1);
+    expect(await mine()).toMatchObject({ field: ':pruning' });
+    expect((await mine())!.consumed_at).not.toBeNull();
+    expect((await uploads.prune(clock.now() - 24 * 3_600_000)).failed).toBe(0);
+    expect(await mine()).toBeUndefined();
   });
 });
