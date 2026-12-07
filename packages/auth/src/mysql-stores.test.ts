@@ -2,7 +2,7 @@ import { ConsoleLogger, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, isUniqueViolation, sql } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { migratedConnections, withMysql } from './__fixtures__/databases.ts';
+import { freshMysqlDatabase, migratedConnections, withMysql } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE } from './email-changes.ts';
 import { claimTransaction, isDeadlock, mysqlTransaction } from './mysql.ts';
@@ -14,6 +14,7 @@ import { signInStore, twoFactorState } from './test-helpers/stores.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import type { AuthUser } from './user.ts';
 import { PASSKEYS_TABLE, PasskeyStore, type NewPasskey } from './passkeys/store.ts';
+import { DatabaseAccessTokens } from './tokens.ts';
 import { DatabasePasswordResetTokens } from './password-reset.ts';
 import { DatabaseSignIns, SIGN_INS_TABLE } from './sign-ins.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from './two-factor/store.ts';
@@ -319,6 +320,99 @@ withMysql('the auth stores on MySQL', () => {
       expect(answer).toMatchObject({ ok: true, value: { userId: 1, cookie: undefined } });
     });
 
+    // The app's transaction took its snapshot after a rotation, and another request ended the sign-in since: the cookie of the grace period must not sign in on a row that is gone.
+    it('refuses the previous validator of the grace period when the sign-in was ended after the transaction took its snapshot', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const previous = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      expect((await store.consume(previous)).ok, 'the rotation').toBe(true);
+      const answer = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot, after the rotation
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.consume(previous);
+      });
+      expect(answer).toMatchObject({ ok: false, error: { kind: 'invalid' } });
+    });
+
+    it('says a remember-me cookie of an ended sign-in is not remembered, whatever the snapshot of the transaction', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const cookie = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const remembered = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.remembered(cookie);
+      });
+      expect(remembered).toBe(false);
+    });
+
+    // `rebind()` also decides the theft branch: a rotation by the copy's holder after the snapshot must still be reported, with every sign-in of the account ended.
+    it('reports a theft when the holder of a copy rotated the token after the transaction took its snapshot, and ends every sign-in of the account', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      await store.create({ userId: 1, userAgent: undefined });
+      const first = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const second = await store.consume(first);
+      expect(second.ok && second.value.cookie, 'the first rotation').toBeTruthy();
+      const answer = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot: the first cookie is the previous validator of the grace period
+        const third = await new DatabaseSignIns(other, clock).consume((second as { value: { cookie: string } }).value.cookie);
+        expect(third.ok, 'the copy\'s holder rotates again').toBe(true);
+        return store.rebind(1, first, 'fingerprint');
+      });
+      expect(answer).toMatchObject({ ok: false, error: { kind: 'stolen' } });
+      expect(await db().selectFrom(SIGN_INS_TABLE).select('id').execute()).toEqual([]);
+    });
+
+    it('says a sign-in that ended after the transaction took its snapshot is not seen', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const seen = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.seen(1, own, true);
+      });
+      expect(seen).toBe(false);
+    });
+
+    it('says a sign-in that ended after the snapshot is not seen, also without a touch', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const seen = await connections.transaction(async () => {
+        await db().selectFrom(SIGN_INS_TABLE).select('id').execute(); // the snapshot
+        expect(await new DatabaseSignIns(other, clock).end(1, own)).toBe(true);
+        return store.seen(1, own, false);
+      });
+      expect(seen).toBe(false);
+    });
+
+    // Both write after they read: a share lock for both would deadlock on the upgrade.
+    it('sees a sign-in for two touching requests at once inside transactions of the app, without a deadlock', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      clock.travel(3600); // past the granularity of the touch
+      const answers = await Promise.all([connections.transaction(() => store.seen(1, own, true)), connections.transaction(() => store.seen(1, own, true))]);
+      expect(answers).toEqual([true, true]);
+    });
+
+    it('gives one rotation and one grace answer when two tabs present one cookie inside transactions of the app, without a deadlock', async () => {
+      await db().deleteFrom(SIGN_INS_TABLE).execute();
+      const store = new DatabaseSignIns(connections, clock);
+      const own = await store.create({ userId: 1, userAgent: undefined });
+      const cookie = await store.issueToken(1, own, { until: new Date(clock.now() + HOUR), fingerprint: 'fingerprint' });
+      const answers = await Promise.all([connections.transaction(() => store.consume(cookie)), connections.transaction(() => store.consume(cookie))]);
+      expect(answers.every((answer) => answer.ok)).toBe(true);
+      const cookies = answers.map((answer) => (answer.ok ? answer.value.cookie : 'failed'));
+      expect(cookies.filter((value) => value === undefined)).toHaveLength(1);
+      expect(cookies.filter((value) => typeof value === 'string')).toHaveLength(1);
+    });
+
     it('does not open a link for an account whose key changed after the transaction took its snapshot', async () => {
       const OLD = 'the-key-the-session-was-checked-against-0123456789';
       await db().deleteFrom(EMAIL_CHANGES_TABLE).execute();
@@ -333,6 +427,27 @@ withMysql('the auth stores on MySQL', () => {
       });
       expect(claimed).toBeUndefined();
       expect((await db().selectFrom(EMAIL_CHANGES_TABLE).select('email').execute()).map((row: { email: string }) => row.email)).toEqual(['new@example.com']);
+    });
+  });
+
+  describe('access tokens', () => {
+    // A connection that does not manage the tables has no migration metadata: the store must not depend on it for the id of a new row.
+    it('creates, finds and revokes a token on a connection that does not manage the tables', async () => {
+      // A database without the record of migrations, as another tool manages it: no projection tells the store which column is the key.
+      const fresh = await freshMysqlDatabase();
+      const unmanaged = new Connections({ connections: { default: { driver: 'mysql', url: fresh.url, poolMax: 2, managed: false } }, root: '/', logger: silent });
+      try {
+        await sql`create table personal_access_tokens (id bigint not null auto_increment primary key, user_id bigint not null, name varchar(255) not null, token_hash varchar(64) not null unique, abilities json not null, last_used_at datetime(3) null, expires_at datetime(3) null, created_at datetime(3) not null, updated_at datetime(3) not null)`.execute(unmanaged.get<any>());
+        const tokens = new DatabaseAccessTokens(unmanaged, { tokenPrefix: 'marmeon_' } as never, clock);
+        const made = await tokens.create(1, 'CI', { abilities: ['read'], expiresIn: null });
+        expect(made.token).toMatchObject({ userId: 1, name: 'CI', abilities: ['read'] });
+        expect(await tokens.find(made.plainText)).toMatchObject({ id: made.token.id, name: 'CI' });
+        expect(await tokens.revoke(1, made.token.id)).toBe(true);
+        expect(await tokens.find(made.plainText)).toBeUndefined();
+      } finally {
+        await unmanaged.destroy();
+        await fresh.drop();
+      }
     });
   });
 

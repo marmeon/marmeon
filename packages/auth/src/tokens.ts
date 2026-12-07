@@ -1,8 +1,8 @@
 import { createHash, randomInt } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { Clock, ContainerError, durationToSeconds, type Duration } from '@marmeon/core';
-import { Connections, Repository, secretEquals, type Generated, type JsonColumn, type Secret } from '@marmeon/database';
-import { onMysql } from './mysql.ts';
+import { Connections, secretEquals, type Generated, type JsonColumn, type Secret } from '@marmeon/database';
+import { mysqlTransaction, onMysql } from './mysql.ts';
 import { storeDatabase } from './store-drivers.ts';
 import { AuthConfig } from './config.ts';
 import type { AuthUserId } from './user.ts';
@@ -122,11 +122,6 @@ export function parseAccessToken(plainText: string, prefix: string): { secret: s
   return { secret };
 }
 
-/** The rows of the token table, for the drivers that cannot return what an insert wrote. */
-class AccessTokenRows extends Repository<typeof ACCESS_TOKEN_TABLE, { [ACCESS_TOKEN_TABLE]: AccessTokenTable }> {
-  static readonly table = ACCESS_TOKEN_TABLE;
-}
-
 /** The default {@link AccessTokenStore}, on the app's `personal_access_tokens` table. */
 export class DatabaseAccessTokens extends AccessTokenStore {
   readonly #connections: Connections;
@@ -156,9 +151,19 @@ export class DatabaseAccessTokens extends AccessTokenStore {
       created_at: now,
       updated_at: now,
     };
-    // MySQL has no `returning`: the repository's insert makes the row and reads it back by the id the insert generated, in one transaction.
+    // MySQL has no `returning`: the row is read back in the same transaction by the hash of the token, which is unique and which this call knows, never by a generated id
+    // (that would depend on the migration metadata of the connection and on how the key is generated).
     const row = onMysql(this.#connections)
-      ? await new AccessTokenRows(this.#connections).insert(values)
+      ? await mysqlTransaction(this.#connections, async () => {
+          await db.insertInto(ACCESS_TOKEN_TABLE).values(values).execute();
+          const found = await db
+            .selectFrom(ACCESS_TOKEN_TABLE)
+            .select(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at'])
+            .where((eb) => secretEquals(eb, 'token_hash', values.token_hash))
+            .execute();
+          if (found.length !== 1) throw new Error(`DatabaseAccessTokens.create(): the token that was just stored was read back as ${found.length} rows, not one.`);
+          return found[0]!;
+        })
       : await db.insertInto(ACCESS_TOKEN_TABLE).values(values).returning(['id', 'user_id', 'name', 'abilities', 'last_used_at', 'expires_at', 'created_at']).executeTakeFirstOrThrow();
     const body = `${this.#prefix}${secret}`;
     return { plainText: `${body}${checksum(body)}`, token: toToken(row) };

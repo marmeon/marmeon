@@ -252,7 +252,10 @@ export class DatabaseSignIns extends SignInStore {
   async seen(userId: AuthUserId, id: string, touch: boolean): Promise<boolean> {
     if (!ID.test(id)) return false;
     const db = this.#db();
-    const row = await db.selectFrom(this.#table).select('last_seen_at').where('id', '=', id).where('user_id', '=', userId).executeTakeFirst();
+    const find = db.selectFrom(this.#table).select('last_seen_at').where('id', '=', id).where('user_id', '=', userId);
+    // MySQL: this read decides whether the sign-in still exists, and inside a transaction of the app a plain read would show the snapshot, where an ended sign-in is still there.
+    // A read that may write next takes the write lock at once: two requests of one session would otherwise both hold a share lock and deadlock on the upgrade.
+    const row = await (onMysql(this.#connections) ? (touch ? find.forUpdate() : find.forShare()) : find).executeTakeFirst();
     if (!row) return false;
     if (touch) {
       const now = this.#now();
@@ -366,7 +369,7 @@ export class DatabaseSignIns extends SignInStore {
     const parts = parseCookie(cookie);
     if (!parts) return err({ kind: 'invalid' }); // malformed: no query
     const db = this.#db();
-    const row = await db
+    const first = db
       .selectFrom(this.#table)
       .select((eb) => [
         'id',
@@ -378,8 +381,11 @@ export class DatabaseSignIns extends SignInStore {
         'remember_created_at',
         'remember_fingerprint',
       ])
-      .where(selectorIs(parts.selector))
-      .executeTakeFirst();
+      .where(selectorIs(parts.selector));
+    // MySQL: `for update`, so that every branch below decides on the row as it is now, not on the snapshot of a transaction of the app: a sign-in ended since, or a rotation
+    // by another tab, would otherwise be missed (the grace branch answers without writing). Not `for share`: two tabs with one cookie would both hold a share lock and deadlock
+    // on the update; the second waits here and reads the rotated row. Autocommit releases the lock with the statement, a transaction of the app holds it until it ends.
+    const row = await (onMysql(this.#connections) ? first.forUpdate() : first).executeTakeFirst();
     // A row with a selector but no validator was not made by `issueToken()`: no cookie can match it.
     if (!row || row.remember_validator_hash === null || row.remember_created_at === null) return err({ kind: 'invalid' });
     const expiresAt = new Date(row.remember_until ?? 0);
@@ -413,7 +419,7 @@ export class DatabaseSignIns extends SignInStore {
         .select((eb) => [secret(eb, 'remember_previous_validator_hash'), 'remember_rotated_at', 'remember_until', 'remember_created_at', 'remember_fingerprint'])
         .where('id', '=', row.id)
         .where(selectorIs(parts.selector));
-      // MySQL: a locking read. The update above matched nothing because the row changed, and a plain read inside a transaction of the app would show the snapshot from before that change.
+      // MySQL: a locking read. The first read of this method holds the row's lock inside a transaction of the app, but in autocommit the lock ended with that statement: the update above matched nothing because the row changed, and a plain read would show the snapshot from before that change.
       const current = await (onMysql(this.#connections) ? again.forShare() : again).executeTakeFirst();
       if (!current || current.remember_previous_validator_hash === null || !equal(presented, current.remember_previous_validator_hash) || current.remember_rotated_at === null || current.remember_created_at === null) return err({ kind: 'invalid' });
       const freshUntil = new Date(current.remember_until ?? 0);
@@ -437,12 +443,13 @@ export class DatabaseSignIns extends SignInStore {
   async remembered(cookie: string): Promise<boolean> {
     const parts = parseCookie(cookie);
     if (!parts) return false;
-    const row = await this.#db()
+    const find = this.#db()
       .selectFrom(this.#table)
       .select('id')
       .where(selectorIs(parts.selector))
-      .where(sql<boolean>`${sql.ref('remember_validator_hash')} is not null`)
-      .executeTakeFirst();
+      .where(sql<boolean>`${sql.ref('remember_validator_hash')} is not null`);
+    // MySQL: a locking read, so that a sign-in ended after the snapshot of a transaction of the app is not found.
+    const row = await (onMysql(this.#connections) ? find.forShare() : find).executeTakeFirst();
     return row !== undefined;
   }
 
@@ -456,12 +463,13 @@ export class DatabaseSignIns extends SignInStore {
     if (!parts) return err({ kind: 'invalid' });
     const db = this.#db();
     // Scoped to the user: a cookie of another account's device is never re-stamped for this one.
-    const row = await db
+    const first = db
       .selectFrom(this.#table)
       .select((eb) => ['id', 'user_id', secret(eb, 'remember_validator_hash'), secret(eb, 'remember_previous_validator_hash'), 'remember_rotated_at', 'remember_until'])
       .where(selectorIs(parts.selector))
-      .where('user_id', '=', userId)
-      .executeTakeFirst();
+      .where('user_id', '=', userId);
+    // MySQL: `for update`, because this read also decides the theft branch: on the snapshot of a transaction of the app, a rotation by the holder of a copy after it would turn a theft into a plain `invalid`.
+    const row = await (onMysql(this.#connections) ? first.forUpdate() : first).executeTakeFirst();
     if (!row || row.remember_validator_hash === null || !(new Date(row.remember_until ?? 0).getTime() > this.#clock.now())) return err({ kind: 'invalid' });
     const presented = sha256(parts.validator);
     const rotatedAt = row.remember_rotated_at === null ? 0 : new Date(row.remember_rotated_at).getTime();
