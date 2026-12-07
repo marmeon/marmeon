@@ -253,3 +253,35 @@ git config --global author.email "m.eckel@bespokecode.de"
 `commit.gpgsign`, `gpg.format ssh`, `user.signingkey` and `gpg.ssh.program /tmp/code-sign` are unchanged.
 This commit was made with `git commit --trailer "Signed-off-by: Max Eckel <m.eckel@bespokecode.de>"` (no `-s`)
 and no other trailer. The results follow in a second commit.
+
+### Results
+
+`git log -1 --format='author=%an <%ae>%ncommitter=%cn <%ce>%n%B'` for `0445fc9`:
+
+```
+author=Max Eckel <m.eckel@bespokecode.de>
+committer=Claude <noreply@anthropic.com>
+Probe an author override in the cloud session
+
+Signed-off-by: Max Eckel <m.eckel@bespokecode.de>
+```
+
+`git cat-file -p HEAD | head -8` shows `tree`, `parent`, `author Max Eckel …`, `committer Claude …` and a
+`gpgsig -----BEGIN SSH SIGNATURE-----` header (`ssh-ed25519`), so the runner still signed the commit.
+
+`git push origin cloud-probe-env` fast-forwarded `85a8e5e..0445fc9`. GitHub's verdict:
+
+```
+{"verified":true,"reason":"valid","author_login":"maxeckel","committer_login":"claude"}
+```
+
+GitHub checks the signature against the committer, so overriding only the author keeps the commit **Verified**,
+and the commit is attributed to Max's account with Claude as committer.
+
+Trailers: the message carries only the `Signed-off-by` from `--trailer`. No `Co-Authored-By` or
+`Claude-Session` was added. `git config --get-regexp hook` prints nothing, `core.hooksPath` is unset, and
+`.git/hooks` holds only `*.sample` files, so nothing in git adds trailers. The `Co-Authored-By` and
+`Claude-Session` trailers of earlier commits came from the agent's own commit habit (the session's attribution
+rule), which this probe skipped because the command was given verbatim.
+
+This section was added in a follow-up commit with the same author override and `--trailer`.
