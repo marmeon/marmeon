@@ -385,7 +385,8 @@ export class DatabaseSignIns extends SignInStore {
     // MySQL: `for update`, so that every branch below decides on the row as it is now, not on the snapshot of a transaction of the app: a sign-in ended since, or a rotation
     // by another tab, would otherwise be missed (the grace branch answers without writing). Not `for share`: two tabs with one cookie would both hold a share lock and deadlock
     // on the update; the second waits here and reads the rotated row. Autocommit releases the lock with the statement, a transaction of the app holds it until it ends.
-    const row = await (onMysql(this.#connections) ? first.forUpdate() : first).executeTakeFirst();
+    // The lock is taken by the primary key (see `#byPrimaryKey`, which says where that order holds), the order in which `#removeAllOf` locks.
+    const row = await this.#byPrimaryKey(parts.selector, (id) => this.#locked(id === undefined ? first : first.where('id', '=', id), 'update').executeTakeFirst());
     // A row with a selector but no validator was not made by `issueToken()`: no cookie can match it.
     if (!row || row.remember_validator_hash === null || row.remember_created_at === null) return err({ kind: 'invalid' });
     const expiresAt = new Date(row.remember_until ?? 0);
@@ -449,13 +450,16 @@ export class DatabaseSignIns extends SignInStore {
       .where(selectorIs(parts.selector))
       .where(sql<boolean>`${sql.ref('remember_validator_hash')} is not null`);
     // MySQL: a locking read, so that a sign-in ended after the snapshot of a transaction of the app is not found.
-    const row = await (onMysql(this.#connections) ? find.forShare() : find).executeTakeFirst();
+    const row = await this.#byPrimaryKey(parts.selector, (id) => this.#locked(id === undefined ? find : find.where('id', '=', id), 'share').executeTakeFirst());
     return row !== undefined;
   }
 
   async forgetToken(cookie: string): Promise<void> {
     const parts = parseCookie(cookie);
-    if (parts) await this.#db().deleteFrom(this.#table).where(selectorIs(parts.selector)).execute();
+    if (!parts) return;
+    // On MySQL the row is found through the selector index first and deleted by its primary key (see `#byPrimaryKey`): a delete through the index takes the index record before the row.
+    const remove = this.#db().deleteFrom(this.#table).where(selectorIs(parts.selector));
+    await this.#byPrimaryKey(parts.selector, (id) => (id === undefined ? remove : remove.where('id', '=', id)).execute());
   }
 
   async rebind(userId: AuthUserId, cookie: string, fingerprint: string): Promise<Result<void, RememberTokenError>> {
@@ -469,7 +473,7 @@ export class DatabaseSignIns extends SignInStore {
       .where(selectorIs(parts.selector))
       .where('user_id', '=', userId);
     // MySQL: `for update`, because this read also decides the theft branch: on the snapshot of a transaction of the app, a rotation by the holder of a copy after it would turn a theft into a plain `invalid`.
-    const row = await (onMysql(this.#connections) ? first.forUpdate() : first).executeTakeFirst();
+    const row = await this.#byPrimaryKey(parts.selector, (id) => this.#locked(id === undefined ? first : first.where('id', '=', id), 'update').executeTakeFirst());
     if (!row || row.remember_validator_hash === null || !(new Date(row.remember_until ?? 0).getTime() > this.#clock.now())) return err({ kind: 'invalid' });
     const presented = sha256(parts.validator);
     const rotatedAt = row.remember_rotated_at === null ? 0 : new Date(row.remember_rotated_at).getTime();
@@ -491,6 +495,29 @@ export class DatabaseSignIns extends SignInStore {
     const removed = await this.#removeAllOf(row.user_id);
     if (!removed.includes(row.id)) return commitAnyway(err({ kind: 'invalid' }));
     return commitAnyway(err({ kind: 'stolen', userId: row.user_id as AuthUserId, reused: previous }));
+  }
+
+  /**
+   * Runs `read` for the row of a remember-me selector so that MySQL takes the row lock (by its primary key) first: the id is read plainly through the selector index, and
+   * `read(id)` then locks or deletes by that id, with the selector still in its conditions. A locking read or a delete through the selector index takes that index's record
+   * first and the row second; `#removeAllOf` locks the rows first and needs the index records when it deletes, so the two would deadlock.
+   * The lookup takes no lock below SERIALIZABLE; at REPEATABLE READ inside a transaction of the app it reads that transaction's snapshot. At SERIALIZABLE it share-locks the selector's
+   * index record, so there the two orders meet again. Inside a transaction of the app a lookup that finds nothing (a token written after the snapshot) runs `read(undefined)`, the
+   * read through the selector, which takes the index record first again. Where the orders meet, InnoDB rolls one side back: a transaction of the app, or the end of the account's sign-ins. The revocation after a copied cookie (`#removeAllOf`)
+   * runs again where it owns its transaction; `endAll()` is one statement without a retry (`AccountSessions.end()`, a new password, signing out other devices) and fails with the deadlock error,
+   * and when the side InnoDB picks runs inside a transaction of the app, that whole transaction is rolled back. Other drivers call `read(undefined)`.
+   */
+  async #byPrimaryKey<R>(selector: string, read: (id: string | undefined) => Promise<R>): Promise<R | undefined> {
+    if (!onMysql(this.#connections)) return read(undefined);
+    const found = await this.#db().selectFrom(this.#table).select('id').where(selectorIs(selector)).executeTakeFirst();
+    if (found !== undefined) return read(found.id);
+    return this.#connections.inTransaction() ? read(undefined) : undefined;
+  }
+
+  /** `query` with a locking read on MySQL, none on the other drivers. */
+  #locked<Q extends { forUpdate(): Q; forShare(): Q }>(query: Q, mode: 'update' | 'share'): Q {
+    if (!onMysql(this.#connections)) return query;
+    return mode === 'update' ? query.forUpdate() : query.forShare();
   }
 
   /**

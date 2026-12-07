@@ -2,6 +2,7 @@ import { Clock, err, inTransaction, ok, type Result } from '@marmeon/core';
 import { Connections, isUniqueViolation, secret, uniqueViolationColumns, type Generated, type RowOf, type Secret } from '@marmeon/database';
 import { DecryptError, Encrypter } from '@marmeon/encryption';
 import { withCode } from '@marmeon/core/internal';
+import { retryDeadlock } from '@marmeon/database/internal';
 import type { AuthUserId } from '@marmeon/auth';
 import { OAuthSetupError } from '../config.ts';
 import type { OAuthTokens, SocialUser } from '../definition.ts';
@@ -162,7 +163,7 @@ export class SocialAccountStore {
    * it is never moved), `provider-linked` when this user already has an account at the provider. Throws a `TypeError` when the provider or
    * the provider's id of `user` is empty, the id is not well-formed text, or it is longer than 255 characters, and a plain `Error` (rolling the
    * insert back) when the row it wrote is not the one row of its provider account: the table lacks its (provider, provider_id) unique index, or a column
-   * does not store the provider ID as given (docs/oauth.md#storing-tokens).
+   * does not store the provider ID as given (docs/oauth.md#storing-tokens). On MySQL, a deadlock inside `create()` (with a parallel `create()` or an unlink of the account) runs it again, at most three times in all, when it is called outside any transaction; inside one (yours, or one that `link()` or the sign-in opens) the deadlock goes to the caller, and only `link()`'s claim runs itself again.
    */
   async create(userId: AuthUserId, user: SocialUser): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> {
     checkName(user.provider, user.id);
@@ -183,7 +184,9 @@ export class SocialAccountStore {
     // sees a committed row it cannot read back. The insert is a plain one in a transaction of its own (a savepoint inside the caller's):
     // a failed statement does not end the caller's transaction, and no key of the table has to be known, so this works on a connection with
     // `managed: false` and on MySQL, which has no `RETURNING`.
-    return this.#connections.transaction(async () => {
+    // Parallel creates of one account whose row was deleted or whose insert was rolled back a moment ago each take a share lock on that index position and then wait for
+    // the exclusive one: InnoDB picks one as the victim. Where the store owns the transaction the create runs again; inside one of the app it cannot, the whole transaction is gone.
+    const create = (): Promise<Result<SocialAccountRecord, { kind: 'taken' } | { kind: 'provider-linked' }>> => this.#connections.transaction(async () => {
       try {
         await this.#connections.transaction(async () => {
           await this.#db().insertInto(SOCIAL_ACCOUNTS_TABLE).values(values).execute();
@@ -206,6 +209,7 @@ export class SocialAccountStore {
       }
       return ok(recordOf(exact[0]!));
     });
+    return this.#connections.inTransaction() ? create() : retryDeadlock(create);
   }
 
   /**

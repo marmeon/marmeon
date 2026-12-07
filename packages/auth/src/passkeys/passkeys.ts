@@ -234,6 +234,8 @@ export class Passkeys {
     // Before the factor exists, so that a failure after this point leaves it off and the other devices out — never the factor on and an old session alive.
     // `false`: this device's remember-me cookie was a copy, and everything of the account is ended, this session too.
     if (first && !(await this.#auth.updateSessionKey())) return err({ kind: 'signed-out' });
+    // `rerun`: the work writes only the database (the passkey, the recovery codes, the authenticator setup); its calls into the app are the claim's compare-and-set of
+    // the `UserProvider` to the same key and its read `findById()`, and the codes and the verified key are made before it, so a run after a deadlock repeats nothing outside the rolled-back transaction.
     const created = await claimTransaction(this.#connections, async () => {
       // First, so the account's row is locked until the commit: a session that ended meanwhile stores no passkey.
       if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
@@ -244,7 +246,7 @@ export class Passkeys {
         await this.#twoFactorStore.removeTotp(id, { lastFactor: false });
       }
       return result; // an err rolls the transaction back
-    });
+    }, { rerun: true });
     if (!created.ok) {
       if (created.error.kind !== 'signed-out') return err({ kind: 'duplicate' });
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.

@@ -234,6 +234,8 @@ export class SocialAccounts {
     // the commit, so a session that ended meanwhile links nothing. An err rolls the write back. The real claim locks the users row with an
     // UPDATE before it reads; `claimTransaction` runs at 'read committed', so this also holds for a `UserProvider` whose claim reads before
     // it locks (that read would fix the snapshot of a repeatable-read transaction): every read under the claim sees what committed before it.
+    // `rerun`: the work writes only the database. Its calls into the app are the claim's compare-and-set of the `UserProvider` to the same key and the reads `findById()` and
+    // `emailConfirmed()`, so a run after a deadlock repeats nothing outside the transaction InnoDB rolled back.
     const written = await claimTransaction(this.#connections, async () => {
       if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
       // Read again under the claim: an address that became unconfirmed and committed before the lock is seen here, not only in the cached user.
@@ -251,7 +253,7 @@ export class SocialAccounts {
       const created = await this.#store.create(userId, social);
       if (!created.ok) return err(created.error);
       return ok({ record: created.value, created: true });
-    });
+    }, { rerun: true });
     if (!written.ok) {
       if (written.error.kind !== 'signed-out') return err(written.error);
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.
@@ -439,6 +441,7 @@ export class SocialAccounts {
     // Written and checked in one transaction: no other request sees the link before the address has been checked again, and an err (or a
     // throw) rolls it back. The address may have changed, or lost its verification, since the lookup; the user is asked again the way the
     // lookup asked, and anything but the same user with a verified address undoes the link.
+    // Runs once, never again after a deadlock: `findByEmail()` is the app's code, and a rerun would run it again. On MySQL a deadlock reaches the caller as an error to retry.
     const written = await this.#connections.transaction(async () => {
       const linked = await this.#store.create(userId, social);
       if (!linked.ok) return err({ kind: 'not-written' as const, error: linked.error });
@@ -459,6 +462,8 @@ export class SocialAccounts {
   /** Rule 3: the user and the link in one transaction. An address taken in the meantime rolls the user back. */
   async #register(social: SocialUser, subject: VerifiedInfo['subject'], providerVerified: boolean): Promise<Result<SocialSignIn, SocialSignInError>> {
     if (!this.#config.registration) return err({ kind: 'registration-closed' });
+    // Runs once, never again after a deadlock: `SocialUserProvider.create()` and the listeners of `Registered` are the app's code, and a rerun would run them again. On MySQL a
+    // deadlock (two first sign-ins of one provider account can make one) reaches the caller as an error to retry.
     const created = await this.#connections.transaction(async () => {
       const made = await this.#socialUsers().create(social as SocialUser & { readonly email: string }, { emailVerified: providerVerified });
       if (!made.ok) return err({ kind: 'account-exists' as const, providerVerified });
