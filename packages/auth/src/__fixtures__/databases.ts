@@ -1,6 +1,10 @@
 import { ConsoleLogger, type Application, type Logger } from '@marmeon/core';
 import { Connections, Migrator, sql, type ConnectionOptions } from '@marmeon/database';
+import { mkdirSync, readdirSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe } from 'vitest';
+import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), like the database package's own tests. */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
@@ -89,4 +93,32 @@ export async function freshMysqlDatabase(): Promise<{ url: string; drop: () => P
       await admin.destroy();
     },
   };
+}
+
+/** Links the files of `from` (those whose name lacks `skip`) into `directory`; the files still resolve their imports from where they really are. */
+function link(directory: string, from: URL, skip?: string): void {
+  for (const name of readdirSync(from).filter((file) => skip === undefined || !file.includes(skip))) symlinkSync(fileURLToPath(new URL(name, from)), join(directory, name));
+}
+
+let hashShape: URL | undefined;
+/**
+ * The fixture migrations with the passkeys table in the hash shape (`credential_id_hash`), linked into a directory of their own once per process. The
+ * linked files resolve their imports from their real location. Call it outside a test body (`beforeAll`): made inside a test, the directory would be removed with that test while the remembered URL still points to it.
+ */
+export function hashShapeMigrations(): URL {
+  if (hashShape) return hashShape;
+  const directory = workspaceTempDir('marmeon-auth-hash-shape-');
+  mkdirSync(directory, { recursive: true });
+  link(directory, new URL('./migrations/', import.meta.url), 'passkeys');
+  link(directory, new URL('./passkeys-hash/', import.meta.url));
+  return (hashShape = pathToFileURL(`${directory}/`));
+}
+
+/** The fixture migrations (old passkeys shape) and the files of `extra` next to them, in a directory of their own; same rule for the call as {@link hashShapeMigrations}. */
+export function migrationsWith(extra: URL): URL {
+  const directory = workspaceTempDir('marmeon-auth-extra-');
+  mkdirSync(directory, { recursive: true });
+  link(directory, new URL('./migrations/', import.meta.url));
+  link(directory, extra);
+  return pathToFileURL(`${directory}/`);
 }

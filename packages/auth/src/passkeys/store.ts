@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Clock, err, ok, type Result } from '@marmeon/core';
 import { Connections, Repository, type Generated, type RowOf } from '@marmeon/database';
+import { tableHasColumn } from '@marmeon/database/internal';
 import { mysqlTransaction, onMysql, textKey } from '../mysql.ts';
 import { storeDatabase } from '../store-drivers.ts';
 import { TwoFactorState, type SecondFactor } from '../two-factor/state.ts';
@@ -14,6 +15,12 @@ export const PASSKEYS_TABLE = 'passkeys';
 /**
  * The columns {@link PasskeyStore} needs on `passkeys`. The public key is public: stored as it is, not `.secret()`.
  * `user_handle` is the account's random handle, the same in every row of the account.
+ *
+ * A table made by the kit's `create_passkeys_with_id_hash_table` migration has the column `credential_id_hash`: in every row the lower-case hex
+ * SHA-256 of the credential id, with a unique index of its own. The store then writes and finds by the hash and compares the id itself. A
+ * table without the column works as before, and readiness does not wait for it. When you add the column to an existing table by hand, fill
+ * it in every row first (in JavaScript, also for the rows the previous release writes during a rollout): the store cannot find a row
+ * without it, and the unique index on `credential_id` stays until then.
  */
 export interface PasskeyTable {
   id: Generated<number>;
@@ -39,6 +46,15 @@ export interface PasskeyTable {
 export const PASSKEY_COLUMNS = ['id', 'user_id', 'user_handle', 'credential_id', 'public_key', 'algorithm', 'sign_count', 'transports', 'aaguid', 'backup_eligible', 'backed_up', 'name', 'last_used_at', 'suspended_at', 'created_at', 'updated_at'] as const satisfies readonly (keyof PasskeyTable)[];
 
 type Tables = { [PASSKEYS_TABLE]: PasskeyTable; [RECOVERY_CODES_TABLE]: { user_id: number | string }; [TWO_FACTOR_TABLE]: { id: number; user_id: number | string; confirmed_at: string | Date | null } };
+
+/** The column of the hash shape: not in {@link PasskeyTable}, so an app without it is never asked for it. */
+const HASH_COLUMN = 'credential_id_hash';
+
+/** The row of a table in the hash shape. */
+type HashedPasskeyTable = PasskeyTable & { credential_id_hash: string };
+type HashedTables = Omit<Tables, typeof PASSKEYS_TABLE> & { [PASSKEYS_TABLE]: HashedPasskeyTable };
+
+const credentialHash = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex');
 
 /** A stored passkey. */
 export interface PasskeyRecord {
@@ -85,6 +101,14 @@ function rowsIn(table: typeof PASSKEYS_TABLE) {
   };
 }
 
+abstract class HashedPasskeyRows extends Repository<typeof PASSKEYS_TABLE, HashedTables> {}
+
+function hashedRowsIn(table: typeof PASSKEYS_TABLE) {
+  return class extends HashedPasskeyRows {
+    static readonly table = table;
+  };
+}
+
 const flag = (value: unknown) => value === true || value === 1 || value === '1' || value === 't';
 
 function recordOf(row: RowOf<PasskeyTable>): PasskeyRecord {
@@ -121,6 +145,8 @@ export class PasskeyStore extends TwoFactorState {
   readonly #twoFactor: typeof TWO_FACTOR_TABLE;
   readonly #recoveryCodes: typeof RECOVERY_CODES_TABLE;
   readonly #rows: ReturnType<typeof rowsIn>;
+  readonly #hashedRows: ReturnType<typeof hashedRowsIn>;
+  #hashShape: boolean | undefined;
 
   /**
    * @internal Built by the container. `tables`: the tables of the passkeys and, for the removal of the last factor, of the TOTP factor and
@@ -139,6 +165,7 @@ export class PasskeyStore extends TwoFactorState {
     this.#twoFactor = assertTableName('PasskeyStore', options.tables?.twoFactor ?? TWO_FACTOR_TABLE) as typeof TWO_FACTOR_TABLE;
     this.#recoveryCodes = assertTableName('PasskeyStore', options.tables?.recoveryCodes ?? RECOVERY_CODES_TABLE) as typeof RECOVERY_CODES_TABLE;
     this.#rows = rowsIn(this.#passkeys);
+    this.#hashedRows = hashedRowsIn(this.#passkeys);
   }
 
   /** `['passkey']` when the account has at least one passkey. */
@@ -171,10 +198,9 @@ export class PasskeyStore extends TwoFactorState {
     // repository keeps `Connections` (no `using(db)`), so its transaction goes through `Connections.transaction()` and its lock.
     this.#db();
     const now = this.#now();
-    // Stored exactly as given: it is the handle the authenticator got in the options (see `userHandle()`).
-    const result = await new this.#rows(this.#connections).tryInsert({
+    const values = {
       user_id: passkey.userId,
-      user_handle: passkey.userHandle,
+      user_handle: passkey.userHandle, // stored exactly as given: it is the handle the authenticator got in the options (see `userHandle()`)
       credential_id: passkey.credentialId,
       public_key: passkey.publicKey,
       algorithm: passkey.algorithm,
@@ -188,15 +214,33 @@ export class PasskeyStore extends TwoFactorState {
       suspended_at: null,
       created_at: now,
       updated_at: now,
-    });
+    };
+    if (await this.#hashed()) {
+      const hashed = await new this.#hashedRows(this.#connections).tryInsert({ ...values, [HASH_COLUMN]: credentialHash(passkey.credentialId) });
+      if (hashed.ok) return ok(recordOf(hashed.value));
+      // The unique index is on the hash; the caller knows the credential id.
+      return err(hashed.error.columns.length === 1 && hashed.error.columns[0] === HASH_COLUMN ? { ...hashed.error, columns: ['credential_id'] } : hashed.error);
+    }
+    const result = await new this.#rows(this.#connections).tryInsert(values);
     return result.ok ? ok(recordOf(result.value)) : result;
   }
 
   /** @internal The usable (not suspended) passkey with this credential id, of any account — the caller checks that it belongs to the one expected. */
   async findByCredentialId(credentialId: string): Promise<PasskeyRecord | undefined> {
     textKey(this.#connections, credentialId, 'The credential id of a passkey');
+    const db = this.#db();
     // A suspended passkey is not found: it signs nobody in until it is released.
-    const row = await this.#db().selectFrom(this.#passkeys).selectAll().where('credential_id', '=', credentialId).where('suspended_at', 'is', null).executeTakeFirst();
+    if (await this.#hashed()) {
+      // The hash finds the row, the id decides.
+      const found = await this.#hashedDb()
+        .selectFrom(this.#passkeys)
+        .selectAll()
+        .where(HASH_COLUMN, '=', credentialHash(credentialId))
+        .where('suspended_at', 'is', null)
+        .executeTakeFirst();
+      return found !== undefined && found.credential_id === credentialId ? recordOf(found) : undefined;
+    }
+    const row = await db.selectFrom(this.#passkeys).selectAll().where('credential_id', '=', credentialId).where('suspended_at', 'is', null).executeTakeFirst();
     return row === undefined ? undefined : recordOf(row);
   }
 
@@ -275,8 +319,20 @@ export class PasskeyStore extends TwoFactorState {
     await this.#db().deleteFrom(this.#passkeys).where('user_id', '=', userId).execute();
   }
 
+  /** Whether the table has `credential_id_hash`: what the app's migrations say, remembered only while the schema metadata is settled. */
+  async #hashed(): Promise<boolean> {
+    if (this.#hashShape !== undefined) return this.#hashShape;
+    const { found, keep } = await tableHasColumn(this.#connections, 'default', this.#passkeys, HASH_COLUMN);
+    if (keep) this.#hashShape = found;
+    return found;
+  }
+
   #now(): Date {
     return new Date(this.#clock.now());
+  }
+
+  #hashedDb() {
+    return storeDatabase<HashedTables>(this.#connections, 'The passkey store');
   }
 
   #db() {

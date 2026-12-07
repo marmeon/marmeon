@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ConsoleLogger, type Application, type Logger } from '@marmeon/core';
 import { Connections, Migrator, sql } from '@marmeon/database';
 import { expect, it } from 'vitest';
@@ -16,8 +17,8 @@ const AUTH_TABLES = ['email_changes', 'passkeys', 'password_reset_tokens', 'pers
 function without(source: URL, skip: string): URL {
   const directory = workspaceTempDir('marmeon-auth-migrations-');
   mkdirSync(directory, { recursive: true });
-  for (const name of readdirSync(source).filter((file) => !file.includes(skip))) symlinkSync(new URL(name, source).pathname, join(directory, name));
-  return new URL(`file://${directory}/`);
+  for (const name of readdirSync(source).filter((file) => !file.includes(skip))) symlinkSync(fileURLToPath(new URL(name, source)), join(directory, name));
+  return pathToFileURL(`${directory}/`);
 }
 
 /** Runs `work` on a database of its own, with the tables that exist in it (migration bookkeeping left out) at hand. */

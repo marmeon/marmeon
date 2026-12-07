@@ -2,7 +2,7 @@ import { ConsoleLogger, type Logger } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
 import { Connections, isUniqueViolation, sql } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { freshMysqlDatabase, migratedConnections, withMysql } from './__fixtures__/databases.ts';
+import { freshMysqlDatabase, hashShapeMigrations, migratedConnections, withMysql } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
 import { DatabaseEmailChanges, EMAIL_CHANGES_TABLE } from './email-changes.ts';
 import { claimTransaction, mysqlTransaction } from './mysql.ts';
@@ -448,6 +448,50 @@ withMysql('the auth stores on MySQL', () => {
         await unmanaged.destroy();
         await fresh.drop();
       }
+    });
+  });
+
+  describe('passkeys on a table with credential_id_hash', () => {
+    let hashed: Connections;
+    let closeHashed: () => Promise<void>;
+    beforeAll(async () => {
+      ({ connections: hashed, close: closeHashed } = await migratedConnections('mysql', hashShapeMigrations(), () => clock.now()));
+    }, 60_000);
+    afterAll(() => closeHashed(), 60_000);
+    beforeEach(async () => {
+      await hashed.get<any>().deleteFrom(PASSKEYS_TABLE).execute();
+      await db().deleteFrom(PASSKEYS_TABLE).execute();
+    });
+    const passkey = (credentialId: string, userId = 1): NewPasskey => ({
+      userId,
+      userHandle: `handle-${userId}`,
+      credentialId,
+      publicKey: 'key-1',
+      algorithm: -7,
+      signCount: 0,
+      transports: [],
+      aaguid: '00000000-0000-0000-0000-000000000000',
+      backupEligible: false,
+      backedUp: false,
+      name: 'Laptop',
+    });
+
+    // The longest id the specification allows is 1023 bytes: 1364 characters of base64url. The unique index of the old shape holds 768.
+    it('stores and finds a credential id of 1364 characters, which the old shape refuses with errno 1406', async () => {
+      const id = 'Ab_-'.repeat(341);
+      expect(id).toHaveLength(1364);
+      const store = new PasskeyStore(hashed, clock);
+      const created = await store.create(passkey(id));
+      expect(created.ok).toBe(true);
+      expect(await store.findByCredentialId(id)).toMatchObject({ credentialId: id });
+      await expect(new PasskeyStore(connections, clock).create(passkey(id))).rejects.toMatchObject({ errno: 1406 });
+    });
+
+    it('lets exactly one of two parallel creations of one credential id win, the other is a duplicate', async () => {
+      const store = new PasskeyStore(hashed, clock);
+      const results = await Promise.all([store.create(passkey('same-id', 1)), store.create(passkey('same-id', 2))]);
+      expect(results.filter((result) => result.ok)).toHaveLength(1);
+      expect(results.filter((result) => !result.ok)).toEqual([{ ok: false, error: { kind: 'duplicate', columns: ['credential_id'] } }]);
     });
   });
 
