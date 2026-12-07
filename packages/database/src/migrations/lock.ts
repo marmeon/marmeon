@@ -162,12 +162,19 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
       // A transaction lock in a transaction that stays open for the whole run: the open transaction pins the server connection,
       // also behind a connection pooler in transaction mode, where a session lock would be let go (or shared, as it is re-entrant).
       await client.query('begin');
-      await client.query(`select set_config('application_name', $1, true)`, [NAME_PREFIX + owner]);
+      // Only the catalog answers the lock's queries: no schema of the role, and no temporary table, stands in for `pg_locks`.
+      await client.query(`select pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)`);
+      await client.query(`select pg_catalog.set_config('application_name', $1, true)`, [NAME_PREFIX + owner]);
       // Whether the lock was taken is the number of rows, not a boolean read: an app's own parser for booleans (global to `pg`) may turn the answer into a string.
-      const taken = await client.query('select 1 from (select pg_try_advisory_xact_lock($1::bigint) as locked) as attempt where attempt.locked', [key]);
+      const taken = await client.query('select 1 from (select pg_catalog.pg_try_advisory_xact_lock($1::bigint) as locked) as attempt where attempt.locked', [key]);
       if (taken.rows.length === 1) break;
+      // Asked before the rollback: the pinned search path lasts as long as the transaction.
+      if (Date.now() >= deadline) {
+        const holder = await postgresHolder(client);
+        await client.query('rollback');
+        throw new MigrationLockTimeoutError(holder);
+      }
       await client.query('rollback');
-      if (Date.now() >= deadline) throw new MigrationLockTimeoutError(await postgresHolder(client));
       await sleep(POLL_MS);
     }
   } catch (error) {
@@ -189,7 +196,7 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
       try {
         held = (
           await client.query(
-            `select 1 from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted
+            `select 1 from pg_catalog.pg_locks where pid = pg_catalog.pg_backend_pid() and locktype = 'advisory' and granted
              and classid = ${KEY_HIGH}::oid and objid = ${KEY_LOW}::oid and objsubid = 1`,
           )
         ).rows;
@@ -203,9 +210,9 @@ async function acquirePostgres(options: LockOptions, owner: string, waitMs: numb
 
 async function postgresHolder(client: { query<R>(text: string): Promise<{ rows: R[] }> }): Promise<LockHolder> {
   const result = await client.query<{ application_name: string; xact_start: Date | string | null }>(`
-    select a.application_name, a.xact_start from pg_locks l join pg_stat_activity a on a.pid = l.pid
-    where l.locktype = 'advisory' and l.granted and l.database = (select oid from pg_database where datname = current_database())
-      and l.classid = ${KEY_HIGH}::oid and l.objid = ${KEY_LOW}::oid and l.objsubid = 1 and a.pid <> pg_backend_pid()
+    select a.application_name, a.xact_start from pg_catalog.pg_locks l join pg_catalog.pg_stat_activity a on a.pid = l.pid
+    where l.locktype = 'advisory' and l.granted and l.database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())
+      and l.classid = ${KEY_HIGH}::oid and l.objid = ${KEY_LOW}::oid and l.objsubid = 1 and a.pid <> pg_catalog.pg_backend_pid()
     limit 1`);
   const row = result.rows[0];
   const owner = row?.application_name.startsWith(NAME_PREFIX) ? row.application_name.slice(NAME_PREFIX.length) : 'unknown';

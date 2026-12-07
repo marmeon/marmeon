@@ -314,9 +314,9 @@ export function assertRecordReadable(columns: ReadonlyMap<string, readonly strin
 /**
  * Compares the migrations of the code (`expected`, by name) with the ones the database recorded. Throws a {@link MigrationStateError}
  * when the database lacks one, when it has tables and no record, or when the record has columns this release does not know.
- * A database with more migrations than the code is fine: `unknown` names them.
+ * A database with more migrations than the code is fine: `unknown` names them. `run` reads the catalog; `read` reads the record itself, under the path of the app.
  */
-export async function checkMigrationState(run: CatalogQuery, driver: Driver, connection: string, expected: readonly string[]): Promise<MigrationState> {
+export async function checkMigrationState(run: CatalogQuery, driver: Driver, connection: string, expected: readonly string[], read: CatalogQuery = run): Promise<MigrationState> {
   const { types, extension } = await tableColumns(run, driver);
   const columns = new Map([...types].map(([table, found]) => [table, [...found.keys()]]));
   assertNotUnreleased(columns, connection);
@@ -353,7 +353,7 @@ export async function checkMigrationState(run: CatalogQuery, driver: Driver, con
         [],
       );
     }
-    ran = new Set((await run<{ name: string }>(`select name from ${MIGRATIONS_TABLE}`)).map((row) => row.name));
+    ran = new Set((await read<{ name: string }>(`select name from ${MIGRATIONS_TABLE}`)).map((row) => row.name));
   }
   // Read after the record, so that a row written between the two reads is seen and not skipped.
   // Before the pending migrations: a row in the table is the reason, and "run marmeon migrate" would be wrong advice.

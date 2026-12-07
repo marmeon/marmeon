@@ -6,6 +6,7 @@ import { printable, withCode } from '@marmeon/core/internal';
 import { sql, type Generated, type Kysely } from 'kysely';
 import { Connections } from '../connections.ts';
 import { derivedSchemaOf } from '../derived-schema.ts';
+import { catalogRunner } from '../catalog-path.ts';
 import { tableColumns, type CatalogQuery } from '../introspection.ts';
 import { appTables, assertInterruptionReadable, assertNotUnreleased, assertRecordReadable, createMigrationsTable, INTERRUPTION_TABLE, interruptedError, isMigratorTable, isUnreleased, legacyTables, MIGRATIONS_TABLE, MigrationStateError, readInterruption, recordVersion, type Interruption } from '../migration-state.ts';
 import { migratorConnection } from '../migrator-connection.ts';
@@ -165,13 +166,13 @@ export async function derivedTablesOf(db: Kysely<any>, driver: Driver, declared:
   return tables;
 }
 
-function runner(db: Kysely<any>): CatalogQuery {
-  return async (query) => (await sql.raw<any>(query).execute(db)).rows;
+function runner(db: Kysely<any>, driver: Driver): CatalogQuery {
+  return catalogRunner(db, driver);
 }
 
 /** Table → its columns, on a connection (a catalog reading). */
 async function columnsOf(db: Kysely<any>, driver: Driver): Promise<Map<string, string[]>> {
-  const { types } = await tableColumns(runner(db), driver);
+  const { types } = await tableColumns(runner(db, driver), driver);
   return new Map([...types].map(([table, columns]) => [table, [...columns.keys()]]));
 }
 
@@ -667,9 +668,7 @@ export class Migrator {
     const driver = this.#driver(connection);
     const file = driver === 'sqlite' ? this.#connections.sqliteFile(connection) : undefined;
     if (driver === 'pgsql') {
-      const rows = (
-        await sql
-          .raw<{ table_name: string; column_name: string; extension: number }>(
+      const rows = await catalogRunner(this.#books(connection), 'pgsql')<{ table_name: string; column_name: string; extension: number }>(
             `select c.relname::text as table_name, a.attname::text as column_name,
               case when exists (select 1 from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') then 1 else 0 end as extension
               from pg_catalog.pg_class c
@@ -678,9 +677,7 @@ export class Migrator {
               where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\\_toast%' and n.nspname not like 'pg\\_temp%'
                 and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
               order by c.relname, a.attnum`,
-          )
-          .execute(this.#books(connection))
-      ).rows;
+      );
       const columns = new Map<string, string[]>();
       const extension = new Set<string>();
       for (const row of rows) {
@@ -930,7 +927,7 @@ export class Migrator {
 
   /** The tables and columns the schema puts on `connection` that the database lacks, as text and as names (`shown` the way the list writes one). */
   async #lacking(db: Kysely<any>, connection: string, { projection, connections }: Folded): Promise<{ lacking: string[]; names: { shown: string; name: string }[] }> {
-    const { types } = await tableColumns(runner(db), this.#driver(connection));
+    const { types } = await tableColumns(runner(db, this.#driver(connection)), this.#driver(connection));
     const lacking: string[] = [];
     const names: { shown: string; name: string }[] = [];
     for (const table of projection.tables.values()) {
@@ -1019,7 +1016,7 @@ export class Migrator {
     for (const connection of await this.connections()) {
       const derived = derivedSchemaOf(this.#app, connection);
       const driver = this.#driver(connection);
-      const { types, extension } = await tableColumns(runner(this.#books(connection)), driver);
+      const { types, extension } = await tableColumns(runner(this.#books(connection), driver), driver);
       const columns = new Map([...types].map(([table, found]) => [table, [...found.keys()]]));
       const left = legacyTables(columns);
       if (left.length > 0) options.onLegacy?.(connection, left);
@@ -1060,7 +1057,7 @@ export class Migrator {
     // The record is judged before the marker, as every command judges it: a record this release cannot read is D1, not D32.
     assertNotUnreleased(found, 'default');
     assertRecordReadable(found, 'default');
-    return readInterruption(runner(books), found, 'default');
+    return readInterruption(runner(books, 'mysql'), found, 'default');
   }
 
   /** Every row of the table of interruptions, the oldest first. Callers ask on MySQL only, after {@link Migrator.#interruption} found one. */

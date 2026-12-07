@@ -1,4 +1,5 @@
 import { endsMysqlDashes } from './compiler-text.ts';
+import { catalogRunnerOn } from './catalog-path.ts';
 import { CompiledQuery, type DatabaseConnection, type RootOperationNode } from 'kysely';
 import { deriveRelations, introspect, type Introspected, type Relation } from './introspection.ts';
 import { assertNotMigrated, checkMigrationState, MigrationStateError } from './migration-state.ts';
@@ -374,8 +375,7 @@ export class SchemaMetadata {
 
   /** Throws when the catalog cannot be read: nothing is loaded then, and every query of the connection fails (stale stays set). */
   async #loadCatalog(connection: DatabaseConnection, owner: object): Promise<void> {
-    const run = async <R>(sql: string) => (await connection.executeQuery<R>(CompiledQuery.raw(sql))).rows;
-    const found = await introspect(run, this.#driver);
+    const found = await introspect(catalogRunnerOn(connection, this.#driver), this.#driver);
     // Not a database Marmeon migrates: with its record of migrations the catalog alone would hide what the migrations say.
     assertNotMigrated(found.columns, this.#name);
     this.#published = this.#current = factsFrom(found, this.#driver);
@@ -396,8 +396,7 @@ export class SchemaMetadata {
         // A connection that follows `default` is as ready as it is; its own database holds no record of migrations.
         if (this.#source?.follow) await this.#source.follow();
         else {
-          const run = async <R>(sql: string) => (await connection.executeQuery<R>(CompiledQuery.raw(sql))).rows;
-          const { unknown } = await checkMigrationState(run, this.#driver, this.#name, projection.migrations.map((m) => m.name));
+          const { unknown } = await checkMigrationState(catalogRunnerOn(connection, this.#driver), this.#driver, this.#name, projection.migrations.map((m) => m.name), async (text) => (await connection.executeQuery<any>(CompiledQuery.raw(text))).rows);
           if (unknown.length > 0) this.#source?.ahead?.(unknown);
         }
       } catch (error) {

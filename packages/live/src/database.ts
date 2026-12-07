@@ -315,8 +315,8 @@ export class DatabaseLiveBackend implements LiveBackend {
       }
       case 'pgsql':
         rows = (
-          await sql<{ seq: number | string | null }>`select case when has_sequence_privilege(s, 'SELECT') then pg_sequence_last_value(s) end as seq
-            from (select pg_get_serial_sequence('live_hints', 'id')::regclass as s) as counter`.execute(db)
+          await sql<{ seq: number | string | null }>`select case when pg_catalog.has_sequence_privilege(s, 'SELECT') then pg_catalog.pg_sequence_last_value(s) end as seq
+            from (select pg_catalog.pg_get_serial_sequence('live_hints', 'id')::pg_catalog.regclass as s) as counter`.execute(db)
         ).rows;
         break;
       case 'mysql':

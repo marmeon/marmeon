@@ -1,4 +1,5 @@
 import { rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { createApplication, HealthChecks, Logger, type Application } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
@@ -6,7 +7,7 @@ import { HttpServiceProvider } from '@marmeon/http';
 import { SessionEndings, SessionServiceProvider } from '@marmeon/session';
 import { afterEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { connectionsAt, freshMysql, freshPostgres, migrate, PGSQL_URL, sqliteTarget, type LiveTarget } from './__fixtures__/database.ts';
+import { connectionsAt, freshMysql, freshPostgres, migrate, PGSQL_URL, plantCatalogOperators, sqliteTarget, type LiveTarget } from './__fixtures__/database.ts';
 import { LiveConfig } from './config.ts';
 import { LiveTableHealthCheck } from './table-check.ts';
 import { LiveHub } from './hub.ts';
@@ -93,6 +94,67 @@ describe('LIVE_DRIVER=database: what the start and readiness say', () => {
     expect(problems['live-table']).toMatch(/^\[marmeon:H7\] The live_hints table cannot serve LIVE_DRIVER=database: its id is not AUTOINCREMENT/);
     expect(problems['live-table']).toContain('marmeon make:live-table');
     expect(problems['database']).toBeUndefined();
+  });
+
+  it('is not ready for a SQLite table without an id column, and says so rather than that the table is missing', async () => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql`create table live_hints (seq integer primary key autoincrement, channel varchar(200), message text not null, created_at bigint not null)`.execute(setup.get());
+    await setup.destroy();
+    const problems = await failing(await boot(envOf(target)));
+    expect(problems['live-table']).toMatch(/^\[marmeon:D6\] The live_hints table exists but has no id column/);
+    expect(problems['live-table']).not.toContain('is missing');
+  });
+
+  const COLUMNS = 'channel varchar(200), message text not null, created_at bigint not null';
+  it.each([
+    ['a default that holds the word', `id integer primary key, channel varchar(200) default 'AUTOINCREMENT', message text not null, created_at bigint not null`],
+    ['a default with a doubled quote before the word', `id integer primary key, channel varchar(200) default 'it''s AUTOINCREMENT', message text not null, created_at bigint not null`],
+    ['a block comment', `id integer primary key /* AUTOINCREMENT */, ${COLUMNS}`],
+    ['a line comment', `id integer primary key, -- AUTOINCREMENT\n ${COLUMNS}`],
+    ['a column named like the word', `id integer primary key, "autoincrement" integer, ${COLUMNS}`],
+  ])('is not ready for a SQLite id that is no AUTOINCREMENT key, though the table holds the word: %s', async (_, columns) => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql.raw(`create table live_hints (${columns})`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toMatch(/^\[marmeon:H7\] The live_hints table cannot serve LIVE_DRIVER=database: its id is not AUTOINCREMENT/);
+  });
+
+  // A guard of the check of the key itself: SQLite refuses `primary key desc autoincrement` when it creates the table, and `primary key desc` makes `id` no rowid alias.
+  it('is not ready for a SQLite id whose key is a column key in descending order', async () => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql.raw(`create table live_hints (id integer primary key desc, ${COLUMNS})`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toMatch(/^\[marmeon:H7\] The live_hints table cannot serve LIVE_DRIVER=database: its id is not AUTOINCREMENT/);
+  });
+
+  it.each([
+    ['a quoted id', `"id" integer primary key autoincrement, ${COLUMNS}`],
+    ['a bracketed id with a constraint name', `[id] integer constraint pk primary key asc autoincrement, ${COLUMNS}`],
+    ['a key of the table', `id integer, ${COLUMNS}, primary key (id autoincrement)`],
+    ['a key of the table in descending order, which is a rowid alias', `id integer, ${COLUMNS}, primary key (id desc autoincrement)`],
+    ['a key of the table that names the column in capitals', `id integer, ${COLUMNS}, primary key (ID autoincrement)`],
+    ['a key of the table that names the column as a quoted identifier in capitals', `id integer, ${COLUMNS}, primary key ("ID" autoincrement)`],
+    ['a key of the table that names the column as a string', `id integer, ${COLUMNS}, primary key ('id' autoincrement)`],
+    ['an id named as a string', `'id' integer primary key autoincrement, ${COLUMNS}`],
+  ])('is ready for a SQLite table whose id is an AUTOINCREMENT key: %s', async (_, columns) => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql.raw(`create table live_hints (${columns})`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toBeUndefined();
+  });
+
+  it('is not ready for a SQLite table whose id is not its key: another column is the AUTOINCREMENT key', async () => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql`create table live_hints (seq integer primary key autoincrement, id integer, channel varchar(200), message text not null, created_at bigint not null)`.execute(setup.get());
+    await setup.destroy();
+    const problems = await failing(await boot(envOf(target)));
+    expect(problems['live-table']).toMatch(/^\[marmeon:H7\] The live_hints table cannot serve LIVE_DRIVER=database: its id is not the only primary key/);
+    expect(problems['live-table']).toContain('in a new migration that drops live_hints');
   });
 
   it('is not ready when the table cannot be inspected — the check fails closed', async () => {
@@ -250,6 +312,78 @@ describe.runIf(PGSQL_URL !== undefined)('LIVE_DRIVER=database on Postgres', () =
     expect((await failing(await boot(envOf(target))))['live-table']).toContain('its id is neither an identity nor a serial column');
   });
 
+  it('is not ready while the table is missing: D6 names the command that creates it', async () => {
+    const target = await fresh();
+    const setup = connectionsAt(target);
+    await sql`drop table live_hints`.execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toMatch(/^\[marmeon:D6\] The live_hints table is missing.*marmeon make:live-table && marmeon migrate/);
+  });
+
+  it('is not ready for a table without an id column: D6 says the table has no id, not that it is missing', async () => {
+    const target = await fresh();
+    const setup = connectionsAt(target);
+    await sql`drop table live_hints`.execute(setup.get());
+    await sql`create table live_hints (seq bigint generated always as identity primary key, channel varchar(200), message text not null, created_at bigint not null)`.execute(setup.get());
+    await setup.destroy();
+    const message = (await failing(await boot(envOf(target))))['live-table'];
+    expect(message).toMatch(/^\[marmeon:D6\] The live_hints table exists but has no id column/);
+    expect(message).not.toContain('is missing');
+  });
+
+  /** A role of its own on the database `target`, removed after the database; `connect` gives the target that logs in as it. */
+  async function roleOn(target: LiveTarget, grants: string[]): Promise<LiveTarget> {
+    const owner = connectionsAt(target);
+    const role = `marmeon_live_${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`;
+    const admin = connectionsAt({ driver: 'pgsql', url: PGSQL_URL! });
+    // Registered after the database's own drop: cleanups run in reverse, and the role goes after the database (its grant lives there).
+    cleanups.push(() => owner.destroy());
+    cleanups.unshift(() => sql`drop role if exists ${sql.id(role)}`.execute(admin.get()).then(() => admin.destroy()));
+    await sql`create role ${sql.id(role)} login password 'secret'`.execute(admin.get());
+    for (const grant of grants) await sql`${sql.raw(grant.replace('<role>', `"${role}"`))}`.execute(owner.get());
+    const url = new URL((target as { url: string }).url);
+    url.username = role;
+    url.password = 'secret';
+    return { driver: 'pgsql', url: url.href };
+  }
+
+  it('is not ready for a role that may only read the table: D6 names the grants it lacks, also with an app parser that turns booleans into strings', async () => {
+    // `pg` is the database package's dependency: the same module its pool uses.
+    const pg = createRequire(import.meta.resolve('@marmeon/database'))('pg') as { types: { getTypeParser(oid: number): (value: string) => unknown; setTypeParser(oid: number, parser: (value: string) => unknown): void } };
+    const BOOL = 16;
+    const original = pg.types.getTypeParser(BOOL);
+    const restricted = await roleOn(await fresh(), ['grant select on live_hints to <role>']);
+    // The app's own parser for booleans, global to `pg`: it gives back the text of the answer ('f' is truthy).
+    pg.types.setTypeParser(BOOL, (value: string) => value);
+    try {
+      const message = (await failing(await boot(envOf(restricted))))['live-table'];
+      expect(message).toMatch(/^\[marmeon:D6\] The live_hints table exists, but the role of this connection lacks INSERT on live_hints\.channel, INSERT on live_hints\.message, INSERT on live_hints\.created_at, DELETE on live_hints,/);
+      expect(message).not.toContain('SELECT on');
+      expect(message).not.toContain('rollback');
+    } finally {
+      pg.types.setTypeParser(BOOL, original);
+    }
+  });
+
+  it('is ready for a role whose grants are on columns: the privileges the backend uses are enough', async () => {
+    const restricted = await roleOn(await fresh(), [
+      'grant select (id, channel, message, created_at), insert (channel, message, created_at), delete on live_hints to <role>',
+    ]);
+    expect(await failing(await boot(envOf(restricted)))).toEqual({});
+  });
+
+  it('is ready though the search_path of the database names a schema with operators and casts of the catalog’s names before pg_catalog', async () => {
+    const target = await fresh();
+    const setup = connectionsAt(target);
+    const ops = `ops_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    await plantCatalogOperators(setup, ops);
+    const database = (await sql<{ name: string }>`select pg_catalog.current_database() as name`.execute(setup.get())).rows[0]!.name;
+    // This test's own database only: the app's connections start with the path.
+    await sql.raw(`alter database "${database}" set search_path = public, "${ops}", pg_catalog`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toBeUndefined();
+  });
+
   it('is ready for a serial id as well — its sequence never reuses an id either', async () => {
     const target = await fresh();
     const setup = connectionsAt(target);
@@ -319,6 +453,16 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the live table
     const { connections, run } = await check();
     await sql`drop table live_hints`.execute(connections.get());
     expect(await run()).toMatch(/^\[marmeon:D6\] The live_hints table is missing/);
+  });
+
+  it('names a table without an id column through the shape check: the difference and the statement that fixes it, not "is missing"', async () => {
+    const { connections, run } = await check();
+    await sql`drop table live_hints`.execute(connections.get());
+    await sql`create table live_hints (seq bigint not null auto_increment primary key, channel varchar(200) collate utf8mb4_0900_bin null, message longtext not null, created_at bigint not null)`.execute(connections.get());
+    const message = await run();
+    expect(message).toMatch(/^\[marmeon:D6\] .*\bid\b.*alter table/is);
+    expect(message).not.toContain('is missing');
+    expect(message).not.toContain('exists but has no id column');
   });
 
   it('refuses an AUTO_INCREMENT table that differs from the migration with D6: a channel that compares loosely', async () => {

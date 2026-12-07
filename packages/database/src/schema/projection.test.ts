@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 import { drivers, freshConnections, type TestDriver } from '../__fixtures__/databases.ts';
+import { catalogRunner } from '../catalog-path.ts';
 import { deriveRelations, introspect, tableColumns, type CatalogQuery } from '../introspection.ts';
 import { Migrator, type Connections } from '../index.ts';
 import { isMigratorTable } from '../migration-state.ts';
@@ -791,7 +792,7 @@ const appMigrations = (app: string): ModuleDefinition[] => {
     .flatMap((entry) => (readdirSync(new URL(`${entry.name}/`, modules)).includes('migrations') ? [{ name: entry.name, migrations: new URL(`${entry.name}/migrations/`, modules) }] : []));
 };
 
-const catalog = (connections: Connections): CatalogQuery => async (text) => (await sql.raw(text).execute(connections.get())).rows as never;
+const catalog = (connections: Connections, driver: TestDriver): CatalogQuery => catalogRunner(connections.get(), driver);
 
 /** `table\0column` → what the database does when the referenced row goes, in the words of the blueprint. */
 async function onDelete(run: CatalogQuery, driver: TestDriver): Promise<Map<string, string>> {
@@ -831,7 +832,9 @@ async function expectParity(driver: TestDriver, modules: ModuleDefinition[], der
     // A statement no migration describes, for the tests that prove an undeclared object still breaks parity.
     if (extra !== undefined) await sql.raw(extra).execute(connections.get());
     const projection = await migrator.projection();
-    const run = catalog(connections);
+    const run = catalog(connections, driver);
+    // The two reads of the test that ask for the schema of the connection (`current_schema()`) run under the path of the app.
+    const plain: CatalogQuery = async (text) => (await sql.raw(text).execute(connections.get())).rows as never;
     const real = await introspect(run, driver);
     const all = await tableColumns(run, driver);
     const mine = factsOf(projection, driver);
@@ -875,13 +878,13 @@ async function expectParity(driver: TestDriver, modules: ModuleDefinition[], der
     );
     expect(Object.fromEntries(mine.primaryKeys)).toEqual(Object.fromEntries([...real.primaryKeys].filter(([name]) => own(name))));
     // What happens to a row of the referenced table, and which columns the database fills in when an insert gives none.
-    const deletes = await onDelete(run, driver);
+    const deletes = await onDelete(plain, driver);
     for (const table of tables.values()) {
       for (const key of table.foreignKeys) {
         expect(key.onDelete ?? 'no action', `${table.name}.${key.column} on delete`).toBe(deletes.get(`${table.name}\0${key.column}`));
       }
     }
-    const generated = await generatedColumns(run, driver);
+    const generated = await generatedColumns(plain, driver);
     for (const table of tables.values()) {
       for (const column of table.columns) {
         expect(column.default !== null || column.identity, `${table.name}.${column.name} has a default or is generated`).toBe(generated.has(`${table.name}\0${column.name}`));
@@ -955,7 +958,7 @@ describe.each(drivers)('the projection against the catalog on %s', (driver) => {
       await migrator.migrate();
       await sql`alter table accounts add column by_hand text`.execute(connections.get());
       const projection = await migrator.projection();
-      const real = await tableColumns(catalog(connections), driver);
+      const real = await tableColumns(catalog(connections, driver), driver);
       expect([...real.types.get('accounts')!.keys()]).toContain('by_hand');
       expect(names(table(projection, 'accounts'))).not.toContain('by_hand');
     } finally {

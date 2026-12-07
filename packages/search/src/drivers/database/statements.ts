@@ -66,8 +66,8 @@ export async function upsertDocuments(db: Connection<any>, index: IndexInfo, doc
       // The configuration is a bound name, cast to regconfig: a name the database does not know fails the statement, never runs.
       await sql`insert into search_documents (index_name, key, locale, config, filters, a, b, c, d, vector)
         select v.index_name, v.key, v.locale, v.config, v.filters::jsonb, v.a, v.b, v.c, v.d,
-          setweight(to_tsvector(v.config::regconfig, v.a), 'A') || setweight(to_tsvector(v.config::regconfig, v.b), 'B') ||
-          setweight(to_tsvector(v.config::regconfig, v.c), 'C') || setweight(to_tsvector(v.config::regconfig, v.d), 'D')
+          pg_catalog.setweight(pg_catalog.to_tsvector(v.config::regconfig, v.a), 'A') || pg_catalog.setweight(pg_catalog.to_tsvector(v.config::regconfig, v.b), 'B') ||
+          pg_catalog.setweight(pg_catalog.to_tsvector(v.config::regconfig, v.c), 'C') || pg_catalog.setweight(pg_catalog.to_tsvector(v.config::regconfig, v.d), 'D')
         from (values ${sql.join(rows)}) as v (index_name, key, locale, config, filters, a, b, c, d)
         ${update}, vector = excluded.vector, revision = search_documents.revision + 1`.execute(db);
     }

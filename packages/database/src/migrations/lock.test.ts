@@ -334,6 +334,32 @@ describe.skipIf(PGSQL_URL === undefined)('the Postgres lock', () => {
     await next.release();
   });
 
+  it('asks the catalog for its locks and holder, though the search_path of the database names a schema first with views and an operator of the same names', async () => {
+    const database = (await sql<{ name: string }>`select pg_catalog.current_database() as name`.execute(connections.get<any>())).rows[0]!.name;
+    const shadow = `shadow_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    try {
+      await sql`create schema ${sql.id(shadow)}`.execute(connections.get<any>());
+      for (const view of ['pg_locks', 'pg_stat_activity', 'pg_database']) await sql`create view ${sql.id(shadow, view)} as select * from pg_catalog.${sql.id(view)} where false`.execute(connections.get<any>());
+      // An operator before pg_catalog's: the heartbeat compares oids, and a search_path left to the database would use this one.
+      await sql`create function ${sql.id(shadow, 'never_equal')}(oid, oid) returns boolean language sql as 'select false'`.execute(connections.get<any>());
+      await sql`create operator ${sql.id(shadow)}.= (leftarg = oid, rightarg = oid, function = ${sql.id(shadow, 'never_equal')})`.execute(connections.get<any>());
+      // Only this test's database: a connection the lock opens from now on starts with it.
+      await sql`alter database ${sql.id(database)} set search_path = ${sql.id(shadow)}, pg_catalog, public`.execute(connections.get<any>());
+      const holder = await acquire({ waitSeconds: 0, owner: 'shadowed:7' });
+      try {
+        await holder.heartbeat();
+        const error = await acquire({ waitSeconds: 0 }).then(() => undefined, (caught: unknown) => caught);
+        expect(error).toBeInstanceOf(MigrationLockTimeoutError);
+        expect((error as MigrationLockTimeoutError).holder.owner).toContain('shadowed');
+      } finally {
+        await holder.release();
+      }
+    } finally {
+      await sql`alter database ${sql.id(database)} reset search_path`.execute(connections.get<any>());
+      await sql`drop schema if exists ${sql.id(shadow)} cascade`.execute(connections.get<any>());
+    }
+  });
+
   it('does not take the lock when the app parses booleans as strings: the answer \'f\' is not a lock', async () => {
     const { default: pg } = await import('pg');
     const BOOL = 16;

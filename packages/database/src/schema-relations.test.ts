@@ -2,7 +2,8 @@ import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
-import { deriveRelations, introspect, type ForeignKey, type SchemaFacts } from './introspection.ts';
+import { catalogRunner } from './catalog-path.ts';
+import { deriveRelations, introspect, type CatalogQuery, type ForeignKey, type SchemaFacts } from './introspection.ts';
 import { factsOf, projectMigrations } from './schema/projection.ts';
 import { Migrator, type Connections } from './index.ts';
 
@@ -172,7 +173,7 @@ describe.each(driversWithMysql)('introspecting foreign keys and unique indexes o
   });
   afterAll(() => close());
 
-  const run = <R>(query: string) => sql.raw<R>(query).execute(connections.get()).then((result) => result.rows);
+  const run: CatalogQuery = (query) => catalogRunner(connections.get(), driver)(query);
 
   it('reads the same foreign keys and unique column sets on every driver, and the marks come from the migrations', async () => {
     const found = await introspect(run, driver);

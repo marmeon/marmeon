@@ -148,3 +148,25 @@ export function recorder(): { logger: Logger; logs: { level: string; message: st
   };
   return { logger, logs };
 }
+
+/**
+ * A schema with operators that are never true, for the pairs of types the catalog queries compare, and a domain that stands in for the cast `regclass`.
+ * A search_path that names it before pg_catalog (`public, <schema>, pg_catalog`) breaks every catalog query that leaves operators and casts to the path.
+ */
+export async function plantCatalogOperators(connections: Connections, schema: string): Promise<void> {
+  const db = connections.get();
+  await sql.raw(`create schema "${schema}"`).execute(db);
+  for (const [left, right] of [['oid', 'oid'], ['name', 'name'], ['name', 'text'], ['text', 'text'], ['int2', 'int2'], ['"char"', '"char"']]) {
+    const name = `never_${left}_${right}`.replaceAll('"', '');
+    await sql.raw(`create function "${schema}"."${name}"(${left}, ${right}) returns boolean language sql as 'select false'`).execute(db);
+    await sql.raw(`create operator "${schema}".= (leftarg = ${left}, rightarg = ${right}, function = "${schema}"."${name}")`).execute(db);
+  }
+  await sql.raw(`create domain "${schema}".regclass as pg_catalog.text`).execute(db);
+  await sql.raw(`create domain "${schema}".text as pg_catalog.text`).execute(db);
+  await sql.raw(`create domain "${schema}".name as pg_catalog.text`).execute(db);
+  // Pairs of different types that pg_catalog has no operator for: a schema named after it wins for them.
+  await sql.raw(`create function "${schema}".never_oid_regclass(oid, regclass) returns boolean language sql as 'select false'`).execute(db);
+  await sql.raw(`create operator "${schema}".= (leftarg = oid, rightarg = regclass, function = "${schema}".never_oid_regclass)`).execute(db);
+  await sql.raw(`create function "${schema}".never_and(int2, int4) returns int4 language sql as 'select 0'`).execute(db);
+  await sql.raw(`create operator "${schema}".& (leftarg = int2, rightarg = int4, function = "${schema}".never_and)`).execute(db);
+}

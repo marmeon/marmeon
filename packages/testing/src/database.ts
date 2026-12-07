@@ -104,7 +104,7 @@ export function prepareWorkerDatabase(database: DatabaseModule, app: Application
   return ready;
 }
 
-type EmptyingModule = DatabaseModule & Pick<typeof import('@marmeon/database/internal'), 'isMigratorTable' | 'tableColumns' | 'requireDriver'>;
+type EmptyingModule = DatabaseModule & Pick<typeof import('@marmeon/database/internal'), 'isMigratorTable' | 'tableColumns' | 'requireDriver' | 'catalogRunner' | 'underCatalogPath'>;
 
 /**
  * Throws unless the app's default connection is the worker's own database: an `override` or a variable that points the app elsewhere
@@ -164,13 +164,13 @@ export async function emptyWorkerDatabase(database: EmptyingModule, app: Applica
   const connections = app.container.make(database.Connections);
   if (driver === 'mysql') return emptyMysqlDatabase(database, connections, worker);
   const db = connections.get();
-  const { sql, isMigratorTable, tableColumns } = database;
+  const { sql, isMigratorTable, tableColumns, catalogRunner, underCatalogPath } = database;
   if (driver === 'pgsql') {
-    const { rows } = await sql<{ name: string }>`select current_database() as name`.execute(db);
+    const { rows } = await sql<{ name: string }>`select pg_catalog.current_database() as name`.execute(db);
     if (rows[0]?.name !== decodeURI(new URL(worker.key).pathname.slice(1))) throw new Error("A test app with a database must use the worker's own test database; the server answers for another one.");
   }
   // The tables the app's search path finds (Postgres: `current_schema()` can be an empty schema named like the role).
-  const { types, extension } = await tableColumns(async (text) => (await sql.raw(text).execute(db)).rows as never[], driver);
+  const { types, extension } = await tableColumns(catalogRunner(db, driver) as never, driver);
   const names = [...types.keys()].filter((name) => !extension.has(name) && !isMigratorTable(name, driver) && !name.startsWith('sqlite_'));
   // Security invariant: an app guards a table with a trigger (an append-only log) against its own role in production. The triggers are
   // off only inside this one transaction, on the worker's test database (the guards above), and on again before it commits — a failure
@@ -234,19 +234,25 @@ export async function emptyWorkerDatabase(database: EmptyingModule, app: Applica
   await connections.transaction(async (trx) => {
     // The tables as an unqualified name finds them (see `tableColumns`), with what the role may do to each.
     const tables = (
-      await sql<{ oid: number; name: string; truncate: boolean; usable: boolean }>`
-        select c.oid, c.relname::text as name, has_table_privilege(c.oid, 'TRUNCATE') as truncate, pg_has_role(c.relowner, 'USAGE') as usable
-        from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-        where c.relname::text = any(${names}::text[]) and n.nspname = any(current_schemas(false)) and c.oid = pg_catalog.to_regclass(quote_ident(c.relname))
-          and c.relkind in ('r', 'p')`.execute(trx)
+      await underCatalogPath(
+        trx,
+        (read, found: number[]) => sql<{ oid: number; name: string; truncate: boolean; usable: boolean }>`
+          select c.oid as oid, c.relname::pg_catalog.text as name, pg_catalog.has_table_privilege(c.oid, 'TRUNCATE') as truncate, pg_catalog.pg_has_role(c.relowner, 'USAGE') as usable
+          from pg_catalog.pg_class c where c.oid = any(${found}::pg_catalog.oid[])`.execute(read),
+        // Asked under the path of the app, with functions only: the relations an unqualified name finds.
+        async (app) => {
+          const { rows } = await sql<{ oid: number; name: string; kind: string }>`select c.oid as oid, c.relname::pg_catalog.text as name, c.relkind::pg_catalog.text as kind from pg_catalog.pg_class c where pg_catalog.pg_table_is_visible(c.oid)`.execute(app);
+          return rows.filter((row) => names.includes(row.name) && (row.kind === 'r' || row.kind === 'p')).map((row) => Number(row.oid));
+        },
+      )
     ).rows;
     // Truncate triggers (bit 5 of `tgtype`) that are on: `D` is off already, and `R` fires only in the replica role.
     const triggers = (
-      await sql<{ table: string; name: string; enabled: string }>`
+      await underCatalogPath(trx, (read) => sql<{ table: string; name: string; enabled: string }>`
         select c.relname::text as "table", t.tgname::text as name, t.tgenabled::text as enabled
         from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid
-        where t.tgrelid = any(${tables.map((table) => table.oid)}::oid[]) and not t.tgisinternal and (t.tgtype & 32) <> 0 and t.tgenabled in ('O', 'A')
-        order by c.relname, t.tgname`.execute(trx)
+        where t.tgrelid = any(${tables.map((table) => table.oid)}::pg_catalog.oid[]) and not t.tgisinternal and (t.tgtype & 32) <> 0 and t.tgenabled in ('O', 'A')
+        order by c.relname, t.tgname`.execute(read))
     ).rows;
     // Before the first statement that writes: a role that cannot do it gets the reason, and nothing is emptied.
     const guarded = new Set(triggers.map((trigger) => trigger.table));
@@ -379,7 +385,7 @@ async function recreateFrom(database: DatabaseModule, app: Application, name: st
     const server = `${new URL(adminUrl).host}/${name.replace(/\d+_\d+$/, '')}`;
     if (!swept.has(server)) {
       swept.add(server);
-      const { rows } = await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get()).catch(() => ({ rows: [] }));
+      const { rows } = await sql<{ datname: string }>`select datname from pg_catalog.pg_database`.execute(admin.get()).catch(() => ({ rows: [] }));
       await dropStaleDatabases(
         rows.map((row) => row.datname),
         (stale) => sql`drop database if exists ${sql.id(stale)} with (force)`.execute(admin.get()),

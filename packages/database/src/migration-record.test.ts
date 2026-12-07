@@ -9,6 +9,7 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 import { createLegacyTables, drivers, driversWithMysql, freshConnections, silent } from './__fixtures__/databases.ts';
 import { MigrateCommand } from './commands/migrate.ts';
 import { Connections, MigrationStateError, Migrator, Schema, SchemaError } from './index.ts';
+import { catalogRunner } from './catalog-path.ts';
 import { tableColumns } from './introspection.ts';
 import { dropAllTables } from './migrations/drop-all.ts';
 import { LOCK_TABLE } from './migrations/lock.ts';
@@ -41,7 +42,7 @@ describe.each(driversWithMysql)('the migrator keeps two tables on %s', (driver) 
 
   it('writes the record with a checksum per migration, which is part of its format', async () => {
     await migrator(connections).migrate();
-    const run = async <R>(query: string) => (await sql.raw<R>(query).execute(connections.get())).rows;
+    const run = catalogRunner(connections.get(), driver);
     expect([...(await tableColumns(run, driver)).types.get('migrations')!.keys()]).toEqual(['id', 'name', 'module', 'batch', 'checksum']);
     const sum = (directory: string, name: string) => migrationChecksum(readFileSync(new URL(`${name}.ts`, fixtures(directory))));
     expect(await connections.get<any>().selectFrom('migrations').select(['name', 'module', 'batch', 'checksum']).execute()).toEqual([
@@ -97,7 +98,7 @@ describe.each(driversWithMysql)('the migrator keeps two tables on %s', (driver) 
       ? (await sql<{ name: string }>`select name from sqlite_master where type = 'index' and tbl_name = 'accounts'`.execute(books)).rows
       : (await sql<{ name: string }>`select indexname as name from pg_indexes where tablename = 'accounts'`.execute(books)).rows;
     expect(indexes.map((index) => index.name)).toContain('accounts_email_unique');
-    const run = async <R>(query: string) => (await sql.raw<R>(query).execute(connections.get())).rows;
+    const run = catalogRunner(connections.get(), driver);
     expect([...(await tableColumns(run, driver)).types.get('migrations')!.keys()].sort()).toEqual(['batch', 'checksum', 'id', 'module', 'name']);
     const checksums = Object.fromEntries((await books.selectFrom('migrations').select(['name', 'checksum']).execute()).map((entry) => [entry.name, entry.checksum]));
     const sum = (name: string) => migrationChecksum(readFileSync(new URL(`${name}.ts`, fixtures('accounts'))));
@@ -339,7 +340,7 @@ describe.each(drivers)('the record of migrations in the form of 0.3, on %s', (dr
   let close: () => Promise<void>;
   const checksums = async () => Object.fromEntries((await migratorConnection(connections).selectFrom('migrations').select(['name', 'checksum']).execute()).map((row) => [row.name, row.checksum]));
   const columnsOfRecord = async () => {
-    const run = async <R>(query: string) => (await sql.raw<R>(query).execute(migratorConnection(connections))).rows;
+    const run = catalogRunner(migratorConnection(connections), driver);
     return [...(await tableColumns(run, driver)).types.get('migrations')!.keys()].sort();
   };
   const sumOf = (directory: string, name: string) => migrationChecksum(readFileSync(new URL(`${name}.ts`, fixtures(directory))));
@@ -447,7 +448,7 @@ describe.each(driversWithMysql)('the migration files the migrator reads, on %s',
     } finally {
       chmodSync(second, 0o644);
     }
-    const run = async <R>(query: string) => (await sql.raw<R>(query).execute(books)).rows;
+    const run = catalogRunner(books, driver);
     expect([...(await tableColumns(run, driver)).types.get('migrations')!.keys()].sort()).toEqual(['batch', 'id', 'module', 'name']);
     await migrator(connections, module).migrate();
     const rows = await books.selectFrom('migrations').select('checksum').execute();
@@ -741,7 +742,7 @@ describe.runIf(drivers.includes('pgsql' as never))('tables an extension owns, wh
       await sql`alter extension citext add table spatial_ref_sys`.execute(books);
       // The app's own parser for booleans, global to `pg`: it gives back the text of the answer, and 'f' is truthy.
       pg.types.setTypeParser(BOOL, (value: string) => value);
-      const { extension, nullable } = await tableColumns(async <R>(query: string) => (await sql.raw<R>(query).execute(books)).rows, 'pgsql');
+      const { extension, nullable } = await tableColumns(catalogRunner(books, 'pgsql'), 'pgsql');
       expect([...extension]).toEqual(['spatial_ref_sys']);
       expect([...nullable]).toEqual(['spatial_ref_sys\0srid']);
       expect([...(await migrator(connections, auth).undescribedColumns('default', [])).columns.keys()]).not.toContain('spatial_ref_sys');

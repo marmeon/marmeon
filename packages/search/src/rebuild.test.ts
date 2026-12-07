@@ -446,6 +446,27 @@ describe.skipIf(!PGSQL_URL)('Rebuilder and Search on Postgres: the lock slots', 
     expect(after).toEqual({ lock: '5s', statement: '7s' });
   });
 
+  it('reads and sets the timeouts with the functions of pg_catalog, though a schema before it in the search_path has ones of the same names', async () => {
+    const { app } = await start('pgsql');
+    const connections = app.container.make(Connections);
+    const db = connections.get<any>();
+    const shadow = `shadow_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    try {
+      await sql`create schema ${sql.id(shadow)}`.execute(db);
+      await sql`create function ${sql.id(shadow, 'current_setting')}(text) returns text language plpgsql as $$ begin raise exception 'shadow current_setting'; end $$`.execute(db);
+      await sql`create function ${sql.id(shadow, 'set_config')}(text, text, boolean) returns text language plpgsql as $$ begin raise exception 'shadow set_config'; end $$`.execute(db);
+      const after = await connections.transaction(async () => {
+        await sql`select pg_catalog.set_config('search_path', ${`${shadow}, pg_catalog, public`}, true)`.execute(connections.get());
+        await sql`select pg_catalog.set_config('lock_timeout', '5s', true)`.execute(connections.get());
+        expect(await lockDocuments(connections, 'pages', [1, 2, 3], { brief: true })).toBe(true);
+        return (await sql<{ lock: string }>`select pg_catalog.current_setting('lock_timeout') as lock`.execute(connections.get())).rows[0];
+      });
+      expect(after).toEqual({ lock: '5s' });
+    } finally {
+      await sql`drop schema if exists ${sql.id(shadow)} cascade`.execute(db);
+    }
+  });
+
   it('keeps a shorter lock_timeout the transaction already has for the brief wait', async () => {
     const { app } = await start('pgsql');
     const connections = app.container.make(Connections);

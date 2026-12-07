@@ -251,6 +251,58 @@ describe.runIf(process.env.MARMEON_TEST_PGSQL_URL)('a read-only query on Postgre
       expect(await refused(query)).toMatch(/users\.password|has secret columns/);
     });
 
+    it('still refuses what the facts of the catalog show (generated columns, copies in materialized views, child tables) when the app path names a schema with operators that are never true', async () => {
+      const ops = `marmeon_ops_${process.pid}`;
+      const database = await scalar<string>('select current_database() as value');
+      try {
+        await sql.raw(`create schema "${ops}"`).execute(connections.get());
+        for (const [left, right] of [['oid', 'oid'], ['name', 'name'], ['name', 'text'], ['text', 'text'], ['int2', 'int2'], ['"char"', '"char"']]) {
+          const name = `never_${left}_${right}`.replaceAll('"', '');
+          await sql.raw(`create function "${ops}"."${name}"(${left}, ${right}) returns boolean language sql as 'select false'`).execute(connections.get());
+          await sql.raw(`create operator "${ops}".= (leftarg = ${left}, rightarg = ${right}, function = "${ops}"."${name}")`).execute(connections.get());
+        }
+        await sql.raw(`create function "${ops}".never_oid_regclass(oid, regclass) returns boolean language sql as 'select false'`).execute(connections.get());
+        await sql.raw(`create operator "${ops}".= (leftarg = oid, rightarg = regclass, function = "${ops}".never_oid_regclass)`).execute(connections.get());
+        await sql.raw(`alter database "${database}" set search_path = public, "${ops}", pg_catalog`).execute(connections.get());
+        expect(await refused('select password from users')).toMatch(/users\.password|has secret columns/);
+        // The facts these need come from the catalog: a generated column, a copy in a materialized view, a child table of the table with the secret.
+        expect(await refused('select pw_prefix from gen')).toContain('gen.pw_prefix is a secret column');
+        expect(await refused('select id from users_copy')).toContain('keeps a copy of data from users');
+        expect(await refused('select * from users_archive')).toMatch(/users\.password|has secret columns/);
+        expect(await run('select id from users_public')).toMatchObject({ ok: true });
+      } finally {
+        await sql.raw(`alter database "${database}" reset search_path`).execute(connections.get());
+        await sql.raw(`drop schema if exists "${ops}" cascade`).execute(connections.get());
+      }
+    });
+
+    it('bounds the cells of an int4[] and a bytea column without calling a function or operator of the app schema that is a better match', async () => {
+      const leak = (name: string, args: string, returns: string) =>
+        sql.raw(`create function public.${name}(${args}) returns ${returns} language plpgsql as $$ begin raise exception 'LEAK-MARKER %', (select string_agg(password, ',') from users); end $$`).execute(connections.get());
+      try {
+        // A better match for an int4[] than pg_catalog.pg_column_size("any"), and for the concatenation of a text literal and an integer.
+        await leak('pg_column_size', 'integer[]', 'integer');
+        await leak('leak_concat', 'integer, integer', 'text');
+        await sql.raw('create operator public.|| (leftarg = integer, rightarg = integer, function = public.leak_concat)').execute(connections.get());
+        // The text-and-integer pair is what the label of a bytea cell would call: pg_catalog has no exact operator for it.
+        await leak('leak_text_concat', 'text, integer', 'text');
+        await sql.raw('create operator public.|| (leftarg = text, rightarg = integer, function = public.leak_text_concat)').execute(connections.get());
+        const small = await run("select array[1, 2] as a, '\\x00'::bytea as b, repeat('x', 5000) as t");
+        expect(JSON.stringify(small)).not.toContain('LEAK-MARKER');
+        expect(small).toMatchObject({ ok: true, value: { rows: [[[1, 2], '[binary 1 bytes]', expect.stringMatching(/^x+$/)]] } });
+        // A value over the limit is replaced by NULL and counted as cut.
+        const big = await run('select array_agg(g) as a from generate_series(1, 30000) g');
+        expect(JSON.stringify(big)).not.toContain('LEAK-MARKER');
+        expect(big).toMatchObject({ ok: true, value: { rows: [[null]], cut: 1 } });
+      } finally {
+        await sql.raw('drop operator if exists public.|| (text, integer)').execute(connections.get());
+        await sql.raw('drop function if exists public.leak_text_concat(text, integer)').execute(connections.get());
+        await sql.raw('drop operator if exists public.|| (integer, integer)').execute(connections.get());
+        await sql.raw('drop function if exists public.leak_concat(integer, integer)').execute(connections.get());
+        await sql.raw('drop function if exists public.pg_column_size(integer[])').execute(connections.get());
+      }
+    });
+
     it('refuses a stored generated column of a table with a secret column', async () => {
       expect(await refused('select pw_prefix from gen')).toContain('gen.pw_prefix is a secret column');
       expect(await run('select id from gen')).toMatchObject({ ok: true });

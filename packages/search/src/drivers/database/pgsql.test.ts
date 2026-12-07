@@ -1,7 +1,8 @@
+import { createRequire } from 'node:module';
 import type { Application } from '@marmeon/core';
 import { Connections, sql, type Connection, type Database } from '@marmeon/database';
 import { afterEach, describe, expect, it } from 'vitest';
-import { migratedApp, PGSQL_URL } from '../../__fixtures__/databases.ts';
+import { migratedApp, PGSQL_URL, plantCatalogOperators } from '../../__fixtures__/databases.ts';
 import { defineSearch } from '../../config.ts';
 import { SearchDriver } from '../../driver.ts';
 import { SearchSetupError } from '../../errors.ts';
@@ -10,6 +11,7 @@ import { Search, type SearchRequest } from '../../search.ts';
 import { SearchIndex, type SearchDocument, type SearchIndexClass } from '../../search-index.ts';
 import { HOSTILE } from '../../test-helpers/hostile-terms.ts';
 import { tokens } from '../../terms.ts';
+import { missingConfigurations, pgsqlSchemaGaps } from './pgsql.ts';
 
 // The database driver on Postgres, against the stub migration as an app runs it: weighted tsvectors written with the configuration
 // of each document's locale, stemming, the fallback configuration, terms read without any syntax, prefixes, filters by JSON
@@ -446,7 +448,8 @@ describe.skipIf(!PGSQL_URL)('the database driver on Postgres: filters', () => {
       await expect(started.app.container.make(SearchDriver).query({ indexes: [info], tokens: ['whale'], term: 'whale', filters: { [name]: 'x' }, prefix: false, excerpts: false, offset: 0, limit: 10 })).rejects.toThrow(TypeError);
     }
     stop();
-    expect(statements.filter((statement) => !statement.includes('pg_ts_config'))).toEqual([]);
+    // Only the read of the text search configurations (once, on the first query) reaches the server; no name is looked at after that.
+    expect(statements).toEqual(['select cfgname::pg_catalog.text as name from pg_catalog.pg_ts_config where pg_catalog.pg_ts_config_is_visible(oid)']);
   });
 
   it('refuses a filter value that would drop out of the JSON, and filters that are no plain object, in the driver itself', async () => {
@@ -717,5 +720,74 @@ describe.skipIf(!PGSQL_URL)('the database driver on Postgres: keys in another sp
       new TypeError('PageIndex.source() returned the row with the key 42 for none of the keys asked for: the database matched a key of another type or spelling. Pass keys exactly as the column "id" holds them.'),
     );
     expect((await sql<{ key: string }>`select key from search_documents order by key`.execute(db)).rows.map((row) => row.key)).toEqual(['"about"']);
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('the database driver on Postgres: a schema before pg_catalog in the search_path', () => {
+  it('writes, reads and ranks with the functions of pg_catalog, and reads the text search configurations from its catalog', async () => {
+    const started = await start();
+    const shadow = `shadow_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    const refuse = (name: string, args: string, returns: string) =>
+      sql`create function ${sql.id(shadow, name)}(${sql.raw(args)}) returns ${sql.raw(returns)} language plpgsql as $$ begin raise exception ${sql.lit(`shadow ${name}`)}; end $$`.execute(started.db);
+    try {
+      await sql`create schema ${sql.id(shadow)}`.execute(started.db);
+      await sql`create view ${sql.id(shadow, 'pg_ts_config')} as select * from pg_catalog.pg_ts_config where false`.execute(started.db);
+      await refuse('to_tsvector', 'regconfig, text', 'tsvector');
+      await refuse('setweight', 'tsvector, "char"', 'tsvector');
+      await refuse('plainto_tsquery', 'regconfig, text', 'tsquery');
+      await refuse('to_tsquery', 'regconfig, text', 'tsquery');
+      await refuse('ts_rank_cd', 'real[], tsvector, tsquery, integer', 'real');
+      await refuse('ts_headline', 'regconfig, text, tsquery, text', 'text');
+      await refuse('pg_ts_config_is_visible', 'oid', 'boolean');
+      const page = await insertPage(started.db, { title: 'Old houses by the lake', locale: 'en-GB' });
+      const path = `public, ${shadow}, pg_catalog`;
+      const found = await started.connections.transaction(async () => {
+        await sql`select pg_catalog.set_config('search_path', ${path}, true)`.execute(started.connections.get());
+        await started.search.index(PageIndex, page.id);
+        const plain = await search(started, { in: PageIndex, term: 'house', locale: 'en-GB', excerpts: true });
+        const prefixed = await search(started, { in: PageIndex, term: 'hou', prefix: true });
+        const missing = await missingConfigurations(started.connections.get(), new Map([['en-GB', 'english']]));
+        return { plain: keysOf(plain), prefixed: keysOf(prefixed), missing };
+      });
+      expect(found).toEqual({ plain: [page.id], prefixed: [page.id], missing: [] });
+    } finally {
+      await sql`drop schema if exists ${sql.id(shadow)} cascade`.execute(started.db);
+    }
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('the database driver on Postgres: an app parser that turns booleans into strings', () => {
+  it('reads the indexes of the migration as they are: right ones are no gap, an invalid one is', async () => {
+    const started = await start();
+    // `pg` is the database package's dependency: the same module its pool uses. The parser is global to it.
+    const pg = createRequire(import.meta.resolve('@marmeon/database'))('pg') as { types: { getTypeParser(oid: number): (value: string) => unknown; setTypeParser(oid: number, parser: (value: string) => unknown): void } };
+    const BOOL = 16;
+    const original = pg.types.getTypeParser(BOOL);
+    pg.types.setTypeParser(BOOL, (value: string) => value);
+    try {
+      expect(await pgsqlSchemaGaps(started.db)).toEqual([]);
+      await sql`update pg_index set indisvalid = false where indexrelid = 'search_documents_vector_index'::regclass`.execute(started.db);
+      expect(await pgsqlSchemaGaps(started.db)).toEqual([{ name: 'search_documents_vector_index', problem: 'other-definition' }]);
+    } finally {
+      pg.types.setTypeParser(BOOL, original);
+    }
+  });
+});
+
+describe.skipIf(!PGSQL_URL)('the database driver on Postgres: a schema with operators and casts of the catalog’s names before pg_catalog', () => {
+  it('reads its schema and the text search configurations from the real catalog', async () => {
+    const started = await start();
+    const ops = `ops_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    try {
+      await plantCatalogOperators(started.db, ops);
+      const found = await started.connections.transaction(async () => {
+        await sql`select pg_catalog.set_config('search_path', ${`public, ${ops}, pg_catalog`}, true)`.execute(started.connections.get());
+        const db = started.connections.get();
+        return { gaps: await pgsqlSchemaGaps(db), missing: await missingConfigurations(db, new Map([['en-GB', 'english']])) };
+      });
+      expect(found).toEqual({ gaps: [], missing: [] });
+    } finally {
+      await sql.raw(`drop schema if exists "${ops}" cascade`).execute(started.db);
+    }
   });
 });
