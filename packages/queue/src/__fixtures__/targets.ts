@@ -38,14 +38,14 @@ export type QueueTarget = { kind: 'memory' } | { kind: 'sqlite'; file: string } 
 export type QueueKind = QueueTarget['kind'];
 /** A target worker processes can share. */
 export type SharedTarget = Exclude<QueueTarget, { kind: 'memory' }>;
-/** MySQL, which only the suites that name it run on (the database queue runs there without batches, and with the priority column when the suite asks for it), and no worker process: an app cannot select it yet. */
+/** MySQL, which only the suites that name it run on (a `jobs` table with the priority column and the tables of batches and results when the suite asks for them), and no worker process: an app cannot select it yet. */
 export type MysqlTarget = { kind: 'mysql'; url: string };
 /** A target of a database several connections can share, MySQL included. */
 export type DatabaseTarget = Exclude<SharedTarget, { kind: 'redis' }> | MysqlTarget;
 
-/** Every driver the suite runs against: memory and SQLite always, Postgres and Redis with their URLs. MySQL runs without batches (and without the priority column unless the suite asks for it): only the suites that name it use {@link queueKindsAndMysql}. */
+/** Every driver the suite runs against: memory and SQLite always, Postgres and Redis with their URLs. MySQL is left out: only the suites that name it use {@link queueKindsAndMysql}. */
 export const queueKinds: readonly QueueKind[] = ['memory', 'sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(REDIS_URL ? (['redis'] as const) : [])];
-/** {@link queueKinds} and MySQL (with its URL), for the suites of what the database queue does on MySQL: claims, pushes, settling and failed jobs of a `jobs` table, without the priority column unless the suite asks for it. */
+/** {@link queueKinds} and MySQL (with its URL), for the suites of what the database queue does on MySQL: claims, pushes, settling, failed jobs, batches, flows and results. A fresh MySQL target has no priority column and no tables of batches unless the suite asks for them (`composingQueue` asks). */
 export const queueKindsAndMysql: readonly (QueueKind | 'mysql')[] = [...queueKinds, ...(MYSQL_URL ? (['mysql'] as const) : [])];
 /** The database drivers (what the transactions of the database queue need). */
 export const databaseKinds: readonly Exclude<QueueKind, 'memory' | 'redis'>[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : [])];
@@ -91,7 +91,7 @@ export async function migrate(connections: Connections, { priorities = true, bat
 /**
  * The stub migrations as an app runs them on MySQL: through the `Migrator` (MySQL commits at a schema change, so they cannot run inside the transaction
  * `runMigration` opens). `files` are the migrations of the queue and the cache that run, linked into a directory of their own: `jobs` and `failed_jobs` without
- * the tables of batches (and the priority column, unless a suite asks for it) are what the database queue runs on MySQL.
+ * the tables of batches and the priority column are added when a suite asks for them.
  */
 export function mysqlMigrator(connections: Connections, files: readonly URL[]): Migrator {
   const directory = workspaceTempDir('marmeon-queue-mysql-migrations-');
@@ -129,7 +129,7 @@ export async function freshMysql(files: readonly URL[], { record = false, collat
     await mysqlMigrator(connections, files).migrate();
     await sql`create table handled (uuid varchar(64) not null, n int not null, attempt int not null, pid int not null, event varchar(255) not null, at bigint null)`.execute(connections.get<any>());
     // The queue opens the database unmanaged, as the other targets do: the migrator's own tables go (unless the test migrates again).
-    if (!record) for (const { table_name } of (await sql<{ table_name: string }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name not in ('jobs', 'failed_jobs', 'cache', 'cache_locks', 'handled')`.execute(connections.get<any>())).rows) {
+    if (!record) for (const { table_name } of (await sql<{ table_name: string }>`select table_name as table_name from information_schema.tables where table_schema = database() and table_name not in ('jobs', 'failed_jobs', 'job_batches', 'job_batch_members', 'job_results', 'cache', 'cache_locks', 'handled')`.execute(connections.get<any>())).rows) {
       await sql`drop table ${sql.id(table_name)}`.execute(connections.get<any>());
     }
     await connections.destroy();
@@ -170,7 +170,7 @@ export async function freshTarget(kind: QueueKind | 'mysql', options: { prioriti
       };
     }
     case 'mysql': {
-      // The database queue runs on MySQL without batches: `priorities` and `batches` default to `false` here, and a suite that tests priorities asks for them.
+      // `priorities` and `batches` default to `false` here, as the claims suites of MySQL need; the suites of batches ask for both (`composingTarget`).
       const files = [QUEUE_MIGRATION, ...(options.priorities === true ? [QUEUE_PRIORITY_MIGRATION] : []), ...(options.batches === true ? [QUEUE_BATCHES_MIGRATION] : []), CACHE_MIGRATION];
       const { url, close } = await freshMysql(files);
       return { target: { kind, url }, drop: close };
@@ -195,8 +195,21 @@ export async function freshTarget(kind: QueueKind | 'mysql', options: { prioriti
   }
 }
 
+/**
+ * `freshTarget` for the suites of batches, flows and results: MySQL gets the priority column and the tables of batches and results unless the options say otherwise
+ * (the other databases have them by default; the suites of the claims on MySQL start without).
+ */
+export function composingTarget(kind: QueueKind | 'mysql', options: { priorities?: boolean; batches?: boolean } = {}): ReturnType<typeof freshTarget> {
+  return freshTarget(kind, kind === 'mysql' ? { priorities: true, batches: true, ...options } : options);
+}
+
+/** `queueUnderTest` for the suites of batches, flows and results: see {@link composingTarget}. */
+export function composingQueue(kind: QueueKind | 'mysql', options: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean } = {}): ReturnType<typeof queueUnderTest> {
+  return queueUnderTest(kind, kind === 'mysql' ? { priorities: true, batches: true, ...options } : options);
+}
+
 /** A queue under test: its driver and failed store on a fresh target, a test clock, and its connections (database kinds). */
-export interface QueueUnderTest<Target extends QueueTarget | MysqlTarget = QueueTarget> {
+export interface QueueUnderTest<Target extends QueueTarget | MysqlTarget = QueueTarget | MysqlTarget> {
   readonly driver: QueueDriver;
   readonly failed: FailedJobStore;
   readonly clock: TestClock;
@@ -217,7 +230,7 @@ export interface QueueUnderTest<Target extends QueueTarget | MysqlTarget = Queue
   close(): Promise<void>;
 }
 
-export async function queueUnderTest(kind: QueueKind, options?: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean }): Promise<QueueUnderTest>;
+export async function queueUnderTest(kind: QueueKind, options?: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean }): Promise<QueueUnderTest<QueueTarget>>;
 export async function queueUnderTest(kind: QueueKind | 'mysql', options?: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean }): Promise<QueueUnderTest<QueueTarget | MysqlTarget>>;
 export async function queueUnderTest(kind: QueueKind | 'mysql', options: { retryAfterSeconds?: number; priorities?: boolean; batches?: boolean } = {}): Promise<QueueUnderTest<QueueTarget | MysqlTarget>> {
   const { target, drop } = await freshTarget(kind, options);
@@ -325,6 +338,11 @@ export async function queueUnderTest(kind: QueueKind | 'mysql', options: { retry
         return;
       }
       // A member that has not ended yet has no row in a plain batch: it gets one, as an ended member of a plain batch does (no job name, position 0).
+      if (target.kind === 'mysql') {
+        await sql`insert into job_batch_members (batch_id, member, position, job, state, failed_job_id) values (${id}, ${member}, 0, '', ${state}, null)
+          on duplicate key update state = ${state}`.execute(connections.get());
+        return;
+      }
       await sql`insert into job_batch_members (batch_id, member, position, job, state, failed_job_id) values (${id}, ${member}, 0, '', ${state}, null)
         on conflict (batch_id, member) do update set state = ${state}`.execute(connections.get());
     },

@@ -4,16 +4,17 @@ import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { describe, expect, it, vi } from 'vitest';
 import { silent } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
+import { DatabaseQueueDriver } from './drivers/database.ts';
 import { QueueServiceProvider } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
-/** Makes the named connection answer with a driver the packages have no SQL for, and records every connection taken from it. */
-function onMysql(connection: string): { taken: string[]; restore: () => void } {
+/** Makes the named connection answer with a driver that the queue has no SQL for (none that Marmeon knows), and records every connection taken from it. */
+function onOther(connection: string): { taken: string[]; restore: () => void } {
   const taken: string[] = [];
   const options = Connections.prototype.options;
   const spies = [
     vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === connection ? ({ driver: 'mysql', url: 'mysql://x@127.0.0.1/db' } as never) : options.call(this, name);
+      return (name ?? 'default') === connection ? ({ driver: 'oracle', url: 'oracle://x@127.0.0.1/db' } as never) : options.call(this, name);
     }),
     vi.spyOn(Connections.prototype, 'get').mockImplementation((name?: string) => {
       taken.push(`get ${name ?? ''}`);
@@ -35,19 +36,19 @@ function boot(env: Record<string, string>) {
 
 describe('the database queue and the failed-job store on a driver they have no SQL for', () => {
   it.each([
-    ['the queue', { QUEUE_DRIVER: 'database', QUEUE_DATABASE_CONNECTION: 'reporting' }, /\[marmeon:D29\] QUEUE_DRIVER=database needs a sqlite or pgsql connection, not "mysql"; use QUEUE_DRIVER=redis or sync\./],
+    ['the queue', { QUEUE_DRIVER: 'database', QUEUE_DATABASE_CONNECTION: 'reporting' }, /\[marmeon:D29\] QUEUE_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"; use QUEUE_DRIVER=redis or sync\./],
     [
       'the failed jobs of a database queue',
       { QUEUE_DRIVER: 'database', QUEUE_FAILED_DRIVER: 'database', QUEUE_FAILED_CONNECTION: 'reporting' },
-      /\[marmeon:D29\] QUEUE_FAILED_DRIVER=database needs a sqlite or pgsql connection, not "mysql"; set QUEUE_FAILED_DRIVER=null, or QUEUE_FAILED_CONNECTION to a sqlite or pgsql connection\./,
+      /\[marmeon:D29\] QUEUE_FAILED_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"; set QUEUE_FAILED_DRIVER=null\./,
     ],
   ])('refuses the connection of %s at startup (D29) before a connection is taken', async (_what, env, message) => {
-    const mysql = onMysql('reporting');
+    const other = onOther('reporting');
     try {
       await expect(boot(env)).rejects.toThrow(message);
-      expect(mysql.taken).toEqual([]);
+      expect(other.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      other.restore();
     }
   });
 
@@ -55,35 +56,51 @@ describe('the database queue and the failed-job store on a driver they have no S
     ['a sync queue with no failed-job store', { QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'null' }],
     ['a sync queue whose failed jobs go to the database (judged on first use)', { QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'database' }],
   ])('starts %s on a connection of such a driver, and takes none', async (_what, env) => {
-    const mysql = onMysql('default');
+    const other = onOther('default');
     try {
       await using app = await boot(env);
       expect(app.container.make(QueueConnections).options('sync').driver).toBe('sync');
-      expect(mysql.taken).toEqual([]);
+      expect(other.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      other.restore();
     }
   });
 
   it('refuses the failed-job store of a sync queue on first use, before a connection is taken', async () => {
     await using app = await boot({ QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'database' });
-    const mysql = onMysql('default');
+    const other = onOther('default');
     try {
-      await expect(app.container.make(QueueConnections).failed().all()).rejects.toThrow(/\[marmeon:D29\] QUEUE_FAILED_DRIVER=database needs a sqlite or pgsql connection, not "mysql"/);
-      expect(mysql.taken).toEqual([]);
+      await expect(app.container.make(QueueConnections).failed().all()).rejects.toThrow(/\[marmeon:D29\] QUEUE_FAILED_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"/);
+      expect(other.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      other.restore();
     }
   });
 
   it('refuses the queue on first use when the connection changed driver after the start, before a connection is taken', async () => {
     await using app = await boot({ QUEUE_DRIVER: 'database' });
-    const mysql = onMysql('default');
+    const other = onOther('default');
     try {
-      await expect(app.container.make(QueueConnections).driver('database').size('default')).rejects.toThrow(/\[marmeon:D29\] QUEUE_DRIVER=database needs a sqlite or pgsql connection, not "mysql"/);
-      expect(mysql.taken).toEqual([]);
+      await expect(app.container.make(QueueConnections).driver('database').size('default')).rejects.toThrow(/\[marmeon:D29\] QUEUE_DRIVER=database needs a sqlite or pgsql or mysql connection, not "oracle"/);
+      expect(other.taken).toEqual([]);
     } finally {
-      mysql.restore();
+      other.restore();
     }
+  });
+});
+
+describe('the store of batches on a driver it has no SQL for', () => {
+  it('refuses a connection of that driver at every entry of the store (D29), before a statement runs', async () => {
+    const statements: string[] = [];
+    const db = { executeQuery: () => statements.push('executed') } as never;
+    const driver = new DatabaseQueueDriver({ db, driver: 'oracle' as never, hasTables: async () => true }, { retryAfterSeconds: 90 });
+    const store = (await driver.composition())!;
+    const id = crypto.randomUUID();
+    const message = /\[marmeon:D29\] Job batches, flows and stored results of the database queue needs a sqlite or pgsql or mysql connection, not "oracle"/;
+    await expect(store.find(id)).rejects.toThrow(message);
+    await expect(store.state!(id)).rejects.toThrow(message);
+    await expect(store.cancel(id)).rejects.toThrow(message);
+    await expect(store.create([{ id, kind: 'batch', total: 1, allowFailures: false }], [])).rejects.toThrow(message);
+    expect(statements).toEqual([]);
   });
 });

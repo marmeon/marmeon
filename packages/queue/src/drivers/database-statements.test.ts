@@ -1,6 +1,6 @@
 import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it } from 'vitest';
-import { databaseKinds, queueUnderTest } from '../__fixtures__/targets.ts';
+import { composingQueue, databaseKinds, queueUnderTest } from '../__fixtures__/targets.ts';
 import { QueueError } from '../registry.ts';
 import { DatabaseQueueDriver, findStatement, PRIORITY_COLUMN_MISSING, pruneBatchesStatement, pruneResultsStatement, resultsStatement, resultStatement, stateStatement } from './database.ts';
 
@@ -321,10 +321,10 @@ describe.each(databaseKinds)('the database queue driver on %s, with the tables o
             return (await sql<{ 'QUERY PLAN': string }>`explain ${compiled}`.execute(trx)).rows.map((row) => row['QUERY PLAN'].trim()).join(' | ');
           });
       };
-      const result = await plan(resultStatement(sql, { id: crypto.randomUUID(), now: 1 }));
+      const result = await plan(resultStatement(sql, { id: crypto.randomUUID(), now: 1 }, kind));
       expect(result, result).toMatch(kind === 'sqlite' ? /sqlite_autoindex_job_results_1/ : /job_results_pkey/);
       for (const prune of ['finished', 'cancelled', 'unfinished', 'flows'] as const) {
-        const batches = await plan(pruneBatchesStatement(sql, prune, 1));
+        const batches = await plan(pruneBatchesStatement(sql, prune, 1, kind));
         expect(batches, `${prune}: ${batches}`).toMatch(/job_batches_finished_at_created_at_index/);
         expect(batches, `${prune}: ${batches}`).not.toMatch(/Seq Scan|SCAN job_batches/);
       }
@@ -343,12 +343,109 @@ describe.each(databaseKinds)('the database queue driver on %s, with the tables o
       expect(failedReading, failedReading).toMatch(/job_batch_members_state_batch_id_index/);
       if (kind === 'sqlite') expect(failedReading, failedReading).toMatch(/job_batch_members_state_batch_id_index \(state=\? AND batch_id=\?\)/);
       else expect(failedReading, failedReading).toMatch(/Index Cond: \(\(\(?state\)?(::text)? = 'failed'.*\) AND \(\(?batch_id\)?(::text)? = /);
-      const results = await plan(pruneResultsStatement(sql, 1));
+      const results = await plan(pruneResultsStatement(sql, 1, kind));
       expect(results, results).toMatch(/job_results_expires_at_index/);
       expect(results, results).toMatch(/job_batch_members_batch_id_member_unique/);
       expect(results, results).not.toMatch(/Seq Scan|SCAN job_results|SCAN m\b/);
     } finally {
       await queue.close();
     }
+  });
+});
+
+// Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the statements of the batch store on MySQL, with the plans the optimizer chooses.
+describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the statements of batches, flows and results on mysql', () => {
+  interface PlanRow {
+    select_type: string;
+    table: string | null;
+    type: string | null;
+    possible_keys: string | null;
+    key: string | null;
+    rows: number | string | null;
+    Extra: string | null;
+  }
+
+  /** The ids the plans are asked about: a flow and a plain batch that have members and results, as the optimizer sees them in tables that are not empty. */
+  interface Seeded {
+    flow: string;
+    batch: string;
+    /** The uuid of a stored result. */
+    result: string;
+  }
+
+  /**
+   * Tables with rows in them: on an empty table the optimizer answers from the statistics and reads nothing, so the plans would say nothing about the keys. Most batches have
+   * finished, as in an app that prunes, and a tenth have not.
+   */
+  async function withTables(test: (db: Connection<any>, seeded: Seeded) => Promise<void>): Promise<void> {
+    const queue = await composingQueue('mysql');
+    try {
+      const db = queue.connections!.get();
+      const seeded: Seeded = { flow: '', batch: '', result: '' };
+      for (let n = 0; n < 400; n++) {
+        const id = crypto.randomUUID();
+        const kind = n % 4 === 0 ? 'flow' : 'batch';
+        const finished = n % 10 !== 0;
+        if (kind === 'flow' && finished) seeded.flow = id;
+        if (kind === 'batch' && finished) seeded.batch = id;
+        await sql`insert into job_batches (id, kind, name, total_jobs, pending_jobs, failed_jobs, options, created_at, cancelled_at, finished_at)
+          values (${id}, ${kind}, null, 2, 0, 0, ${'{}'}, ${n + 1000}, ${n % 20 === 0 ? n : null}, ${finished ? n + 2000 : null})`.execute(db);
+        for (let member = 0; member < 3; member++) {
+          const uuid = crypto.randomUUID();
+          const failed = member === 0 && n % 3 === 0;
+          await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id) values (${id}, ${uuid}, 'a.b', ${member}, ${failed ? 'failed' : 'done'}, ${failed ? crypto.randomUUID() : null})`.execute(db);
+          if (kind === 'flow') seeded.result = uuid;
+          if (kind === 'flow') await sql`insert into job_results (uuid, batch_id, job, result, created_at, expires_at) values (${uuid}, ${id}, 'a.b', '1', ${n}, ${n + 10_000})`.execute(db);
+        }
+      }
+      await sql`analyze table job_batches, job_batch_members, job_results`.execute(db);
+      await test(db, seeded);
+    } finally {
+      await queue.close();
+    }
+  }
+  const explain = async (db: Connection<any>, statement: unknown) => (await sql<PlanRow>`explain ${statement as ReturnType<typeof resultStatement>}`.execute(db)).rows;
+  const show = (rows: readonly PlanRow[]) => JSON.stringify(rows.map(({ select_type, table, type, possible_keys, key, rows: read, Extra }) => ({ select_type, table, type, possible_keys, key, read, Extra })));
+
+  it('reads a result and the record of a batch through their primary keys', async () => {
+    await withTables(async (db, { batch, result: stored }) => {
+      const result = await explain(db, resultStatement(sql, { id: stored, now: 1 }, 'mysql'));
+      expect(result.map(({ key, type }) => [key, type]), show(result)).toEqual([['PRIMARY', 'const']]);
+      const state = await explain(db, stateStatement(sql, batch));
+      expect(state.map(({ key, type }) => [key, type]), show(state)).toEqual([['PRIMARY', 'const']]);
+    });
+  });
+
+  it('prunes batches through the index on (finished_at, created_at), and finished flows through a range of it', async () => {
+    await withTables(async (db) => {
+      for (const prune of ['finished', 'cancelled', 'unfinished'] as const) {
+        const plan = await explain(db, pruneBatchesStatement(sql, prune, 1, 'mysql'));
+        expect(plan.map(({ key }) => key), `${prune}: ${show(plan)}`).toEqual(['job_batches_finished_at_created_at_index']);
+      }
+      // The finished flows are most of the finished batches, so the optimizer may read the table whole; the index is what the statement offers.
+      const flows = await explain(db, pruneBatchesStatement(sql, 'flows', 1, 'mysql'));
+      expect(flows[0]!.possible_keys, show(flows)).toBe('job_batches_finished_at_created_at_index');
+    });
+  });
+
+  it('prunes results through the index on expires_at, and finds the flow of a result through the unique key of the members', async () => {
+    await withTables(async (db) => {
+      const results = await explain(db, pruneResultsStatement(sql, 1, 'mysql'));
+      const reads = results.filter(({ table }) => table === 'job_results' || table === 'm');
+      expect(reads.map(({ key }) => key), show(results)).toEqual(['job_results_expires_at_index', 'job_batch_members_batch_id_member_unique']);
+      expect(results.every(({ type }) => type !== 'ALL'), show(results)).toBe(true);
+    });
+  });
+
+  it('reads the members of a flow and its results through the keys of their tables, never a table whole', async () => {
+    await withTables(async (db, { flow, batch }) => {
+      for (const read of [findStatement(sql, flow, 'mysql'), findStatement(sql, batch, 'mysql'), resultsStatement(sql, flow)]) {
+        const plan = await explain(db, read);
+        const tables = plan.filter(({ table }) => table !== null && !table.startsWith('<'));
+        expect(tables.length, show(plan)).toBeGreaterThan(0);
+        expect(tables.map(({ type }) => type).filter((type) => type === 'ALL' || type === 'index'), show(plan)).toEqual([]);
+        expect(tables.every(({ key }) => key !== null), show(plan)).toBe(true);
+      }
+    });
   });
 });

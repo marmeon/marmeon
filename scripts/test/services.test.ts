@@ -243,9 +243,15 @@ describe('this repository', () => {
     expect(fixture).not.toContain(SERVICE_VARIABLES.mysql);
   });
 
-  it('runs the queue suites that have MySQL cases on MySQL: the contract, the claims, the failed jobs, the apps with a MySQL cache and the stub migrations', () => {
+  it('runs the queue suites that have MySQL cases on MySQL: the contract, the claims, the failed jobs, batches, flows and results, the apps with a MySQL cache and the stub migrations', () => {
     for (const file of [
       'packages/queue/src/drivers/drivers.test.ts',
+      'packages/queue/src/drivers/composition.test.ts',
+      'packages/queue/src/drivers/database-statements.test.ts',
+      'packages/queue/src/batches.test.ts',
+      'packages/queue/src/flows.test.ts',
+      'packages/queue/src/results.test.ts',
+      'packages/queue/src/commands/commands.test.ts',
       'packages/queue/src/drivers/mysql.test.ts',
       'packages/queue/src/reliability.test.ts',
       'packages/queue/src/heartbeat-mysql.test.ts',

@@ -5,7 +5,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { describe, expect, it, vi } from 'vitest';
-import { queueKinds, queueUnderTest, silent, type QueueKind, type QueueUnderTest } from './__fixtures__/targets.ts';
+import { composingQueue, queueKindsAndMysql, queueUnderTest, silent, type QueueKind, type QueueUnderTest } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import type { FailedJobStore, QueueComposition, QueueDriver, ReservedJob, ResultWrite } from './driver.ts';
 import { channels } from '@marmeon/core/diagnostics';
@@ -22,8 +22,9 @@ import { tempDir } from '../../../scripts/test/temp-dir.js';
 // that keeps results; a driver gets its flag here when its store passes the table of drivers/composition.test.ts.
 
 /** Whether a driver offers `composition()` — the flag a driver's step turns on. */
-const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: true, pgsql: true, redis: true };
-const kinds = queueKinds.filter((kind) => COMPOSES[kind]);
+const COMPOSES: Record<QueueKind | 'mysql', boolean> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: true };
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver of the database queue: an app cannot select MySQL yet.
+const kinds = queueKindsAndMysql.filter((kind) => COMPOSES[kind]);
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 const SECRET = 'secret-token-xyz';
@@ -361,7 +362,7 @@ const fixtures = (format: string) => readdirSync(new URL(`${format}/`, FORMATS))
 
 describe.each(kinds)('job results on the %s queue', (kind) => {
   async function setup(options: { driver?: (queue: QueueUnderTest) => QueueDriver; others?: (queue: QueueUnderTest) => Record<string, QueueDriver>; encryption?: boolean; env?: Record<string, string> } = {}) {
-    const queue = await queueUnderTest(kind);
+    const queue = await composingQueue(kind);
     queue.clock.freeze(new Date('2031-01-01T00:00:00Z'));
     const app = await boot(queue, { ...(options.driver ? { driver: options.driver(queue) } : {}), ...(options.others ? { others: options.others(queue) } : {}), ...(options.encryption === undefined ? {} : { encryption: options.encryption }), ...(options.env ? { env: options.env } : {}) });
     return { ...app, under: queue, [Symbol.asyncDispose]: async () => {

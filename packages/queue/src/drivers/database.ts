@@ -64,19 +64,18 @@ export async function tablesFound(has: (table: string, column: string) => Promis
 }
 
 /** The database drivers the queue's and the failed-job store's SQL is written for: every caller that hands them a connection checks against this list. */
-export const DATABASE_QUEUE_DRIVERS = ['sqlite', 'pgsql'] as const;
+export const DATABASE_QUEUE_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
 
 /** What `QUEUE_DRIVER=database` says of a connection on a driver the queue has no SQL for. */
 export const QUEUE_DATABASE_DRIVER = { what: 'QUEUE_DRIVER=database', instead: 'use QUEUE_DRIVER=redis or sync' };
 /** What `QUEUE_FAILED_DRIVER=database` says of a connection on a driver the store has no SQL for. */
 export const FAILED_DATABASE_DRIVER = {
   what: 'QUEUE_FAILED_DRIVER=database',
-  instead: 'set QUEUE_FAILED_DRIVER=null, or QUEUE_FAILED_CONNECTION to a sqlite or pgsql connection',
+  instead: 'set QUEUE_FAILED_DRIVER=null',
 };
 
 /**
- * The drivers the SQL of the database queue is written for. The gate ({@link DATABASE_QUEUE_DRIVERS}) is narrower: MySQL runs jobs with priorities
- * and without batches here, and an app cannot select it yet.
+ * The drivers the SQL of the database queue is written for: the gate ({@link DATABASE_QUEUE_DRIVERS}). An app cannot select MySQL yet; see `docs/database.md#mysql`.
  */
 export type QueueSqlDriver = 'sqlite' | 'pgsql' | 'mysql';
 
@@ -105,11 +104,16 @@ export interface DatabaseQueueConnection {
    */
   readonly hasTables?: (through?: Connection<any>) => Promise<boolean | { readonly found: boolean; readonly keep: boolean }>;
   /**
-   * MySQL: resolves once the shape of the queue's table has been checked (see `requireMysqlTables`). The driver `using(trx)` hands its child sets it to the outer driver's memoised
+   * MySQL: resolves once the shape of the queue's tables has been checked (see `requireMysqlTables`): `jobs`, and the tables of batches and results when `hasTables` says they exist. The driver `using(trx)` hands its child sets it to the outer driver's memoised
    * check, which then runs through the child's own `db` (the transaction) and is remembered on the outer driver: a second connection would need a second lease of the pool, and
    * with a pool of one a transaction that holds it never gets it. Reading the schema inside a transaction is harmless. A connection without it is checked through its own `db`.
    */
   readonly keysChecked?: () => Promise<void>;
+  /**
+   * MySQL: resolves once the shape of the tables of batches and results has been checked, whatever `keysChecked` skipped (it skips them when the answer to "do they exist" may not stay).
+   * The driver `using(trx)` hands its child sets it to the outer driver's memoised check, so that a child asks nothing the outer driver has been told already.
+   */
+  readonly compositionChecked?: () => Promise<void>;
 }
 
 /** What a settlement is told while the tables of job batches and results are missing columns that this process knows of. */
@@ -120,8 +124,6 @@ export const COMPOSITION_TABLES_MISSING =
 export const PRIORITY_COLUMN_MISSING =
   'has no integer column `priority` that this process knows of: run marmeon make:queue-table (or marmeon publish @marmeon/queue, if your app publishes the queue\'s migrations) and marmeon migrate (rename a column `priority` of your own first), then restart the processes that dispatch or work jobs.';
 
-/** What a database that has no SQL for batches yet is told: the drivers it runs on. */
-const PORTED = ['sqlite', 'pgsql'] as const;
 const BATCHES = { what: 'Job batches, flows and stored results of the database queue' };
 
 /** The most values one statement binds. */
@@ -129,8 +131,8 @@ const PARAMETERS = { sqlite: 32_766, pgsql: 65_535, mysql: 65_535 } satisfies Re
 
 type Sql = (typeof import('@marmeon/database'))['sql'];
 
-/** The drivers whose SQL for batches exists; on MySQL those paths refuse with `UnsupportedDriverError` (D29) until they are ported. */
-type PortedDriver = Exclude<QueueSqlDriver, 'mysql'>;
+/** The drivers whose claims and picks share the statements of {@link claimAnyStatement}; MySQL claims through {@link claimOnMysql}, with statements of its own. */
+type SharedClaimDriver = Exclude<QueueSqlDriver, 'mysql'>;
 
 /** What the driver and the failed-job store take from the database package, loaded on first use. */
 interface Modules {
@@ -151,12 +153,12 @@ async function use(connection: () => Promise<DatabaseQueueConnection>, cache: Mo
 }
 
 /** `cast(value as bigint)`; MySQL has no `bigint` to cast to, its `signed` is the 64-bit integer. */
-function asBigint(sql: Sql, driver: QueueSqlDriver, value: number) {
+function asBigint(sql: Sql, driver: QueueSqlDriver, value: number | null) {
   return driver === 'mysql' ? sql`cast(${value} as signed)` : sql`cast(${value} as bigint)`;
 }
 
 /** `cast(value as integer)`; `signed` on MySQL. */
-function asInteger(sql: Sql, driver: QueueSqlDriver, value: number) {
+function asInteger(sql: Sql, driver: QueueSqlDriver, value: number | null) {
   return driver === 'mysql' ? sql`cast(${value} as signed)` : sql`cast(${value} as integer)`;
 }
 
@@ -236,7 +238,7 @@ function skipLocked(sql: Sql, driver: QueueSqlDriver) {
  * by all three columns of {@link FAIR_CLAIM_INDEX}: Postgres does not treat `reserved_at IS NULL` as an equality, so
  * `ORDER BY available_at, id` alone makes it sort again. Exported for the EXPLAIN test.
  */
-export function claimAnyStatement(sql: Sql, driver: PortedDriver, { now, expired, except }: { now: number; expired: number; except: readonly string[] }) {
+export function claimAnyStatement(sql: Sql, driver: SharedClaimDriver, { now, expired, except }: { now: number; expired: number; except: readonly string[] }) {
   const lock = skipLocked(sql, driver);
   const others = except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`;
   return sql<{ id: number | string; queue: string; payload: string; attempts: number | string }>`update jobs
@@ -264,7 +266,7 @@ type Claimed = { id: number | string; queue: string; payload: string; attempts: 
  * they hold up to the first due one, one seek each, whatever the number of jobs that are not due: {@link PRIORITY_HEAD_INDEX} serves every
  * seek. `excluded` are jobs a Postgres claim found taken or locked.
  */
-function headsOf(sql: Sql, driver: PortedDriver, { now, excluded, skipped }: { now: number; excluded: readonly number[]; skipped: ReturnType<Sql> }) {
+function headsOf(sql: Sql, driver: SharedClaimDriver, { now, excluded, skipped }: { now: number; excluded: readonly number[]; skipped: ReturnType<Sql> }) {
   // Postgres takes the index only when the order is the index's whole order (it does not see `reserved_at is null` as an equality); SQLite does so only without the equality column.
   // Postgres reads `priority = x` as a constant and would drop it from the order; as a range the priority stays part of the order, which only this index gives.
   const same = driver === 'pgsql' ? sql`priority >= lanes.priority and priority <= lanes.priority` : sql`priority = lanes.priority`;
@@ -310,7 +312,7 @@ function headsOf(sql: Sql, driver: PortedDriver, { now, excluded, skipped }: { n
  * that became due first), else the head of every queue (but `except`) that became due first, by `(available_at, id)` — two aggregates, not a sort.
  * No step reads the jobs that are not due; see {@link headsOf}. `excluded` leaves out jobs a claim found taken or locked.
  */
-function pickAny(sql: Sql, driver: PortedDriver, { now, expired, except, excluded }: { now: number; expired: number; except: readonly string[]; excluded: readonly number[] }) {
+function pickAny(sql: Sql, driver: SharedClaimDriver, { now, expired, except, excluded }: { now: number; expired: number; except: readonly string[]; excluded: readonly number[] }) {
   const others = except.length === 0 ? sql`` : sql`and queue not in (${sql.join(except)})`;
   const skipped = except.length === 0 ? sql`` : sql`and name not in (${sql.join(except)})`;
   const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
@@ -332,7 +334,7 @@ function pickAny(sql: Sql, driver: PortedDriver, { now, expired, except, exclude
  * candidate is the head of {@link headsOf}; the expired one comes from aggregates over the queue's expired claims (a range of
  * {@link PRIORITY_HEAD_INDEX}, no sort: the work follows the number of claims that ran out); the lower of the two wins.
  */
-function pickQueue(sql: Sql, driver: PortedDriver, { queue, now, expired, excluded }: { queue: string; now: number; expired: number; excluded: readonly number[] }) {
+function pickQueue(sql: Sql, driver: SharedClaimDriver, { queue, now, expired, excluded }: { queue: string; now: number; expired: number; excluded: readonly number[] }) {
   const out = excluded.length === 0 ? sql`` : sql`and id not in (${sql.join(excluded)})`;
   const ran = sql`queue = ${queue} and reserved_at <= cast(${expired} as bigint) ${out}`;
   return sql`(with recursive queues(name) as (select cast(${queue} as text)),
@@ -363,12 +365,12 @@ function pickQueue(sql: Sql, driver: PortedDriver, { queue, now, expired, exclud
 }
 
 /** What `reserveAny` picks on a table with the column `priority`: the id, or null. Exported for the EXPLAIN test. */
-export function pickAnyStatement(sql: Sql, driver: PortedDriver, args: { now: number; expired: number; except: readonly string[]; excluded?: readonly number[] }) {
+export function pickAnyStatement(sql: Sql, driver: SharedClaimDriver, args: { now: number; expired: number; except: readonly string[]; excluded?: readonly number[] }) {
   return sql<{ id: number | string | null }>`select ${pickAny(sql, driver, { excluded: [], ...args })} as id`;
 }
 
 /** What `reserve` picks from one queue on a table with the column `priority`: the id, or null. Exported for the EXPLAIN test. */
-export function pickQueueStatement(sql: Sql, driver: PortedDriver, args: { queue: string; now: number; expired: number; excluded?: readonly number[] }) {
+export function pickQueueStatement(sql: Sql, driver: SharedClaimDriver, args: { queue: string; now: number; expired: number; excluded?: readonly number[] }) {
   return sql<{ id: number | string | null }>`select ${pickQueue(sql, driver, { excluded: [], ...args })} as id`;
 }
 
@@ -417,7 +419,7 @@ export function claimFallbackStatement(sql: Sql, { queue, now, expired, except =
 async function claimPicked(
   db: Connection<any>,
   sql: Sql,
-  driver: PortedDriver,
+  driver: SharedClaimDriver,
   pick: (excluded: readonly number[]) => ReturnType<Sql>,
   { now, expired, queue, except }: { now: number; expired: number; queue?: string; except?: readonly string[] },
 ): Promise<Claimed | undefined> {
@@ -788,6 +790,58 @@ export const FAILED_JOBS_TABLE_SHAPE: MysqlTableShape = {
 };
 
 /**
+ * The tables of job batches, flows and results as the batch migration of `marmeon make:queue-table` creates them on MySQL; see {@link JOBS_TABLE_SHAPE}. The member table has exactly one unique
+ * index, `(batch_id, member)`, and the results table one on `uuid`: the upserts of the store (`on duplicate key update`) rest on there being no other key a row could collide on.
+ */
+export const COMPOSITION_TABLE_SHAPES: readonly MysqlTableShape[] = [
+  {
+    table: JOB_BATCHES_TABLE,
+    columns: [
+      queueColumn('id', 'varchar(36)', { text: true }),
+      queueColumn('kind', 'varchar(8)', { text: true }),
+      queueColumn('name', 'varchar(255)', { text: true, nullable: true }),
+      queueColumn('total_jobs', 'int'),
+      queueColumn('pending_jobs', 'int'),
+      queueColumn('failed_jobs', 'int'),
+      queueColumn('options', 'longtext', { text: true }),
+      queueColumn('created_at', 'bigint'),
+      queueColumn('cancelled_at', 'bigint', { nullable: true }),
+      queueColumn('finished_at', 'bigint', { nullable: true }),
+    ],
+    unique: ['id'],
+    indexes: [['finished_at', 'created_at']],
+  },
+  {
+    table: JOB_BATCH_MEMBERS_TABLE,
+    columns: [
+      queueColumn('batch_id', 'varchar(36)', { text: true }),
+      queueColumn('member', 'varchar(36)', { text: true }),
+      queueColumn('position', 'int'),
+      queueColumn('job', 'varchar(255)', { text: true }),
+      queueColumn('state', 'varchar(8)', { text: true }),
+      queueColumn('failed_job_id', 'varchar(36)', { text: true, nullable: true }),
+    ],
+    unique: ['batch_id', 'member'],
+    indexes: [['state', 'batch_id']],
+    // The migration declares no primary key: a server that generates one adds the invisible `my_row_id`.
+    generatedKey: true,
+  },
+  {
+    table: JOB_RESULTS_TABLE,
+    columns: [
+      queueColumn('uuid', 'varchar(64)', { text: true }),
+      queueColumn('batch_id', 'varchar(36)', { text: true, nullable: true }),
+      queueColumn('job', 'varchar(255)', { text: true }),
+      queueColumn('result', 'longtext', { text: true }),
+      queueColumn('created_at', 'bigint'),
+      queueColumn('expires_at', 'bigint'),
+    ],
+    unique: ['uuid'],
+    indexes: [['batch_id'], ['expires_at']],
+  },
+];
+
+/**
  * The last write of a driver on each transaction of an app: they run one after the other, since a savepoint takes back every statement sent
  * while it is open. A write must not start another write of the queue on the same transaction from inside itself: it would wait for itself.
  */
@@ -872,10 +926,10 @@ interface PartRow {
  * The members of the stored batch `id` in the order `create` gave them (part 1: all of them for a flow, only the failed ones for a batch)
  * and the batch itself (part 0). The flow branch reads no member of a plain batch: SQLite walks the tables in the order a `cross join` names
  * them, so the batch row decides before a member is read; Postgres may reorder a join, so there the kind comes from a subquery it answers
- * once, before it reads a member. The failed members of a batch are read through the index on `(state, batch_id)`: a batch may hold many
+ * once, before it reads a member (MySQL likewise). The failed members of a batch are read through the index on `(state, batch_id)`: a batch may hold many
  * members that are done, and none of them is read. Exported for the EXPLAIN test.
  */
-export function findStatement(sql: Sql, id: string, driver: PortedDriver) {
+export function findStatement(sql: Sql, id: string, driver: QueueSqlDriver) {
   const flowMembers =
     driver === 'sqlite'
       ? sql`from job_batches k cross join job_batch_members m where k.id = ${id} and k.kind = 'flow' and m.batch_id = k.id`
@@ -908,8 +962,8 @@ export function resultsStatement(sql: Sql, id: string) {
 }
 
 /** The result of the job `id` while it has not expired. Exported for the EXPLAIN test. */
-export function resultStatement(sql: Sql, { id, now }: { id: string; now: number }) {
-  return sql<ResultRow>`select uuid, batch_id, job, result, expires_at from job_results where uuid = ${id} and expires_at > cast(${now} as bigint)`;
+export function resultStatement(sql: Sql, { id, now }: { id: string; now: number }, driver: QueueSqlDriver) {
+  return sql<ResultRow>`select uuid, batch_id, job, result, expires_at from job_results where uuid = ${id} and expires_at > ${asBigint(sql, driver, now)}`;
 }
 
 /**
@@ -918,13 +972,14 @@ export function resultStatement(sql: Sql, { id, now }: { id: string; now: number
  * began before it, `flows` the finished flows created before it. Each reads through the index on `(finished_at, created_at)`. Exported for the EXPLAIN test.
  * The kinds together must stay a superset of what `batchDueForPrune` judges due for the cutoffs the prune passes: a batch they do not read is never pruned.
  */
-export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' | 'unfinished' | 'flows', before: number) {
+export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' | 'unfinished' | 'flows', before: number, driver: QueueSqlDriver) {
+  const cutoff = asBigint(sql, driver, before);
   const where = {
-    finished: sql`finished_at < cast(${before} as bigint)`,
-    cancelled: sql`finished_at is null and cancelled_at is not null and cancelled_at < cast(${before} as bigint)`,
-    unfinished: sql`finished_at is null and created_at < cast(${before} as bigint)`,
+    finished: sql`finished_at < ${cutoff}`,
+    cancelled: sql`finished_at is null and cancelled_at is not null and cancelled_at < ${cutoff}`,
+    unfinished: sql`finished_at is null and created_at < ${cutoff}`,
     // A flow goes with its parent, which ends after the flow was created: whether or not the flow finished.
-    flows: sql`finished_at >= 0 and kind = 'flow' and created_at < cast(${before} as bigint)`,
+    flows: sql`finished_at >= 0 and kind = 'flow' and created_at < ${cutoff}`,
   }[kind];
   return sql<{ id: string }>`select id from job_batches where ${where}`;
 }
@@ -933,8 +988,8 @@ export function pruneBatchesStatement(sql: Sql, kind: 'finished' | 'cancelled' |
  * Deletes the results that expired by `now`, except those of a job that is a member of a stored flow: its parent reads them. The members
  * are found through the unique key `(batch_id, member)`, the expired results through the index on `expires_at`. Exported for the EXPLAIN test.
  */
-export function pruneResultsStatement(sql: Sql, now: number) {
-  return sql`delete from job_results where expires_at <= cast(${now} as bigint) and not exists (
+export function pruneResultsStatement(sql: Sql, now: number, driver: QueueSqlDriver) {
+  return sql`delete from job_results where expires_at <= ${asBigint(sql, driver, now)} and not exists (
       select 1 from job_batch_members m join job_batches b on b.id = m.batch_id
       where m.batch_id = job_results.batch_id and m.member = job_results.uuid and b.kind = 'flow')`;
 }
@@ -957,10 +1012,11 @@ export function pruneResultsStatement(sql: Sql, now: number) {
  * start when it restarts. With the column every claim takes the lowest `(priority, …)` first, within a queue only: see {@link pickQueueStatement}
  * and {@link pickAnyStatement}. Without it every statement is the one of a table that never had priorities, and a priority is refused.
  *
- * **MySQL** (batches throw `UnsupportedDriverError` there, D29) claims in a transaction of its own at READ COMMITTED
+ * **MySQL** claims in a transaction of its own at READ COMMITTED
  * ({@link claimOnMysql}; with the column `priority`: plain index seeks pick the job ({@link pickBySeeks}), which is then locked by its id and written by a compare-and-set, and after {@link PICK_ATTEMPTS} lost picks the claim takes what it can lock) and answers an InnoDB deadlock per path: a claim, and a single `ack`/`fail`/`release`/`extend` outside a transaction of the app, run again (at most
- * three times in all, nothing of a victim applied); a `push`, a `pushMany` and the hand-off of an `ack` (the delete and the inserts are one transaction) run once and throw — the
+ * three times in all, nothing of a victim applied); a `push`, a `pushMany` and the hand-off of an `ack` without a settlement (the delete and the inserts are one transaction) run once and throw — the
  * caller is told that nothing was queued, never answered with success; inside a transaction of the app nothing is repeated, since InnoDB took the whole transaction back.
+ * A settlement of batches, flows and results, and every other write of their store, runs in a transaction of its own at READ COMMITTED outside a transaction of the app, and again after a deadlock (its reads are locking reads, so they see what the settlement before it committed).
  */
 export class DatabaseQueueDriver implements QueueDriver {
   readonly #connection: () => Promise<DatabaseQueueConnection>;
@@ -972,6 +1028,8 @@ export class DatabaseQueueDriver implements QueueDriver {
   #tables: Promise<boolean> | undefined;
   /** MySQL: the check of the shape of `jobs`, kept once it passed. */
   #shapeChecked: Promise<void> | undefined;
+  /** MySQL: the check of the shape of the tables of batches and results, kept once it passed. */
+  #compositionChecked: Promise<void> | undefined;
   /** The transaction of the app this driver writes through (`using(trx)`), if it is one. */
   #transaction: object | undefined;
 
@@ -990,7 +1048,7 @@ export class DatabaseQueueDriver implements QueueDriver {
   /** The same driver, writing through `db` — a transaction: its dispatches commit or roll back with it. It knows about the column and the tables from this driver. */
   using(db: Connection<any>): DatabaseQueueDriver {
     const outer = this.#connection;
-    const driver = new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true, hasPriority: (through) => this.priorities(through ?? db), hasTables: (through) => this.#hasTables(through ?? db), keysChecked: async () => { const parent = await use(outer, this.#cache); if (parent.driver === 'mysql') await this.#requireShape(db, parent.requireMysqlTables); } }), {
+    const driver = new DatabaseQueueDriver(async () => ({ db, driver: (await outer()).driver, inTransaction: () => (db as { isTransaction?: boolean }).isTransaction === true, hasPriority: (through) => this.priorities(through ?? db), hasTables: (through) => this.#hasTables(through ?? db), keysChecked: async () => { const parent = await use(outer, this.#cache); if (parent.driver === 'mysql') await this.#checkMysql(db, parent.requireMysqlTables); }, compositionChecked: async () => { const parent = await use(outer, this.#cache); if (parent.driver === 'mysql') await this.#requireCompositionShape(db, parent.requireMysqlTables); } }), {
       retryAfterSeconds: this.#retryAfterSeconds,
       clock: this.#clock,
       pickBounds: this.#pickBounds,
@@ -1048,25 +1106,49 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   /**
-   * The store of batches and results, or `undefined` while a table or column it needs is missing — and always on MySQL, which has no SQL for it yet: asked
-   * before the tables are, so a worker on MySQL sees a connection without batches and results, as for any job that wants none. The entries of the store itself
-   * and a settlement still refuse with D29.
+   * The store of batches and results, or `undefined` while a table or column it needs is missing. On MySQL the three tables are held to
+   * {@link COMPOSITION_TABLE_SHAPES} at the first use of the driver, by every operation, so a table that differs is refused with D6 before any job is
+   * pushed, claimed or run, not when the store is first asked for. While the answer to "do the tables exist" may not be kept (a transaction of this process is changing the schema)
+   * it counts as no, the check at first use skips the tables and no store is offered; the answer is taken again afterwards, and a "yes" is followed by the check of the shapes
+   * before the store is handed out.
    */
   async composition(): Promise<QueueComposition | undefined> {
-    if (await this.onMysql()) return undefined;
-    return (await this.#hasTables()) ? this.#store : undefined;
+    const connection = await this.#plain();
+    return (await this.#tablesChecked(connection)) ? this.#store : undefined;
   }
 
-  /** Whether this driver's connection is a MySQL one. */
-  async onMysql(): Promise<boolean> {
-    return (await this.#connection()).driver === 'mysql';
+  /**
+   * Whether the tables exist, and on MySQL, when they do, the shape check of them (kept once it passed): the first question of an operation may have got an answer that may not stay and
+   * skipped the check of the tables, so a later "yes" must not hand out the store, or write, before they were checked.
+   */
+  async #tablesChecked(connection: Used, through?: Connection<any>): Promise<boolean> {
+    if (!(await this.#hasTables(through))) return false;
+    if (connection.driver === 'mysql') await (connection.compositionChecked ?? (() => this.#requireCompositionShape(through ?? connection.db, connection.requireMysqlTables)))();
+    return true;
   }
 
-  /** The connection and the database package's helpers. On MySQL the shape of `jobs` has been checked: asked first by every operation. */
+  /**
+   * The connection and the database package's helpers. On MySQL the shape of `jobs` has been checked, and, once the tables of batches and results exist, the shape of
+   * those: asked first by every operation, so a drifted table stops every job on the connection, as a drifted `jobs` table does. A failing question whether the tables exist is passed on, never taken for "no tables".
+   */
   async #plain(): Promise<Used> {
     const connection = await use(this.#connection, this.#cache);
-    if (connection.driver === 'mysql') await (connection.keysChecked ?? (() => this.#requireShape(connection.db, connection.requireMysqlTables)))();
+    if (connection.driver === 'mysql') await (connection.keysChecked ?? (() => this.#checkMysql(connection.db, connection.requireMysqlTables)))();
     return connection;
+  }
+
+  /** MySQL: the shape of `jobs`, and of the tables of batches and results when they exist; each check is kept once it passed. */
+  async #checkMysql(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<void> {
+    await this.#requireShape(db, check);
+    if (await this.#hasTables(db)) await this.#requireCompositionShape(db, check);
+  }
+
+  /** MySQL: the shape check of the tables of batches and results; kept once it passed, a refusal is checked again by the next call. */
+  #requireCompositionShape(db: Connection<any>, check: Modules['requireMysqlTables']): Promise<void> {
+    return (this.#compositionChecked ??= check(db, COMPOSITION_TABLE_SHAPES, { what: 'QUEUE_DRIVER=database', command: 'marmeon make:queue-table' }).catch((error: unknown) => {
+      this.#compositionChecked = undefined;
+      throw error;
+    }));
   }
 
   /** The connection, and whether `jobs` has the column — asked first by every operation that writes or claims. */
@@ -1288,8 +1370,11 @@ export class DatabaseQueueDriver implements QueueDriver {
    * same time. A connection that is no transaction gets one of its own.
    */
   async #within<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
-    // Every write of batches, flows and results goes through here: MySQL has no SQL for them yet and never reaches the statements below.
-    (await use(async () => connection, this.#cache)).requireDriver(connection.driver, PORTED, BATCHES);
+    // Every write of batches, flows and results goes through here.
+    const used = await use(async () => connection, this.#cache);
+    used.requireDriver(connection.driver, DATABASE_QUEUE_DRIVERS, BATCHES);
+    // MySQL, outside a transaction of the app: the transaction is this code's own, at READ COMMITTED (no gap locks between the batches that settle at once), and a deadlock victim runs again whole.
+    if (connection.driver === 'mysql' && !joinsTransaction(connection)) return ownTransaction(used, work);
     // `connections.transaction()` inside another transaction of its connection is a savepoint.
     if (connection.transaction) return connection.transaction(() => work(connection.db));
     const transaction = connection.db as { isTransaction?: boolean };
@@ -1320,8 +1405,8 @@ export class DatabaseQueueDriver implements QueueDriver {
     const problem = settlementProblem(settlement);
     if (problem !== undefined) throw new QueueError(`${problem} The job stays claimed.`);
     const connection = await this.#use();
-    if (connection.driver === 'mysql') connection.requireDriver(connection.driver, PORTED, BATCHES);
-    if (!(await this.#hasTables(connection.db))) throw new BatchRefusedError(`The tables ${COMPOSITION_TABLES_MISSING} The job stays claimed.`);
+    connection.requireDriver(connection.driver, DATABASE_QUEUE_DRIVERS, BATCHES);
+    if (!(await this.#tablesChecked(connection, connection.db))) throw new BatchRefusedError(`The tables ${COMPOSITION_TABLES_MISSING} The job stays claimed.`);
     const now = this.#clock.now();
     const checked = next.map(({ delaySeconds, priority }) => {
       availableAtOf(now, delaySeconds);
@@ -1342,10 +1427,18 @@ export class DatabaseQueueDriver implements QueueDriver {
       }
       if (result !== undefined) {
         const owner = result.batch ?? (applied?.state.kind === 'flow' ? batch?.id : undefined);
-        await connection.sql`insert into job_results (uuid, batch_id, job, result, created_at, expires_at)
-          values (${result.id}, ${owner ?? null}, ${result.job}, ${result.value}, cast(${now} as bigint), cast(${result.expiresAt} as bigint))
-          on conflict (uuid) do update set batch_id = excluded.batch_id, job = excluded.job, result = excluded.result,
-            created_at = excluded.created_at, expires_at = excluded.expires_at`.execute(db);
+        const { sql, driver } = connection;
+        const values = sql`(${result.id}, ${owner ?? null}, ${result.job}, ${result.value}, ${asBigint(sql, driver, now)}, ${asBigint(sql, driver, result.expiresAt)})`;
+        // The upsert is the whole write: its affected rows decide nothing (on MySQL a no-op update counts as a write), and the uuid is the table's only unique key ({@link COMPOSITION_TABLE_SHAPES}).
+        if (driver === 'mysql') {
+          await sql`insert into job_results (uuid, batch_id, job, result, created_at, expires_at) values ${values} as new
+            on duplicate key update batch_id = new.batch_id, job = new.job, result = new.result, created_at = new.created_at, expires_at = new.expires_at`.execute(db);
+        } else {
+          await sql`insert into job_results (uuid, batch_id, job, result, created_at, expires_at)
+            values ${values}
+            on conflict (uuid) do update set batch_id = excluded.batch_id, job = excluded.job, result = excluded.result,
+              created_at = excluded.created_at, expires_at = excluded.expires_at`.execute(db);
+        }
       }
       return true;
     };
@@ -1412,14 +1505,19 @@ export class DatabaseQueueDriver implements QueueDriver {
 
   /**
    * The state of batch `id` after `event`, read in the transaction `db` — nothing written; `undefined` for a batch that is not stored. On
-   * Postgres the batch row and the member row are locked (`for update`) until the transaction ends; on SQLite `takeLock` takes the write lock
+   * Postgres and MySQL the batch row and the member row are locked (`for update`) until the transaction ends; on SQLite `takeLock` takes the write lock
    * first, since a read that comes before the first write could be overtaken. Throws a `QueueError` for a batch or member state this
    * release cannot read.
+   *
+   * **One rule for a settlement on MySQL: every read that a write rests on is a locking read.** A locking read sees the latest committed row at any isolation level, so
+   * in the transaction this driver opens (READ COMMITTED) as in one of the app (`using(trx)`, a settlement inside `connections.transaction()`, REPEATABLE READ by default),
+   * a settlement that waited for the lock of the batch row reads what the settlement before it committed. A plain read would show the snapshot the transaction took
+   * before the wait: two workers that end the last two members at once would each count one, and neither would queue `then` or `finally`.
    */
   async #apply(connection: Used, db: Connection<any>, id: string, event: BatchEvent, now: number, { takeLock }: { takeLock: boolean }): Promise<Applied | undefined> {
     const { sql } = connection;
-    const driver = connection.requireDriver(connection.driver, PORTED, BATCHES);
-    const lock = driver === 'pgsql' ? sql`for update` : sql``;
+    const driver = connection.requireDriver(connection.driver, DATABASE_QUEUE_DRIVERS, BATCHES);
+    const lock = driver === 'sqlite' ? sql`` : sql`for update`;
     if (takeLock && driver === 'sqlite') await sql`update job_batches set id = id where id = ${id}`.execute(db);
     const { rows } = await sql<{ options: string }>`select options from job_batches where id = ${id} ${lock}`.execute(db);
     if (rows[0] === undefined) return undefined;
@@ -1441,24 +1539,31 @@ export class DatabaseQueueDriver implements QueueDriver {
   }
 
   /**
-   * Writes what {@link #apply} returned: the member first, as the gate (a member that counted already changes nothing else), then the batch row and the
+   * Writes what `#apply` returned: the member first, as the gate (a member that counted already changes nothing else), then the batch row and the
    * continuations that became due, queued with `availableAt` set to `now`.
    */
   async #write(connection: Used & { column: boolean }, db: Connection<any>, applied: Applied, now: number): Promise<void> {
     if (!applied.changed) return;
-    const { sql } = connection;
+    const { sql, driver } = connection;
     const { state, member } = applied;
     if (member !== undefined) {
       // The rows of a flow exist from `create`; a batch gets one when its member ends, with no job name to keep. The batch row lock already keeps two
       // settlements of one batch apart; a member that is `done` is not written again even without the lock, and then nothing else is written either.
-      const written = await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id)
-        values (${state.id}, ${member.member}, '', 0, ${member.state}, ${member.state === 'failed' ? member.job : null})
-        on conflict (batch_id, member) do update set state = excluded.state, failed_job_id = excluded.failed_job_id
-        where job_batch_members.state <> 'done'`.execute(db);
-      if (written.numAffectedRows !== 1n) return;
+      if (connection.driver === 'mysql') {
+        // The write rests on what `#apply` read under the lock (a member that is `done` yields no write), so its affected rows are not read: on MySQL a no-op update counts as a write.
+        await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id)
+          values (${state.id}, ${member.member}, '', 0, ${member.state}, ${member.state === 'failed' ? member.job : null}) as new
+          on duplicate key update state = new.state, failed_job_id = new.failed_job_id`.execute(db);
+      } else {
+        const written = await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id)
+          values (${state.id}, ${member.member}, '', 0, ${member.state}, ${member.state === 'failed' ? member.job : null})
+          on conflict (batch_id, member) do update set state = excluded.state, failed_job_id = excluded.failed_job_id
+          where job_batch_members.state <> 'done'`.execute(db);
+        if (written.numAffectedRows !== 1n) return;
+      }
     }
-    await sql`update job_batches set total_jobs = cast(${state.totalJobs} as integer), pending_jobs = cast(${state.pendingJobs} as integer), failed_jobs = cast(${state.failedJobs} as integer),
-        options = ${JSON.stringify(state)}, cancelled_at = cast(${state.cancelledAt ?? null} as bigint), finished_at = cast(${state.finishedAt ?? null} as bigint)
+    await sql`update job_batches set total_jobs = ${asInteger(sql, driver, state.totalJobs)}, pending_jobs = ${asInteger(sql, driver, state.pendingJobs)}, failed_jobs = ${asInteger(sql, driver, state.failedJobs)},
+        options = ${JSON.stringify(state)}, cancelled_at = ${asBigint(sql, driver, state.cancelledAt ?? null)}, finished_at = ${asBigint(sql, driver, state.finishedAt ?? null)}
       where id = ${state.id}`.execute(db);
     for (const push of applied.push) await this.#queueContinuation(connection, db, push, now);
   }
@@ -1484,8 +1589,8 @@ export class DatabaseQueueDriver implements QueueDriver {
       const available = jobs.map(({ delaySeconds }) => availableAtOf(now, delaySeconds));
       const priorities = jobs.map(({ priority }) => this.#priority(priority, connection.column));
       const started = batches.map((batch) => startBatch(batch, now));
-      const { sql } = connection;
-      const size = Math.floor(PARAMETERS[connection.driver] / 4);
+      const { sql, driver } = connection;
+      const size = Math.floor(PARAMETERS[driver] / 4);
       await this.#within(connection, async (db) => {
         if (started.length > 0) {
           const { rows } = await sql<{ id: string }>`select id from job_batches where id in (${sql.join(started.map(({ state }) => state.id))})`.execute(db);
@@ -1493,10 +1598,10 @@ export class DatabaseQueueDriver implements QueueDriver {
         }
         for (const { state, push, members } of started) {
           await sql`insert into job_batches (id, kind, name, total_jobs, pending_jobs, failed_jobs, options, created_at, cancelled_at, finished_at)
-            values (${state.id}, ${state.kind}, ${state.name ?? null}, cast(${state.totalJobs} as integer), cast(${state.pendingJobs} as integer), cast(${state.failedJobs} as integer), ${JSON.stringify(state)},
-              cast(${state.createdAt} as bigint), cast(${state.cancelledAt ?? null} as bigint), cast(${state.finishedAt ?? null} as bigint))`.execute(db);
+            values (${state.id}, ${state.kind}, ${state.name ?? null}, ${asInteger(sql, driver, state.totalJobs)}, ${asInteger(sql, driver, state.pendingJobs)}, ${asInteger(sql, driver, state.failedJobs)}, ${JSON.stringify(state)},
+              ${asBigint(sql, driver, state.createdAt)}, ${asBigint(sql, driver, state.cancelledAt ?? null)}, ${asBigint(sql, driver, state.finishedAt ?? null)})`.execute(db);
           for (let at = 0; at < members.length; at += size) {
-            const rows = members.slice(at, at + size).map(({ member, job }, index) => sql`(${state.id}, ${member}, ${job}, cast(${at + index} as integer), 'pending', null)`);
+            const rows = members.slice(at, at + size).map(({ member, job }, index) => sql`(${state.id}, ${member}, ${job}, ${asInteger(sql, driver, at + index)}, 'pending', null)`);
             await sql`insert into job_batch_members (batch_id, member, job, "position", state, failed_job_id) values ${sql.join(rows)}`.execute(db);
           }
           for (const continuation of push) await this.#queueContinuation(connection, db, continuation, now);
@@ -1507,8 +1612,8 @@ export class DatabaseQueueDriver implements QueueDriver {
 
     find: async (id: string): Promise<StoredBatch | undefined> => {
       if (!isCompositionId(id)) return undefined;
-      const { db, sql, driver: stored, requireDriver } = await use(this.#connection, this.#cache);
-      const driver = requireDriver(stored, PORTED, BATCHES);
+      const { db, sql, driver: stored, requireDriver } = await this.#plain();
+      const driver = requireDriver(stored, DATABASE_QUEUE_DRIVERS, BATCHES);
       // One statement, so the counters and the members are one snapshot.
       const { rows } = await findStatement(sql, id, driver).execute(db);
       const head = rows[0];
@@ -1521,8 +1626,8 @@ export class DatabaseQueueDriver implements QueueDriver {
 
     state: async (id: string): Promise<StoredBatchState | undefined> => {
       if (!isCompositionId(id)) return undefined;
-      const { db, sql, driver, requireDriver } = await use(this.#connection, this.#cache);
-      requireDriver(driver, PORTED, BATCHES);
+      const { db, sql, driver, requireDriver } = await this.#plain();
+      requireDriver(driver, DATABASE_QUEUE_DRIVERS, BATCHES);
       const { rows } = await stateStatement(sql, id).execute(db);
       const head = rows[0];
       if (head === undefined || head.options === null) return undefined;
@@ -1574,16 +1679,16 @@ export class DatabaseQueueDriver implements QueueDriver {
 
     result: async (id: string): Promise<StoredResult | undefined> => {
       if (!isCompositionId(id)) return undefined;
-      const { db, sql, driver, requireDriver } = await use(this.#connection, this.#cache);
-      requireDriver(driver, PORTED, BATCHES);
-      const { rows } = await resultStatement(sql, { id, now: this.#clock.now() }).execute(db);
+      const { db, sql, driver, requireDriver } = await this.#plain();
+      requireDriver(driver, DATABASE_QUEUE_DRIVERS, BATCHES);
+      const { rows } = await resultStatement(sql, { id, now: this.#clock.now() }, driver).execute(db);
       return rows[0] === undefined ? undefined : resultOf(rows[0]);
     },
 
     results: async (batch: string): Promise<StoredResult[]> => {
       if (!isCompositionId(batch)) return [];
-      const { db, sql, driver, requireDriver } = await use(this.#connection, this.#cache);
-      requireDriver(driver, PORTED, BATCHES);
+      const { db, sql, driver, requireDriver } = await this.#plain();
+      requireDriver(driver, DATABASE_QUEUE_DRIVERS, BATCHES);
       // One statement, so the flow and its results are one snapshot.
       const { rows } = await resultsStatement(sql, batch).execute(db);
       const head = rows[0];
@@ -1596,7 +1701,7 @@ export class DatabaseQueueDriver implements QueueDriver {
       if (![options.now, ...cutoffs].every((time, at) => (time === undefined && at > 0) || (Number.isSafeInteger(time) && time! >= 0))) throw new QueueError('Pruning takes whole epoch milliseconds of 0 or more.');
       const connection = await this.#use();
       const { sql } = connection;
-      const driver = connection.requireDriver(connection.driver, PORTED, BATCHES);
+      const driver = connection.requireDriver(connection.driver, DATABASE_QUEUE_DRIVERS, BATCHES);
       let batches = 0;
       // The statements read a superset, and `batchDueForPrune` judges each batch under the lock: finished batches before the later of `finishedBefore` and `failedBefore`,
       // cancelled ones before `cancelledBefore`, unfinished ones before the latest of `unfinishedBefore`, `failedBefore` and `finishedBefore` (the parent of a cancelled flow may end or fail
@@ -1605,7 +1710,7 @@ export class DatabaseQueueDriver implements QueueDriver {
       const all = latest(options.finishedBefore, options.failedBefore, options.cancelledBefore, options.unfinishedBefore);
       for (const [kind, before] of [['finished', latest(options.finishedBefore, options.failedBefore)], ['cancelled', options.cancelledBefore], ['unfinished', latest(options.unfinishedBefore, options.failedBefore, options.finishedBefore)], ['flows', all]] as const) {
         if (before === undefined) continue;
-        const { rows } = await pruneBatchesStatement(sql, kind, before).execute(connection.db);
+        const { rows } = await pruneBatchesStatement(sql, kind, before, driver).execute(connection.db);
         const ids = rows.map((row) => row.id).filter(isCompositionId);
         for (let at = 0; at < ids.length; at += PRUNE_CHUNK) {
           const chunk = ids.slice(at, at + PRUNE_CHUNK);
@@ -1613,7 +1718,7 @@ export class DatabaseQueueDriver implements QueueDriver {
             // The batch rows are locked first, in the order everything else locks them (batch, then member), and judged under the lock: a batch another release
             // rewrote since the ids were read belongs to that release, one a worker is settling is waited for, and one that finished since is due only by what it is now.
             if (driver === 'sqlite') await sql`update job_batches set id = id where id in (${sql.join(chunk)})`.execute(db);
-            const locked = await sql<{ id: string; options: string }>`select id, options from job_batches where id in (${sql.join(chunk)}) order by id ${driver === 'pgsql' ? sql`for update` : sql``}`.execute(db);
+            const locked = await sql<{ id: string; options: string }>`select id, options from job_batches where id in (${sql.join(chunk)}) order by id ${driver === 'sqlite' ? sql`` : sql`for update`}`.execute(db);
             const kept = locked.rows.filter((row) => {
               const state = readStoredState(row.options);
               return state?.id === row.id && batchDueForPrune(state, options);
@@ -1625,7 +1730,9 @@ export class DatabaseQueueDriver implements QueueDriver {
           });
         }
       }
-      const results = await this.#turn(async () => Number((await pruneResultsStatement(sql, options.now).execute(connection.db)).numAffectedRows ?? 0n));
+      // MySQL: a statement of its own, in a transaction at READ COMMITTED (REPEATABLE READ would share-lock the member and batch rows its `not exists` reads, and block the settlements that write them); a deadlock victim runs again.
+      const run = (db: Connection<any>) => pruneResultsStatement(sql, options.now, driver).execute(db);
+      const results = await this.#turn(async () => Number(((driver === 'mysql' ? await ownTransaction(connection, run) : await run(connection.db)).numAffectedRows ?? 0n)));
       return { batches, results };
     },
   };
@@ -1648,12 +1755,11 @@ export class DatabaseQueueDriver implements QueueDriver {
 }
 
 /**
- * What a driver that offers no store of batches, flows and results says about it: the missing tables of a database driver (what to run), MySQL's lack of SQL for
- * them, or a driver without a store. For the texts of the worker and the queue.
+ * What a driver that offers no store of batches, flows and results says about it: the missing tables of a database driver (what to run), or a driver without a store. For the texts of the worker and the queue.
  */
 export async function noStoreReason(driver: unknown): Promise<string> {
   if (!(driver instanceof DatabaseQueueDriver)) return 'its driver has no store for them.';
-  return (await driver.onMysql()) ? 'there is no SQL for them on MySQL yet.' : `the tables ${COMPOSITION_TABLES_MISSING}`;
+  return `the tables ${COMPOSITION_TABLES_MISSING}`;
 }
 
 /** Failed jobs in `failed_jobs` (from `marmeon make:queue-table`). */
