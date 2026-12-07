@@ -1,38 +1,69 @@
 import { ConsoleLogger, type Application, type Logger } from '@marmeon/core';
-import { Connections, Migrator, sql, type ConnectionOptions } from '@marmeon/database';
+import { Connections, Migrator, sql } from '@marmeon/database';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), like the database package's own tests. */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 export const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
+
+/**
+ * MySQL runs when the variable named in `test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL
+ * test; the file that runs on MySQL names the variable itself.
+ */
+export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
+/** The drivers of a suite that also runs on MySQL; a file that uses it names the variable of `test:mysql` itself. */
+export const driversWithMysql = MYSQL_URL ? ([...drivers, 'mysql'] as const) : drivers;
 
 const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, info() {} });
 
 /** The stub migration of the package, run as it is: the tests cannot drift from what an app gets. */
 const STUB_MIGRATIONS = new URL('../../stubs/migrations/', import.meta.url);
 
-/** Connections on a fresh database with a `users` table and the stub migration of `social_accounts`; `close()` drops it. */
-export async function migratedConnections(driver: 'sqlite' | 'pgsql'): Promise<{ connections: Connections; close: () => Promise<void> }> {
-  let options: ConnectionOptions = { driver: 'sqlite', database: ':memory:' };
-  let drop = async () => {};
-  if (driver === 'pgsql') {
-    const name = `marmeon_oauth_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
-    const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL! } }, root: '/', logger: silent });
-    await sql`create database ${sql.id(name)}`.execute(admin.get());
-    const url = new URL(PGSQL_URL!);
-    url.pathname = `/${name}`;
-    options = { driver: 'pgsql', url: url.href, poolMax: 8 };
-    drop = async () => {
-      await sql`drop database ${sql.id(name)} with (force)`.execute(admin.get());
-      await admin.destroy();
-    };
-  }
-  const connections = new Connections({ connections: { default: options }, root: '/', logger: silent });
-  // One run for both, users first: the secret columns of the tables are known from the migrations of the run that made them.
+/** The migrator of the fixtures' `users` table and the stub migration. One run for both, users first: the secret columns of the tables are known from the migrations of the run that made them. */
+export function migratorOf(connections: Connections): Migrator {
   const modules = [
     { name: 'users', migrations: new URL('./migrations/', import.meta.url) },
     { name: 'oauth', migrations: STUB_MIGRATIONS },
   ];
-  await new Migrator({ modules, root: '/' } as unknown as Application, connections).migrate();
+  return new Migrator({ modules, root: '/' } as unknown as Application, connections);
+}
+
+/**
+ * Connections on a fresh database with a `users` table and the stub migration of `social_accounts`; `close()` drops it. A MySQL
+ * database is made in the server's default collation (`utf8mb4_0900_ai_ci`): the columns of the migration set their own.
+ */
+export async function migratedConnections(driver: 'sqlite' | 'pgsql' | 'mysql'): Promise<{ connections: Connections; close: () => Promise<void> }> {
+  if (driver === 'sqlite') {
+    const connections = new Connections({ connections: { default: { driver: 'sqlite', database: ':memory:' } }, root: '/', logger: silent });
+    await migratorOf(connections).migrate();
+    return { connections, close: () => connections.destroy() };
+  }
+  // `marmeon_test_<tag>_`: the prefix the test run's cleanup drops after an interrupted run.
+  const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_oauth_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const base = driver === 'pgsql' ? PGSQL_URL! : MYSQL_URL!;
+  const admin = new Connections({ connections: { default: { driver, url: base, poolMax: 1 } }, root: '/', logger: silent });
+  const drop = async () => {
+    try {
+      await (driver === 'pgsql' ? sql`drop database ${sql.id(name)} with (force)` : sql`drop database ${sql.id(name)}`).execute(admin.get());
+    } finally {
+      await admin.destroy();
+    }
+  };
+  try {
+    await (driver === 'pgsql' ? sql`create database ${sql.id(name)}` : sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_ai_ci`).execute(admin.get());
+  } catch (error) {
+    await admin.destroy();
+    throw error;
+  }
+  const url = new URL(base);
+  url.pathname = `/${name}`;
+  const connections = new Connections({ connections: { default: { driver, url: url.href, poolMax: 8 } }, root: '/', logger: silent });
+  try {
+    await migratorOf(connections).migrate();
+  } catch (error) {
+    await connections.destroy().catch(() => {});
+    await drop();
+    throw error;
+  }
   return {
     connections,
     close: async () => {

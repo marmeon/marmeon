@@ -2,7 +2,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { secret, sql, type Connections } from '@marmeon/database';
 import { AesGcmEncrypter, DecryptError, generateKey } from '@marmeon/encryption';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
+import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
 import type { SocialUser } from '../definition.ts';
 import { removeLinkById, SOCIAL_ACCOUNT_COLUMNS, SocialAccountStore, type SocialAccountTable } from './store.ts';
 
@@ -30,7 +30,8 @@ function socialUser(overrides: Partial<SocialUser> = {}): SocialUser {
   };
 }
 
-describe.each(drivers)('SocialAccountStore on %s', (driver) => {
+// Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
+describe.each(driversWithMysql)('SocialAccountStore on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const encrypter = new AesGcmEncrypter(Buffer.from(generateKey().replace('base64:', ''), 'base64'));
@@ -127,11 +128,111 @@ describe.each(drivers)('SocialAccountStore on %s', (driver) => {
     expect((await store.create(2, socialUser({ id: 'gh-2' }))).ok).toBe(true);
   });
 
-  it('throws a TypeError for an empty provider or id, or an id over 255 characters, and never cuts it', async () => {
+  it('says taken, not provider-linked, when a row breaks both unique indexes at once through two different rows', async () => {
+    // User 2 holds gh-2 at github; user 1 holds gh-1. Linking gh-1 for user 2 breaks (provider, provider_id) on user 1's row and (user_id, provider) on user 2's own.
+    await created(1);
+    await created(2, socialUser({ id: 'gh-2' }));
+    expect(await store.create(2, socialUser({ id: 'gh-1' }))).toMatchObject({ ok: false, error: { kind: 'taken' } });
+    // The same account for the same user again breaks both on one row.
+    expect(await store.create(1, socialUser({ id: 'gh-1' }))).toMatchObject({ ok: false, error: { kind: 'taken' } });
+    expect((await rows()).map((row) => `${row.user_id}:${row.provider_id}`)).toEqual(['1:gh-1', '2:gh-2']);
+  });
+
+  it.runIf(driver === 'mysql')('answers taken, not provider-linked, to a row that breaks both indexes in a repeatable-read transaction of the caller whose snapshot is older than the row', async () => {
+    // The server reports the first unique index a row breaks, in the order the indexes were made: with (user_id, provider) first, the report names
+    // no provider_id, and only a read of the committed row can tell that the provider account is held.
+    await sql`alter table social_accounts drop index social_accounts_provider_provider_id_unique`.execute(connections.get<any>());
+    await sql`alter table social_accounts add unique index social_accounts_provider_provider_id_unique (provider, provider_id)`.execute(connections.get<any>());
+    // Both rows commit after the snapshot of the caller's transaction: a plain read of the account would not see them.
+    await connections.transaction(
+      async () => {
+        await db().selectFrom('social_accounts').select('id').execute(); // fixes the snapshot
+        const other = connections.infrastructure<any>();
+        await other.insertInto('social_accounts').values({ user_id: 1, provider: 'github', provider_id: 'gh-9', created_at: new Date(), updated_at: new Date() }).execute();
+        await other.insertInto('social_accounts').values({ user_id: 2, provider: 'github', provider_id: 'gh-1', created_at: new Date(), updated_at: new Date() }).execute();
+        // User 1 links gh-1: (provider, provider_id) is held by user 2's row, (user_id, provider) by user 1's own.
+        expect(await store.create(1, socialUser({ id: 'gh-1' }))).toMatchObject({ ok: false, error: { kind: 'taken' } });
+        // Whichever index the server reports for the same row twice, the account is held.
+        expect(await store.create(1, socialUser({ id: 'gh-9' }))).toMatchObject({ ok: false, error: { kind: 'taken' } });
+      },
+      { isolationLevel: 'repeatable read' },
+    );
+  });
+
+  it('keeps provider ids that differ in case, in trailing space or in leading zeros apart, for find, create and touch', async () => {
+    const lower = await created(1, socialUser({ id: 'gh-a' }));
+    const upper = await created(2, socialUser({ id: 'GH-A' }));
+    expect(upper.id).not.toBe(lower.id);
+    expect(await store.find('github', 'gh-a')).toEqual(lower);
+    expect(await store.find('github', 'GH-A')).toEqual(upper);
+    expect(await store.find('github', 'gh-a ')).toBeUndefined();
+    const five = await created(1, socialUser({ provider: 'gitlab', id: '5' }));
+    expect(await store.find('gitlab', '05')).toBeUndefined();
+    expect(await store.find('gitlab', '5')).toEqual(five);
+    // A touch with a provider id that only a loose comparison would match writes nothing.
+    expect(await store.touch(five.id, socialUser({ provider: 'gitlab', id: '05', nickname: 'loose' }))).toBe(false);
+    expect(await store.touch(lower.id, socialUser({ id: 'GH-A', nickname: 'loose' }))).toBe(false);
+    expect((await rows()).map((row) => row.nickname)).toEqual(['ada', 'ada', 'ada']);
+  });
+
+  it.runIf(driver !== 'sqlite')('holds the lock of the row while it reseals a kept refresh token: a second lock on the row is refused at that moment, and the sealed token is kept', async () => {
+    const key = Buffer.from(generateKey().replace('base64:', ''), 'base64');
+    let recordId = 0;
+    let refused: unknown = 'the probe did not run';
+    let probes = 0;
+    // `decrypt()` runs inside the transaction of the touch, after its locking read and before its write. The probe uses the infrastructure
+    // connection, which never joins that transaction.
+    class Probing extends AesGcmEncrypter {
+      override async decrypt(payload: string, context: string): Promise<string> {
+        probes += 1;
+        refused = await connections
+          .infrastructure<{ social_accounts: SocialAccountTable }>()
+          .selectFrom('social_accounts')
+          .select('id')
+          .where('id', '=', recordId)
+          .forUpdate()
+          .noWait()
+          .execute()
+          .then(() => undefined, (error: unknown) => error);
+        return super.decrypt(payload, context);
+      }
+    }
+    const storing = new SocialAccountStore(connections, clock, new AesGcmEncrypter(key), { registration: true, storeTokens: true });
+    recordId = (await created(1, socialUser(), storing)).id;
+    const probing = new SocialAccountStore(connections, clock, new Probing(key), { registration: true, storeTokens: true });
+    expect(await probing.touch(recordId, socialUser({ tokens: { accessToken: 'a', scopes: [] } }))).toBe(true);
+    expect(probes).toBe(1);
+    const code = driver === 'pgsql' ? (refused as { code?: string })?.code : (refused as { errno?: number })?.errno;
+    expect(code, 'the lock of the row was granted to another connection').toBe(driver === 'pgsql' ? '55P03' : 3572);
+    // The refresh token is the one the account had, and the access token the new sign-in's, and there is one row.
+    expect(await rows()).toHaveLength(1);
+    expect(await storing.tokens(1, 'github')).toMatchObject({ accessToken: 'a', refreshToken: REFRESH });
+  });
+
+  it.runIf(driver !== 'sqlite')('writes one sealed refresh token for parallel sign-ins, and an older read never overwrites a new token (a probabilistic guard: the lock test above is the proof)', async () => {
+    const storing = storeWith(true);
+    for (let round = 0; round < 10; round++) {
+      await connections.get<any>().deleteFrom('social_accounts').execute();
+      const record = await created(1, socialUser(), storing);
+      const fresh = `new-refresh-${round}`;
+      const results = await Promise.all([
+        storing.touch(record.id, socialUser({ tokens: { accessToken: 'a', scopes: [] } })),
+        storing.touch(record.id, socialUser({ tokens: { accessToken: 'b', refreshToken: fresh, scopes: [] } })),
+        storing.touch(record.id, socialUser({ tokens: { accessToken: 'c', scopes: [] } })),
+      ]);
+      expect(results).toEqual([true, true, true]);
+      const stored = await rows();
+      expect(stored).toHaveLength(1);
+      expect(stored.filter((row) => row.refresh_token !== null)).toHaveLength(1);
+      expect((await storing.tokens(1, 'github'))?.refreshToken).toBe(fresh);
+    }
+  });
+
+  it('throws a TypeError for an empty provider or id, an id with a lone surrogate or over 255 characters, and never cuts it', async () => {
     const longest = 'x'.repeat(255);
     expect((await store.create(1, socialUser({ id: longest }))).ok).toBe(true);
     expect((await store.find('github', longest))?.providerId).toBe(longest);
-    for (const bad of [socialUser({ provider: '' }), socialUser({ id: '' }), socialUser({ id: 'x'.repeat(256) }), socialUser({ id: 7 as unknown as string })]) {
+    for (const bad of [socialUser({ provider: '' }), socialUser({ id: '' }), socialUser({ id: 'x'.repeat(256) }), socialUser({ id: 7 as unknown as string }), socialUser({ id: `gh-${String.fromCharCode(0xd800)}` })]) {
       await expect(store.create(2, bad)).rejects.toThrow(TypeError);
       await expect(store.touch(1, bad)).rejects.toThrow(TypeError);
       await expect(store.find(bad.provider, bad.id)).rejects.toThrow(TypeError);
@@ -292,7 +393,7 @@ describe.each(drivers)('SocialAccountStore on %s', (driver) => {
     expect(await store.forUser(1)).toEqual([record]);
   });
 
-  it.runIf(driver === 'pgsql')('two parallel removals of the last two accounts leave one', async () => {
+  it.runIf(driver !== 'sqlite')('two parallel removals of the last two accounts leave one', async () => {
     // Several rounds: without the row lock the two transactions only sometimes overlap.
     for (let round = 0; round < 15; round++) {
       await connections.get<any>().deleteFrom('social_accounts').execute();

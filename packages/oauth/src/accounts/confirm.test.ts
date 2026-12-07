@@ -396,6 +396,7 @@ const routes = defineRoutes((Root) => {
   Route.post('/list', List);
 });
 
+// Not run on MySQL yet: a booted app needs the stores of the auth package, which wait for MySQL themselves.
 describe.each(drivers)('a confirmation with a provider on a booted app on %s', (driver) => {
   let app: Application;
   let dropDatabase = async () => {};

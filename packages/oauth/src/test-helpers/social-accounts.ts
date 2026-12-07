@@ -133,6 +133,8 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     beforeClaim: undefined as (() => Promise<void>) | undefined,
     /** Runs once, at the first `emailConfirmed` of a link: after the checks of the request, before its transaction. */
     afterFirstCheck: undefined as (() => Promise<void>) | undefined,
+    /** Reads whether the address is confirmed from `users.email_verified` (inside the transaction of the link, a read of the snapshot of a repeatable-read one) instead of the list of users. */
+    confirmedInDatabase: false,
     /** What the claim answers; `false` is a session that ended. */
     claim: true,
     /** What each post-commit check answers, in order, then `true`; a `false` signs the session out as `Auth` does, an error is thrown. */
@@ -178,6 +180,7 @@ export function world(connections: Connections, options: WorldOptions = {}) {
   };
   const userProvider = {
     findById: async (id: number) => {
+      if (state.confirmedInDatabase) await db().selectFrom('users').select('email_verified').where('id', '=', Number(id)).execute();
       const user = state.noUsers ? undefined : users.get(Number(id));
       return user === undefined ? undefined : { user, passwordHash: user.passwordHash, sessionKey: null };
     },
@@ -196,6 +199,10 @@ export function world(connections: Connections, options: WorldOptions = {}) {
       const hook = state.afterFirstCheck;
       state.afterFirstCheck = undefined;
       await hook?.();
+      if (state.confirmedInDatabase) {
+        const row = await db().selectFrom('users').select('email_verified').where('id', '=', user.id).executeTakeFirst();
+        return row !== undefined && Boolean(row.email_verified);
+      }
       return state.confirmedAnswer !== undefined ? (state.confirmedAnswer as boolean) : user.emailVerified;
     },
     create: async (social, { emailVerified }): Promise<Result<TestUser, { readonly kind: 'duplicate' }>> => {

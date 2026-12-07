@@ -166,7 +166,10 @@ export class SocialAccounts {
    * Signs in with the provider account `social` came from: its owner when it is linked (the account decides, never the address), a user
    * whose address it proves (both addresses verified, no second factor — otherwise `account-exists`), or a new user when registration
    * is open. Needs the result of a flow that began as a sign-in, else throws a `TypeError`. Throws an `OAuthSetupError` (A10) when a
-   * user is to be found or made and the app bound no {@link SocialUserProvider}. See docs/oauth.md#signing-users-in.
+   * user is to be found or made and the app bound no {@link SocialUserProvider}. The accounts are read under a row lock inside a transaction, but
+   * what your `UserProvider` and `SocialUserProvider` read inside a caller's repeatable-read transaction (MySQL) is the snapshot of that transaction: call it
+   * outside one. On Postgres, inside a repeatable-read or serializable transaction, the locking read of an account throws a serialization error (`40001`) for a row
+   * changed since the snapshot (docs/oauth.md#storing-tokens). See docs/oauth.md#signing-users-in.
    */
   async signIn(given: SocialUser): Promise<Result<SocialSignIn, SocialSignInError>> {
     const info = verifiedInfo(given);
@@ -203,8 +206,9 @@ export class SocialAccounts {
    * address of the user that the app has confirmed (`email-unconfirmed`, asked of {@link SocialUserProvider.emailConfirmed}).
    * An account that belongs to another user is `taken` and never moves; a second account at one provider is `provider-linked`. The link
    * is written under the same claim of the account as a new passkey: a session that ended meanwhile links nothing (`signed-out`), for
-   * an account with a session key. An account without one cannot be locked: its link can exist until the check after the commit takes
-   * it out again. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
+   * an account with a session key (one without cannot be locked: its link can exist until the check after the commit takes it out
+   * again). The claim locks the account's row, which protects against an ended session, not against the address changing: an address
+   * that becomes unconfirmed after the read under the claim keeps the link, with or without a session key. Throws an A5 error when the `UserProvider` refuses the claim for the key the session holds (see docs/errors.md#server-error-codes),
    * throws when called inside a database transaction (the check after the commit assumes the outermost one), and rethrows a failed
    * take-out of a link after logging it. See docs/oauth.md#linking-and-unlinking.
    */
@@ -227,7 +231,9 @@ export class SocialAccounts {
     if (!storable(social, subject)) return err({ kind: 'invalid-account' });
 
     // One transaction under the claim of the account, as a new passkey is stored: the claim comes first and locks the account's row until
-    // the commit, so a session that ended meanwhile links nothing. An err rolls the write back.
+    // the commit, so a session that ended meanwhile links nothing. An err rolls the write back. The real claim locks the users row with an
+    // UPDATE before it reads; at 'read committed' this also holds for a `UserProvider` whose claim reads before it locks (on MySQL that
+    // read would fix the snapshot of a repeatable-read transaction): every read under the claim sees what committed before it.
     const written = await this.#connections.transaction(async () => {
       if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
       // Read again under the claim: an address that became unconfirmed and committed before the lock is seen here, not only in the cached user.
@@ -245,7 +251,7 @@ export class SocialAccounts {
       const created = await this.#store.create(userId, social);
       if (!created.ok) return err(created.error);
       return ok({ record: created.value, created: true });
-    });
+    }, { isolationLevel: 'read committed' });
     if (!written.ok) {
       if (written.error.kind !== 'signed-out') return err(written.error);
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.
@@ -259,23 +265,33 @@ export class SocialAccounts {
     try {
       claimed = await this.#auth[ACCOUNT_STILL_CLAIMED]();
     } catch (error) {
-      if (created) await this.#takeOut(userId, record.id, subject.provider).catch(() => {}); // logged there; the original error is the one that counts
+      if (created) await this.#takeOut(record.userId, record.id, subject.provider).catch(() => {}); // logged there; the original error is the one that counts
       throw error;
     }
     if (!claimed) {
-      if (created) await this.#takeOut(userId, record.id, subject.provider);
+      if (created) await this.#takeOut(record.userId, record.id, subject.provider);
       return err({ kind: 'signed-out' });
     }
     if (created) await this.#events.dispatch(new SocialAccountLinked(user, subject.provider, subject.email, social.nickname));
     return ok(this.#summary(record));
   }
 
-  /** Takes the link just written out again (by its id); a failure is logged and thrown: the link may be on without its owner having added it. */
+  /**
+   * Takes the link just written out again (by its id), for the user as the row stores it (`record.userId`: the form `auth.id()` carries may differ).
+   * It is gone only when this call deleted it: a failure, and a row that was already gone (`false`: a parallel unlink took it), are logged and thrown,
+   * since nothing says who removed it and the link may be on without its owner having added it.
+   */
   async #takeOut(userId: AuthUserId, id: number, provider: string): Promise<void> {
+    let removed: boolean;
     try {
-      await removeLinkById(this.#connections, userId, id);
+      removed = await removeLinkById(this.#connections, userId, id);
     } catch (error) {
       this.#logger.error('A provider account was linked for a session that had ended or could not be checked, and taking it out again failed: the link may be on without its owner having added it', { user: userId, provider, error });
+      throw error;
+    }
+    if (!removed) {
+      const error = new Error('The link that was just written was already gone when it was to be taken out again.');
+      this.#logger.error('A provider account was linked for a session that had ended or could not be checked, and the link was already gone when it was to be taken out again (removed by another request): nothing says that this request is what removed it', { user: userId, provider, error });
       throw error;
     }
   }

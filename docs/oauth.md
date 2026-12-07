@@ -624,7 +624,8 @@ the provider's label. Both changes need a recent confirmation of the user (`auth
   of an account whose address is not confirmed (`email_verified_at` is `null` or missing) in the transaction of the reset, because
   whoever registered the address first may have linked one. A link made before the address is confirmed would be one of those. The reset
   reads the column, not `emailConfirmed()`, so the method must mean the same. Each removal is logged with the user's ID and the number
-  of accounts, never an address.
+  of accounts, never an address. A reset whose user ID is not in the form the `users` table stores it, but which the database still matches to the user's rows (a number as text with a leading zero), fails with
+  an `OAuthSetupError` (A10) and is rolled back, instead of succeeding with the links still there ([storing tokens](#storing-tokens)).
 - `invalid-account`: the provider's data cannot be stored, as above.
 - `taken`: the provider account belongs to another user. A provider account is never moved.
 - `provider-linked`: the user has an account at this provider already.
@@ -877,6 +878,38 @@ account, with `not-found` when the user has none at the provider, or with `last-
 always asks `otherMethod(remaining)`, with the user's remaining accounts, so the caller decides what counts as a way in: a password, a
 passkey, or an account at a provider that is still active. A passkey removed at the same moment is outside that lock; the
 [password reset](passwords.md) remains the way back in.
+
+Every read and delete by user checks the user of the rows the database matched, on every driver: `'05'` is not user 5, and a call with a form that
+the database still matches to the user's rows (a number as text with a leading zero, a uuid in another case on a `uuid` column) is refused with an
+`OAuthSetupError` ([A10](errors.md#server-error-codes)), reads nothing as empty and deletes nothing. A form the database matches to no row (a uuid in another case in a
+text column) reads as no accounts, so the user IDs your `UserProvider` and `SocialUserProvider` hand out have to be the form the `users` table stores. Pass the ID
+the way the user object and `auth.id()` carry it.
+
+The store inserts an account in a transaction of its own and reads it back by its provider and provider ID, so it also works on a connection with
+`managed: false`. A table you create yourself there has to carry the two unique indexes of the stub migration, (`provider`, `provider_id`) and
+(`user_id`, `provider`): `taken`, `provider-linked` and one account per provider depend on them. The store requires these indexes and does not
+check them. `create()` throws, rolling the insert back, only when another row of the same provider account is already committed and visible to its
+read (a table without the (`provider`, `provider_id`) unique index, or a column that does not store the provider ID as given). On Postgres, a locking read inside your own repeatable-read or serializable transaction fails with a serialization error (`40001`) for a row that changed since the snapshot.
+
+## MySQL
+
+MySQL cannot be selected yet ([MySQL](database.md#mysql)), so no app runs social accounts on it today. The tests run the store on a MySQL
+connection already: the accounts store, linking and unlinking, signing in and the stub migration of the `social_accounts` table, up and
+down. The flows through a booted app's authentication (the claim of a session, a password reset, a confirmation) follow once the stores of
+`@marmeon/auth` run on MySQL.
+
+The store compares `provider` and the provider's ID exactly, whatever the collation of the column: a row the database hands back for another
+spelling (`gh-1` for `GH-1`) is not the account, and nothing is written into it. `create()` stores the user ID it is given as the column converts it. The stub migration creates the table in `utf8mb4_0900_bin` like every table Marmeon creates ([Migrations on MySQL](migrations.md#mysql)).
+`link()` runs its transaction at the `read committed` level, so the address it checks under the claim is the one that committed before it.
+Inside a transaction of your own, `find()` (which the sign-in and the confirmation use) locks the account's row (`FOR UPDATE`, since the account is usually
+written next), and `tokens()` takes a share lock, so an unlink that committed after the transaction's first read is seen even at MySQL's
+repeatable-read level. A link that committed after it is not seen by `find()`, and a following `create()` answers `taken`. What your `UserProvider` and
+`SocialUserProvider` read there is the snapshot of that transaction, so call `signIn()` and `confirm()` outside one. `link()` refuses to run inside one.
+On MySQL, when a unique
+violation does not name `provider_id`, `create()` reads the account under a lock that can meet an unlink of the same account in a deadlock error
+(it fails closed). That happens without the migration's metadata (a `managed: false` connection), and on a table whose (`user_id`, `provider`) index is the older one.
+The claim locks the account's row, which protects against an ended session, not against the address changing: an address that becomes
+unconfirmed after that read keeps the link, with or without a session key.
 
 ## The generated module
 
