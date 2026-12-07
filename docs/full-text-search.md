@@ -206,15 +206,17 @@ type whose row still exists fails the attempt the same way, and that row's docum
 With a driver that writes through the queue, `remove()` queues the same job. That job reads the row when it runs, so a row that
 still exists and that `includes()` keeps comes back. With a driver that writes after the commit, `remove()` deletes the documents
 after the commit, then reads the rows again and writes back each row that still exists and that `includes()` keeps, so a slower
-delete never takes out the document of a row that `index()` wrote meanwhile. It writes again while the rows change, up to three
-writes, and a row that changes again after each of them makes the call throw, after the commit. The read again throws what
-`index()` throws, for example a `TypeError` for a row the database matched for a key in another spelling or whose `toDocument()`
-returns a broken document, or the error of `source()` or the database. The delete is written by then. Outside a transaction, every
-batch of 500 keys is tried before the call throws one error as it is, or several as an `AggregateError`. Call `remove()` after you
-delete a row. `remove()` takes out the documents of exactly the keys you pass. On a driver that writes in the transaction, and on
-any driver once the row is deleted, a key in another spelling, such as `"42"` for the key `42` or `"About"` for the key `about`,
-removes nothing, and the document of the row stays in the index. With a driver that writes after the commit and a row that still
-exists, such a key throws the `TypeError` above, and the document stays.
+delete does not take out the document of a row that `index()` wrote meanwhile, unless the call throws after it wrote a document
+back: then it deletes the documents of the batch again, so a row that still exists and belongs is missing until the next `index()` or a rebuild. It writes
+again while the rows change, up to three writes, and a row that changes again after each of them makes the call throw, after the
+commit. The read again throws what `index()` throws, for example a `TypeError` for a row the database matched for a key in another
+spelling or whose `toDocument()` returns a broken document, or the error of `source()` or the database. The delete is written by
+then. If the delete after a write-back fails too, the batch throws an `AggregateError` of both errors. Outside a transaction,
+every batch of 500 keys is tried before the call throws one error as it is, or several as an `AggregateError`. Call `remove()`
+after you delete a row. `remove()` takes out the documents of exactly the keys you pass. On a driver that writes in the
+transaction, and on any driver once the row is deleted, a key in another spelling, such as `"42"` for the key `42` or `"About"`
+for the key `about`, removes nothing, and the document of the row stays in the index. With a driver that writes after the commit
+and a row that still exists, such a key throws the `TypeError` above, and the document stays.
 To take a row out that stays, let `includes()` refuse it and call `index()`.
 
 ### Keeping writes apart on MySQL

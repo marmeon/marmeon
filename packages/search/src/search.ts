@@ -476,10 +476,12 @@ export class Search {
    * runs, so a row that still exists and belongs comes back. With a driver that writes after the commit, `remove()` reads the rows
    * again after its delete and writes such a row back too. That read throws what `index()` throws, for example a `TypeError` for a
    * key in another spelling or a broken `toDocument()`, or the error of `source()` or the database; the delete is written by then.
-   * Rows that change at each of three writes throw an `Error`. Outside a transaction every batch is tried first, then one failure is
-   * thrown as it is and several as an `AggregateError`. Pass each key exactly as the key column holds it: on a driver that writes in
-   * the transaction, and once the row is deleted on any driver, `"42"` for `42` or `"About"` for `"about"` removes nothing. An
-   * unregistered index or an invalid key is a `TypeError`. See `docs/full-text-search.md#keeping-the-index-current`.
+   * Rows that change at each of three writes throw an `Error`. When the call throws after it wrote a document back, it deletes the
+   * documents of the batch again, so a row that still exists and belongs is missing until the next `index()`; if that delete fails
+   * too, the batch throws an `AggregateError` of both errors. Outside a transaction every batch is tried first, then one failure
+   * is thrown as it is and several as an `AggregateError`. Pass each key exactly as the key column holds it: on a driver that
+   * writes in the transaction, and once the row is deleted on any driver, `"42"` for `42` or `"About"` for `"about"` removes
+   * nothing. An unregistered index or an invalid key is a `TypeError`. See `docs/full-text-search.md#keeping-the-index-current`.
    */
   async remove<I extends SearchIndexClass>(Index: I, keys: KeyOf<I> | readonly KeyOf<I>[]): Promise<void> {
     const info = this.#parts.indexes.info(Index);
@@ -494,11 +496,26 @@ export class Search {
         // document of a row that exists.
         try {
           await afterCommit(async () => {
-            await reconcile({ documents: [], removed: batch, failed: [] }, {
-              write: (found) => write(driver, info, found),
-              read: () => this.#parts.reader.read(Index, batch),
-              exhausted: () => new Error(`The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.remove() wrote them after the commit; call it again.`),
-            });
+            let wroteBack = false;
+            try {
+              await reconcile({ documents: [], removed: batch, failed: [] }, {
+                write: (found) => {
+                  if (found.documents.length > 0) wroteBack = true;
+                  return write(driver, info, found);
+                },
+                read: () => this.#parts.reader.read(Index, batch),
+                exhausted: () => new Error(`The rows of "${info.name}" changed each of the ${MAX_WRITES} times search.remove() wrote them after the commit; call it again.`),
+              });
+            } catch (error) {
+              // A write-back that could not be confirmed may be stale (the row changed meanwhile): when unsure, remove; the next index() brings a row that belongs back.
+              if (!wroteBack) throw error;
+              try {
+                await driver.delete(info, batch);
+              } catch (deleteError) {
+                throw new AggregateError([error, deleteError], 'search.remove() could not confirm the documents it wrote back, and deleting them again failed.');
+              }
+              throw error;
+            }
           });
         } catch (error) {
           failures.push(error);

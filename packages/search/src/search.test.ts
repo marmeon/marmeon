@@ -35,6 +35,8 @@ type Tables = { pages: PageRow; posts: PostRow; notes: PostRow };
 
 /** How often `source()` was called — Search reads every row through it. */
 const reads = { pages: 0 };
+/** Makes `source()` of the page indexes throw, as an outage of the database does. */
+const outage = { on: false };
 
 /** The methods of the page indexes; each subclass declares its own statics. */
 abstract class PageRows extends SearchIndex<PageRow> {
@@ -45,6 +47,7 @@ abstract class PageRows extends SearchIndex<PageRow> {
 
   source(db: Database) {
     reads.pages++;
+    if (outage.on) throw new Error('outage');
     return (db as unknown as Connection<Tables>).selectFrom('pages').select(['id', 'title', 'body', 'audience', 'tenant', 'locale', 'published']);
   }
 
@@ -132,6 +135,7 @@ interface Started {
 const running: Application[] = [];
 
 afterEach(async () => {
+  outage.on = false;
   for (const app of running.splice(0)) await app.shutdown();
 });
 
@@ -560,6 +564,78 @@ describe('Search on a driver that writes after the commit', () => {
     expect(driver.calls.filter((call) => call.method === 'delete')).toHaveLength(2);
   });
 
+  it('deletes again when a write-back of remove() cannot be confirmed, so a stale document of a refused row does not stay', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    const upsert = driver.upsert.bind(driver);
+    let armed = true;
+    driver.upsert = async (index, documents) => {
+      if (armed) {
+        armed = false;
+        // Another call unpublishes the row and indexes it while this write-back is in flight; the stale document lands after it.
+        await sql`update pages set published = 0 where id = 1`.execute(connections.get());
+        await search.index(PageIndex, 1);
+        expect(await keys(driver)).toEqual([]);
+        await upsert(index, documents);
+        outage.on = true;
+        return;
+      }
+      await upsert(index, documents);
+    };
+    await expect(search.remove(PageIndex, 1)).rejects.toThrow('outage');
+    expect(await keys(driver)).toEqual([]);
+  });
+
+  it('deletes again when an upsert of a write-back applies its document and then throws', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    const upsert = driver.upsert.bind(driver);
+    driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      throw new Error('timeout after applying');
+    };
+    await expect(search.remove(PageIndex, 1)).rejects.toThrow('timeout after applying');
+    expect(await keys(driver)).toEqual([]);
+  });
+
+  it('throws both errors when the delete after an unconfirmed write-back fails too', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    const upsert = driver.upsert.bind(driver);
+    const remove = driver.delete.bind(driver);
+    let deletes = 0;
+    driver.upsert = async (index, documents) => {
+      await upsert(index, documents);
+      outage.on = true;
+    };
+    driver.delete = async (index, keysToDelete) => {
+      // The first delete of the call goes through; the one after the write-back fails.
+      if (++deletes === 2) throw new Error('driver down');
+      await remove(index, keysToDelete);
+    };
+    const error = await search.remove(PageIndex, 1).then(() => undefined, (caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors.map((entry: Error) => entry.message)).toEqual(['outage', 'driver down']);
+  });
+
+  it('writes no second delete when the read again throws and nothing was written back', async () => {
+    const { search, driver, connections } = await start('after-commit');
+    await insertPage(connections, { id: 1 });
+    await search.index(PageIndex, 1);
+    await sql`delete from pages where id = 1`.execute(connections.get());
+    const remove = driver.delete.bind(driver);
+    driver.delete = async (index, keysToDelete) => {
+      await remove(index, keysToDelete);
+      outage.on = true;
+    };
+    await expect(search.remove(PageIndex, 1)).rejects.toThrow('outage');
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete']);
+    expect(await keys(driver)).toEqual([]);
+  });
+
   it('fails remove() when the rows change at each of three writes after the commit', async () => {
     const { search, driver, connections } = await start('after-commit');
     await insertPage(connections, { id: 1 });
@@ -568,6 +644,8 @@ describe('Search on a driver that writes after the commit', () => {
     const remove = driver.delete.bind(driver);
     let writes = 0;
     const change = async () => {
+      // The delete after the third write is the call's own cleanup, not a write the rows are meant to change.
+      if (writes === 3) return;
       writes++;
       await updateTitle(connections, 1, `Title ${writes}`);
     };
@@ -581,6 +659,9 @@ describe('Search on a driver that writes after the commit', () => {
     };
     await expect(connections.transaction(() => search.remove(PageIndex, 1))).rejects.toThrow('The rows of "pages" changed each of the 3 times search.remove() wrote them after the commit; call it again.');
     expect(writes).toBe(3);
+    // The last write-back is not confirmed, so the call deletes the documents again.
+    expect(await keys(driver)).toEqual([]);
+    expect(driver.calls.map((call) => call.method)).toEqual(['upsert', 'delete', 'upsert', 'upsert', 'delete']);
   });
 });
 
