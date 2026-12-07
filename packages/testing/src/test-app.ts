@@ -398,7 +398,11 @@ export async function createTestApp(definition: ApplicationDefinition, options: 
         openWithDatabase.set(app, 'refresh');
         shared.cleanups.push(async () => {
           openWithDatabase.delete(app);
-          await isolation.rollback();
+          // `ended`: the server ended the transaction before the rollback (MySQL: a schema change, commit or begin written as SQL, a deadlock
+          // or lock timeout, or a statement that the probe found to have ended it), so what the test wrote may be committed: the next app empties first.
+          // Marked before the rollback, so that one that throws leaves the mark.
+          uncleaned.add(worker.key);
+          if (!(await isolation.rollback()).ended) uncleaned.delete(worker.key);
         });
       }
       // No await since it counts as open: a late app is closed before it seeds, and the cleanup above frees the worker's database.
@@ -421,7 +425,7 @@ async function failWith(error: unknown, ...closes: (() => unknown)[]): Promise<n
   throw error;
 }
 
-/** The worker databases an isolated app has written to and not emptied again. */
+/** The worker databases an isolated app has written to and not emptied again, and those of a refreshed app whose transaction the server ended. */
 const uncleaned = new Set<string>();
 
 /** Test apps with a database not closed yet, with their mode — at most one at a time (see createTestApp). */

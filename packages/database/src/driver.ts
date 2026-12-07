@@ -437,7 +437,7 @@ export class MarmeonDriver implements Driver {
    * all of it. Transactions the code opens meanwhile become savepoints. The basis of per-test
    * isolation. Concurrent transactions (two requests at once) share the one connection.
    */
-  async isolate(): Promise<{ rollback(): Promise<void> }> {
+  async isolate(): Promise<{ rollback(): Promise<{ readonly ended: boolean }> }> {
     if (this.#pinned) throw new Error(`The database connection "${this.#context.name}" is already isolated.`);
     await this.init();
     const acquired = await this.#connecting(() => this.#driver.acquireConnection());
@@ -450,7 +450,7 @@ export class MarmeonDriver implements Driver {
     this.#warnedOfTurns = false;
     return {
       rollback: async () => {
-        if (this.#pinned !== connection) return;
+        if (this.#pinned !== connection) return { ended: this.#endedPinned.has(connection) };
         this.#pinned = undefined;
         this.#retired.add(connection);
         this.#depth.delete(connection);
@@ -458,11 +458,15 @@ export class MarmeonDriver implements Driver {
         this.#context.metadata?.release(connection);
         // The retired wrapper is discarded, never unsealed: what outlived the test is refused instead of running on a client the pool may have handed on.
         this.#sealed.set(connection, 'retired');
+        // `ended`: the server ended the transaction before this rollback (MySQL: a schema change, commit or begin written as SQL, a deadlock
+        // or lock timeout, or a statement that the probe found to have ended it), so what the test wrote may be committed.
+        let ended = false;
         try {
-          await this.#driver.rollbackTransaction(this.#controls(connection));
+          await this.#driver.rollbackTransaction(this.#controls(connection, () => void (ended = true)));
         } finally {
           await this.#driver.releaseConnection(acquired);
         }
+        return { ended };
       },
     };
   }
@@ -592,6 +596,8 @@ export class MarmeonDriver implements Driver {
   }
 
   #closed = false;
+  /** Isolated connections that were closed after the server had ended their transaction: their `rollback()` still says so. */
+  readonly #endedPinned = new WeakSet<DatabaseConnection>();
 
   #closedError(): Error {
     return new Error(`The database connections are closed (the application shut down); cannot use "${this.#context.name}".`);
@@ -610,8 +616,13 @@ export class MarmeonDriver implements Driver {
       this.#tainted.delete(pinned);
       this.#context.metadata?.release(pinned);
       this.#sealed.set(pinned, 'closed');
+      // Marked first: a rollback() that comes while this one runs, or one the session refuses, still finds it. Cleared only after a rollback
+      // that went through without a report.
+      if (this.#context.driver === 'mysql') this.#endedPinned.add(pinned);
+      let reported = false;
       try {
-        await this.#driver.rollbackTransaction(this.#controls(pinned));
+        await this.#driver.rollbackTransaction(this.#controls(pinned, () => void (reported = true)));
+        if (!reported) this.#endedPinned.delete(pinned);
       } finally {
         await this.#driver.releaseConnection(pinned);
       }
@@ -697,8 +708,8 @@ export class MarmeonDriver implements Driver {
    * The connection for the driver's own `commit` and `rollback`: they pass {@link #admit} by their object mark, and on MySQL they are also marked
    * for its guard, so it tells them from the app's SQL.
    */
-  #controls(connection: DatabaseConnection): DatabaseConnection {
-    return this.#context.driver === 'mysql' ? transactionControls(endStatements(connection)) : endStatements(connection);
+  #controls(connection: DatabaseConnection, onEnded?: () => void): DatabaseConnection {
+    return this.#context.driver === 'mysql' ? transactionControls(endStatements(connection), onEnded) : endStatements(connection);
   }
 
   /** The driver's own `begin` on MySQL is marked, so its guard tells it from the app's SQL; elsewhere the connection as it is. It ends nothing. */

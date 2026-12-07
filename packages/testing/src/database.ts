@@ -13,18 +13,18 @@ const prepared = new Map<string, Promise<void>>();
 
 /**
  * Where a refreshed test app keeps its data: one database per test worker — a SQLite
- * file under the app's `storage/framework/testing/`, or a Postgres database named after the app's with `_test_` and the worker process — so parallel
+ * file under the app's `storage/framework/testing/`, or a Postgres or MySQL database named after the app's with `_test_` and the worker process — so parallel
  * workers never meet. Returns the environment that points the app there.
  */
 export interface WorkerDatabase {
   readonly key: string;
   readonly env: Record<string, string>;
-  /** Postgres: the app's own database, to create and drop the worker's from. */
+  /** Postgres and MySQL: the app's own URL, to create and drop the worker's database from. */
   readonly adminUrl?: string;
 }
 
 /** The database drivers a test app's own database is made, migrated and emptied on, and what the helpers say of another one. */
-const TEST_DATABASE_DRIVERS = ['sqlite', 'pgsql'] as const;
+const TEST_DATABASE_DRIVERS = ['sqlite', 'pgsql', 'mysql'] as const;
 const TEST_DATABASE_FEATURE = { what: 'A test app with a database', instead: 'point the default connection at one' };
 
 export async function workerDatabase(root: string, env: Env): Promise<WorkerDatabase> {
@@ -44,28 +44,36 @@ export async function workerDatabase(root: string, env: Env): Promise<WorkerData
     if (!cleaned.has(file)) removeStaleDatabases(dirname(file), file);
     return { key: file, env: { DB_DRIVER: 'sqlite', DB_DATABASE: file } };
   }
-  // `requireDriver` refused mysql above; the line keeps this branch exhaustive.
-  if (options.driver === 'mysql') throw new Error('A test app with a database has no worker database on the mysql driver.');
-  // Only Postgres is left: a driver added to the list above stops here until it has its own database.
-  if (options.driver !== 'pgsql') throw new Error(`A test app with a database has no worker database on the ${String(options satisfies never)} driver.`);
+  // Only Postgres and MySQL are left: a driver added to the list above stops here until it has its own database.
+  if (options.driver !== 'pgsql' && options.driver !== 'mysql') throw new Error(`A test app with a database has no worker database on the ${String(options satisfies never)} driver.`);
+  const mysql = options.driver === 'mysql';
+  // The way the driver reads the name back from the URL: `pg-connection-string` with decodeURI, MySQL's with decodeURIComponent.
+  const decode = mysql ? decodeURIComponent : decodeURI;
   const url = new URL(options.url);
   // Per app too (like the SQLite file): two apps' tests in one worker must not share a schema.
   // A run of the repository's own tests tags its databases with its checkout, so the teardown of another checkout's run leaves them alone.
   const tag = process.env.MARMEON_TEST_DATABASE_TAG ? `${process.env.MARMEON_TEST_DATABASE_TAG}_` : '';
   // Named after the process, not the pool slot (see the SQLite file): Vitest can give one slot to two files at once, and they would drop each other's database.
-  const prefix = databasePrefix(decodeURI(url.pathname.slice(1)) || 'marmeon', tag, root);
+  const prefix = databasePrefix(decode(url.pathname.slice(1)) || 'marmeon', tag, root, mysql ? MYSQL_NAME_LIMIT : POSTGRES_NAME_LIMIT, mysql ? (text) => [...text].length : (text) => Buffer.byteLength(text));
   const name = `${prefix}${process.pid}_${threadId}`;
-  // Postgres would cut a longer name silently, and the drop and the sweep would then name another database than the one created.
-  if (Buffer.byteLength(name) > 63) throw new Error(`The test database name "${name}" is longer than the 63 bytes Postgres allows: shorten MARMEON_TEST_DATABASE_TAG.`);
-  // The driver (pg-connection-string) reads the name back with decodeURI: a name it would read as another one must not get created.
+  // Both servers would cut or refuse a longer name, and the drop and the sweep would then name another database than the one created.
+  if (mysql) {
+    if ([...name].length > MYSQL_NAME_LIMIT) throw new Error(`The test database name "${name}" is longer than the ${MYSQL_NAME_LIMIT} characters MySQL allows: shorten MARMEON_TEST_DATABASE_TAG.`);
+  } else if (Buffer.byteLength(name) > POSTGRES_NAME_LIMIT) {
+    throw new Error(`The test database name "${name}" is longer than the ${POSTGRES_NAME_LIMIT} bytes Postgres allows: shorten MARMEON_TEST_DATABASE_TAG.`);
+  }
+  // The driver reads the name back with `decode`: a name it would read as another one must not get created.
   url.pathname = `/${name}`;
   let readBack: string | undefined;
   try {
-    readBack = decodeURI(url.pathname.slice(1));
+    readBack = decode(url.pathname.slice(1));
   } catch {}
-  if (readBack !== name) throw new Error(`The test database name "${name}" does not survive being written into the URL (a "%" or a character a URL escapes): rename the database "${decodeURI(new URL(options.url).pathname.slice(1))}".`);
-  return { key: url.href, env: { DB_DRIVER: 'pgsql', DB_URL: url.href }, adminUrl: options.url };
+  if (readBack !== name) throw new Error(`The test database name "${name}" does not survive being written into the URL (a "%" or a character a URL escapes): rename the database "${decode(new URL(options.url).pathname.slice(1))}".`);
+  return { key: url.href, env: { DB_DRIVER: options.driver, DB_URL: url.href }, adminUrl: options.url };
 }
+
+const POSTGRES_NAME_LIMIT = 63;
+const MYSQL_NAME_LIMIT = 64;
 
 /**
  * Creates and migrates the worker's database once per process (fresh at the start: a stale one from
@@ -83,8 +91,7 @@ export function prepareWorkerDatabase(database: DatabaseModule, app: Application
       } else if (options.driver === 'pgsql') {
         await recreatePostgresDatabase(database, app, options.url, worker.adminUrl!);
       } else if (options.driver === 'mysql') {
-        // `workerDatabase` refused it before the app booted; the branch throws, not skips, if a caller got here without it.
-        throw new Error('A test app with a database cannot prepare its database on the mysql driver.');
+        await recreateMysqlWorker(database, app, options.url, worker.adminUrl!);
       } else {
         throw new Error(`A test app with a database cannot prepare its database on the ${String(options satisfies never)} driver.`);
       }
@@ -116,33 +123,46 @@ export function assertWorkerConnection(
   return driver;
 }
 
+/** The URL, or `undefined` for text that is none (a SQLite worker's file). */
+function parseUrl(text: string): URL | undefined {
+  return URL.canParse(text) ? new URL(text) : undefined;
+}
+
 /** Whether the connection is the worker's own database; another driver throws (fail closed), and adding one to the list fails to compile here. */
 function sameDatabase(options: ReturnType<InstanceType<DatabaseModule['Connections']>['options']>, worker: WorkerDatabase): boolean {
   switch (options.driver) {
     case 'sqlite':
       return options.database === worker.key;
     case 'pgsql':
-      return new URL(options.url).host === new URL(worker.key).host && new URL(options.url).pathname === new URL(worker.key).pathname;
-    case 'mysql':
-      // `assertWorkerConnection` refuses it through `requireDriver` first; this throws too, so a caller that skipped that is refused.
-      throw new Error('A test app with a database cannot compare its connection on the mysql driver.');
+    case 'mysql': {
+      // The protocol too: `postgres://db:5432/x` and `mysql://db:5432/x` share host, port and path and are two servers.
+      // The query string too: the driver lets `?host=` and `?port=` (MySQL: `?socket=`) override the authority, so it can reach another server.
+      const own = parseUrl(options.url);
+      const named = parseUrl(worker.key);
+      if (!own || !named) return false;
+      const protocols: readonly string[] = options.driver === 'pgsql' ? ['postgres:', 'postgresql:'] : ['mysql:'];
+      return (
+        protocols.includes(own.protocol) && own.protocol === named.protocol && own.host === named.host && own.pathname === named.pathname && own.search === named.search
+      );
+    }
     default:
       throw new Error(`A test app with a database cannot compare its connection on the ${String(options satisfies never)} driver.`);
   }
 }
 
 /**
- * Empties every table of the app's connection but the migrator's two, so that the next test starts from nothing and a refreshed
+ * Empties every table of the app's connection but the migrator's (two tables, on MySQL three: `migration_interruption` too), so that the next test starts from nothing and a refreshed
  * test after an isolated one finds no leftovers: Postgres in one `truncate … restart identity cascade` (the tables of extensions
- * stay), SQLite a `delete from` per table with foreign keys off (an FTS5 table with its `delete-all` command where SQLite allows
- * it, then an integrity check), and the counters of `sqlite_sequence`. The triggers of the emptied tables are put aside for that
+ * stay), MySQL a `truncate table` per table with foreign key checks off on one pinned connection (see {@link emptyMysqlDatabase}), SQLite a `delete from` per table with foreign keys off (an FTS5 table with its `delete-all` command where SQLite allows
+ * it, then an integrity check), and the counters of `sqlite_sequence`. On Postgres and SQLite the triggers of the emptied tables are put aside for that
  * one transaction and back before it commits, so a table whose trigger refuses `TRUNCATE` or `DELETE` (an append-only log) is
- * emptied too. Only ever runs on the worker's own database: it throws when the connection is another one. See
+ * emptied too; on MySQL `truncate` fires none. Only ever runs on the worker's own database: it throws when the connection is another one. See
  * docs/database-testing.md#testing-a-lock.
  */
 export async function emptyWorkerDatabase(database: EmptyingModule, app: Application, worker: WorkerDatabase): Promise<void> {
   const driver = assertWorkerConnection(database, app, worker);
   const connections = app.container.make(database.Connections);
+  if (driver === 'mysql') return emptyMysqlDatabase(database, connections, worker);
   const db = connections.get();
   const { sql, isMigratorTable, tableColumns } = database;
   if (driver === 'pgsql') {
@@ -275,14 +295,14 @@ function alive(pid: number): boolean {
   }
 }
 
-/** Postgres cuts identifiers at 63 bytes: a long app database name gives way, never the part that tells the roots and processes apart. */
-function databasePrefix(base: string, tag: string, root: string): string {
+/** The servers cut or refuse an identifier at `limit` (Postgres 63 bytes, MySQL 64 characters): a long app database name gives way, never the part that tells the roots and processes apart. */
+function databasePrefix(base: string, tag: string, root: string, limit: number, size: (text: string) => number): string {
   // The host too: two containers on one server can share a root and a process id, and must not sweep each other's databases.
   const suffix = `_test_${tag}${hash(`${hostname()}\0${root}`)}_`;
   // Room for the longest process and thread ids (10 digits each) and the underscore between them.
-  const room = 63 - Buffer.byteLength(suffix) - 21;
+  const room = limit - size(suffix) - 21;
   let kept = base;
-  while (Buffer.byteLength(kept) > room && [...kept].length > 1) kept = [...kept].slice(0, -1).join('');
+  while (size(kept) > room && [...kept].length > 1) kept = [...kept].slice(0, -1).join('');
   return `${kept}${suffix}`;
 }
 
@@ -292,18 +312,17 @@ const swept = new Set<string>();
 /**
  * Drops the databases named like `own` (same app, root and tag) whose process is gone: Vitest ends its workers with a signal, so
  * they cannot drop their database themselves. A live or unknowable process keeps its database; so does anything not named exactly so.
+ * The match is made here, on the exact name, never by the server's own (loose) comparison.
  */
-async function dropStaleDatabases(admin: InstanceType<DatabaseModule['Connections']>, database: DatabaseModule, own: string, main: string): Promise<void> {
+async function dropStaleDatabases(names: readonly string[], drop: (name: string) => Promise<unknown>, own: string, main: string): Promise<void> {
   const prefix = /^(.*_)\d+_\d+$/.exec(own)?.[1];
   if (prefix === undefined) return;
-  const { sql } = database;
   const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)_\\d+$`);
-  const { rows } = await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get());
-  for (const { datname } of rows) {
-    const match = pattern.exec(datname);
-    if (!match || datname === main || datname === own || alive(Number(match[1]))) continue;
+  for (const name of names) {
+    const match = pattern.exec(name);
+    if (!match || name === main || name === own || alive(Number(match[1]))) continue;
     // One that cannot be dropped (not the owner, say) does not stop the rest.
-    await sql`drop database if exists ${sql.id(datname)} with (force)`.execute(admin.get()).catch(() => {});
+    await drop(name).catch(() => {});
   }
 }
 
@@ -360,13 +379,113 @@ async function recreateFrom(database: DatabaseModule, app: Application, name: st
     const server = `${new URL(adminUrl).host}/${name.replace(/\d+_\d+$/, '')}`;
     if (!swept.has(server)) {
       swept.add(server);
-      await dropStaleDatabases(admin, database, name, configured).catch(() => {});
+      const { rows } = await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get()).catch(() => ({ rows: [] }));
+      await dropStaleDatabases(
+        rows.map((row) => row.datname),
+        (stale) => sql`drop database if exists ${sql.id(stale)} with (force)`.execute(admin.get()),
+        name,
+        configured,
+      );
     }
     await sql`drop database if exists ${sql.id(name)} with (force)`.execute(admin.get());
     await sql`create database ${sql.id(name)}`.execute(admin.get());
   } finally {
     await admin.destroy();
   }
+}
+
+type Admin = InstanceType<DatabaseModule['Connections']>;
+
+/** The worker's MySQL database, dropped and created from the server the app's URL names. */
+async function recreateMysqlWorker(database: DatabaseModule, app: Application, url: string, adminUrl: string): Promise<void> {
+  const admin = new database.Connections({
+    connections: { default: { driver: 'mysql', url: adminUrl, poolMax: 1 } },
+    root: app.root,
+    logger: app.container.make(Logger),
+  });
+  try {
+    await recreateMysqlDatabase(database, admin, decodeURIComponent(new URL(url).pathname.slice(1)), decodeURIComponent(new URL(adminUrl).pathname.slice(1)));
+  } finally {
+    await admin.destroy();
+  }
+}
+
+/**
+ * Drops the worker's database `name` and creates it again (utf8mb4 with the binary collation every Marmeon session uses), after the
+ * databases of dead workers were swept — once per process and server. `admin` is a `Connections` with `poolMax: 1` on the server.
+ * Only a name the run itself built (`<app>_test_<…>_<pid>_<thread>`) is ever dropped or created, never the configured one `main`.
+ */
+export async function recreateMysqlDatabase(database: DatabaseModule, admin: Admin, name: string, main = ''): Promise<void> {
+  if (!/_test_.*_\d+_\d+$/.test(name) || name === main) throw new Error(`Refusing to create the test database "${name}": it is not a worker database.`);
+  const { sql } = database;
+  const options = admin.options();
+  if (options.driver !== 'mysql') throw new Error(`Refusing to create the test database "${name}" on a connection that is not MySQL.`);
+  // Opens the connection first, so that a refused one fails here, before anything is swept or dropped.
+  await sql`select 1`.execute(admin.get());
+  // oxlint-disable-next-line regexp/no-super-linear-move -- the name is built by the test run from the app's config
+  const server = `${new URL(options.url).host}/${name.replace(/\d+_\d+$/, '')}`;
+  if (!swept.has(server)) {
+    swept.add(server);
+    // A statement of its own on the admin connection (autocommit): it reads the schemata as they are now, in no transaction's snapshot.
+    const { rows } = await sql<{ name: string }>`select schema_name as name from information_schema.schemata`.execute(admin.get()).catch(() => ({ rows: [] }));
+    await dropStaleDatabases(
+      rows.map((row) => row.name),
+      (stale) => sql`drop database if exists ${sql.id(stale)}`.execute(admin.get()),
+      name,
+      main,
+    );
+  }
+  await sql`drop database if exists ${sql.id(name)}`.execute(admin.get());
+  await sql`create database ${sql.id(name)} character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin.get());
+}
+
+/** MySQL's `ER_TABLEACCESS_DENIED_ERROR`, which the driver's error carries itself or as a cause. */
+function isDenied(error: unknown): boolean {
+  for (let current = error, depth = 0; current && typeof current === 'object' && depth < 5; current = (current as { cause?: unknown }).cause, depth++) {
+    if ((current as { errno?: unknown }).errno === 1142) return true;
+  }
+  return false;
+}
+
+/**
+ * Empties every table of the worker's MySQL database but the migrator's, on one pinned connection outside any transaction (`truncate`
+ * commits an open one on MySQL): foreign key checks off, a `truncate table` per table, checks on again in a
+ * `finally` (the pool's reset on return is a second net), and then every table is read for rows. `truncate` fires no triggers, so a
+ * table whose trigger refuses `delete` (an append-only log) is emptied, and it restarts `AUTO_INCREMENT` as `restart identity` does.
+ * Every read is a statement of its own on that connection, in no transaction's snapshot. Throws when the server answers for another
+ * database than the worker's.
+ */
+export async function emptyMysqlDatabase(database: EmptyingModule, connections: Admin, worker: WorkerDatabase): Promise<void> {
+  const { sql, isMigratorTable, tableColumns } = database;
+  const expected = decodeURIComponent(new URL(worker.key).pathname.slice(1));
+  await connections.get().connection().execute(async (lease) => {
+    const { rows } = await sql<{ name: string | null }>`select database() as name`.execute(lease);
+    if (rows[0]?.name !== expected) throw new Error("A test app with a database must use the worker's own test database; the server answers for another one.");
+    const { types } = await tableColumns(async (text) => (await sql.raw(text).execute(lease)).rows as never[], 'mysql');
+    const names = [...types.keys()].filter((name) => !isMigratorTable(name, 'mysql'));
+    if (names.length === 0) return;
+    await sql`set foreign_key_checks = 0`.execute(lease);
+    try {
+      for (const name of names) {
+        try {
+          await sql`truncate table ${sql.id(name)}`.execute(lease);
+        } catch (error) {
+          // Not checked beforehand: a grant can name the database by a pattern or come from a role, and a guess would refuse a user that may.
+          if (!isDenied(error)) throw error;
+          throw new Error(
+            `database: 'isolated' empties every table of the worker's test database with \`truncate table\`, and the user of DB_URL may not drop \`${name}\` there (TRUNCATE needs DROP). The user creates and migrates the test database: take privileges from the user the app runs as in production, not from this one. See docs/database-testing.md#how-the-database-is-reset.`,
+            { cause: error },
+          );
+        }
+      }
+    } finally {
+      await sql`set foreign_key_checks = 1`.execute(lease);
+    }
+    for (const name of names) {
+      const { rows: left } = await sql<{ present: number | string }>`select exists(select 1 from ${sql.id(name)}) as present`.execute(lease);
+      if (Number(left[0]?.present) !== 0) throw new Error(`Emptying the worker's test database left rows in \`${name}\`.`);
+    }
+  });
 }
 
 function hash(text: string): string {
