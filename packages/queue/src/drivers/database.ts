@@ -138,13 +138,14 @@ interface Modules {
   readonly isUniqueViolation: (error: unknown) => boolean;
   readonly requireDriver: (typeof import('@marmeon/database/internal'))['requireDriver'];
   readonly requireMysqlTables: (typeof import('@marmeon/database/internal'))['requireMysqlTables'];
+  readonly retryDeadlock: (typeof import('@marmeon/database/internal'))['retryDeadlock'];
 }
 type ModuleCache = { modules?: Promise<Modules> };
 type Used = DatabaseQueueConnection & Modules;
 
 async function use(connection: () => Promise<DatabaseQueueConnection>, cache: ModuleCache): Promise<Used> {
   // Imported here, not at the top: @marmeon/database is an optional peer of the queue.
-  cache.modules ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(([module, internal]) => ({ sql: module.sql, isUniqueViolation: module.isUniqueViolation, requireDriver: internal.requireDriver, requireMysqlTables: internal.requireMysqlTables }));
+  cache.modules ??= Promise.all([import('@marmeon/database'), import('@marmeon/database/internal')]).then(([module, internal]) => ({ sql: module.sql, isUniqueViolation: module.isUniqueViolation, requireDriver: internal.requireDriver, requireMysqlTables: internal.requireMysqlTables, retryDeadlock: internal.retryDeadlock }));
   const [resolved, modules] = await Promise.all([connection(), cache.modules]);
   return { ...resolved, ...modules };
 }
@@ -159,31 +160,6 @@ function asInteger(sql: Sql, driver: QueueSqlDriver, value: number) {
   return driver === 'mysql' ? sql`cast(${value} as signed)` : sql`cast(${value} as integer)`;
 }
 
-/** How many times in all an operation that InnoDB picked as a deadlock victim runs (a claim, a statement) before the error is thrown. */
-export const DEADLOCK_ATTEMPTS = 3;
-
-/** Whether `error` is InnoDB's deadlock error (errno 1213, SQLSTATE 40001): the transaction, or the single statement, was rolled back, and nothing of it applied. */
-export function isDeadlock(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const { errno, sqlState } = error as { errno?: unknown; sqlState?: unknown };
-  return errno === 1213 && sqlState === '40001';
-}
-
-/**
- * Runs `run` again, at most {@link DEADLOCK_ATTEMPTS} times in all, while InnoDB picks it as a deadlock victim; any other error, and the
- * last deadlock, is thrown. Only for work that owns its transaction (or is one statement outside any): InnoDB rolls the whole transaction
- * back for a victim, so inside a transaction of the app a retry of the one statement would run on a transaction that no longer exists.
- */
-export async function retryDeadlock<R>(run: () => Promise<R>): Promise<R> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await run();
-    } catch (error) {
-      if (!isDeadlock(error) || attempt >= DEADLOCK_ATTEMPTS) throw error;
-    }
-  }
-}
-
 /** Whether statements on `connection` run inside a transaction this code does not own: the app's (`inTransaction`), or a transaction handle (`using(trx)`). */
 function joinsTransaction(connection: DatabaseQueueConnection): boolean {
   return (connection.inTransaction?.() ?? false) || (connection.db as { isTransaction?: boolean }).isTransaction === true;
@@ -192,13 +168,13 @@ function joinsTransaction(connection: DatabaseQueueConnection): boolean {
 /**
  * Runs `work` on MySQL in a transaction of its own at READ COMMITTED: InnoDB then locks only the rows a locking read matched (at its default,
  * REPEATABLE READ, the scan of an index range sets gap locks that block every push into the range for as long as the claim is open), and
- * a read sees the latest committed data. A deadlock victim lost the whole transaction: it runs again (see {@link retryDeadlock}).
+ * a read sees the latest committed data. A deadlock victim lost the whole transaction: it runs again (at most three times in all).
  * Inside a transaction of the app (or `using(trx)`) no transaction is opened — the level is the app's to choose, and a retry would run
  * on a transaction that is gone — and its locking reads see the latest data at any level. The picks of a claim with the column `priority` are plain reads of the snapshot of that transaction, so a pick that finds nothing is followed by the locking reads ({@link claimByPriority}).
  */
-function ownTransaction<R>(connection: DatabaseQueueConnection, work: (db: Connection<any>) => Promise<R>): Promise<R> {
+function ownTransaction<R>(connection: Used, work: (db: Connection<any>) => Promise<R>): Promise<R> {
   if (joinsTransaction(connection)) return work(connection.db);
-  return retryDeadlock(() =>
+  return connection.retryDeadlock(() =>
     connection.transaction
       ? connection.transaction(() => work(connection.db), { isolationLevel: 'read committed' })
       : connection.db.transaction().setIsolationLevel('read committed').execute(work),
@@ -216,9 +192,9 @@ function onlyStrings(driver: QueueSqlDriver, values: readonly unknown[], what: s
   }
 }
 
-/** `retryDeadlock` for a single statement of MySQL that is no part of a transaction: inside one the statement is not repeated. */
-function retryStatement<R>(connection: DatabaseQueueConnection, run: () => Promise<R>): Promise<R> {
-  return connection.driver === 'mysql' && !joinsTransaction(connection) ? retryDeadlock(run) : run();
+/** `retryDeadlock` of the database package for a single statement of MySQL that is no part of a transaction: inside one the statement is not repeated. */
+function retryStatement<R>(connection: Used, run: () => Promise<R>): Promise<R> {
+  return connection.driver === 'mysql' && !joinsTransaction(connection) ? connection.retryDeadlock(run) : run();
 }
 
 /**
@@ -760,7 +736,7 @@ async function claimWithoutPriority(sql: Sql, db: Connection<any>, args: MysqlCl
  * the locked row had plus one — a locking read is never served from a snapshot, so it is the latest committed value.
  * Without the column `priority`, `reserve` (a queue) takes the oldest claimable job by id, as the other databases do; `reserveAny` takes an expired claim first, then the job due first,
  * both through {@link FAIR_CLAIM_INDEX} in its order. With it, every claim follows the priority rules of Postgres: {@link claimByPriority}.
- * A claim that deadlocks was rolled back whole and runs again (at most {@link DEADLOCK_ATTEMPTS} times
+ * A claim that deadlocks was rolled back whole and runs again (at most three times
  * when this code owns the transaction); a claim that found nothing answers `undefined`, and so does one whose write matched no row once the picks are used up — never a job it did not take.
  */
 async function claimOnMysql(connection: Used, args: MysqlClaim & { priority: boolean }): Promise<Claimed | undefined> {
@@ -983,7 +959,7 @@ export function pruneResultsStatement(sql: Sql, now: number) {
  *
  * **MySQL** (batches throw `UnsupportedDriverError` there, D29) claims in a transaction of its own at READ COMMITTED
  * ({@link claimOnMysql}; with the column `priority`: plain index seeks pick the job ({@link pickBySeeks}), which is then locked by its id and written by a compare-and-set, and after {@link PICK_ATTEMPTS} lost picks the claim takes what it can lock) and answers an InnoDB deadlock per path: a claim, and a single `ack`/`fail`/`release`/`extend` outside a transaction of the app, run again (at most
- * {@link DEADLOCK_ATTEMPTS} times in all, nothing of a victim applied); a `push`, a `pushMany` and the hand-off of an `ack` (the delete and the inserts are one transaction) run once and throw — the
+ * three times in all, nothing of a victim applied); a `push`, a `pushMany` and the hand-off of an `ack` (the delete and the inserts are one transaction) run once and throw — the
  * caller is told that nothing was queued, never answered with success; inside a transaction of the app nothing is repeated, since InnoDB took the whole transaction back.
  */
 export class DatabaseQueueDriver implements QueueDriver {

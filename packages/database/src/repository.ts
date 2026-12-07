@@ -1,10 +1,11 @@
-import { err, ok, type Result } from '@marmeon/core';
+import { err, inTransaction, ok, type Result } from '@marmeon/core';
 import { errOfRollback, rollBackOnErr, withCode } from '@marmeon/core/internal';
 import { HttpError, type RouteBinder, type RouteBindingContext, type RouteBindingWith } from '@marmeon/router';
 import { sql, type ExpressionBuilder } from 'kysely';
 import type { Driver } from './schema/blueprint.ts';
 import type { Connection, NewRowOf, RowOf, RowUpdateOf, SelectQuery, Transaction } from './builder.ts';
 import { Connections } from './connections.ts';
+import { retryDeadlock } from './deadlock.ts';
 import { shielded, unshielded } from './driver.ts';
 import { canonicalDecimal, decimalBound } from './mysql-decimal.ts';
 import { keyClassOf, type KeyClass } from './mysql-key-class.ts';
@@ -278,6 +279,11 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     return new Class({ get: () => trx } as unknown as Connections);
   }
 
+  /** Whether a call now runs inside a transaction: the repository's own (`using(trx)`), or one of `connections.transaction()` around the call. */
+  #inTransaction(): boolean {
+    return this.db.isTransaction || (this.#connections ? this.#connections.inTransaction(this.#statics().connection) : inTransaction());
+  }
+
   /**
    * Runs `callback` in a transaction of the repository's connection — `connections.transaction()`: everything
    * awaited inside joins it, other repositories too. Inside another transaction it becomes a savepoint (also for a
@@ -492,7 +498,7 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    * `TypeError`. A unique violation on any other index throws, with every chunk rolled back. A soft-deleted row counts as present.
    * Resolves with the number of rows inserted; with `returning`, those rows, as {@link insertMany} returns them. Lock order and
    * concurrency: `docs/queries.md#writing`. On MySQL, row by row: a row is skipped when a row with its exact `on` values is there;
-   * an auto-increment `on` column (on `managed: false`, any primary key column) needs a positive whole number (a `TypeError`), see `docs/queries.md#writing-on-mysql`.
+   * an auto-increment `on` column (on `managed: false`, any primary key column) needs a positive whole number (a `TypeError`), see `docs/queries.md#writing-on-mysql`. Outside a transaction of yours, a call that InnoDB ends as a deadlock victim runs again, at most three times in all, and then throws the deadlock error.
    */
   insertMissing<V extends NewRowOf<DB[T]>>(
     rows: readonly Exact<V, NewRowOf<DB[T]>>[],
@@ -557,13 +563,13 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     }
     // Stamped once: the rows of one call share their time, whatever chunk they are written in.
     const stamped = await stampTimestamps(this.#untyped, this.#name, rows);
-    // In the order of the `on` values, so two calls with the same keys lock them in the same order and cannot deadlock on Postgres.
+    // In the order of the `on` values, so two calls with the same keys lock them in the same order and cannot deadlock on Postgres (on MySQL they can, see the retry below).
     if (on) stamped.sort((a, b) => compareKeys(on.map((column) => a[column]), on.map((column) => b[column])));
     const size = Math.floor(limit / columnsOf(stamped[0]!).length);
     const keyed = key ? stamped.map((row) => keyedRow(key, row, method)) : stamped;
     try {
       if (mysql && (on || returning)) {
-        return await this.transaction(async (repository) => {
+        const rowByRow = (): Promise<{ count: number; rows: Record<string, unknown>[] }> => this.transaction(async (repository) => {
           const db = repository.#untyped;
           let count = 0;
           const written: Record<string, unknown>[] = [];
@@ -587,6 +593,10 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
           }
           return { count: returning ? written.length : count, rows: written };
         });
+        // InnoDB's duplicate check locks index records, so two writers of the same keys can deadlock whatever the order. The victim's whole transaction is gone and
+        // nothing of it applied: outside a transaction of the caller a run again is safe (rows another writer committed meanwhile are skipped as present). Inside
+        // one, the transaction of the caller is gone, so the error reaches the caller.
+        return await (on && !this.#inTransaction() ? retryDeadlock(rowByRow) : rowByRow());
       }
       return await this.transaction(async (repository) => {
         let count = 0;
