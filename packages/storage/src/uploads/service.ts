@@ -420,8 +420,9 @@ export class TemporaryUploads {
   /**
    * Removes the uploads that expired unused and those made before `before` (epoch ms), except a kept upload that is still waiting
    * (it expires at the latest 24 hours after it was made, and goes then). It marks them in one statement — no token resolves them,
-   * nothing can claim them and no file can arrive for them through `receive()` — then deletes each file and only then its row: a token being used right now either still finds
-   * its row (and its file) or is refused. A file already gone counts as deleted; a row whose file could not be deleted stays
+   * nothing can claim them and no file can arrive for them through `receive()` — then deletes each file and only then its row: a token not used yet either still finds
+   * its row (and its file) or is refused. A `store()` already past its `consume()` is not covered: once its row is old enough, the file can go
+   * while it is being moved. A file the uploads disk does not have counts as deleted; a row whose file could not be deleted stays
    * marked for the next prune, which also takes the leftovers of earlier runs. A row on another disk than the one uploads use now
    * is dropped (its file stays there) and named in `elsewhere`; with no uploads disk configured the prune throws before it marks anything.
    */
