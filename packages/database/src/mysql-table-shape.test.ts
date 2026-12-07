@@ -1,5 +1,5 @@
 import { Kysely, sql } from 'kysely';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDatabase, withMysql } from './__fixtures__/databases.ts';
 import { createMysqlDialect } from './mysql.ts';
 import { foldIdentifier, requireMysqlTables, type MysqlTableShape } from './mysql-table-shape.ts';
@@ -210,5 +210,58 @@ withMysql('requireMysqlTables, for a table with a generated id and a later migra
     expect(await requireMysqlTables(db, [named], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
     await sql.raw('alter table things alter index things_by_name invisible').execute(db);
     expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message), 'a shape that names no index').toBeUndefined();
+  });
+
+  // A table whose migration declares no primary key, on a server that generates one (`sql_generate_invisible_primary_key`): the pool has one connection, so the session setting holds for the statements below.
+  describe('a table without a primary key of its own, on a server that generates one', () => {
+    const UNKEYED: MysqlTableShape = {
+      table: 'things',
+      columns: [
+        { name: 'name', type: 'varchar(100)', nullable: false, text: true },
+        { name: 'n', type: 'int', nullable: false, text: false },
+      ],
+      unique: ['name', 'n'],
+      indexes: [],
+    };
+    const KEYED: MysqlTableShape = { ...UNKEYED, generatedKey: true };
+    const COLUMNS = 'name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, n int not null';
+    const generated = async (statements: string[], shape: MysqlTableShape = KEYED) => {
+      await sql.raw('drop table if exists things').execute(db);
+      // One connection for the setting and the statements that need it.
+      await db.connection().execute(async (own) => {
+        await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(own);
+        await sql.raw(`create table things (${COLUMNS}, unique key (name, n))`).execute(own);
+        await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(own);
+        for (const statement of statements) await sql.raw(statement).execute(own);
+      });
+      return requireMysqlTables(db, [shape], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message);
+    };
+    const refusedAs = (message: string | undefined) => {
+      expect(message).toMatch(/^\[marmeon:D6\] The table things /);
+      return message!;
+    };
+
+    it('accepts the generated column and its primary key, and accepts a table that has neither', async () => {
+      expect(await generated([])).toBeUndefined();
+      expect(await judged([`create table things (${COLUMNS}, unique key (name, n))`], KEYED)).toBeUndefined();
+    });
+
+    it('refuses the generated key when the shape does not allow it', async () => {
+      expect(refusedAs(await generated([], UNKEYED))).toContain('my_row_id');
+    });
+
+    it.each([
+      ['a visible my_row_id', `create table things (my_row_id bigint unsigned not null auto_increment primary key, ${COLUMNS}, unique key (name, n))`],
+      ['my_row_id of another type', `create table things (my_row_id int unsigned not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`],
+      ['a signed my_row_id', `create table things (my_row_id bigint not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`],
+      ['a primary key on another column', `create table things (my_row_id bigint unsigned not null auto_increment invisible, ${COLUMNS}, primary key (n), unique key (my_row_id), unique key (name, n))`],
+      ['a composite primary key', `create table things (my_row_id bigint unsigned not null auto_increment invisible, ${COLUMNS}, primary key (my_row_id, n), unique key (name, n))`],
+    ])('refuses %s', async (_what, statement) => {
+      expect(refusedAs(await judged([statement], KEYED))).toContain('the column my_row_id');
+    });
+
+    it('refuses an extra invisible column next to the generated key', async () => {
+      expect(refusedAs(await generated(['alter table things add column other int null invisible']))).toContain('other');
+    });
   });
 });

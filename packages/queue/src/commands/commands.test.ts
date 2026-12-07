@@ -9,7 +9,7 @@ import { Connections, DatabaseServiceProvider, sql, type Migration } from '@marm
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { migrate, silent } from '../__fixtures__/targets.ts';
+import { composingTarget, connectionOptions, databaseConnections, migrate, openDriver, silent, type MysqlTarget } from '../__fixtures__/targets.ts';
 import { QueueConnections } from '../connections.ts';
 import { Queue, QueueConfig, QueueServiceProvider } from '../index.ts';
 import { MakeQueueTableCommand, QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION, QueueFailedCommand, QueueFlushCommand, QueueForgetCommand, QueuePruneFailedCommand, QueueRetryCommand, QueueSizeCommand } from './failed.ts';
@@ -21,6 +21,9 @@ import { QueuePauseCommand, QueueResumeCommand } from './pause.ts';
 import { QueueRestartCommand } from './restart.ts';
 import { QueueWorkCommand } from './work.ts';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
+
+// Runs the prune command on MySQL as well when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`).
+const MYSQL = process.env.MARMEON_TEST_MYSQL_URL !== undefined;
 
 // The console builds the command through the container, which injects the application.
 const application = await createApplication({ root: import.meta.dirname, modules: [], discover: false }, { phase: 'build' });
@@ -1134,8 +1137,24 @@ describe('queue:prune-batches', () => {
     return application.container.make(QueuePruneBatchesCommand).handle(run.input).then((code) => ({ code, lines: run.lines }));
   };
 
-  describe.each([['memory-batches'], ['database']])('on the %s connection', (connection) => {
-    const open = () => app({ extra: [memory] });
+  describe.each([['memory-batches'], ['database'], ...(MYSQL ? [['mysql-batches']] : [])])('on the %s connection', (connection) => {
+    /** On MySQL the connection is a database queue on a database of its own, with the clock of the application: an app cannot select MySQL yet. */
+    const open = async () => {
+      if (connection !== 'mysql-batches') return app({ extra: [memory] });
+      const fresh = await composingTarget('mysql');
+      const connections = databaseConnections(connectionOptions(fresh.target as MysqlTarget));
+      const mysql = class {
+        static queueDrivers = { 'mysql-batches': ({ clock }: { clock: Clock }) => ({ driver: openDriver(fresh.target as MysqlTarget, connections, { clock }).driver, queue: 'default', retryAfterSeconds: 90 }) };
+      };
+      const application = await app({ extra: [memory, mysql] });
+      const dispose = application[Symbol.asyncDispose].bind(application);
+      application[Symbol.asyncDispose] = async () => {
+        await dispose();
+        await connections.destroy();
+        await fresh.drop();
+      };
+      return application;
+    };
 
     it('removes the finished batches older than --hours (24 by default) and the results that expired, and keeps the others', async () => {
       await using application = await open();

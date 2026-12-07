@@ -6,7 +6,7 @@ import type { FailedJob, ReservedJob } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { queueTransaction } from '../connections.ts';
 import { DEADLOCK_ATTEMPTS, isDeadlock } from '@marmeon/database/internal';
-import { DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
+import { COMPOSITION_TABLE_SHAPES, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
 // (a `jobs` table with or without the priority column; an app cannot select MySQL for the queue yet, so these suites drive the driver and the failed store directly).
@@ -849,29 +849,276 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
     });
   });
 
-  describe('what it has no SQL for on MySQL yet: batches', () => {
-    it('takes priorities, and refuses a settlement of batches with D29, and writes nothing', async () => {
+  describe('batches, flows and results', () => {
+    it('offers the store, settles a batch in it, and takes priorities and failed jobs as before', async () => {
       await withQueue(
-        async ({ driver, connections, failed }) => {
+        async ({ driver, failed }) => {
           expect(await driver.priorities?.()).toBe(true);
-          const message = /^\[marmeon:D29\] .* needs a sqlite or pgsql connection, not "mysql"/;
-          await driver.push('default', 'a', 0, { priority: 3 });
-          await driver.pushMany!([{ queue: 'default', payload: 'b', delaySeconds: 0, priority: -3 }]);
-          expect((await driver.reserve(['default']))?.payload).toBe('b');
-          expect((await driver.reserveAny!())?.payload).toBe('a');
-          // The store is none on MySQL (the batch tables exist here): a worker sees a connection that keeps no batches, never the SQL of another database.
-          expect(await driver.composition!()).toBeUndefined();
-          const uuid = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
-          const settlement = { batch: { id: uuid(1), member: uuid(2), job: uuid(2), outcome: 'succeeded' as const } };
-          const before = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(connections!.get());
-          await expect(driver.ack({ id: '1', queue: 'default', payload: '', attempts: 1, reservedAt: 0 }, [], settlement)).rejects.toThrow(message);
-          const { rows } = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(connections!.get());
-          expect(Number(rows[0]!.n)).toBe(Number(before.rows[0]!.n));
-          // The failed-job store has no priorities or batches: it works.
+          const store = await driver.composition!();
+          expect(store).toBeDefined();
+          const uuid = () => crypto.randomUUID();
+          const [id, member] = [uuid(), uuid()];
+          await store!.create([{ id, kind: 'batch', total: 1, allowFailures: false }], [{ queue: 'default', payload: '{}', delaySeconds: 0, priority: 3 }]);
+          const job = (await driver.reserve(['default']))!;
+          expect(await driver.ack(job, [], { batch: { id, member, job: member, outcome: 'succeeded' } })).toBe(true);
+          expect(await store!.find(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
           await failed.record({ uuid: 'u', connection: 'c', queue: 'q', job: 'j', payload: 'p', exception: 'e', failedAt: 1 });
           expect((await failed.all()).length).toBe(1);
         },
         { priorities: true, batches: true },
+      );
+    });
+
+    const drift = [
+      ['a column the migration does not create', 'alter table job_results add column extra int null', 'alter table job_results drop column extra', /job_results.*extra/s],
+      ['another unique key on the members', 'alter table job_batch_members add unique key members_by_job (batch_id, job, state)', 'alter table job_batch_members drop index members_by_job', /job_batch_members.*unique index/s],
+      ['another unique key on the results', 'alter table job_results add unique key results_by_job (job, uuid)', 'alter table job_results drop index results_by_job', /job_results.*unique index/s],
+      ['a text column with another collation', 'alter table job_batch_members modify member varchar(36) not null collate utf8mb4_0900_ai_ci', 'alter table job_batch_members modify member varchar(36) not null collate utf8mb4_0900_bin', /job_batch_members.*member.*collation/s],
+      ['a trigger', 'create trigger members_log before insert on job_batch_members for each row set new.job = new.job', 'drop trigger members_log', /job_batch_members.*trigger/s],
+    ] as const;
+
+    it.each(drift)('refuses every operation of a driver while a table has %s (D6): its first push, claim and count, and the store, and writes nothing', async (_what, statement, _fix, message) => {
+      await withQueue(
+        async ({ driver, connections, target, clock }) => {
+          await sql.raw(statement).execute(connections!.get());
+          await expect(driver.composition!()).rejects.toThrow(/^\[marmeon:D6\]/);
+          await expect(driver.composition!()).rejects.toThrow(message);
+          // A driver that has not looked at the tables yet: whichever call comes first stops, before anything is queued or claimed.
+          const operations = [
+            (fresh: DatabaseQueueDriver) => fresh.push('default', 'x', 0),
+            (fresh: DatabaseQueueDriver) => fresh.pushMany([{ queue: 'default', payload: 'x', delaySeconds: 0 }]),
+            (fresh: DatabaseQueueDriver) => fresh.reserve(['default']),
+            (fresh: DatabaseQueueDriver) => fresh.reserveAny(),
+            (fresh: DatabaseQueueDriver) => fresh.size('default'),
+          ];
+          for (const operation of operations) {
+            const fresh = openDriver(target, connections!, { clock }).driver as DatabaseQueueDriver;
+            await expect(operation(fresh)).rejects.toThrow(/^\[marmeon:D6\]/);
+          }
+          const { rows } = await sql<{ n: number | string }>`select (select count(*) from job_batches) + (select count(*) from jobs) as n`.execute(connections!.get());
+          expect(Number(rows[0]!.n)).toBe(0);
+          const id = crypto.randomUUID();
+          const job = { id: '1', queue: 'default', payload: '', attempts: 1, reservedAt: 0 };
+          await expect(driver.ack(job, [], { batch: { id, member: id, job: id, outcome: 'succeeded' } })).rejects.toThrow(/^\[marmeon:D6\]/);
+        },
+        { priorities: true, batches: true },
+      );
+    });
+
+    it('checks the tables of batches at the first use of a child of using(trx) too, on a fresh parent: its push and its store refuse D6', async () => {
+      await withQueue(
+        async ({ connections, target, clock }) => {
+          await sql`alter table job_batch_members add column extra int null`.execute(connections!.get());
+          const fresh = () => openDriver(target, connections!, { clock }).driver as DatabaseQueueDriver;
+          await expect(connections!.get().transaction().execute((trx) => fresh().using(trx).push('default', 'x', 0))).rejects.toThrow(/^\[marmeon:D6\].*job_batch_members/s);
+          await expect(connections!.get().transaction().execute((trx) => fresh().using(trx).composition())).rejects.toThrow(/^\[marmeon:D6\].*job_batch_members/s);
+          expect(Number((await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(connections!.get())).rows[0]!.n)).toBe(0);
+        },
+        { priorities: true, batches: true },
+      );
+    });
+
+    it('asks the schema once for all children of using(trx) of one parent: a second child runs no statement to know the store, and a drifted table is still refused for a fresh parent', async () => {
+      await withQueue(
+        async ({ connections, target, clock }) => {
+          const parent = openDriver(target, connections!, { clock }).driver as DatabaseQueueDriver;
+          const child = async () => {
+            let statements = 0;
+            await connections!.get().transaction().execute(async (trx) => {
+              expect(await parent.using(watched(trx, { fail: () => (statements++, undefined) })).composition()).toBeDefined();
+            });
+            return statements;
+          };
+          expect(await child()).toBeGreaterThan(0);
+          expect(await child()).toBe(0);
+          await sql`alter table job_results add column extra int null`.execute(connections!.get());
+          const fresh = openDriver(target, connections!, { clock }).driver as DatabaseQueueDriver;
+          await expect(connections!.get().transaction().execute((trx) => fresh.using(trx).composition())).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
+        },
+        { priorities: true, batches: true },
+      );
+    });
+
+    it.each(drift)('does not remember the refusal for %s: the next call passes once the table is put right', async (_what, statement, fix) => {
+      await withQueue(
+        async ({ driver, connections, target, clock }) => {
+          await sql.raw(statement).execute(connections!.get());
+          const fresh = openDriver(target, connections!, { clock }).driver as DatabaseQueueDriver;
+          await expect(fresh.push('default', 'x', 0)).rejects.toThrow(/^\[marmeon:D6\]/);
+          await sql.raw(fix).execute(connections!.get());
+          await expect(fresh.push('default', 'x', 0)).resolves.toBeTypeOf('string');
+          expect(await driver.composition!()).toBeDefined();
+        },
+        { priorities: true, batches: true },
+      );
+    });
+
+    it('checks nothing and refuses nothing while the tables of batches do not exist: the first push and claim pass, and there is no store', async () => {
+      await withQueue(
+        async ({ driver }) => {
+          await driver.push('default', 'x', 0);
+          expect((await driver.reserve(['default']))?.payload).toBe('x');
+          expect(await driver.composition!()).toBeUndefined();
+        },
+        { priorities: true, batches: false },
+      );
+    });
+
+    // A settlement and every other write of the store run in a transaction of their own at READ COMMITTED, outside a transaction of the app.
+    it('opens its transaction at READ COMMITTED for a settlement, a create, a cancel, an add and each chunk of a prune', async () => {
+      await withQueue(
+        async ({ driver, connections, clock }) => {
+          const levels: (string | undefined)[] = [];
+          const database = new DatabaseQueueDriver(
+            {
+              db: connections!.get(),
+              driver: 'mysql',
+              inTransaction: () => connections!.inTransaction(),
+              transaction: (work, options) => {
+                levels.push(options?.isolationLevel);
+                return connections!.transaction(() => work(), options);
+              },
+              hasPriority: async () => true,
+              hasTables: async () => true,
+            },
+            { retryAfterSeconds: 90, clock },
+          );
+          const store = (await database.composition())!;
+          const [batch, other] = [crypto.randomUUID(), crypto.randomUUID()];
+          const member = crypto.randomUUID();
+          const taken = async (name: string, run: () => Promise<unknown>) => {
+            levels.length = 0;
+            await run();
+            expect(levels.length, `${name} opens a transaction`).toBeGreaterThan(0);
+            expect(levels.every((level) => level === 'read committed'), `${name}: ${levels.join(', ')}`).toBe(true);
+          };
+          await taken('create', () => store.create([{ id: batch, kind: 'batch', total: 1, allowFailures: false }, { id: other, kind: 'batch', total: 1, allowFailures: false }], [{ queue: 'default', payload: '{}', delaySeconds: 0 }]));
+          await taken('add', () => store.add(other, [{ queue: 'default', payload: '{}', delaySeconds: 0 }]));
+          await taken('cancel', () => store.cancel(other));
+          const job = (await driver.reserve(['default']))!;
+          await taken('settlement', () => database.ack(job, [], { batch: { id: batch, member, job: member, outcome: 'succeeded' } }));
+          await taken('prune', () => store.prune({ now: clock.now() + 10_000, finishedBefore: clock.now() + 10_000, cancelledBefore: clock.now() + 10_000, unfinishedBefore: clock.now() + 10_000 }));
+        },
+        { priorities: true, batches: true },
+      );
+    });
+
+    describe('a deadlock victim in a settlement', () => {
+      const settle = async (test: (run: { database: DatabaseQueueDriver; job: ReservedJob; id: string; member: string; tried: () => number; follows: () => Promise<number>; connections: Connections }) => Promise<void>) => {
+        await withQueue(
+          async ({ driver, connections, clock }) => {
+            let tried = 0;
+            const db = watched(connections!.get(), { fail: (text) => (text.startsWith('update job_batches set') && tried++ < 1 ? deadlock() : undefined) });
+            const database = new DatabaseQueueDriver(
+              { db, driver: 'mysql', inTransaction: () => connections!.inTransaction(), transaction: (work, options) => connections!.transaction(() => work(), options), hasPriority: async () => true, hasTables: async () => true },
+              { retryAfterSeconds: 90, clock },
+            );
+            const [id, member] = [crypto.randomUUID(), crypto.randomUUID()];
+            // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+            await (await database.composition())!.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: { queue: 'follow', payload: '{}' } }], [{ queue: 'work', payload: '{}', delaySeconds: 0 }]);
+            const job = (await driver.reserve(['work']))!;
+            const follows = async () => (await sql<{ n: number | string }>`select count(*) as n from jobs where queue = 'follow'`.execute(connections!.get())).rows[0]!.n as number;
+            await test({ database, job, id, member, tried: () => tried, follows: async () => Number(await follows()), connections: connections! });
+          },
+          { priorities: true, batches: true },
+        );
+      };
+
+      it('runs the settlement again whole: the ack answers true, and then is queued once', async () => {
+        await settle(async ({ database, job, id, member, tried, follows }) => {
+          expect(await database.ack(job, [], { batch: { id, member, job: member, outcome: 'succeeded' } })).toBe(true);
+          expect(tried(), 'the statement failed once and ran again').toBe(2);
+          expect(await follows()).toBe(1);
+        });
+      });
+
+      it('does not run it again inside a transaction of the app: the deadlock reaches the caller, and nothing was written', async () => {
+        await settle(async ({ database, job, id, member, tried, follows, connections }) => {
+          await connections.transaction(async () => {
+            await expect(database.ack(job, [], { batch: { id, member, job: member, outcome: 'succeeded' } })).rejects.toMatchObject({ errno: 1213 });
+          });
+          expect(tried()).toBe(1);
+          expect(await follows()).toBe(0);
+        });
+      });
+    });
+
+    // The member row is read with a lock too: the transaction of the app took its snapshot of it before another settlement of the same member committed.
+    it('counts a member once when the app\'s transaction read its row before another settlement of the same member committed', async () => {
+      await withQueue(
+        async ({ driver, connections, target, clock }) => {
+          const second = databaseConnections(connectionOptions(target));
+          const other = openDriver(target, second, { clock }).driver;
+          try {
+            const [id, one, two] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+            const app = new DatabaseQueueDriver(
+              { db: connections!.get(), driver: 'mysql', inTransaction: () => connections!.inTransaction(), transaction: (work, options) => connections!.transaction(() => work(), options), hasPriority: async () => true, hasTables: async () => true },
+              { retryAfterSeconds: 90, clock },
+            );
+            await (await app.composition())!.create(
+              [{ id, kind: 'flow', total: 2, allowFailures: false, members: [{ id: one, job: 'a.b' }, { id: two, job: 'a.b' }], parent: { queue: 'follow', payload: '{}' } }],
+              [],
+            );
+            await driver.pushMany!([1, 2].map((n) => ({ queue: `copy-${n}`, payload: '{}', delaySeconds: 0 })));
+            const [first, again] = [(await driver.reserve(['copy-1']))!, (await driver.reserve(['copy-2']))!];
+            const settlement = { batch: { id, member: one, job: one, outcome: 'succeeded' as const } };
+            await connections!.transaction(async () => {
+              const seen = await sql<{ state: string }>`select state from job_batch_members where batch_id = ${id} and member = ${one}`.execute(connections!.get());
+              expect(seen.rows[0]!.state, 'the snapshot of the app\'s transaction').toBe('pending');
+              expect(await other.ack(first, [], settlement)).toBe(true);
+              expect(await app.ack(again, [], settlement)).toBe(true);
+            });
+            expect(await (await app.composition())!.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
+          } finally {
+            await second.destroy();
+          }
+        },
+        { priorities: true, batches: true },
+      );
+    });
+
+    // `sql_generate_invisible_primary_key`: a table without a primary key of its own gets the invisible column `my_row_id` with a primary key on it. The setting is the session's, so the tables are
+    // created on a connection of their own that holds it for the statements, and never `set global`.
+    it('runs on tables created by a server that generates invisible primary keys: the store is offered, a member settled twice counts once, then and finally are queued once each', async () => {
+      await withQueue(
+        async ({ driver, target }) => {
+          const own = databaseConnections(connectionOptions(target, 1));
+          try {
+            await own.get<any>().connection().execute(async (db) => {
+              await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(db);
+              await sql.raw(
+                'create table job_batches (id varchar(36) not null primary key, kind varchar(8) not null, name varchar(255) null, total_jobs int not null, pending_jobs int not null, failed_jobs int not null, options longtext not null, created_at bigint not null, cancelled_at bigint null, finished_at bigint null, index job_batches_finished_at_created_at_index (finished_at, created_at))',
+              ).execute(db);
+              await sql.raw(
+                'create table job_batch_members (batch_id varchar(36) not null, member varchar(36) not null, `position` int not null, job varchar(255) not null, state varchar(8) not null, failed_job_id varchar(36) null, unique key job_batch_members_batch_id_member_unique (batch_id, member), index job_batch_members_state_batch_id_index (state, batch_id))',
+              ).execute(db);
+              await sql.raw(
+                'create table job_results (uuid varchar(64) not null primary key, batch_id varchar(36) null, job varchar(255) not null, result longtext not null, created_at bigint not null, expires_at bigint not null, index job_results_batch_id_index (batch_id), index job_results_expires_at_index (expires_at))',
+              ).execute(db);
+              await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(db);
+            });
+            const generated = await sql<{ n: number | string }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = 'job_batch_members' and column_name = 'my_row_id'`.execute(own.get());
+            expect(Number(generated.rows[0]!.n), 'the server generated a key').toBe(1);
+          } finally {
+            await own.destroy();
+          }
+          const store = (await driver.composition!())!;
+          const [id, one, two] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+          // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+          await store.create([{ id, kind: 'batch', total: 2, allowFailures: false, then: { queue: 'follow', payload: JSON.stringify({ label: 'then' }) }, finally: { queue: 'follow', payload: JSON.stringify({ label: 'finally' }) } }], []);
+          await driver.pushMany!([1, 2, 3].map((n) => ({ queue: `copy-${n}`, payload: '{}', delaySeconds: 0 })));
+          const [a, b, c] = [(await driver.reserve(['copy-1']))!, (await driver.reserve(['copy-2']))!, (await driver.reserve(['copy-3']))!];
+          const end = (job: ReservedJob, member: string) => driver.ack(job, [], { batch: { id, member, job: member, outcome: 'succeeded' } });
+          expect(await end(a, one)).toBe(true);
+          expect(await end(b, one), 'the same member again').toBe(true);
+          expect(await store.find(id)).toMatchObject({ pendingJobs: 1 });
+          expect(await end(c, two)).toBe(true);
+          expect(await store.find(id)).toMatchObject({ pendingJobs: 0 });
+          const queued: string[] = [];
+          for (let next = await driver.reserve(['follow']); next; next = await driver.reserve(['follow'])) queued.push(next.payload);
+          expect(queued.map((payload) => (JSON.parse(payload) as { label: string }).label).sort()).toEqual(['finally', 'then']);
+        },
+        { priorities: true, batches: false },
       );
     });
   });
@@ -916,6 +1163,11 @@ describe.runIf(MYSQL)('the stub migrations of the queue on MySQL', () => {
     expect(types.rows.map((row) => row.column_type)).toEqual(['longtext', 'longtext']);
     const priority = await sql<{ column_name: string }>`select column_name as column_name from information_schema.columns where table_schema = database() and table_name = 'jobs' and column_name = 'priority'`.execute(db());
     expect(priority.rows).toHaveLength(1);
+    // The upserts of the store rest on this: `(batch_id, member)` is the only unique key of the members, and there is no primary key besides it.
+    const keys = await sql<{ name: string; columns: string }>`select index_name as name, group_concat(column_name order by seq_in_index) as columns from information_schema.statistics
+      where table_schema = database() and table_name = 'job_batch_members' and non_unique = 0 group by index_name`.execute(db());
+    expect(keys.rows.map((row) => row.columns)).toEqual(['batch_id,member']);
+    expect(keys.rows.map((row) => row.name)).not.toContain('PRIMARY');
     const before = await shape();
 
     const migrator = () => mysqlMigrator(connections, files);
@@ -949,21 +1201,22 @@ describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
         key({ table_name: shape.table, column_name: column.name, column_type: column.type, character_set_name: column.text ? 'utf8mb4' : null, collation_name: column.text ? 'utf8mb4_0900_bin' : null, is_nullable: column.nullable ? 'YES' : 'NO', extra: column.autoIncrement ? 'auto_increment' : '', column_default: column.default ?? null }),
       ),
       statistics: [
-        ...shape.unique.map((column, i) => key({ table_name: shape.table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: i + 1, column_name: column, sub_part: null })),
+        // The members have no primary key: the migration makes `(batch_id, member)` a unique index, which the table carries under that name.
+        ...shape.unique.map((column, i) => key({ table_name: shape.table, index_name: shape.table === 'job_batch_members' ? 'job_batch_members_batch_id_member_unique' : 'PRIMARY', non_unique: 0, seq_in_index: i + 1, column_name: column, sub_part: null })),
         ...indexes.flatMap(({ columns: parts, name }) => parts.map((column, i) => key({ table_name: shape.table, index_name: name ?? `${shape.table}_${parts.join('_')}_index`, non_unique: 1, seq_in_index: i + 1, column_name: column, sub_part: null }))),
       ],
     };
   };
 
-  for (const withPriority of [false, true]) {
-    it(`are exactly what the stub migrations make${withPriority ? ' with the priority migration' : ''}`, async () => {
-      const { QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } = await import('../commands/failed.ts');
+  for (const [withPriority, withBatches] of [[false, false], [true, false], [true, true]] as const) {
+    it(`are exactly what the stub migrations make${withPriority ? ' with the priority migration' : ''}${withBatches ? ' and the migration of batches' : ''}`, async () => {
+      const { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION } = await import('../commands/failed.ts');
       const { freshMysql } = await import('../__fixtures__/targets.ts');
-      const fresh = await freshMysql(withPriority ? [QUEUE_MIGRATION, QUEUE_PRIORITY_MIGRATION] : [QUEUE_MIGRATION], { collation: 'utf8mb4_0900_ai_ci' });
+      const fresh = await freshMysql([QUEUE_MIGRATION, ...(withPriority ? [QUEUE_PRIORITY_MIGRATION] : []), ...(withBatches ? [QUEUE_BATCHES_MIGRATION] : [])], { collation: 'utf8mb4_0900_ai_ci' });
       const own = databaseConnections(connectionOptions({ kind: 'mysql', url: fresh.url }));
       try {
         const db = own.get<any>();
-        for (const [shape, added] of [[JOBS_TABLE_SHAPE, withPriority], [FAILED_JOBS_TABLE_SHAPE, false]] as const) {
+        for (const [shape, added] of [[JOBS_TABLE_SHAPE, withPriority], [FAILED_JOBS_TABLE_SHAPE, false], ...(withBatches ? COMPOSITION_TABLE_SHAPES.map((composition) => [composition, false] as const) : [])] as const) {
           const where = sql`table_schema = database() and table_name = ${shape.table}`;
           const key = (row: object) => JSON.stringify(Object.values(row));
           const actual = {
@@ -980,6 +1233,31 @@ describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
       }
     }, 60_000);
   }
+  it('are exactly the shape of the members plus the invisible key, when the server generates one', async () => {
+    const { QUEUE_MIGRATION } = await import('../commands/failed.ts');
+    const { freshMysql } = await import('../__fixtures__/targets.ts');
+    const fresh = await freshMysql([QUEUE_MIGRATION], { collation: 'utf8mb4_0900_ai_ci' });
+    const own = databaseConnections(connectionOptions({ kind: 'mysql', url: fresh.url }, 1));
+    try {
+      const shape = COMPOSITION_TABLE_SHAPES.find(({ table }) => table === 'job_batch_members')!;
+      await own.get<any>().connection().execute(async (db) => {
+        await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(db);
+        // The statement the migration of the batch tables runs for this table, on the one connection that holds the setting.
+        await sql.raw('create table job_batch_members (batch_id varchar(36) not null, member varchar(36) not null, `position` int not null, job varchar(255) not null, state varchar(8) not null, failed_job_id varchar(36) null, unique key job_batch_members_batch_id_member_unique (batch_id, member), index job_batch_members_state_batch_id_index (state, batch_id)) collate utf8mb4_0900_bin').execute(db);
+        await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(db);
+      });
+      const where = sql`table_schema = database() and table_name = ${shape.table}`;
+      const key = (row: object) => JSON.stringify(Object.values(row));
+      const columns = (await sql`select table_name as table_name, column_name as column_name, column_type as column_type, character_set_name as character_set_name, collation_name as collation_name, is_nullable as is_nullable, extra as extra, column_default as column_default from information_schema.columns where ${where}`.execute(own.get())).rows.map((row) => key(row as object));
+      const statistics = (await sql`select table_name as table_name, index_name as index_name, non_unique as non_unique, seq_in_index as seq_in_index, column_name as column_name, sub_part as sub_part from information_schema.statistics where ${where}`.execute(own.get())).rows.map((row) => key(row as object));
+      const expected = rowsOf(shape, false);
+      expect(columns.sort()).toEqual([...expected.columns, key({ table_name: shape.table, column_name: 'my_row_id', column_type: 'bigint unsigned', character_set_name: null, collation_name: null, is_nullable: 'NO', extra: 'auto_increment INVISIBLE', column_default: null })].sort());
+      expect(statistics.sort()).toEqual([...expected.statistics, key({ table_name: shape.table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: 1, column_name: 'my_row_id', sub_part: null })].sort());
+    } finally {
+      await own.destroy();
+      await fresh.close();
+    }
+  }, 60_000);
 });
 
 describe('queueTransaction', () => {

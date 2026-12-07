@@ -26,7 +26,7 @@ export type MysqlIndexShape = readonly string[] | { readonly columns: readonly s
 export interface MysqlTableShape {
   readonly table: string;
   readonly columns: readonly MysqlColumnShape[];
-  /** The columns of the one unique index (the primary key). */
+  /** The columns of the one unique index: the primary key, or the one unique index of a table without one (see `generatedKey`). */
   readonly unique: readonly string[];
   /** Each non-unique index. */
   readonly indexes: readonly MysqlIndexShape[];
@@ -36,6 +36,12 @@ export interface MysqlTableShape {
    * for the index it lacks.
    */
   readonly added?: { readonly columns: readonly [MysqlColumnShape, ...MysqlColumnShape[]]; readonly indexes: readonly MysqlIndexShape[] };
+  /**
+   * Opt-in, for a table whose migration declares no primary key, only a unique index: a server with `sql_generate_invisible_primary_key=ON` then adds the column `my_row_id`
+   * (`bigint unsigned not null auto_increment invisible`) with a visible `PRIMARY` index on that column alone. The table passes with exactly that column and that index,
+   * and with neither; any other form of either is refused as any other column or index of the table is.
+   */
+  readonly generatedKey?: true;
 }
 
 /** What the store needs its tables to be named in a message. */
@@ -131,14 +137,30 @@ export async function requireMysqlTables(db: Kysely<any>, shapes: readonly Mysql
   for (const declared of shapes) {
     const engine = engines.rows.find((row) => row.table_name === declared.table);
     if (!engine) throw refusal(`The table ${declared.table} is missing, which ${feature.what} needs: run the migration of \`${feature.command}\` (marmeon migrate).`);
-    const shape = withAdded(declared, columns.rows.filter((row) => row.table_name === declared.table), indexes.rows.filter((row) => row.table_name === declared.table));
+    const own = withoutGeneratedKey(declared, columns.rows.filter((row) => row.table_name === declared.table), indexes.rows.filter((row) => row.table_name === declared.table));
+    const shape = withAdded(declared, own.columns, own.indexes);
     const found = new Difference(shape, feature);
     found.engine(engine.engine);
     found.triggers(triggers.rows.filter((row) => row.event_object_table === shape.table));
     found.foreignKeys(foreignKeys.rows.filter((row) => row.table_name === shape.table || row.referenced_table_name === shape.table));
-    found.columns(columns.rows.filter((row) => row.table_name === shape.table));
-    found.indexes(indexes.rows.filter((row) => row.table_name === shape.table));
+    found.columns(own.columns);
+    found.indexes(own.indexes);
   }
+}
+
+/**
+ * The rows of a table that may carry the key a server generates (see `MysqlTableShape.generatedKey`), without that column and its `PRIMARY` index when both are exactly the generated form;
+ * any other combination is left in, so that it is refused.
+ */
+function withoutGeneratedKey(shape: MysqlTableShape, columns: readonly ColumnRow[], indexes: readonly IndexRow[]): { columns: readonly ColumnRow[]; indexes: readonly IndexRow[] } {
+  if (!shape.generatedKey) return { columns, indexes };
+  const column = columns.find((row) => row.column_name === 'my_row_id');
+  const primary = indexes.filter((row) => row.index_name === 'PRIMARY');
+  const generatedColumn =
+    column !== undefined && column.column_type === 'bigint unsigned' && column.is_nullable === 'NO' && column.column_default === null && column.extra === 'auto_increment INVISIBLE';
+  const generatedPrimary = primary.length === 1 && primary[0]!.column_name === 'my_row_id' && primary[0]!.sub_part === null && primary[0]!.is_visible === 'YES' && Number(primary[0]!.non_unique) === 0;
+  if (!generatedColumn || !generatedPrimary) return { columns, indexes };
+  return { columns: columns.filter((row) => row !== column), indexes: indexes.filter((row) => row.index_name !== 'PRIMARY') };
 }
 
 /** The shape the table is judged against: with what a later migration adds when the table has any of it, without it otherwise. */

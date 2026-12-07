@@ -1,6 +1,6 @@
 import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it, vi } from 'vitest';
-import { connectionOptions, databaseConnections, databaseKinds, openDriver, queueKinds, queueUnderTest, redisConnections, type QueueKind, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
+import { composingQueue, connectionOptions, databaseConnections, databaseKindsAndMysql, openDriver, queueKindsAndMysql, redisConnections, type MysqlTarget, type QueueKind, type QueueTarget, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
 import { MAX_FLOW_CHILDREN } from '../composition.ts';
 import { BatchRefusedError, type BatchSettlement, type NewBatch, type QueueComposition, type ReservedJob, type ResultWrite, type Settlement, type StoredPush } from '../driver.ts';
 import { QueueError } from '../registry.ts';
@@ -8,9 +8,13 @@ import { DatabaseQueueDriver } from './database.ts';
 
 // The conformance suite of the composition contract: one table of scenarios that every driver which composes has to pass unchanged.
 // A driver that gets the capability turns its flag on in COMPOSES; the table is not copied.
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver and its store: an app cannot select MySQL yet.
 
 /** Whether a driver offers `composition()`: the flag a driver's step turns on once its store passes the table. */
-const COMPOSES: Record<QueueKind, boolean> = { memory: true, sqlite: true, pgsql: true, redis: true };
+const COMPOSES: Record<QueueKind | 'mysql', boolean> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: true };
+
+type Kind = QueueKind | 'mysql';
+type Under = QueueUnderTest<QueueTarget | MysqlTarget>;
 
 type Outcome = BatchSettlement['outcome'];
 
@@ -62,8 +66,8 @@ const RETRY_AFTER_SECONDS = 90;
 const record = (label: string) => JSON.stringify({ v: 1, label });
 const push = (label: string, payload = record): StoredPush => ({ queue: 'follow', payload: payload(label) });
 
-async function harness(kind: QueueKind, options: { retryAfterSeconds?: number } = {}): Promise<{ h: Harness; close: () => Promise<void>; queue: QueueUnderTest }> {
-  const queue = await queueUnderTest(kind, { retryAfterSeconds: RETRY_AFTER_SECONDS, ...options });
+async function harness(kind: Kind, options: { retryAfterSeconds?: number } = {}): Promise<{ h: Harness; close: () => Promise<void>; queue: Under }> {
+  const queue = await composingQueue(kind, { retryAfterSeconds: RETRY_AFTER_SECONDS, ...options });
   const { driver, clock } = queue;
   const composition = await driver.composition?.();
   if (composition === undefined) throw new Error(`The ${kind} driver has no composition store, though COMPOSES says it has.`);
@@ -1305,9 +1309,9 @@ const SCENARIOS: readonly Scenario[] = [
   },
 ];
 
-describe.each(queueKinds)('the %s queue driver, composing batches', (kind) => {
+describe.each(queueKindsAndMysql)('the %s queue driver, composing batches', (kind) => {
   it('says whether it keeps batches and results', async () => {
-    const queue = await queueUnderTest(kind);
+    const queue = await composingQueue(kind);
     try {
       expect((await queue.driver.composition?.()) !== undefined).toBe(COMPOSES[kind]);
     } finally {
@@ -1341,7 +1345,7 @@ describe.each(queueKinds)('the %s queue driver, composing batches', (kind) => {
   });
 });
 
-describe.each(queueKinds)('the %s queue driver, settling two jobs of one member', (kind) => {
+describe.each(queueKindsAndMysql)('the %s queue driver, settling two jobs of one member', (kind) => {
   describe.runIf(COMPOSES[kind])('that composes', () => {
     it('counts a retry that succeeded once when its failure comes first: pending 1, failed 0, catch once', async () => {
       const { h, close } = await harness(kind);
@@ -1376,13 +1380,18 @@ describe.each(queueKinds)('the %s queue driver, settling two jobs of one member'
 });
 
 /** The jobs of `queue` in total. */
-const driverSize = (queue: QueueUnderTest, name: string) => queue.driver.size(name);
+const driverSize = (queue: Under, name: string) => queue.driver.size(name);
 
 /** Waits until `count` statements of this database wait for a lock — the statements are then queued behind it, whichever got there first. */
-async function waitForLockWaiters(queue: QueueUnderTest, count: number): Promise<void> {
+async function waitForLockWaiters(queue: Under, count: number): Promise<void> {
   await vi.waitFor(
     async () => {
-      const { rows } = await sql<{ n: number | string }>`select count(*) as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`.execute(queue.connections!.get());
+      const db = queue.connections!.get();
+      const { rows } =
+        queue.target.kind === 'mysql'
+          ? await sql<{ n: number | string }>`select count(distinct w.requesting_engine_transaction_id) as n from performance_schema.data_lock_waits w
+              join performance_schema.data_locks l on l.engine_lock_id = w.requesting_engine_lock_id where l.object_schema = database()`.execute(db)
+          : await sql<{ n: number | string }>`select count(*) as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`.execute(db);
       expect(Number(rows[0]!.n)).toBeGreaterThanOrEqual(count);
     },
     { timeout: 10_000, interval: 20 },
@@ -1390,9 +1399,11 @@ async function waitForLockWaiters(queue: QueueUnderTest, count: number): Promise
 }
 
 /** A trigger that refuses a job with the payload `explode`. */
-async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql'): Promise<void> {
+async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql' | 'mysql'): Promise<void> {
   if (kind === 'sqlite') {
     await sql`create trigger refuse before insert on jobs when new.payload = 'explode' begin select raise(abort, 'refused'); end`.execute(db);
+  } else if (kind === 'mysql') {
+    await sql.raw(`create trigger refuse before insert on jobs for each row begin if new.payload = 'explode' then signal sqlstate '45000' set message_text = 'refused'; end if; end`).execute(db);
   } else {
     await sql.raw(`create function refuse() returns trigger language plpgsql as $$ begin if new.payload = 'explode' then raise exception 'refused'; end if; return new; end $$`).execute(db);
     await sql`create trigger refuse before insert on jobs for each row execute function refuse()`.execute(db);
@@ -1404,12 +1415,12 @@ async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql'): Pro
  * for a lock by blocking the thread, which would stop the other connection of this process from ever releasing it; the connection runs one
  * transaction at a time, so the two drivers interleave their statements between transactions only.
  */
-function otherConnections(queue: QueueUnderTest) {
-  return queue.target.kind === 'pgsql' ? databaseConnections(connectionOptions(queue.target)) : queue.connections!;
+function otherConnections(queue: Under) {
+  return queue.target.kind === 'pgsql' || queue.target.kind === 'mysql' ? databaseConnections(connectionOptions(queue.target)) : queue.connections!;
 }
 
-describe.each(databaseKinds)('the database queue driver on %s, composing batches in its own transaction', (kind) => {
-  it(`counts 20 members that two workers acknowledge together to exactly 0 pending, and queues then and finally once each (${kind === 'pgsql' ? 'on two pools of connections' : 'on one connection: the transactions run one after the other'})`, async () => {
+describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing batches in its own transaction', (kind) => {
+  it(`counts 20 members that two workers acknowledge together to exactly 0 pending, and queues then and finally once each (${kind !== 'sqlite' ? 'on two pools of connections' : 'on one connection: the transactions run one after the other'})`, async () => {
     const { h, queue, close } = await harness(kind);
     const secondConnections = otherConnections(queue);
     const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
@@ -1427,6 +1438,40 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     } finally {
       await second.close();
       if (secondConnections !== queue.connections) await secondConnections.destroy();
+      await close();
+    }
+  });
+
+  // The race a plain read loses: the transaction of the app took its snapshot of the batch (REPEATABLE READ) before the other worker committed the last-but-one member.
+  it.runIf(kind === 'mysql')('queues then and finally once each when the app\'s transaction read the batch before the other worker ended the last-but-one member, and ends the last', async () => {
+    const { h, queue, close } = await harness(kind);
+    const secondConnections = databaseConnections(connectionOptions(queue.target as SharedTarget));
+    const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
+    try {
+      const { id, members } = await h.create({ total: 2 });
+      const [first, last] = [await h.claim(members[0]!), await h.claim(members[1]!)];
+      const connections = queue.connections!;
+      const app = new DatabaseQueueDriver(
+        { db: connections.get(), driver: 'mysql', hasPriority: async () => true, hasTables: async () => true, inTransaction: () => connections.inTransaction(), transaction: (work, options) => connections.transaction(() => work(), options) },
+        { retryAfterSeconds: RETRY_AFTER_SECONDS, clock: queue.clock },
+      );
+      const ended = await connections.transaction(async () => {
+        const level = await sql<{ level: string }>`select @@transaction_isolation as level`.execute(connections.get());
+        expect(level.rows[0]!.level, 'the transaction of the app runs at the default level').toBe('REPEATABLE-READ');
+        // The snapshot of this transaction: it has read the batch with both members open.
+        const seen = await sql<{ pending: number | string }>`select pending_jobs as pending from job_batches where id = ${id}`.execute(connections.get());
+        expect(Number(seen.rows[0]!.pending)).toBe(2);
+        // The other worker ends the last-but-one member, and commits.
+        expect(await second.driver.ack(last, undefined, { batch: h.settlement(id, members[1]!, 'succeeded') })).toBe(true);
+        // This transaction ends the other member: it counts the commit that happened after its snapshot.
+        return app.ack(first, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') });
+      });
+      expect(ended).toBe(true);
+      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
+      expect(await h.follows()).toEqual(['then', 'finally']);
+    } finally {
+      await second.close();
+      await secondConnections.destroy();
       await close();
     }
   });
@@ -1483,7 +1528,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
   });
 
   it('offers no store, and refuses a settlement with a message that names the migration, while a table of batches and results is missing', async () => {
-    const queue = await queueUnderTest(kind, { batches: false });
+    const queue = await composingQueue(kind, { batches: false });
     try {
       expect(await queue.driver.composition?.()).toBeUndefined();
       await queue.driver.push('default', '{}', 0);
@@ -1500,7 +1545,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
   });
 
   it('offers no store while only some of the tables exist', async () => {
-    const queue = await queueUnderTest(kind);
+    const queue = await composingQueue(kind);
     try {
       await sql`drop table job_results`.execute(queue.connections!.get());
       const fresh = openDriver(queue.target as SharedTarget, queue.connections!);
@@ -1529,13 +1574,15 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
   async function refuseResults(db: Connection<any>): Promise<void> {
     if (kind === 'sqlite') {
       await sql`create trigger refuse_result before insert on job_results begin select raise(abort, 'refused'); end`.execute(db);
+    } else if (kind === 'mysql') {
+      await sql.raw(`create trigger refuse_result before insert on job_results for each row signal sqlstate '45000' set message_text = 'refused'`).execute(db);
     } else {
       await sql.raw(`create function refuse_result() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`).execute(db);
       await sql`create trigger refuse_result before insert on job_results for each row execute function refuse_result()`.execute(db);
     }
   }
 
-  const countOf = async (queue: QueueUnderTest, table: string) => Number((await sql<{ n: number | string }>`select count(*) as n from ${sql.id(table)}`.execute(queue.connections!.get())).rows[0]!.n);
+  const countOf = async (queue: Under, table: string) => Number((await sql<{ n: number | string }>`select count(*) as n from ${sql.id(table)}`.execute(queue.connections!.get())).rows[0]!.n);
 
   it('rolls the delete, the counters and the member back when the insert of the result is refused', async () => {
     const { h, queue, close } = await harness(kind);
@@ -1666,6 +1713,8 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       const driver = queue.driver as DatabaseQueueDriver;
       const plain = driver.using(queue.connections!.get());
       const seen = openDriver(queue.target as SharedTarget, other, { clock: queue.clock }).driver;
+      // The first call checks the shapes of `jobs` and the three batch tables. The trigger is created afterwards, so `seen` does not see it.
+      await seen.size('shape');
       const { id, members } = await h.create({ total: 1, payload: () => 'explode' });
       const refused = await h.claim(members[0]!);
       const good = await h.create({ total: 1 });
@@ -1786,7 +1835,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
   });
 
   it('offers no store while a table lacks one of its columns', async () => {
-    const queue = await queueUnderTest(kind);
+    const queue = await composingQueue(kind);
     try {
       await sql`alter table job_batch_members drop column "position"`.execute(queue.connections!.get());
       expect(await openDriver(queue.target as SharedTarget, queue.connections!).driver.composition?.()).toBeUndefined();
@@ -1796,26 +1845,47 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
   });
 
   describe('asking the connection whether the tables exist', () => {
-    const open = (queue: QueueUnderTest, hasTables: () => Promise<boolean | { found: boolean; keep: boolean }>) =>
+    const open = (queue: Under, hasTables: () => Promise<boolean | { found: boolean; keep: boolean }>) =>
       new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind, hasTables }, { retryAfterSeconds: 90, clock: queue.clock });
 
     it('does not keep an answer that may not stay, and asks again', async () => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
-        const answers = [{ found: true, keep: false }, { found: true, keep: true }];
+        // On MySQL the check of the shapes asks first, then the store: the first call asks twice.
+        const answers = kind === 'mysql' ? [{ found: true, keep: false }, { found: true, keep: false }, { found: true, keep: true }] : [{ found: true, keep: false }, { found: true, keep: true }];
         let asked = 0;
         const driver = open(queue, async () => answers[asked++]!);
         expect(await driver.composition()).toBeUndefined();
         expect(await driver.composition()).toBeDefined();
         expect(await driver.composition()).toBeDefined();
-        expect(asked).toBe(2);
+        expect(asked).toBe(answers.length);
       } finally {
         await queue.close();
       }
     });
 
+    // MySQL: the first answer may not stay, and the check of the shapes skips the tables then; the "yes" that follows must not hand out the store or write before they were checked.
+    it.runIf(kind === 'mysql')('checks the shapes of the tables after a yes that follows an answer that did not stay: the store and a settlement refuse D6 while a table differs', async () => {
+      const queue = await composingQueue(kind);
+      const db = queue.connections!.get();
+      try {
+        await sql`alter table job_results add column extra int null`.execute(db);
+        const answers = () => {
+          const given = [{ found: true, keep: false }, { found: true, keep: true }];
+          let asked = 0;
+          return async () => given[Math.min(asked++, given.length - 1)]!;
+        };
+        await expect(open(queue, answers()).composition()).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
+        const id = crypto.randomUUID();
+        await expect(open(queue, answers()).ack({ id: '1', queue: 'default', payload: '{}', attempts: 1, reservedAt: 0 }, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } })).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
+      } finally {
+        await sql`alter table job_results drop column extra`.execute(db).catch(() => {});
+        await queue.close();
+      }
+    });
+
     it('keeps a yes or a no, but not a failed load', async () => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
         let asked = 0;
         let outage = true;
@@ -1838,7 +1908,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     });
 
     it('counts a connection that says anything but yes as one without the tables', async () => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
         expect(await new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind }, { retryAfterSeconds: 90 }).composition()).toBeUndefined();
         expect(await open(queue, (async () => 'yes') as unknown as () => Promise<boolean>).composition()).toBeUndefined();
@@ -1894,7 +1964,8 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
       );
       const now = queue.clock.now() + 1000;
       expect(await (await driver.composition())!.prune({ now, unfinishedBefore: now })).toEqual({ batches: 1, results: 0 });
-      expect(hooked).toBe(1);
+      // MySQL prunes the results in a transaction of its own as well (at READ COMMITTED).
+      expect(hooked).toBe(kind === 'mysql' ? 2 : 1);
       expect(await h.composition.find(other.id)).toBeUndefined();
       expect(JSON.parse((await h.raw(rewritten.id))!)).toMatchObject({ v: 2 });
       expect(await countOf(queue, 'job_batch_members')).toBe(1);
@@ -1948,7 +2019,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     }
   });
 
-  it.runIf(kind === 'pgsql')('locks a batch before its members when it prunes, so a settlement that holds the batch cannot deadlock with it', async () => {
+  it.runIf(kind !== 'sqlite')('locks a batch before its members when it prunes, so a settlement that holds the batch cannot deadlock with it', async () => {
     const { h, queue, close } = await harness(kind);
     const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
     try {
@@ -1973,7 +2044,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     }
   });
 
-  it.runIf(kind === 'pgsql')('judges a batch again after waiting for its lock, and keeps one a settlement finished meanwhile', async () => {
+  it.runIf(kind !== 'sqlite')('judges a batch again after waiting for its lock, and keeps one a settlement finished meanwhile', async () => {
     const { h, queue, close } = await harness(kind);
     const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
     try {
@@ -1991,7 +2062,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
           // What a real settlement writes: the structure and the columns together, the batch finished with nothing open.
           const { rows } = await sql<{ options: string }>`select options from job_batches where id = ${id}`.execute(trx);
           const state = { ...JSON.parse(rows[0]!.options), pendingJobs: 0, finishedAt: h.clock.now() };
-          await sql`update job_batches set pending_jobs = 0, finished_at = cast(${h.clock.now()} as bigint), options = ${JSON.stringify(state)} where id = ${id}`.execute(trx);
+          await sql`update job_batches set pending_jobs = 0, finished_at = ${h.clock.now()}, options = ${JSON.stringify(state)} where id = ${id}`.execute(trx);
         });
       expect(await pruning).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.find(id)).toBeDefined();
@@ -2001,7 +2072,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
     }
   });
 
-  it.runIf(kind === 'pgsql')('settles two jobs of one member that wait for the same batch lock, in either order, and counts the member once', async () => {
+  it.runIf(kind !== 'sqlite')('settles two jobs of one member that wait for the same batch lock, in either order, and counts the member once', async () => {
     const { h, queue, close } = await harness(kind);
     const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
     try {
@@ -2031,7 +2102,7 @@ describe.each(databaseKinds)('the database queue driver on %s, composing batches
   });
 });
 
-describe.each(queueKinds)('the %s queue driver, reading a batch whose continuation is broken', (kind) => {
+describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose continuation is broken', (kind) => {
   // A batch that find reads as healthy but that no settlement can write would let a worker run its members and never count them.
   // The shared rows pin the reader every driver shares (memory and the database); only the redis rows prove the check of the Lua find script.
   const broken: readonly (readonly [string, 'queue' | 'payload' | 'priority', string | number | undefined])[] = [
@@ -2041,7 +2112,7 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
 
   describe.runIf(COMPOSES[kind])('that composes', () => {
     it.each(broken)('refuses a batch whose then %s', async (_name, part, value) => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
@@ -2066,7 +2137,7 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
   // so a read that never touches them still answers, and `find`, which reads them, does not — the same on every size of batch, with no count of commands that another test of the shared Redis could disturb.
   describe.runIf(COMPOSES[kind] && kind === 'redis')('reading the state of a batch', () => {
     it.each(['batch', 'flow'] as const)('does not touch the failed hash, the order list or the members hash of a %s', async (batchKind) => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       const redis = redisConnections((queue.target as Extract<SharedTarget, { kind: 'redis' }>).url, (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix);
       try {
         const composition = (await queue.driver.composition?.())!;
@@ -2087,7 +2158,7 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
     });
 
     it.each(['parentSettled', 'parentFailed'] as const)('refuses a flow whose %s is no time, as find does', async (field) => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       const redis = redisConnections((queue.target as Extract<SharedTarget, { kind: 'redis' }>).url, (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix);
       try {
         const composition = (await queue.driver.composition?.())!;
@@ -2111,7 +2182,7 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
     const names = [['then', 'succeeded'], ['catch', 'failed'], ['finally', 'succeeded']] as const;
     const rows = names.flatMap(([name, outcome]) => payloads.map(([label, value]) => [name, outcome, label, value] as const));
     it.each(rows)('refuses a batch whose %s settles on %s and has a payload that %s', async (name, outcome, _label, value) => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
@@ -2133,7 +2204,7 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
     });
 
     it('refuses a batch whose then has a payload and no queue, which the scripts only skip', async () => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
@@ -2147,7 +2218,7 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
     });
 
     it.each(payloads)('refuses a flow whose parent has a payload that %s', async (_label, value) => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
@@ -2163,7 +2234,7 @@ describe.each(queueKinds)('the %s queue driver, reading a batch whose continuati
 
   describe.runIf(COMPOSES[kind] && kind === 'redis')('with a queue name the driver cannot use', () => {
     it('refuses a batch whose then names a queue that collides with a key of the driver', async () => {
-      const queue = await queueUnderTest(kind);
+      const queue = await composingQueue(kind);
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
