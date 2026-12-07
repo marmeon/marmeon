@@ -106,6 +106,47 @@ describe('LIVE_DRIVER=database: what the start and readiness say', () => {
     expect(problems['live-table']).not.toContain('is missing');
   });
 
+  const COLUMNS = 'channel varchar(200), message text not null, created_at bigint not null';
+  it.each([
+    ['a default that holds the word', `id integer primary key, channel varchar(200) default 'AUTOINCREMENT', message text not null, created_at bigint not null`],
+    ['a default with a doubled quote before the word', `id integer primary key, channel varchar(200) default 'it''s AUTOINCREMENT', message text not null, created_at bigint not null`],
+    ['a block comment', `id integer primary key /* AUTOINCREMENT */, ${COLUMNS}`],
+    ['a line comment', `id integer primary key, -- AUTOINCREMENT\n ${COLUMNS}`],
+    ['a column named like the word', `id integer primary key, "autoincrement" integer, ${COLUMNS}`],
+  ])('is not ready for a SQLite id that is no AUTOINCREMENT key, though the table holds the word: %s', async (_, columns) => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql.raw(`create table live_hints (${columns})`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toMatch(/^\[marmeon:H7\] The live_hints table cannot serve LIVE_DRIVER=database: its id is not AUTOINCREMENT/);
+  });
+
+  // A guard of the check of the key itself: SQLite refuses `primary key desc autoincrement` when it creates the table, and `primary key desc` makes `id` no rowid alias.
+  it('is not ready for a SQLite id whose key is a column key in descending order', async () => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql.raw(`create table live_hints (id integer primary key desc, ${COLUMNS})`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toMatch(/^\[marmeon:H7\] The live_hints table cannot serve LIVE_DRIVER=database: its id is not AUTOINCREMENT/);
+  });
+
+  it.each([
+    ['a quoted id', `"id" integer primary key autoincrement, ${COLUMNS}`],
+    ['a bracketed id with a constraint name', `[id] integer constraint pk primary key asc autoincrement, ${COLUMNS}`],
+    ['a key of the table', `id integer, ${COLUMNS}, primary key (id autoincrement)`],
+    ['a key of the table in descending order, which is a rowid alias', `id integer, ${COLUMNS}, primary key (id desc autoincrement)`],
+    ['a key of the table that names the column in capitals', `id integer, ${COLUMNS}, primary key (ID autoincrement)`],
+    ['a key of the table that names the column as a quoted identifier in capitals', `id integer, ${COLUMNS}, primary key ("ID" autoincrement)`],
+    ['a key of the table that names the column as a string', `id integer, ${COLUMNS}, primary key ('id' autoincrement)`],
+    ['an id named as a string', `'id' integer primary key autoincrement, ${COLUMNS}`],
+  ])('is ready for a SQLite table whose id is an AUTOINCREMENT key: %s', async (_, columns) => {
+    const { target } = sqliteDirectory();
+    const setup = connectionsAt(target);
+    await sql.raw(`create table live_hints (${columns})`).execute(setup.get());
+    await setup.destroy();
+    expect((await failing(await boot(envOf(target))))['live-table']).toBeUndefined();
+  });
+
   it('is not ready for a SQLite table whose id is not its key: another column is the AUTOINCREMENT key', async () => {
     const { target } = sqliteDirectory();
     const setup = connectionsAt(target);

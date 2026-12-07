@@ -2,6 +2,7 @@ import { Application } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import type { HealthCheck } from '@marmeon/core';
 import { LiveConfig } from './config.ts';
+import { idIsAutoincrement } from './sqlite-autoincrement.ts';
 import { DATABASE_LIVE_DRIVERS, LIVE_DATABASE_DRIVER, LIVE_HINTS_TABLE, LIVE_TABLE_SHAPES } from './database.ts';
 
 /**
@@ -37,7 +38,7 @@ export class LiveTableHealthCheck implements HealthCheck {
         const id = columns.find((column) => column.name === 'id');
         if (id === undefined) throw withoutId();
         if (id.pk !== 1 || columns.some((column) => column !== id && column.pk > 0) || id.type.toUpperCase() !== 'INTEGER') throw new Error(withCode('H7', unsafeIds('its id is not the only primary key of the table, declared INTEGER')));
-        if (!/\bAUTOINCREMENT\b/i.test(rows[0]!.sql ?? '')) throw new Error(withCode('H7', unsafeIds('its id is not AUTOINCREMENT')));
+        if (!idIsAutoincrement(rows[0]!.sql ?? '')) throw new Error(withCode('H7', unsafeIds('its id is not AUTOINCREMENT')));
         break;
       }
       case 'pgsql': {
