@@ -355,7 +355,9 @@ folder_id: r.integer().exists(FolderRepository, 'id', {
   - On a column of a type that cannot be compared exactly (`json`, `time`, `bit`), `exists` throws an error. Check that column with
     `custom()` and a query of your own.
 - `unique` on MySQL counts every row the server matches as taken, which is at least every row the unique index would refuse. It
-  leaves out the `ignore` row only by its exact stored value. A fractional number on an integer column is a limit: MySQL rounds
+  leaves out the `ignore` row only by its exact stored value. On a column of a table made by raw SQL, the `ignoreColumn` is compared
+  strictly, as it is for `exists`: an `ignore` of `'5'` leaves out no row that stores `5`. A qualified name such as `users.id` works for
+  the repository's own table only; on MySQL a column of another table throws an error. A fractional number on an integer column is a limit: MySQL rounds
   `5.5` to `6` when it stores it, but `unique` asks for `5.5`. It passes while `6` is taken, and the index refuses the insert.
 - **Both rules read without a lock.** Inside a transaction at REPEATABLE READ (MySQL's default, or a level you set on Postgres) they
   see the snapshot of its first read. Check ownership again with a locking read in `handle()`.

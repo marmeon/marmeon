@@ -246,6 +246,8 @@ export interface RepositoryLike {
 
 /** The value to ask the server for, and how to tell whether a row stores the value asked for: `none` when no stored value can be it, `unsupported` (the column's type) when the type cannot be compared exactly. */
 interface ExactComparison {
+  /** The name a row's column comes back under (`id` for `users.id`). */
+  readonly column: string;
   readonly value: unknown;
   readonly matches?: (stored: unknown) => boolean;
   readonly none?: true;
@@ -345,24 +347,27 @@ async function exactStep(kind: 'unique' | 'exists', repository: RepositoryLike, 
     let query = base.select(column).where(column, '=', exact.value);
     if (options.where) query = options.where(query, ctx);
     const rows = (await query.limit(EXISTS_ROWS).execute()) as Record<string, unknown>[];
-    return rows.some((row) => exact.matches!(row[column]));
+    return rows.some((row) => exact.matches!(row[exact.column]));
   }
   const ignoreColumn = options.ignoreColumn ?? 'id';
-  let skip: ((stored: unknown) => boolean) | undefined;
+  let skip: { readonly matches: (stored: unknown) => boolean; readonly column: string } | undefined;
   if (options.ignore) {
     const ignored = await options.ignore(ctx);
     // No exact form (or none can be stored): no row is left out.
-    if (ignored !== undefined && ignored !== null) skip = (await repository.exactComparison?.(ignoreColumn, ignored))?.matches;
+    if (ignored !== undefined && ignored !== null) {
+      const left = await repository.exactComparison?.(ignoreColumn, ignored);
+      if (left?.matches !== undefined) skip = { matches: left.matches, column: left.column };
+    }
   }
   // A form of the value that differs from the given one (a UUID in lower case) is asked for next to it: a row may store either.
   let query = base.select(column);
   query = exact.value === value ? query.where(column, '=', value) : query.where(column, 'in', [value, exact.value]);
-  if (skip && ignoreColumn !== column) query = query.select(ignoreColumn);
+  if (skip && skip.column !== exact.column) query = query.select(ignoreColumn);
   if (options.where) query = options.where(query, ctx);
   if (!skip) return ((await query.limit(1).execute()) as unknown[]).length === 0;
   const rows = (await query.limit(UNIQUE_ROWS).execute()) as Record<string, unknown>[];
   // A full read of rows that are all left out may hide a row that counts: taken.
-  return rows.length < UNIQUE_ROWS && !rows.some((row) => !skip(row[ignoreColumn]));
+  return rows.length < UNIQUE_ROWS && !rows.some((row) => !skip.matches(row[skip.column]));
 }
 
 // ——— Sizes ———

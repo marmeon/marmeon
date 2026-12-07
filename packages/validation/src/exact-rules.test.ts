@@ -3,11 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { rules as r } from './index.ts';
 
 type Row = Record<string, unknown>;
-type Comparison = { value: unknown; matches?: (stored: unknown) => boolean; none?: true; unsupported?: string } | undefined;
+type Comparison = { column: string; value: unknown; matches?: (stored: unknown) => boolean; none?: true; unsupported?: string } | undefined;
 
 /** The server compares loosely: numbers by value, so `'05'` finds the row of `5`, and text without regard to case. */
 const loose = (a: unknown, b: unknown) =>
   typeof a === 'string' && typeof b === 'string' && Number.isNaN(Number(a)) ? a.toLowerCase() === b.toLowerCase() : typeof a === 'string' || typeof b === 'string' ? Number(a) === Number(b) : a === b;
+
+/** A column of this fake's one table (`rows`) comes back under its bare name, as from a database. */
+const bare = (name: string) => name.replace(/^rows\./, '');
 
 class Query {
   readonly #rows: readonly Row[];
@@ -19,13 +22,14 @@ class Query {
     this.#rows = rows;
     this.#steps = steps;
   }
-  select(column: string): this {
-    this.#steps.push(`select ${column}`);
-    this.#columns.push(column);
+  select(name: string): this {
+    this.#steps.push(`select ${name}`);
+    this.#columns.push(bare(name));
     return this;
   }
-  where(column: string, operator: string, value: unknown): this {
-    this.#steps.push(`where ${column} ${operator} ${String(value)}`);
+  where(name: string, operator: string, value: unknown): this {
+    const column = bare(name);
+    this.#steps.push(`where ${name} ${operator} ${String(value)}`);
     this.#filters.push(operator === '=' ? (row) => loose(row[column], value) : operator === 'in' ? (row) => (value as unknown[]).some((one) => loose(row[column], one)) : (row) => !loose(row[column], value));
     return this;
   }
@@ -50,10 +54,12 @@ function repository(rows: Row[]) {
     query() {
       return new Query(rows, steps);
     }
-    async exactComparison(column: string, value: unknown): Promise<Comparison> {
-      if (column === 'blob') return { value, unsupported: 'time' };
-      if (column === 'email') return typeof value === 'string' ? { value, matches: (stored) => stored === value } : { value, none: true };
-      return typeof value === 'number' || (typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value)) ? { value: Number(value), matches: (stored) => stored === Number(value) } : { value, none: true };
+    async exactComparison(name: string, value: unknown): Promise<Comparison> {
+      const column = name.replace(/^rows\./, '');
+      if (name.includes('.') && !name.startsWith('rows.')) throw new TypeError(`${name} names another table`);
+      if (column === 'blob') return { column, value, unsupported: 'time' };
+      if (column === 'email') return typeof value === 'string' ? { column, value, matches: (stored) => stored === value } : { column, value, none: true };
+      return typeof value === 'number' || (typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value)) ? { column, value: Number(value), matches: (stored) => stored === Number(value) } : { column, value, none: true };
     }
   };
   return { Repo, steps };
@@ -159,11 +165,24 @@ describe('unique and exists where the server compares loosely', () => {
         return new Query([{ id: 1, email: 'ABC' }], steps);
       }
       async exactComparison(_column: string, value: unknown): Promise<Comparison> {
-        return { value: String(value).toLowerCase(), matches: (stored) => stored === String(value).toLowerCase() };
+        return { column: 'email', value: String(value).toLowerCase(), matches: (stored) => stored === String(value).toLowerCase() };
       }
     }
     expect(await check(r.string().unique(Repo, 'email' as never), 'ABC', Repo)).toBe(false);
     expect(steps).toContain('where email in ABC,abc');
+  });
+
+  it('a qualified ignoreColumn and a qualified column are read under their bare names', async () => {
+    const { Repo } = repository(rows());
+    const ignoring = (ignore: unknown) => r.string().unique(Repo, 'rows.email' as never, { ignore: () => ignore, ignoreColumn: 'rows.id' });
+    expect(await check(ignoring(5), 'a@x.test', Repo)).toBe(true);
+    expect(await check(ignoring(6), 'a@x.test', Repo)).toBe(false);
+    expect(await check(r.string().exists(Repo, 'rows.email' as never), 'a@x.test', Repo)).toBe(true);
+  });
+
+  it('a column of another table is refused, not read as a different column', async () => {
+    const { Repo } = repository(rows());
+    await expect(check(r.string().unique(Repo, 'email' as never, { ignore: () => 5, ignoreColumn: 'teams.id' }), 'a@x.test', Repo)).rejects.toThrow(/names another table/);
   });
 
   it('a repository without exactComparison keeps the plain query', async () => {

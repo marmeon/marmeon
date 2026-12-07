@@ -7,7 +7,8 @@ import type { Migration } from './migration.ts';
 /**
  * Runs one migration's `up()` (or `down()`) on a connection, in a transaction (on MySQL, without one), without the record of migrations — for tests that need
  * a table without an app, a migrator or a migrations directory. The connections learn the tables it made (their keys, secret columns
- * and marks) as a migrator would hand them over.
+ * and marks) as a migrator would hand them over. On MySQL a failed run leaves the connections' schema out of date: the plan commits as
+ * it goes, so the database holds the tables of the part that ran, and the connections do not know them. A helper for tests only.
  * @internal
  */
 export async function runMigration(

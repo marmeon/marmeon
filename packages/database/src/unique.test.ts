@@ -160,6 +160,23 @@ describe.each(driversWithMysql)('the unique index is the truth — on %s', (driv
     expect((await validate('Same')).issues?.map((issue) => issue.message)).toEqual(['The name has already been taken.']);
   });
 
+  it.runIf(driver === 'mysql')('a qualified ignoreColumn and column name this table\'s columns; another table\'s column is refused', async () => {
+    const ada = await users.insert({ name: 'Ada', email: 'ada@example.com' });
+    const alan = await users.insert({ name: 'Alan', email: 'alan@example.com' });
+    const own = (ignore: unknown) => r.object({ email: r.string().unique(UserRepository, 'users.email' as never, { ignore: () => ignore, ignoreColumn: 'users.id' }) });
+    const check = async (rule: ReturnType<typeof own>, email: string) => (await rule['~standard'].validate({ email }, inRequest(users))).issues?.map((issue) => issue.message);
+    expect(await check(own(ada.id), 'ada@example.com')).toBeUndefined();
+    expect(await check(own(alan.id), 'ada@example.com')).toEqual(['The email has already been taken.']);
+    expect(await check(own(ada.id), 'alan@example.com')).toEqual(['The email has already been taken.']);
+    const exists = r.object({ email: r.string().exists(UserRepository, 'users.email' as never) });
+    expect(await check(exists as never, 'ada@example.com')).toBeUndefined();
+    expect(await check(exists as never, 'nobody@example.com')).toEqual(['The selected email is invalid.']);
+    const other = r.object({ email: r.string().unique(UserRepository, 'email', { ignore: () => ada.id, ignoreColumn: 'teams.id' }) });
+    await expect(other['~standard'].validate({ email: 'ada@example.com' }, inRequest(users))).rejects.toThrow(/names a column of another table than users/);
+    const otherColumn = r.object({ email: r.string().exists(UserRepository, 'teams.email' as never) });
+    await expect(otherColumn['~standard'].validate({ email: 'ada@example.com' }, inRequest(users))).rejects.toThrow(/names a column of another table than users/);
+  });
+
   it('the ignore id leaves out exactly the row being edited', async () => {
     const ada = await users.insert({ name: 'Ada', email: 'ada@example.com' });
     const alan = await users.insert({ name: 'Alan', email: 'alan@example.com' });
