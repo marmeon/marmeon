@@ -339,7 +339,7 @@ export function lockStyle(connections: Connections): 'slots' | 'rows' | 'none' {
  * well above the round trip to the database. The `lock_timeout` and
  * `statement_timeout` the transaction had are restored after the statement. SQLite needs no lock: its transactions begin
  * immediate, so one writer runs at a time. MySQL takes no lock here, and so `index()` and `remove()` there take none: only a rebuild
- * batch locks the rows it reads (`IndexReader.read` with `lock`).
+ * batch locks the rows it reads (`IndexReader.read` with `lock`). Why: `docs/full-text-search.md#keeping-writes-apart-on-mysql`.
  */
 export async function lockDocuments(connections: Connections, index: string, keys: readonly SearchKey[], options: { readonly brief?: boolean } = {}): Promise<boolean> {
   if (lockStyle(connections) !== 'slots' || keys.length === 0) return true;

@@ -210,6 +210,44 @@ deleted, a key in another spelling, such as `"42"` for the key `42` or `"About"`
 document of the row stays in the index.
 To take a row out that stays, let `includes()` refuse it and call `index()`.
 
+### Keeping writes apart on MySQL
+
+With a provider driver that writes in the transaction, `search.index()` and `search.remove()` take no lock on MySQL, where they take
+one on Postgres. Drivers that write through the queue are not affected: the job reads the rows again after it wrote and writes once
+more while the rows changed. A driver that writes after the commit does this for `index()` only. Its `remove()` deletes after the
+commit without reading the rows again, on every database: a removal that lands late can take out the document a newer `index()` of
+the restored row wrote. The `database` driver does not run on MySQL, and MySQL cannot be selected yet ([MySQL](database.md#mysql)).
+
+Without a lock, two writes of one document can interleave. A write that read the row earlier can land after a newer write and
+overwrite it. A row that `includes()` now refuses can come back, and a removed document can return.
+
+Search takes no lock here because on MySQL it would cost more than on Postgres. At the default REPEATABLE READ, a plain read sees
+the snapshot taken at the transaction's first read, so only a locking read of `source()` is sure to see the newest row. That read
+locks the rows of `source()`, joined rows included, so two single calls whose rows share a joined row can deadlock. A key whose row
+is gone takes a gap lock, and above the largest key that blocks every auto-increment insert until the commit. Writers that make no
+search call would wait too.
+
+To keep two writes of one row apart, lock the row yourself:
+
+- Call `search.index()` or `search.remove()` inside a transaction of yours on the default connection, and make the `for update`
+  read there too. Outside one, the call opens a transaction of its own and nothing of yours comes first in it, so such a call
+  cannot be protected.
+- In every transaction that calls them for the row, including one that does not change the row, read the row with `for update`
+  ([Pages and row locks on MySQL](queries.md#pages-and-row-locks-on-mysql)). At the default REPEATABLE READ, make it the first
+  read of the transaction: a plain read before it fixes the snapshot, and the call then reads the older row. An `update` or
+  `delete` of the row by its key, with no subquery, as the first statement of the transaction takes the same lock.
+- The lock covers only the rows you read with it. When the document depends on a joined row of `source()`, lock that row in the
+  same read, or a change to it can still be overwritten.
+
+Your lock has costs. Your transaction waits for the other one for up to `innodb_lock_wait_timeout`. Several rows locked in
+different orders can deadlock, so lock them in key order. A `for update` on a row that does not exist takes a gap lock and can
+deadlock with an insert into that gap.
+
+A later `search.index()` of the row repairs its document only once no other write of that row runs at the same time. A
+`search:rebuild` repairs a document that `includes()` now refuses. The document of a deleted row that came back stays after a
+rebuild, because only the `database` driver is swept. `search.index()` or `search.remove()` of that key clears it, or flush the
+index and rebuild it.
+
 ## Searching
 
 A search takes the indexes to look in, the words the user typed and the filters that decide what this user may see, and returns a
@@ -630,9 +668,8 @@ deadlock with your transaction over those rows. Some limits:
   about 60 seconds or more, one try can outlast the rebuild lock of 60 seconds. The run then stops with exit code 1 and the message
   to run `marmeon search:rebuild` again. A run that took the lock over in the meantime gives way to the rows of that try and can
   stop with the "held rows" message.
-- This lock is the rebuild's alone. On MySQL, `search.index()` and `search.remove()` take no lock in your transaction, so two writes
-  of one document can interleave: an older read can overwrite a newer document, for example a row that `includes()` now refuses can
-  come back.
+- This lock is the rebuild's alone. With a provider driver that writes in the transaction, `search.index()` and `search.remove()`
+  take none on MySQL; see [Keeping writes apart on MySQL](#keeping-writes-apart-on-mysql).
 
 On the `database` driver, a batch and its checkpoint are written in one transaction. After the rows, the rebuild sweeps the stored
 documents of the index and removes each one whose row is gone or no longer belongs. A document that your app writes again while
