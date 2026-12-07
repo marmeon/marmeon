@@ -128,6 +128,7 @@ placeholders is approximate (`{names}` passes where the package has `{name}`); t
   message, to `APP_FALLBACK_LOCALE`. The start checks that every key exists in one of the package's files (`S6` otherwise), not the placeholders;
   `satisfies Messages<typeof en>` asks for every key and every placeholder of the English texts, which is stricter than the start.
 - A file for a locale outside `APP_LOCALES` is skipped, and so is a file whose name is no language tag. A folder `lang/<x>/` for a namespace no package has texts for is ignored.
+- The spelling of a locale does not matter: `lang/status/DE.ts` rewords the package's `de.js`. A package with two files for one locale (`de.js` and `DE.js`) stops the start when the app supports that locale, with both paths.
 
 A package's namespace and a module of the app cannot both hold texts: if `modules/status/lang/` and a package with the namespace `status` and `lang` both
 have files, the start fails with `S7`. Rename the module, and reword the package's texts in `lang/status/` instead. A module with a package's
@@ -148,7 +149,7 @@ Both modules key their files `modules/<namespace>/lang/<locale>.ts`, so a loader
 `createMessageLoader({ ...appLang, ...statusLang })`. The browser reads the texts under the browser's conditions, so a package's `lang` subpath needs a target for them (the one the server uses
 does, as long as it names no `node`-only file). The package's client entry, views and `lang` are resolved the same way; only its server entry may have a target for the server alone.
 A package with an entry but no `lang` has no `virtual:marmeon/lang/<namespace>`.
-Like every language file, the loader reads one file of a namespace per locale: a text a locale's file leaves out is not
+The loader finds the files of a locale in any spelling, as the server does. Like every language file, it reads one file of a namespace per locale: a text a locale's file leaves out is not
 filled in from the fallback locale in the browser, so a translation of a package's texts should name every key.
 
 ## Messages
@@ -625,6 +626,14 @@ message follow the same order.
 
 Each value must be a language tag, such as `en` or `de-AT`. With `APP_LOCALES` set, `APP_LOCALE` and `APP_FALLBACK_LOCALE` must be
 among them, or the app does not start. Without it, the supported locales are those the app has files for, plus the two others.
+
+Language tags are not case-sensitive: `de-AT`, `de-at` and `DE-AT` are one locale. The app writes a locale in one spelling, the one
+`APP_LOCALES` has. That spelling is in the URL, in `<html lang>`, in `Content-Language`, in the page's `locale` and in `Translator.locale`.
+Language files and the framework's texts are found in any spelling: `lang/de.ts` serves `DE`. Without `APP_LOCALES`, the spelling comes
+from `APP_LOCALE`, then from `APP_FALLBACK_LOCALE`, then from the first language file the start reads: the app's `lang/` and `modules/`
+(by name), then `lang/marmeon/`, then the packages'. A locale has one address, in that spelling only; see
+[routes under a locale](routing.md#routes-under-a-locale). `APP_LOCALES=en-US,en-us` stops the start: name the locale once, in the
+spelling its URLs should have. `APP_LOCALES=en,en` is read as one locale.
 
 `APP_TIMEZONE` must name an IANA time zone, or the app does not start. The server sends the zone with each page, so the browser
 formats an instant the way the server did. `Translator.timeZone` and `Translators` carry it too, so a mail or a job shows the

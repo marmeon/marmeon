@@ -34,6 +34,18 @@ describe('the router told by I18nServiceProvider', () => {
     expect(router.claimedBy('/')).toMatchObject(claim);
   });
 
+  it('claims a prefix only in the configured spelling', async () => {
+    const router = await bootedRouter({ APP_LOCALES: 'DE,en', APP_LOCALE: 'DE' });
+    expect(router.claimedBy('/DE')).toMatchObject(claim);
+    expect(router.claimedBy('/de')).toBeUndefined();
+  });
+
+  it('names a locale once when APP_LOCALE and APP_FALLBACK_LOCALE spell it differently', async () => {
+    const router = await bootedRouter({ APP_LOCALES: '', APP_LOCALE: 'DE', APP_FALLBACK_LOCALE: 'de' });
+    expect(router.claimedBy('/DE')).toMatchObject(claim);
+    expect(router.claimedBy('/de')).toBeUndefined();
+  });
+
   it('counts the locales of the language files when APP_LOCALES names none', async () => {
     const router = await bootedRouter({});
     expect(router.claimedBy('/fr')).toMatchObject(claim);

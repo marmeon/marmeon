@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { formatMessage, parseMessage } from './format.ts';
 import { langFileOf } from './loader.ts';
-import { negotiateLocale, supportedLocale } from './locale.ts';
+import { localeKey, negotiateLocale, supportedLocale, twoSpellings, uniqueLocales } from './locale.ts';
 import { Catalog, createMessageLoader, type Formatter } from './messages.ts';
 
 describe('formatMessage (ICU subset)', () => {
@@ -71,6 +71,19 @@ describe('locales', () => {
     expect(negotiateLocale('../../etc/passwd, de"><script>;q=0.9, en;q=0.1', supported)).toBe('en');
     expect(supportedLocale('DE', supported)).toBe('de');
   });
+
+  it('is one locale in any spelling: the key is the lower case tag', () => {
+    expect(localeKey('de-AT')).toBe('de-at');
+    expect(localeKey('DE-at')).toBe('de-at');
+    expect(localeKey(String.fromCodePoint(0x212a) + 'o')).not.toBe('ko'); // the Kelvin sign is no K
+    expect(uniqueLocales(['en', 'EN', 'de'])).toEqual(['en', 'de']);
+    expect(twoSpellings(['en-US', 'de', 'en-us'])).toEqual(['en-US', 'en-us']);
+  });
+
+  it('names no two spellings for a locale repeated in one spelling, or a language next to its region', () => {
+    expect(twoSpellings(['en', 'en', 'de'])).toBeUndefined();
+    expect(twoSpellings(['de', 'de-AT'])).toBeUndefined();
+  });
 });
 
 describe('Catalog', () => {
@@ -86,6 +99,25 @@ describe('Catalog', () => {
     expect(catalog.text('de', 'shop.missing', { n: 2 }, 'Fallback {n}')).toBe('Fallback 2');
     expect(catalog.has('de', 'shop.only.english')).toBe(true);
     expect(catalog.has('de', 'shop.nope')).toBe(false);
+  });
+
+  it('looks a message up in any spelling of its locale, and of its language', () => {
+    const german = new Catalog({ fallback: 'en' }).add('de', 'x', { a: 'Hallo' });
+    expect(german.text('DE', 'x.a')).toBe('Hallo');
+    expect(german.text('DE-at', 'x.a')).toBe('Hallo');
+    expect(new Catalog({ fallback: 'EN' }).add('en', 'x', { a: 'Hello' }).text('de', 'x.a')).toBe('Hello');
+    expect(new Catalog({ fallback: 'EN-GB' }).add('en', 'x', { a: 'Hello' }).text('de', 'x.a')).toBe('Hello');
+  });
+
+  it('refuses one namespace in two spellings of one locale', () => {
+    const twice = new Catalog({ fallback: 'en' }).add('de', 'x', { a: '1' });
+    expect(() => twice.add('DE', 'x', { a: '2' })).toThrow(/defined twice .*de and DE are one locale/);
+  });
+
+  it('replaces a namespace added in another spelling', () => {
+    const replaced = new Catalog({ fallback: 'en' }).add('de', 'x', { a: '1' }).replace('DE', 'x', { a: '2' });
+    expect(replaced.text('de', 'x.a')).toBe('2');
+    expect(replaced.locales()).toEqual(['de']);
   });
 
   it('fails when a file is malformed — with the key and the file', () => {
@@ -180,6 +212,18 @@ describe('createMessageLoader (virtual:marmeon/lang)', () => {
     expect(catalog.text('de', 'shop.greeting')).toBe('Hallo');
     expect(catalog.text('de', 'app.name')).toBe('Anwendung');
     expect(catalog.text('de', 'lab.title')).toBe('Lab');
+  });
+
+  it('loads a page’s locale from files in another spelling', async () => {
+    const lang = { '/lang/de.ts': async () => ({ default: { a: 'Hallo' } }), '/lang/en.ts': async () => ({ default: { a: 'Hello' } }) };
+    const loader = createMessageLoader(lang);
+    expect((await loader.load('DE')).text('DE', 'app.a')).toBe('Hallo');
+    expect((await loader.load('de-AT')).text('de-AT', 'app.a')).toBe('Hallo');
+    expect((await loader.load('fr', { fallback: 'EN' })).text('fr', 'app.a')).toBe('Hello');
+    const first = createMessageLoader({ '/lang/de.ts': lang['/lang/de.ts'], '/lang/DE.ts': async () => ({ default: { a: 'Zweite' } }) });
+    expect((await first.load('de')).text('de', 'app.a')).toBe('Hallo');
+    const upper = createMessageLoader({ '/lang/DE.ts': lang['/lang/de.ts'] });
+    expect((await upper.load('de')).text('de', 'app.a')).toBe('Hallo');
   });
 
   it('loads a locale once; a locale that is no language tag loads the fallback, never a path', async () => {

@@ -9,6 +9,9 @@ const LANG_PREFIX = 'virtual:marmeon/lang/';
 /**
  * Merges the app's file over the package's, key by key — what `mergeTexts` of `@marmeon/i18n` does on the server (a test holds the two
  * to the same texts). It sits in the generated module because the module cannot count on resolving `@marmeon/i18n` from the app's root.
+ * Files group by the lower case tag, as `localeKey` of `@marmeon/i18n` does (`de.js` and `lang/status/DE.ts` are one locale); the file
+ * keeps the package's spelling, else the override's. An override whose tag is no language tag is skipped, as the server skips it. The
+ * server refuses a second override of one locale, so here the first one stands.
  */
 const COMPOSE = `const tree = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const merge = (base, overrides) => {
@@ -21,14 +24,20 @@ const merge = (base, overrides) => {
 };
 const compose = (namespace, own, overrides) => {
   const locales = new Map();
-  for (const [locale, load] of Object.entries(own)) locales.set(locale, { own: load });
+  for (const [tag, load] of Object.entries(own)) {
+    const key = tag.toLowerCase();
+    if (!locales.has(key)) locales.set(key, { tag, own: load });
+  }
   for (const [path, load] of Object.entries(overrides)) {
-    const locale = /\\/([^/]+)\\.[jt]s$/.exec(path)?.[1];
-    if (locale !== undefined) locales.set(locale, { ...locales.get(locale), override: load });
+    const tag = /\\/([^/]+)\\.[jt]s$/.exec(path)?.[1];
+    if (tag === undefined || tag.length > 35 || !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/.test(tag)) continue;
+    const key = tag.toLowerCase();
+    const current = locales.get(key);
+    if (current?.override === undefined) locales.set(key, { tag, ...current, override: load });
   }
   const files = {};
-  for (const [locale, { own, override }] of locales) {
-    files['modules/' + namespace + '/lang/' + locale + '.ts'] = own && override ? () => Promise.all([own(), override()]).then(([base, over]) => ({ default: merge(base.default, over.default) })) : own ?? override;
+  for (const { tag, own, override } of locales.values()) {
+    files['modules/' + namespace + '/lang/' + tag + '.ts'] = own && override ? () => Promise.all([own(), override()]).then(([base, over]) => ({ default: merge(base.default, over.default) })) : own ?? override;
   }
   return files;
 };

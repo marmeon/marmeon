@@ -322,6 +322,24 @@ describe('I18nConfig', () => {
     await expect(boot({ env: { APP_LOCALES: 'en,../x' } })).rejects.toThrow(/language tags/);
   });
 
+  it('stops the start when APP_LOCALES names one locale in two spellings', async () => {
+    await expect(boot({ env: { APP_LOCALES: 'en,de,EN' } })).rejects.toThrow(ConfigError);
+    await expect(boot({ env: { APP_LOCALES: 'en,de,EN' } })).rejects.toThrow(/en and EN are one locale/);
+  });
+
+  it('names a locale once when APP_LOCALE and APP_FALLBACK_LOCALE spell it differently', async () => {
+    const { application } = await boot({ env: { APP_LOCALES: '', APP_LOCALE: 'DE', APP_FALLBACK_LOCALE: 'de' } });
+    const locales = application.container.make(Locales);
+    expect(locales.default).toBe('DE');
+    expect(locales.fallback).toBe('DE');
+    expect(locales.supported).toEqual(['DE', 'en', 'fr']); // the shop's own files; `de` is not one of them
+  });
+
+  it('starts with a locale repeated in one spelling, and with a language next to its region', async () => {
+    expect((await boot({ env: { APP_LOCALES: 'en,en,de', APP_LOCALE: 'en' } })).application.container.make(Locales).supported).toEqual(['en', 'de']);
+    expect((await boot({ env: { APP_LOCALES: 'en,de,de-AT', APP_LOCALE: 'en' } })).application.container.make(Locales).supported).toEqual(['en', 'de', 'de-AT']);
+  });
+
   it('APP_LOCALE_PREFIX is a boolean: a word that is none stops the start', async () => {
     await expect(boot({ env: { APP_LOCALE_PREFIX: 'nein' } })).rejects.toThrow(ConfigError);
   });

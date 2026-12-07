@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ConfigEnv, Plugin, UserConfig } from 'vite';
 import { describe, expect, it } from 'vitest';
+import { packageLangExtension } from './package-lang.ts';
 import { marmeon, PLUGIN_NAME } from './plugin.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -90,5 +91,33 @@ describe('virtual:marmeon/lang', () => {
     expect(code).not.toContain('"status"');
     expect(code).toContain(JSON.stringify(join(root, 'node_modules/text-only/dist/lang/en.js')));
     expect(code).toContain('compose("plain"');
+  });
+});
+
+describe('compose, the merge in the generated module', () => {
+  /** The `compose` of the generated code, run here. */
+  function compose(): (namespace: string, own: Record<string, () => Promise<unknown>>, overrides: Record<string, () => Promise<unknown>>) => Record<string, () => Promise<{ default: Record<string, string> }>> {
+    const root = appWith(['status-board'], pkg('status-board', 'status'));
+    const extension = packageLangExtension({ root: () => root, conditions: () => ['node', 'import', 'default'], packages: () => [] })!;
+    return new Function(`${extension.imports}return compose;`)();
+  }
+  const text = (tag: string, title: string) => async () => ({ default: { tag, title } });
+
+  it('lays an override of another spelling over the package’s file, under the package’s spelling', async () => {
+    const files = compose()('status', { de: text('de', 'Zustand') }, { '/lang/status/DE.ts': async () => ({ default: { title: 'Lage' } }) });
+    expect(Object.keys(files)).toEqual(['modules/status/lang/de.ts']);
+    expect((await files['modules/status/lang/de.ts']!()).default).toEqual({ tag: 'de', title: 'Lage' });
+  });
+
+  it('takes the first override of a locale, as the server refuses a second', async () => {
+    const files = compose()('status', { de: text('de', 'Zustand') }, { '/lang/status/DE.ts': async () => ({ default: { title: 'Erste' } }), '/lang/status/de.ts': async () => ({ default: { title: 'Zweite' } }) });
+    expect((await files['modules/status/lang/de.ts']!()).default.title).toBe('Erste');
+  });
+
+  it('skips an override whose name is no language tag, as the server does: the Kelvin sign is no K', async () => {
+    const kelvin = String.fromCodePoint(0x212a);
+    const files = compose()('status', { ko: text('ko', 'Paket') }, { [`/lang/status/${kelvin}o.ts`]: async () => ({ default: { title: 'Fremd' } }) });
+    expect(Object.keys(files)).toEqual(['modules/status/lang/ko.ts']);
+    expect((await files['modules/status/lang/ko.ts']!()).default.title).toBe('Paket');
   });
 });
