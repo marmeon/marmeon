@@ -759,6 +759,81 @@ describe.runIf(MYSQL_URL !== undefined)('the session of a MySQL connection', () 
     expect(idle).toHaveLength(1);
     expect((await sql<{ one: number }>`select 1 as one`.execute(db)).rows).toEqual([{ one: 1 }]);
   });
+
+  it('lends at most poolMax connections: a third caller waits until a lease ends and gets that connection, set up again', { timeout: 30_000 }, async () => {
+    const { db } = await open({ poolMax: 2 });
+    const read = (on: Kysely<any>) => sql<{ id: number; collation: string; zone: string }>`select connection_id() as id, @@collation_connection as collation, @@session.time_zone as zone`.execute(on).then(({ rows }) => rows[0]!);
+    let reading = 0;
+    let both!: () => void;
+    const bothRead = new Promise<void>((resolve) => (both = resolve));
+    let endFirst!: () => void;
+    const firstMayEnd = new Promise<void>((resolve) => (endFirst = resolve));
+    let endSecond!: () => void;
+    const secondMayEnd = new Promise<void>((resolve) => (endSecond = resolve));
+    // Resume the parked callbacks however the test ends.
+    onTestFinished(() => {
+      endFirst();
+      endSecond();
+    });
+    const hold = (mayEnd: Promise<void>) =>
+      db.connection().execute(async (lease) => {
+        const row = await read(lease);
+        if (++reading === 2) both();
+        await bothRead;
+        await mayEnd;
+        return row;
+      });
+    const first = hold(firstMayEnd);
+    const second = hold(secondMayEnd);
+    await bothRead;
+    const third = db.connection().execute(read);
+    endFirst();
+    const [one, three] = await Promise.all([first, third]);
+    endSecond();
+    const two = await second;
+    // The raw pool refuses a third connection, so the third caller can only be served by waiting for the first lease.
+    expect(three.id).toBe(one.id);
+    expect(two.id).not.toBe(one.id);
+    expect(three).toMatchObject({ collation: 'utf8mb4_0900_bin', zone: '+00:00' });
+  });
+
+  it('replaces a connection that died while it was lent: the guard destroys it on the way back, its slot comes free, and the next lease runs on a new connection', { timeout: 30_000 }, async () => {
+    const fresh = await freshDatabase('mysql');
+    drops.push(fresh.drop);
+    const url = fresh.options.driver === 'mysql' ? fresh.options.url : '';
+    const mysql2 = await importMysql2();
+    const rawPool = mysql2.createPool({ ...mysqlConnection(url), connectionLimit: 1, waitForConnections: false, resetOnRelease: false });
+    const lent: Array<{ destroy: () => void }> = [];
+    rawPool.on('acquire', (connection: { destroy: () => void }) => lent.push(connection));
+    const pool = guardedPool(rawPool as unknown as MysqlPool, {
+      poolMax: 1,
+      connectTimeoutMs: 5_000,
+      integer: (value, unsigned) => (unsigned ? mysql2.TypedParameter.LONGLONG.unsigned(value) : mysql2.TypedParameter.LONGLONG(value)),
+    });
+    const db = new Kysely<any>({ dialect: new MysqlDialect({ pool: async () => pool }) });
+    dialects.push(db);
+    const admin = new Kysely<any>({ dialect: createMysqlDialect({ url, poolMax: 1 }) });
+    dialects.push(admin);
+    let died: number | undefined;
+    let failure: unknown;
+    let destroyed = 0;
+    await db.connection().execute(async (lease) => {
+      died = (await sql<{ id: number }>`select connection_id() as id`.execute(lease)).rows[0]!.id;
+      const connection = lent.at(-1)!;
+      const destroy = connection.destroy.bind(connection);
+      connection.destroy = () => {
+        destroyed += 1;
+        destroy();
+      };
+      await sql`kill ${sql.lit(died)}`.execute(admin);
+      failure = await sql`select 1`.execute(lease).then(() => undefined, (caught: unknown) => caught);
+    });
+    expect(failure).toMatchObject({ fatal: true });
+    const next = (await sql<{ id: number }>`select connection_id() as id`.execute(db)).rows[0]!.id;
+    expect(next).not.toBe(died);
+    expect(destroyed).toBe(1);
+  });
+
   it('fails the wait for a free connection within the connect timeout, saying that none was free', { timeout: 30_000 }, async () => {
     const fresh = await freshConnections('mysql');
     drops.push(fresh.close);
