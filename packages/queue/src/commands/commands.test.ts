@@ -493,7 +493,7 @@ describe('the queue commands', () => {
   });
 
   it('QueueConnections.poolLimit: the pool of a MySQL connection, ten without a poolMax', async () => {
-    // An app cannot select MySQL yet, so its connection is a stand-in that only says what it is configured with.
+    // Its connection is a stand-in that only says what it is configured with.
     const configured = (options: object) => ({ options: () => options }) as unknown as Connections;
     for (const [options, limit] of [[{ driver: 'mysql', url: 'mysql://u:p@127.0.0.1:1/none', poolMax: 4 }, 4], [{ driver: 'mysql', url: 'mysql://u:p@127.0.0.1:1/none' }, 10]] as const) {
       await using mysql = await createApplication(
@@ -1138,7 +1138,7 @@ describe('queue:prune-batches', () => {
   };
 
   describe.each([['memory-batches'], ['database'], ...(MYSQL ? [['mysql-batches']] : [])])('on the %s connection', (connection) => {
-    /** On MySQL the connection is a database queue on a database of its own, with the clock of the application: an app cannot select MySQL yet. */
+    /** On MySQL the connection is a database queue on a database of its own, with the clock of the application. */
     const open = async () => {
       if (connection !== 'mysql-batches') return app({ extra: [memory] });
       const fresh = await composingTarget('mysql');

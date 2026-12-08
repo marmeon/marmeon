@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { describe, afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
-import { freshConnections, silent, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, silent, MYSQL_URL } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Connections, Migrator, Repository } from './index.ts';
 import { retryDeadlock } from './internal.ts';
@@ -27,7 +27,7 @@ function within<T>(promise: Promise<T>, what: string, ms = 30_000): Promise<T> {
   return Promise.race([promise, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${what}: no answer in ${ms} ms`)), ms)))]).finally(() => clearTimeout(timer));
 }
 
-withMysql('a deadlock inside connections.isolate() on mysql', () => {
+describe.runIf(MYSQL_URL !== undefined)('a deadlock inside connections.isolate() on mysql', () => {
   let isolated: Connections;
   let other: Connections;
   let close: () => Promise<void>;

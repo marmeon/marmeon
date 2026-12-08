@@ -227,7 +227,7 @@ export default defineMigration({
   dropped; `JSON.parse` keeps it as a key of its own. Build `data` in the generator with `JSON.parse` or `Object.fromEntries` too: data built
   with an object literal has lost the key before `JSON.stringify` runs. This matters most for content people typed, where a key or a
   field named `__proto__` is a value like any other.
-- **It runs on SQLite and Postgres, and on MySQL once it can be selected.** The callback gets the connection and, as its second
+- **It runs on SQLite and Postgres, and on MySQL.** The callback gets the connection and, as its second
   argument, `{ driver }` (`'sqlite'`, `'pgsql'` or `'mysql'`), for a statement that differs. On MySQL the step is a transaction of its own, or shares the transaction of a migration of row-only steps on `default`, see [MySQL](#mysql).
 - **D20 looks at the directory, not at the imports.** A file in a module's `migrations` folder and everything below it has to lie in
   your app or its workspace ([migrations from a package](#migrations-from-a-package)). An `import` of a helper that lies somewhere
@@ -364,7 +364,7 @@ not a migration's: raise `--wait` when one of yours takes longer than a minute. 
 
 ### MySQL
 
-MySQL cannot be selected yet (see [the database page](database.md#mysql)); this is how its migrations run once it can.
+Select MySQL with `DB_DRIVER=mysql` (see [the database page](database.md#mysql)); this is how its migrations run. MariaDB is not supported ([D28](errors.md#server-error-codes)).
 
 Where this page says a migration is rolled back, that holds for SQLite and Postgres. MySQL commits every schema change as it runs it, so
 a migration that changes the schema has no transaction around it and nothing to roll back: the steps that ran stay. A migration of row-only steps on `default` has one (below). What differs:
@@ -1242,7 +1242,11 @@ Help, not a guarantee (error D9):
 - A select list or a `returning` that names a secret column of a table in its own `FROM`, joins or target is refused before the
   query is sent, unless `secret()` reads it. That holds anywhere in the statement, in a subquery, a common table expression and a
   derived table too: by name, qualified, through a table alias, under any alias of the selection, and in any letter case (`TOKEN` is
-  the secret column `token`, as SQLite reads it).
+  the secret column `token`, as SQLite reads it). On MySQL, which folds the letters of a name by Unicode rules, only ASCII letters are
+  compared without case: a name with any other character (a Kelvin sign, `İ`, `Ü`) must be exactly a column of the table, or it is refused
+  where the table has secret columns. The same holds for an unqualified name of that kind next to such a table, also when it comes from a derived
+  table or a common table expression: qualify it with that source's alias, or name it as the table has it. A table name of that kind that is
+  no table of the schema exactly, but would be one with its case and compatibility forms folded, is refused too.
 - A `selectAll()` or `returningAll()` that cannot be spelled out is refused: a `*` next to an item without a name (raw SQL in
   `FROM`) and a table of the migrations, a `selectAll('t')` whose `t` is no table or alias of its own select, that two of them have in
   different letter cases, or that an outer query's table has exactly while its own has it in another case (`selectAll('A')` over

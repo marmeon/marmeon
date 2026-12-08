@@ -63,7 +63,7 @@ export interface QueryEvent {
   readonly error?: unknown;
 }
 
-/** Refuses a connection whose driver cannot open one: a driver the types do not name (a connection built without `defineConnection`, or a cast, can carry one). MySQL is taken here; an app cannot select it (the provider refuses it). */
+/** Refuses a connection whose driver cannot open one: a driver the types do not name (a connection built without `defineConnection`, or a cast, can carry one). MySQL is taken here. */
 function openable(options: ConnectionOptions): void {
   switch (options.driver) {
     case 'sqlite':

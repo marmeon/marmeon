@@ -26,6 +26,8 @@ import { SocialAccounts } from './social-accounts.ts';
 import { SocialAccountStore } from './store.ts';
 import { SocialUserProvider } from './users.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const confirming = (id: string, flowUserId: string | undefined, reauthenticatedAt: number | undefined, provider = 'idp') => marked('confirm', { id, provider }, flowUserId, reauthenticatedAt);
 
 describe.each(drivers)('SocialAccounts.confirm() on %s', (driver) => {
@@ -396,7 +398,6 @@ const routes = defineRoutes((Root) => {
   Route.post('/list', List);
 });
 
-// Not run on MySQL yet: a booted app needs the stores of the auth package, which wait for MySQL themselves.
 describe.each(drivers)('a confirmation with a provider on a booted app on %s', (driver) => {
   let app: Application;
   let dropDatabase = async () => {};

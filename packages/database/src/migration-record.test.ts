@@ -6,7 +6,7 @@ import { sql, type Kysely } from 'kysely';
 import type { CommandInput } from 'marmeon';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { createLegacyTables, drivers, driversWithMysql, freshConnections, silent } from './__fixtures__/databases.ts';
+import { createLegacyTables, drivers, freshConnections, silent, otherDrivers } from './__fixtures__/databases.ts';
 import { MigrateCommand } from './commands/migrate.ts';
 import { Connections, MigrationStateError, Migrator, Schema, SchemaError } from './index.ts';
 import { catalogRunner } from './catalog-path.ts';
@@ -28,7 +28,7 @@ const formats = new URL('./__fixtures__/formats/migrations/', import.meta.url);
 const allTables = async (db: Kysely<any>) => (await db.introspection.getTables()).map((table) => table.name).sort();
 
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
-describe.each(driversWithMysql)('the migrator keeps two tables on %s', (driver) => {
+describe.each(drivers)('the migrator keeps two tables on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => ({ connections, close } = await freshConnections(driver, { record: false })));
@@ -185,7 +185,7 @@ describe.each(driversWithMysql)('the migrator keeps two tables on %s', (driver) 
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql.flatMap((driver) => [[driver, 'alone'], [driver, 'next to a placeholder of the 0.3 record']] as const))('a database migrated by a build that was never released, on %s (%s)', (driver, variant) => {
+describe.each(drivers.flatMap((driver) => [[driver, 'alone'], [driver, 'next to a placeholder of the 0.3 record']] as const))('a database migrated by a build that was never released, on %s (%s)', (driver, variant) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => {
@@ -217,7 +217,7 @@ describe.each(driversWithMysql.flatMap((driver) => [[driver, 'alone'], [driver, 
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql)('a database with tables and no record of migrations, on %s', (driver) => {
+describe.each(drivers)('a database with tables and no record of migrations, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => {
@@ -302,7 +302,7 @@ describe.each(driversWithMysql)('a database with tables and no record of migrati
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql)('the record of migrations and the lock, in a form this release does not read, on %s', (driver) => {
+describe.each(drivers)('the record of migrations and the lock, in a form this release does not read, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => {
@@ -335,7 +335,7 @@ describe.each(driversWithMysql)('the record of migrations and the lock, in a for
 });
 
 // No release of 0.3 ran on MySQL, so there is no record of that form there: Postgres and SQLite only.
-describe.each(drivers)('the record of migrations in the form of 0.3, on %s', (driver) => {
+describe.each(otherDrivers)('the record of migrations in the form of 0.3, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const checksums = async () => Object.fromEntries((await migratorConnection(connections).selectFrom('migrations').select(['name', 'checksum']).execute()).map((row) => [row.name, row.checksum]));
@@ -417,7 +417,7 @@ describe.each(drivers)('the record of migrations in the form of 0.3, on %s', (dr
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql)('the migration files the migrator reads, on %s', (driver) => {
+describe.each(drivers)('the migration files the migrator reads, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => ({ connections, close } = await freshConnections(driver)));
@@ -468,7 +468,7 @@ describe.each(driversWithMysql)('the migration files the migrator reads, on %s',
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql)('the names of the migrator, on %s', (driver) => {
+describe.each(drivers)('the names of the migrator, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => {
@@ -508,7 +508,7 @@ describe.each(driversWithMysql)('the names of the migrator, on %s', (driver) => 
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql)('the database against the migrations after each one, on %s', (driver) => {
+describe.each(drivers)('the database against the migrations after each one, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => {
@@ -603,7 +603,7 @@ describe.each(driversWithMysql)('the database against the migrations after each 
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql)('an order of the run that the names do not give, on %s', (driver) => {
+describe.each(drivers)('an order of the run that the names do not give, on %s', (driver) => {
   const order: ModuleDefinition = { name: 'order', migrations: fixtures('order') };
   const late: ModuleDefinition = { name: 'late', migrations: fixtures('order-late') };
   const independent: ModuleDefinition = { name: 'independent', migrations: fixtures('order-independent') };
@@ -632,7 +632,7 @@ describe.each(driversWithMysql)('an order of the run that the names do not give,
 });
 
 // Also runs on MySQL.
-describe.each(driversWithMysql)('`managed: false`, on %s', (driver) => {
+describe.each(drivers)('`managed: false`, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeEach(async () => ({ connections, close } = await freshConnections(driver, { managed: false })));

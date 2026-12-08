@@ -157,6 +157,10 @@ uses for every query. You switch to PostgreSQL in four steps:
    through the server's `postgres` database when the test database is missing, so the role in `.env.test` needs the right to create
    and drop databases. [Database testing](database-testing.md) shows how the tests run on Postgres.
 
+For MySQL (8.4 or newer; MariaDB is not supported) the steps are the same with `pnpm add mysql2@^3` and `DB_DRIVER=mysql`; the port
+defaults to `3306` and the user to `root`, and `DB_URL` is `mysql://user:secret@host:3306/app`. The test database must exist, and the role in
+`.env.test` needs the right to create and drop databases. [MySQL](database.md#mysql) lists the rest.
+
 ### Security from the start
 
 A new app answers with security headers and a strict Content-Security-Policy with a fresh nonce on every page. Guests get no

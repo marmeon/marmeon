@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { commitAnyway, err, ok, type Result } from '@marmeon/core';
 import { sql, type Generated, type Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, freshConnections, silent, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, silent, MYSQL_URL, otherDrivers } from './__fixtures__/databases.ts';
 import { DatabaseConnectionError } from './driver.ts';
 import { migratorConnection } from './migrator-connection.ts';
 import { afterCommit, afterRollback, Connections, inTransaction, outsideTransaction, Repository, TransactionError, TransactionFinishedError } from './index.ts';
@@ -54,7 +54,7 @@ function afterStatement(connections: Connections, statement: string, work: () =>
   return { settled: async () => started ?? Promise.reject(new Error(`no "${statement}" ran, so nothing was started`)), stop };
 }
 
-describe.each(drivers)('connections.transaction() on %s', (driver) => {
+describe.each(otherDrivers)('connections.transaction() on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let notes: NoteRepository;
@@ -598,7 +598,7 @@ describe.each(drivers)('connections.transaction() on %s', (driver) => {
   });
 });
 
-describe.each(drivers)('a transaction callback that returns a Result on %s', (driver) => {
+describe.each(otherDrivers)('a transaction callback that returns a Result on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let notes: NoteRepository;
@@ -888,7 +888,7 @@ describe.each(drivers)('a transaction callback that returns a Result on %s', (dr
   });
 });
 
-describe.each(drivers)('transactions in an isolated test connection on %s', (driver) => {
+describe.each(otherDrivers)('transactions in an isolated test connection on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let notes: NoteRepository;
@@ -981,7 +981,7 @@ it('types the callback and the result', () => {
 });
 
 // The cases on MySQL run where the server is (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`). A transaction that the server ended (a deadlock, a lock wait timeout, an implicit commit) refuses what follows, instead of letting it autocommit.
-withMysql('connections.transaction() on mysql', () => {
+describe.runIf(MYSQL_URL !== undefined)('connections.transaction() on mysql', () => {
   interface MysqlTables {
     lockers: { id: number; v: number };
     marks: { id: Generated<number>; name: string };

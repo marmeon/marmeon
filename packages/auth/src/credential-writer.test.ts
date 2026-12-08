@@ -1,7 +1,7 @@
 import { TestClock } from '@marmeon/core/testing';
 import { sql, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
+import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { credentialWriter } from './credential-writer.ts';
 import type { PasswordHash } from './hashing.ts';
 
@@ -13,7 +13,7 @@ const KEY = 'k'.repeat(40);
 const OTHER_KEY = 'o'.repeat(40);
 const NEXT_KEY = 'n'.repeat(40);
 
-describe.each(driversWithMysql)('credentialWriter on %s', (driver) => {
+describe.each(drivers)('credentialWriter on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const db = () => connections.get<any>();

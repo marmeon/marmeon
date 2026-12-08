@@ -255,7 +255,7 @@ The result is `{ data, meta: { perPage, nextCursor } }`. `nextCursor` is `null` 
 - **Its own order.** `{ column: 'title' }` orders by `(title, id)`, so rows with the same title keep one order. An `orderBy` the
   query had is taken out, because it would come first.
 - **Empty values.** A sort column may be nullable. Rows without a value come last in both directions, on SQLite and Postgres
-  alike (and on MySQL once it can be selected, see [Pages and row locks on MySQL](queries.md#pages-and-row-locks-on-mysql)), and the next page goes on among them instead of starting over.
+  alike (and on MySQL, see [Pages and row locks on MySQL](queries.md#pages-and-row-locks-on-mysql)), and the next page goes on among them instead of starting over.
 - **Encrypted cursors.** A cursor is the last row's values, encrypted and signed with the app key. A visitor can neither read a
   hidden sort column's value from the URL nor make up a cursor. Each order has its own: a cursor of other columns or the other
   direction does not decrypt.

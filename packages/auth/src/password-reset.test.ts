@@ -3,7 +3,7 @@ import { TestClock } from '@marmeon/core/testing';
 import { secret, type Connections } from '@marmeon/database';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
+import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from './__fixtures__/table-sets.ts';
 import { DatabasePasswordResetTokens, PASSWORD_RESET_TABLE, PasswordBroker, type PasswordResetTokenTable } from './password-reset.ts';
 import { AuthConfig } from './config.ts';
@@ -372,7 +372,7 @@ describe.each(setCases)('password reset on %s, on the %s tables', (driver, setNa
   });
 });
 
-describe.each(driversWithMysql)('DatabasePasswordResetTokens on a table of its own on %s', (driver) => {
+describe.each(drivers)('DatabasePasswordResetTokens on a table of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const count = async (table: string) => (await connections.get<any>().selectFrom(table).selectAll().execute()).length;

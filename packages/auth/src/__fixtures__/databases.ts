@@ -3,22 +3,17 @@ import { Connections, Migrator, sql, type ConnectionOptions } from '@marmeon/dat
 import { mkdirSync, readdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe } from 'vitest';
 import { workspaceTempDir } from '../../../../scripts/test/temp-dir.js';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`), like the database package's own tests. */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
-export const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
-
 /**
- * MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test, and the
- * test files that use `driversWithMysql` or `withMysql` name the variable themselves, which is what selects them for the MySQL project.
+ * MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test. The
+ * test files that use `drivers` name the variable themselves, which is what selects them for the MySQL project.
  */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
-/** The drivers of a suite that also runs on MySQL. */
-export const driversWithMysql = MYSQL_URL ? ([...drivers, 'mysql'] as const) : drivers;
-/** `describe` for the cases that need the MySQL server: skipped when none is configured. */
-export const withMysql = (name: string, body: () => void): void => void describe.runIf(MYSQL_URL !== undefined)(name, body);
+/** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
 
 export type AuthDriver = 'sqlite' | 'pgsql' | 'mysql';
 

@@ -8,7 +8,7 @@ import { DatabaseQueueDriver } from './database.ts';
 
 // The conformance suite of the composition contract: one table of scenarios that every driver which composes has to pass unchanged.
 // A driver that gets the capability turns its flag on in COMPOSES; the table is not copied.
-// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver and its store: an app cannot select MySQL yet.
+// Runs on MySQL when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`), through the driver and its store.
 
 /** Whether a driver offers `composition()`: the flag a driver's step turns on once its store passes the table. */
 const COMPOSES: Record<QueueKind | 'mysql', boolean> = { memory: true, sqlite: true, pgsql: true, redis: true, mysql: true };

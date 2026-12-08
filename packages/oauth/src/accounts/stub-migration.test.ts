@@ -1,10 +1,10 @@
 import { isUniqueViolation, sql, uniqueViolationColumns, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections, migratorOf } from '../__fixtures__/databases.ts';
+import { drivers, migratedConnections, migratorOf } from '../__fixtures__/databases.ts';
 
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
 
-describe.each(driversWithMysql)('the social_accounts stub migration on %s', (driver) => {
+describe.each(drivers)('the social_accounts stub migration on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   /** Whether the table can be read: 1 when it can, 0 when the database has no such table. */

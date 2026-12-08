@@ -1,16 +1,11 @@
-import { defineConfig, env as envOf, type Application } from '@marmeon/core';
+import { Logger, type Application } from '@marmeon/core';
 import * as database from '@marmeon/database';
 import * as internal from '@marmeon/database/internal';
 import { Connections, sql } from '@marmeon/database';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { assertWorkerConnection, emptyWorkerDatabase, recreateMysqlDatabase, workerDatabase, type WorkerDatabase } from './database.ts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { assertWorkerConnection, emptyWorkerDatabase, prepareWorkerDatabase, recreateMysqlDatabase, workerDatabase, type WorkerDatabase } from './database.ts';
 
-// The helpers of the MySQL worker database on hand-built connections: a test app cannot select MySQL yet, so the configuration
-// that `workerDatabase` reads is stood in for with one that names the server.
-vi.mock('@marmeon/database/internal', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@marmeon/database/internal')>()),
-  DatabaseConfig: defineConfig('database', { env: envOf({}), resolve: () => ({ default: { driver: 'mysql', url: process.env.MARMEON_TEST_MYSQL_URL } }) }),
-}));
+// The helpers of the MySQL worker database on a MySQL server (MARMEON_TEST_MYSQL_URL, `pnpm test:mysql`): the worker is read from the real configuration of an app on DB_DRIVER=mysql.
 
 const MYSQL_URL = process.env.MARMEON_TEST_MYSQL_URL;
 const module_ = { ...database, ...internal } as never;
@@ -37,7 +32,7 @@ describe.runIf(MYSQL_URL !== undefined)('the worker database on MySQL', () => {
 
   /** A worker database name of a root of its own: named as the run names it, not yet created. */
   const worker = async (root: string): Promise<{ worker: WorkerDatabase; name: string }> => {
-    const found = await workerDatabase(`${root}-${crypto.randomUUID()}`, {});
+    const found = await workerDatabase(`${root}-${crypto.randomUUID()}`, { DB_DRIVER: 'mysql', DB_URL: MYSQL_URL });
     const name = decodeURIComponent(new URL(found.key).pathname.slice(1));
     made.push(name);
     return { worker: found, name };
@@ -83,6 +78,26 @@ describe.runIf(MYSQL_URL !== undefined)('the worker database on MySQL', () => {
     expect(tables.rows).toEqual([]);
     const collation = await sql<{ name: string }>`select default_collation_name as name from information_schema.schemata where schema_name = ${name}`.execute(admin.get());
     expect(collation.rows).toEqual([{ name: 'utf8mb4_0900_bin' }]);
+  });
+
+  it('prepares the worker database of an app: drops a stale one, creates it fresh, runs the migrator on it once, and caches it per worker', async () => {
+    const { worker: found, name } = await worker('/mysql-prepare');
+    await create(name);
+    await sql`create table ${sql.id(name)}.leftover (id int)`.execute(admin.get());
+    const connections = connect(found.key);
+    let migrated = 0;
+    const make = (token: unknown) => (token === database.Connections ? connections : token === Logger ? quiet : { migrate: async () => void (migrated += 1) });
+    const app = { root: '/', container: { make } } as unknown as Application;
+    try {
+      await prepareWorkerDatabase(module_, app, found);
+      await prepareWorkerDatabase(module_, app, found);
+      expect(migrated).toBe(1);
+      expect(await schemata()).toContain(name);
+      const tables = await sql`select table_name from information_schema.tables where table_schema = ${name}`.execute(admin.get());
+      expect(tables.rows).toEqual([]);
+    } finally {
+      await connections.destroy();
+    }
   });
 
   it('refuses to create the configured database or a name that is no worker database', async () => {
@@ -150,6 +165,44 @@ describe.runIf(MYSQL_URL !== undefined)('the worker database on MySQL', () => {
         }
         await emptyWorkerDatabase(module_, appOf(only), bare);
         for (const table of ['migrations', 'migration_lock', 'migration_interruption']) expect((await sql`select name from ${sql.id(table)}`.execute(only.get())).rows, table).toEqual([{ name: 'kept' }]);
+      } finally {
+        await only.destroy();
+      }
+    });
+
+    it('empties a table whose name only looks like the migrator’s under a wider fold', async () => {
+      const { worker: wide, name } = await worker('/mysql-fullwidth');
+      await recreateMysqlDatabase(module_, admin, name, 'marmeon');
+      const only = connect(wide.key, { managed: false });
+      // Fullwidth letters: a table of its own for the server (case-sensitive table names), so the app's, not the migrator's.
+      const lookalike = '\uff4d\uff49\uff47\uff52\uff41\uff54\uff49\uff4f\uff4e\uff53';
+      try {
+        for (const table of ['migrations', lookalike]) {
+          await sql`create table ${sql.id(table)} (name varchar(20) primary key) engine = InnoDB`.execute(only.get());
+          await sql`insert into ${sql.id(table)} (name) values ('row')`.execute(only.get());
+        }
+        await emptyWorkerDatabase(module_, appOf(only), wide);
+        expect((await sql`select name from migrations`.execute(only.get())).rows).toEqual([{ name: 'row' }]);
+        expect((await sql`select name from ${sql.id(lookalike)}`.execute(only.get())).rows).toEqual([]);
+      } finally {
+        await only.destroy();
+      }
+    });
+
+    it('empties a table named MIGRATIONS where table names keep their case: it is the app’s, not the migrator’s', async (context) => {
+      const { worker: upper, name } = await worker('/mysql-uppercase');
+      await recreateMysqlDatabase(module_, admin, name, 'marmeon');
+      const only = connect(upper.key, { managed: false });
+      try {
+        const setting = (await sql<{ v: string }>`select @@lower_case_table_names as v`.execute(only.get())).rows[0]!.v;
+        if (String(setting) !== '0') return context.skip();
+        for (const table of ['migrations', 'MIGRATIONS']) {
+          await sql`create table ${sql.id(table)} (name varchar(20) primary key) engine = InnoDB`.execute(only.get());
+          await sql`insert into ${sql.id(table)} (name) values ('row')`.execute(only.get());
+        }
+        await emptyWorkerDatabase(module_, appOf(only), upper);
+        expect((await sql`select name from migrations`.execute(only.get())).rows).toEqual([{ name: 'row' }]);
+        expect((await sql`select name from ${sql.id('MIGRATIONS')}`.execute(only.get())).rows).toEqual([]);
       } finally {
         await only.destroy();
       }

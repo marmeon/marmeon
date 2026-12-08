@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { SystemClock, type Clock } from '@marmeon/core';
 import type { Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { driversWithMysql, hashShapeMigrations, migratedConnections, migrationsWith, officeHashShapeMigrations } from '../__fixtures__/databases.ts';
+import { drivers, hashShapeMigrations, migratedConnections, migrationsWith, officeHashShapeMigrations } from '../__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from '../__fixtures__/table-sets.ts';
 import { combineFactors } from '../two-factor/state.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore } from '../two-factor/store.ts';
@@ -232,7 +232,7 @@ describe.each(setCases)('PasskeyStore on %s, on the %s tables', (driver, setName
   });
 });
 
-describe.each(driversWithMysql)('PasskeyStore on tables of its own on %s', (driver) => {
+describe.each(drivers)('PasskeyStore on tables of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const tables = { passkeys: 'office_passkeys', twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' };
@@ -318,7 +318,7 @@ describe.each(driversWithMysql)('PasskeyStore on tables of its own on %s', (driv
 });
 
 // A passkeys table with `credential_id_hash` (the shape of the kit's `create_passkeys_with_id_hash_table` migration) is written and read by the hash; one without it by `credential_id`.
-describe.each(driversWithMysql)('PasskeyStore on %s, on a table with credential_id_hash', (driver) => {
+describe.each(drivers)('PasskeyStore on %s, on a table with credential_id_hash', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let store: PasskeyStore;
@@ -448,7 +448,7 @@ const BACK_OFFICE_STUBS = new URL('../../../../fixtures/back-office/stubs/migrat
 
 // The guard of a package keeps its passkeys in `office_passkeys`, in the shape of the old kit table or with `credential_id_hash`. The app's own table has the hash shape in the
 // old-shape case, so a store that asked about the wrong table would write the hash into a column that is not there.
-describe.each(driversWithMysql)('PasskeyStore on the office_passkeys table of a guard on %s', (driver) => {
+describe.each(drivers)('PasskeyStore on the office_passkeys table of a guard on %s', (driver) => {
   const sha256 = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex');
   const tables = { passkeys: 'office_passkeys', twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' };
   const passkey = (overrides: Partial<NewPasskey> = {}): NewPasskey => ({

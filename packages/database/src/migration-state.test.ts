@@ -15,6 +15,8 @@ import { databaseSolutions } from './solutions.ts';
 import { SchemaRequirements } from './schema-requirements.ts';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const fixtures = (name: string) => new URL(`./__fixtures__/migrations/${name}/`, import.meta.url);
 const auth: ModuleDefinition = { name: 'auth', migrations: fixtures('auth') };
 const accounts: ModuleDefinition = { name: 'accounts', migrations: fixtures('accounts') };

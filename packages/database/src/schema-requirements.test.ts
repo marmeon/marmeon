@@ -3,7 +3,7 @@ import { createApplication, HealthChecks, Logger } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
-import { drivers, freshConnections, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { freshConnections, freshDatabase, silent, otherDrivers } from './__fixtures__/databases.ts';
 import { Connections } from './connections.ts';
 import { DatabaseHealthCheck } from './health.ts';
 import { DatabaseServiceProvider } from './provider.ts';
@@ -11,7 +11,7 @@ import { runMigration } from './migrations/run.ts';
 import type { Schema } from './schema/schema.ts';
 import { SchemaRequirements } from './schema-requirements.ts';
 
-describe.each(drivers)('schema.rename with indexes on %s', (driver) => {
+describe.each(otherDrivers)('schema.rename with indexes on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 
@@ -118,7 +118,7 @@ describe.each(drivers)('schema.rename with indexes on %s', (driver) => {
   });
 });
 
-describe.each(drivers)('the readiness check of the framework tables on %s', (driver) => {
+describe.each(otherDrivers)('the readiness check of the framework tables on %s', (driver) => {
   it('is red while a table lacks a column, and says which, and green when it has them', async () => {
     const { connections, close } = await freshConnections(driver);
     try {

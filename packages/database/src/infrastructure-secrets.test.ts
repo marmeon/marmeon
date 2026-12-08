@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { Redactor, type ModuleDefinition } from '@marmeon/core';
 import { channels, type DbQueryMessage } from '@marmeon/core/diagnostics';
 import { describe, expect, it, vi } from 'vitest';
-import { appOf, driversWithMysql, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { appOf, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections, Migrator, sql } from './index.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -37,7 +37,7 @@ async function messagesOf(app: ReturnType<typeof appOf>, work: () => Promise<unk
 
 // SQLite's infrastructure connection runs on the main driver, which loads the schema before the statement: only the servers have a
 // pool of its own that does not.
-const servers = driversWithMysql.filter((driver) => driver !== 'sqlite');
+const servers = drivers.filter((driver) => driver !== 'sqlite');
 
 describe.each(servers)('the secret mark of infrastructure statements on %s', (driver) => {
   it('marks a statement on a secret table before the schema is loaded, so its parameters are masked', async () => {
@@ -83,7 +83,7 @@ describe.each(servers)('the secret mark of infrastructure statements on %s', (dr
   }, 60_000);
 });
 
-describe.each(driversWithMysql)('the secret mark of a migration on %s', (driver) => {
+describe.each(drivers)('the secret mark of a migration on %s', (driver) => {
   it('marks the data and raw steps that write a secret column of a table their own migration creates, up and down', async () => {
     const root = workspaceTempDir('marmeon-migration-step-secrets-');
     const app = appOf([{ name: 'keys', migrations: fixtures('secret-data-step') }], root);
@@ -112,7 +112,7 @@ describe.each(driversWithMysql)('the secret mark of a migration on %s', (driver)
   }, 60_000);
 });
 
-describe.each(driversWithMysql)('the secret mark of a migration run on %s', (driver) => {
+describe.each(drivers)('the secret mark of a migration run on %s', (driver) => {
   it('marks a statement on a new secret table of another connection until the run has handed the connections its schema', async () => {
     const root = workspaceTempDir('marmeon-migration-run-secrets-');
     const app = appOf([{ name: 'keys', migrations: fixtures('secret-other') }], root);

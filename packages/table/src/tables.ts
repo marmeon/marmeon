@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Gate, PolicyClass } from '@marmeon/auth';
 import { cursorPaginate, outsideTransaction, paginate, sql, type Connection, type CursorEncrypter, type SelectQuery } from '@marmeon/database';
-import { driverOf, leaveOutSelections, selectionsOf, unknownDriver } from '@marmeon/database/internal';
+import { driverOf, leaveOutSelections, selectedExpression, selectionsOf, unknownDriver } from '@marmeon/database/internal';
 import { SystemClock, type Clock, type Translator } from '@marmeon/core';
 import { json, RedirectResult, type JsonResult } from '@marmeon/http';
 import { ACTION_HEADER, isConflictResult, isJsonResult, isRedirectResult, PAGE_HEADER } from '@marmeon/http/internal';
@@ -156,7 +156,7 @@ export class DataTables {
       rows = result.data;
       page = { type: 'cursor', perPage: state.perPage, perPageOptions: definition.perPage, nextCursor: result.meta.nextCursor };
     } else {
-      const result = await paginate(this.#db, ordered(definition, projected, state), { page: state.page, perPage: state.perPage });
+      const result = await paginate(this.#db, ordered(definition, projected, state, driverOf(this.#db)), { page: state.page, perPage: state.perPage });
       rows = result.data as Row[];
       page = { type: 'offset', perPageOptions: definition.perPage, ...result.meta };
     }
@@ -286,7 +286,7 @@ export class DataTables {
       await checkState(definition, state, view);
       const filtered = this.#filtered(definition, ctx, state, view);
       // At most max + 1: one more than allowed says "too many" without counting them all.
-      const found = await ordered(definition, project(definition, filtered, view.columns), state).limit(entry.limit + 1).execute();
+      const found = await ordered(definition, project(definition, filtered, view.columns), state, driverOf(this.#db)).limit(entry.limit + 1).execute();
       if (found.length > entry.limit) {
         throw new ValidationError({ all: [`More than ${entry.limit} rows match — narrow the filter (this action takes at most ${entry.limit}).`] });
       }
@@ -788,13 +788,21 @@ function fileColumnsOf(entry: AnyExport, seen: View['columns']): View['columns']
   return entry.chosen.flatMap((name) => (visible.has(name) ? [[name, visible.get(name)!] as const] : []));
 }
 
-/** Ordered by the state's sort (NULLs last, either way — the same on SQLite and Postgres), then by the key. */
-function ordered(definition: TableDefinition, query: SelectQuery<any, any, Row>, state: TableState): SelectQuery<any, any, Row> {
+/**
+ * Ordered by the state's sort (NULLs last, either way — the same on SQLite and Postgres), then by the key. On MySQL, a value the base query
+ * computes under a name (`withCount(…, { as })`) is ordered by its own expression: MySQL may read a column of that name instead of the name
+ * inside the test for NULL that stands for `NULLS LAST`, and refuses the statement otherwise. The rows come in the same order.
+ */
+function ordered(definition: TableDefinition, query: SelectQuery<any, any, Row>, state: TableState, driver: 'sqlite' | 'pgsql' | 'mysql' | undefined): SelectQuery<any, any, Row> {
   const direction = state.sort?.direction ?? 'asc';
   let out = query;
   if (state.sort) {
     const ref = definition.columns[state.sort.column]!.ref;
-    out = out.orderBy((eb) => eb.ref(ref), (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast());
+    const computed = driver === 'mysql' && selectionsOf(query).selected.has(ref) ? selectedExpression(query, ref) : undefined;
+    out = out.orderBy(
+      (eb) => computed ?? eb.ref(ref),
+      (order) => (direction === 'asc' ? order.asc() : order.desc()).nullsLast(),
+    );
   }
   return out.orderBy((eb) => eb.ref(definition.key), direction);
 }

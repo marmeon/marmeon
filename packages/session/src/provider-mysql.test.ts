@@ -3,35 +3,29 @@ import { TestClock } from '@marmeon/core/testing';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { HttpServiceProvider } from '@marmeon/http';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { freshMysql } from './__fixtures__/stores.ts';
 import { SessionServiceProvider } from './provider.ts';
 import { createSessionId, sessionKey, SessionStore } from './store.ts';
 import { DatabaseSessionStore } from './stores/database.ts';
 
-// An app cannot select MySQL yet: the default connection is made to answer as one, and everything else (the app's pool, the store's own
-// pool, the provider's checks) is the real thing.
+// An app that selects MySQL with `DB_DRIVER=mysql`: the store the provider makes runs on it, with the app's pool, the store's own pool and
+// the provider's checks.
 describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('SESSION_DRIVER=database on MySQL, with the store the provider makes', () => {
   const clock = new TestClock();
   let app: Application;
   let store: SessionStore;
   let connections: Connections;
   let drop: () => Promise<void>;
-  let restore: () => void;
 
   beforeAll(async () => {
     const fresh = await freshMysql();
     drop = fresh.close;
-    const options = Connections.prototype.options;
-    const spy = vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === 'default' ? ({ driver: 'mysql', url: fresh.url, managed: false, poolMax: 10 } as never) : options.call(this, name);
-    });
-    restore = () => spy.mockRestore();
     app = await createApplication(
       { root: workspaceTempDir('marmeon-sessions-provider-mysql-'), discover: false, providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, SessionServiceProvider] },
       {
-        env: { APP_KEY: generateKey(), SESSION_DRIVER: 'database', SESSION_LIFETIME_MINUTES: '1', SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' },
+        env: { APP_KEY: generateKey(), SESSION_DRIVER: 'database', SESSION_LIFETIME_MINUTES: '1', SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: fresh.url },
         override: (container) => container.instance(Clock, clock),
       },
     );
@@ -43,7 +37,6 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('SESSION_DRIVER
     try {
       await app?.shutdown();
     } finally {
-      restore?.();
       await drop?.();
     }
   });

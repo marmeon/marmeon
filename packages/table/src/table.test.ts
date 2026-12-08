@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { ActiveTable, ByEmailBulkTable, ByEmailTable, drivers, endpoint, GuardedTable, guardedOverride, MEMBERS, MembersTable, SmallExportTable, tableApp, TeamsTable, USERS, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
+import { ActiveTable, ansi, ByEmailBulkTable, ByEmailTable, drivers, endpoint, GuardedTable, guardedOverride, MEMBERS, MembersTable, SmallExportTable, tableApp, TeamsTable, USERS, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
 import { HttpError } from '@marmeon/router';
 import { secret, type Database } from '@marmeon/database';
 import { column, defineTable, filter, type DataTable } from './define.ts';
 import { pageOf } from './test-helpers/attached-page.ts';
 import { DataTables } from './tables.ts';
 import type { TableData } from './client/index.ts';
+
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
 let open: TableTestApp | undefined;
 /** Whether a statement of the app carried a NUL character or half of a surrogate pair as a parameter. */
@@ -56,12 +58,12 @@ describe.each(drivers)('@marmeon/table on %s', (driver) => {
     it('does not select a hidden column — the SQL has visible columns and the key only (the projection)', async () => {
       const application = await app(driver);
       await page(application, ALAN);
-      const selects = application.queries.map((query) => query.sql).filter((text) => /\bfrom\b/i.test(text) && /members/.test(text));
+      const selects = application.queries.map((query) => ansi(query.sql)).filter((text) => /\bfrom\b/i.test(text) && /members/.test(text));
       expect(selects.length).toBeGreaterThan(0);
       for (const text of selects) expect(text, 'the SQL selects a hidden column').not.toMatch(/email/);
       application.queries.length = 0;
       await page(application, ADA);
-      expect(application.queries.some((query) => /"members"\."email" as "email"/.test(query.sql))).toBe(true);
+      expect(application.queries.some((query) => /"members"\."email" as "email"/.test(ansi(query.sql)))).toBe(true);
     });
 
     it('keeps whatever the base query selects itself on the server — only the visible columns reach the props (the props filter)', async () => {
@@ -82,7 +84,7 @@ describe.each(drivers)('@marmeon/table on %s', (driver) => {
       expect(response.status).toBe(200);
       const { members } = JSON.parse(await response.text()) as { members: Members };
       expect(names(members)).toEqual(['Ada', 'Alan', 'Edsger', 'Grace']);
-      const selects = application.queries.map((query) => query.sql).filter((text) => /\bfrom "members"/.test(text));
+      const selects = application.queries.map((query) => ansi(query.sql)).filter((text) => /\bfrom "members"/.test(text));
       expect(selects).toHaveLength(2);
       expect(selects.filter((text) => /"teams"/.test(text))).toHaveLength(1); // the page loads it, the count does not
     });
@@ -106,10 +108,29 @@ describe.each(drivers)('@marmeon/table on %s', (driver) => {
       };
       application.queries.length = 0;
       expect(await sizes('sort=size')).toEqual(['Team three', 'Team two', 'Team one']);
-      expect(application.queries.some((query) => /order by "size" asc/.test(query.sql))).toBe(true);
+      // On MySQL the value is ordered by its own expression: the name inside the test for NULL could read a column of that name. A count is never NULL,
+      // so for this alias the NULL term only keeps the order equal to the one of the other drivers; the tie test below proves the rows.
+      const own = '(select count(*) from "members" where "members"."team_id" = "teams"."id")';
+      const orderBy = () => application.queries.map((query) => /order by .*?(?= limit )/s.exec(ansi(query.sql))?.[0]).filter((clause) => clause !== undefined);
+      expect(orderBy()).toEqual([driver === 'mysql' ? `order by ((${own}) is null) asc, ${own} asc, "teams"."id" asc` : 'order by "size" asc nulls last, "teams"."id" asc']);
+      application.queries.length = 0;
       expect(await sizes('sort=-size')).toEqual(['Team one', 'Team two', 'Team three']);
+      expect(orderBy()).toEqual([driver === 'mysql' ? `order by ((${own}) is null) asc, ${own} desc, "teams"."id" desc` : 'order by "size" desc nulls last, "teams"."id" desc']);
       // Two teams with one admin each: the key breaks the tie, in the same direction.
       expect(await sizes('sort=-admins')).toEqual(['Team two', 'Team one', 'Team three']);
+    });
+
+    it('breaks a tie in the sorted value of the base query by the key, in the same rows on every driver', async () => {
+      const application = await app(driver);
+      await application.connections.get().insertInto('teams').values([{ id: 3, name: 'Team three' }, { id: 4, name: 'Team four' }, { id: 5, name: 'Team five' }]).execute();
+      const names = async (query: string) => {
+        const answer = await application.request(`/teams/1/teams?${query}`, { user: ADA });
+        expect(answer.status).toBe(200);
+        return (JSON.parse(await answer.text()) as { teams: Teams }).teams.rows.map((row) => row.name);
+      };
+      // Teams three, four and five have no member: the same size, so the key orders them, the way the sort goes.
+      expect(await names('sort=size')).toEqual(['Team three', 'Team four', 'Team five', 'Team two', 'Team one']);
+      expect(await names('sort=-size')).toEqual(['Team one', 'Team two', 'Team five', 'Team four', 'Team three']);
     });
 
     it('never selects a hidden value of the base query — not in the SQL, not sortable (400), not exported', async () => {
@@ -119,7 +140,7 @@ describe.each(drivers)('@marmeon/table on %s', (driver) => {
       const { teams } = JSON.parse(await response.text()) as { teams: Teams };
       expect(teams.columns.map((column) => column.name)).toEqual(['name', 'size']);
       expect(teams.rows.every((row) => !Object.hasOwn(row, 'admins'))).toBe(true);
-      const selects = application.queries.map((query) => query.sql).filter((text) => /from "teams"/.test(text));
+      const selects = application.queries.map((query) => ansi(query.sql)).filter((text) => /from "teams"/.test(text));
       expect(selects).toHaveLength(2); // the count and the page
       for (const text of selects) expect(text, 'the SQL selects a hidden value').not.toContain('admins');
       expect((await application.request('/teams/1/teams?sort=admins', { user: ALAN })).status).toBe(400);

@@ -1,31 +1,25 @@
 import { createApplication, type Application } from '@marmeon/core';
 import { Connections, DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 import { Cache, StoreCache } from './cache.ts';
 import { CacheServiceProvider } from './index.ts';
 import { freshMysql } from './__fixtures__/stores.ts';
 
-// An app cannot select MySQL yet: the default connection is made to answer as one, and everything else is the real thing.
+// An app that selects MySQL with `DB_DRIVER=mysql`: the store the provider makes runs on it.
 describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('CACHE_DRIVER=database on MySQL, with the store the provider makes', () => {
   let app: Application;
   let cache: Cache;
   let connections: Connections;
   let drop: () => Promise<void>;
-  let restore: () => void;
 
   beforeAll(async () => {
     const fresh = await freshMysql();
     drop = fresh.close;
-    const options = Connections.prototype.options;
-    const spy = vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === 'default' ? ({ driver: 'mysql', url: fresh.url, managed: false, poolMax: 10 } as never) : options.call(this, name);
-    });
-    restore = () => spy.mockRestore();
     app = await createApplication(
       { root: workspaceTempDir('marmeon-cache-provider-mysql-'), discover: false, providers: [EncryptionServiceProvider, DatabaseServiceProvider, CacheServiceProvider] },
-      { env: { APP_KEY: generateKey(), CACHE_DRIVER: 'database', LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' } },
+      { env: { APP_KEY: generateKey(), CACHE_DRIVER: 'database', LOG_LEVEL: 'silent', DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: fresh.url } },
     );
     connections = app.container.make(Connections);
     cache = app.container.make(Cache);
@@ -35,7 +29,6 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('CACHE_DRIVER=d
     try {
       await app?.shutdown();
     } finally {
-      restore?.();
       await drop?.();
     }
   });

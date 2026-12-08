@@ -1876,7 +1876,7 @@ From 0.3 there is no automatic way to the tables of the starter kit and to `sign
 
 ### MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the stores work once it can. Every store of this page runs on it, with the same guarantees as on Postgres: a link, a code or a sign-in is used once, however many requests present it, and a session that ended stores nothing.
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the stores work on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). Every store of this page runs on it, with the same guarantees as on Postgres: a link, a code or a sign-in is used once, however many requests present it, and a session that ended stores nothing.
 
 - MySQL has no `RETURNING`. Ending the sign-ins of an account after a copied remember-me cookie locks the account's rows, then deletes exactly those, in one transaction: of several requests that replay the cookie, the one that deleted the row the cookie belongs to reports the theft. A new API token is read back by the id the insert generated.
 - A change of address locks the account's row of `email_changes` first (`SELECT … FOR UPDATE`), then inserts the change, or updates the row it found. The check of the session key is part of the statement that writes, so a key that has changed writes nothing and the call answers `undefined`. Two requests of an account that has no change yet both insert, and the second one runs again after the first has committed. The store reads the change back by the account and the hash of the token it just made, and never decides on the number of rows a statement reports.

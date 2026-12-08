@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { drivers, endpoint, filterOptions, TeamFilterTable, tableApp, USERS, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
+import { ansi, drivers, endpoint, filterOptions, TeamFilterTable, tableApp, USERS, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
 import { Database } from '@marmeon/database';
 import { runMigration } from '@marmeon/database/internal';
 import { column, defineTable, filter, type DataTable } from './define.ts';
 import { pageOf } from './test-helpers/attached-page.ts';
 import { DataTables } from './tables.ts';
 import type { TableData } from './client/index.ts';
+
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
 
 let open: TableTestApp | undefined;
 afterEach(async () => {
@@ -157,7 +159,7 @@ describe.each(drivers)('filters by a relation and by options per request on %s',
       await teams(application, ADA, 'filter[ada]=Ada');
       const has = application.queries.filter((query) => /exists/i.test(query.sql));
       expect(has.length).toBeGreaterThan(0);
-      for (const query of has) expect(query.sql).toMatch(/"members"\."name"\s*=/);
+      for (const query of has) expect(ansi(query.sql)).toMatch(/"members"\."name"\s*=/);
     });
 
     it('compares a text value with an integer key by the default column id, on either database', async () => {

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { ModuleDefinition } from '@marmeon/core';
 import { CompiledQuery, Kysely, sql, SqliteDialect, type DatabaseConnection, type QueryResult } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { appOf, driversWithMysql, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { appOf, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
@@ -40,7 +40,7 @@ async function sharedDatabase(driver: 'sqlite' | 'pgsql' | 'mysql', { managed = 
 }
 
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
-describe.each(driversWithMysql)('schema metadata on %s', (driver) => {
+describe.each(drivers)('schema metadata on %s', (driver) => {
   let connections: Connections;
   let open: () => Connections;
   let drop: () => Promise<void>;
@@ -159,7 +159,7 @@ describe.each(driversWithMysql)('schema metadata on %s', (driver) => {
 
 // A database another tool manages (`managed: false`): the schema is read from the catalog, and a change to it makes what was loaded stale.
 // Also runs on MySQL.
-describe.each(driversWithMysql)('schema metadata of a connection another tool manages, on %s', (driver) => {
+describe.each(drivers)('schema metadata of a connection another tool manages, on %s', (driver) => {
   let connections: Connections;
   let open: () => Connections;
   let drop: () => Promise<void>;

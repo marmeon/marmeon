@@ -7,11 +7,13 @@ import { Migrator, type Connections } from './index.ts';
 import type { Seeding } from './seeders.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const fixtures = (name: string) => new URL(`./__fixtures__/migrations/${name}/`, import.meta.url);
 const auth: ModuleDefinition = { name: 'auth', migrations: fixtures('auth') };
 const root = workspaceTempDir('marmeon-migrate-relations-');
 
-function setup(connections: Connections, driver: 'sqlite' | 'pgsql', fixture: string) {
+function setup(connections: Connections, driver: 'sqlite' | 'pgsql' | 'mysql', fixture: string) {
   const app = { modules: [auth, { name: 'files', migrations: fixtures(fixture) }], root, container: { has: () => false } } as unknown as Application;
   const migrator = new Migrator(app, connections);
   const generator = typeGenerator(app, driver);

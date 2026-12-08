@@ -1,7 +1,7 @@
 import { TestClock } from '@marmeon/core/testing';
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import { define, UserFactory } from './__fixtures__/factories.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Factories, Migrator, Repository, type Connections } from './index.ts';
@@ -36,7 +36,7 @@ const DAY = 86_400_000;
 const at = (value: unknown) => new Date(value as string).getTime();
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('stamping with the app clock on %s', (driver) => {
+describe.each(drivers)('stamping with the app clock on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let users: UserRepository;
@@ -187,7 +187,7 @@ describe.each(driversWithMysql)('stamping with the app clock on %s', (driver) =>
   });
 });
 
-describe.each(driversWithMysql)('stamping without an app clock on %s', (driver) => {
+describe.each(drivers)('stamping without an app clock on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 
@@ -208,7 +208,7 @@ describe.each(driversWithMysql)('stamping without an app clock on %s', (driver) 
   });
 });
 
-describe.each(driversWithMysql)('a factory definition reading now() without an app clock on %s', (driver) => {
+describe.each(drivers)('a factory definition reading now() without an app clock on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 

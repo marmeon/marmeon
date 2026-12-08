@@ -1,7 +1,7 @@
 import { TestClock } from '@marmeon/core/testing';
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { compareKeys } from './repository.ts';
 import { isUniqueViolation, Migrator, Repository, sql, type Connections } from './index.ts';
@@ -23,7 +23,7 @@ const modules: ModuleDefinition[] = [
 const people = (count: number, prefix = 'person') => Array.from({ length: count }, (_, index) => ({ name: `Person ${index}`, email: `${prefix}-${index}@example.com` }));
 const START = Date.parse('2031-03-04T05:06:07.089Z');
 
-describe.each(driversWithMysql)('Repository.insertMissing() on %s', (driver) => {
+describe.each(drivers)('Repository.insertMissing() on %s', (driver) => {
   let scenarios = 0;
   let connections: Connections;
   let close: () => Promise<void>;
@@ -307,7 +307,7 @@ describe.each(driversWithMysql)('Repository.insertMissing() on %s', (driver) => 
   });
 });
 
-describe.each(driversWithMysql)('Repository.insertMany() and tryInsertMany() with returning on %s', (driver) => {
+describe.each(drivers)('Repository.insertMany() and tryInsertMany() with returning on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let users: UserRepository;

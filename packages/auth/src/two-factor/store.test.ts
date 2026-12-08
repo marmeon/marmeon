@@ -1,7 +1,7 @@
 import { SystemClock } from '@marmeon/core';
 import { secret, type Connections } from '@marmeon/database';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
+import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
 import { expectUnchanged, optionsFor, setCases, setsOf, snapshot } from '../__fixtures__/table-sets.ts';
 import { RECOVERY_CODES_TABLE, TWO_FACTOR_TABLE, TwoFactorStore, type RecoveryCodeTable, type TwoFactorTable } from './store.ts';
 
@@ -214,7 +214,7 @@ describe.each(setCases)('TwoFactorStore on %s, on the %s tables', (driver, setNa
   });
 });
 
-describe.each(driversWithMysql)('TwoFactorStore on tables of its own on %s', (driver) => {
+describe.each(drivers)('TwoFactorStore on tables of its own on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   const tables = { twoFactor: 'office_two_factor_authentications', recoveryCodes: 'office_two_factor_recovery_codes' };

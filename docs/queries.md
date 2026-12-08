@@ -154,7 +154,7 @@ export class NoteSearch {
 }
 ```
 
-The pattern escapes `!`, `%` and `_` with `!` and names it in `escape '!'`. Do not use a backslash there: MySQL reads a backslash in text as its own escape, so `escape '\'` is an unterminated string on it. MySQL cannot be selected yet, see [MySQL](database.md#mysql).
+The pattern escapes `!`, `%` and `_` with `!` and names it in `escape '!'`. Do not use a backslash there: MySQL reads a backslash in text as its own escape, so `escape '\'` is an unterminated string on it.
 
 `sql` is Kysely's template, so your app needs no import of Kysely itself. A value in the template, such as `${pattern}`, is sent
 as a parameter and never becomes part of the SQL text. `sql.raw()` is the exception: it puts a string into the SQL as it is, so
@@ -310,7 +310,7 @@ The columns need not be unique, so two matching rows do not throw: the first one
 
 #### Pages and row locks on MySQL
 
-[MySQL cannot be selected yet](database.md#mysql); what follows is what the framework's own tests run against. MySQL has no `NULLS FIRST` or
+[MySQL](database.md#mysql) (MariaDB is not supported) has no `NULLS FIRST` or
 `NULLS LAST`, so the connection writes `nullsLast()` as a test for NULL followed by the column: `order by (col is null) asc, col asc`, and
 `nullsFirst()` as `(col is null) desc`. The rows come in the order Postgres gives them, and `cursorPaginate()` pages through a nullable
 column the same way on both. A timestamp in a cursor goes through the same rewrite as any other timestamp text, so rows with equal
@@ -387,7 +387,7 @@ if (!created.ok) {
 name, so its columns are exact. An index from raw SQL that no migration describes is read from what the driver reports: the
 index's name on SQLite, and on Postgres when the error has no `detail`. Its columns are the column names that occur in that name,
 so a word of the name that is also a column can be counted. Name such an index `{table}_{columns}_unique`, or describe it in a
-migration. MySQL cannot be selected yet; when it can, its error names only the index, so `columns` is empty for an index that no migration
+migration. On MySQL its error names only the index, so `columns` is empty for an index that no migration
 describes. `tryUpdate()` reports `columns` the same way. The starter kit registers a user this way:
 
 ```ts title="modules/auth/UserRepository.ts"
@@ -448,7 +448,7 @@ The web-app's `lab` module seeds a survey's questions this way (`SurveyRepositor
 
 #### Writing on MySQL
 
-MySQL cannot be selected yet; what follows is what the framework's own tests run against. MySQL has no `RETURNING`, so `insert()` and
+MySQL has no `RETURNING`, so `insert()` and
 `tryInsert()` write the row and read it back by its primary key, in one transaction (a savepoint inside one). The key is the id in the
 answer to the insert, the key the row names, or, for a UUIDv7 column, a UUIDv7 that the repository draws in the layout of the column's
 default from the host's clock. `update()` and `tryUpdate()` count the rows the statement matched (an update that changes nothing counts
@@ -716,7 +716,7 @@ callback or anywhere else, is your query: soft-deleted rows are not filtered the
 
 ### Relations on MySQL
 
-MySQL cannot be selected yet (see [MySQL](database.md#mysql)); what follows is what the framework's own tests run against. `with()`, `withCount()` and
+On MySQL (see [MySQL](database.md#mysql)), `with()`, `withCount()` and
 `whereHas()` give the same values as on Postgres, in one statement. MySQL orders the keys inside a relation's JSON objects itself, so the key order of a row can differ from Postgres.
 MySQL's JSON aggregate keeps no order, so a relation that loads a list and has an `orderBy()` carries each row's place in that order under the key `__marmeon_position`;
 Marmeon sorts the list in JavaScript and removes the key before the rows reach you. A `limit()` in the callback cuts the list as it does elsewhere, and under `distinct()` equal rows
@@ -899,7 +899,7 @@ The migrator records which module's migration created each table. That record is
 
 | Function | Says |
 | --- | --- |
-| `isUniqueViolation(error)` | Whether the error is a unique violation, on SQLite and Postgres, and on MySQL once it can be selected. |
+| `isUniqueViolation(error)` | Whether the error is a unique violation, on SQLite, Postgres and MySQL. |
 | `uniqueViolationColumns(error)` | The violated index's columns, as far as the driver names them. |
 | `missingTable(error)` | The table a statement could not find, or `undefined`. |
 

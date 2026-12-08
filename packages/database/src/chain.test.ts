@@ -3,7 +3,7 @@ import type { ModuleDefinition } from '@marmeon/core';
 import { DummyDriver, expressionBuilder, Kysely, SqliteAdapter, SqliteIntrospector, SqliteQueryCompiler, type KyselyPlugin, type SelectQueryBuilder } from 'kysely';
 import { jsonArrayFrom as pgArrayFrom } from 'kysely/helpers/postgres';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { appOf, driversWithMysql, freshDatabase, silent, unfresh } from './__fixtures__/databases.ts';
+import { appOf, drivers, freshDatabase, silent, unfresh } from './__fixtures__/databases.ts';
 import { testEncrypter } from './__fixtures__/encrypter.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
@@ -31,7 +31,7 @@ class UserRepository extends Repository<'users', FixtureTables> {
 }
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('loading relations on %s', (driver) => {
+describe.each(drivers)('loading relations on %s', (driver) => {
   let options: ConnectionOptions;
   let drop: () => Promise<void>;
   let connections: Connections;

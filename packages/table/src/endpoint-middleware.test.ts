@@ -2,6 +2,8 @@ import { defineRoutes, everyone, Router } from '@marmeon/router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { drivers, endpoint, endpointTrace, ProbedTable, tableApp, traced, type TableTestApp } from './__fixtures__/app.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 const ADA = 1; // admin of team 1: acts and exports
 const ALAN = 2; // may not export
 

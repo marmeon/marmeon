@@ -1,4 +1,4 @@
-import { AliasNode, IdentifierNode, type KyselyPlugin, type RootOperationNode } from 'kysely';
+import { AliasNode, IdentifierNode, type Expression, type KyselyPlugin, type OperationNode, type RootOperationNode } from 'kysely';
 import { isSecretSelection } from './secret-guard.ts';
 import type { SelectQuery } from './builder.ts';
 
@@ -13,6 +13,20 @@ export function selectionsOf(query: SelectQuery<any, any, any>): { selected: Rea
     if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) (isSecretSelection(selection) ? secret : selected).add(selection.alias.name);
   }
   return { selected, secret };
+}
+
+/**
+ * The expression a query selects under `name` (without the alias), to order by in place of the name: MySQL may read a column of that
+ * name instead of the alias inside the NULL test of `nullsLast()`, which the expression itself cannot be mistaken for. `undefined`
+ * when the query does not select `name` under an alias (a `secret()` is none), or selects it more than once.
+ */
+export function selectedExpression(query: SelectQuery<any, any, any>, name: string): Expression<unknown> | undefined {
+  const found: OperationNode[] = [];
+  for (const { selection } of query.toOperationNode().selections ?? []) {
+    if (AliasNode.is(selection) && IdentifierNode.is(selection.alias) && selection.alias.name === name && !isSecretSelection(selection)) found.push(selection.node);
+  }
+  const [node] = found;
+  return found.length === 1 && node !== undefined ? { expressionType: undefined, toOperationNode: () => node } : undefined;
 }
 
 /** The query without the values it selects under these names — whatever builds on it, as a subquery too. */

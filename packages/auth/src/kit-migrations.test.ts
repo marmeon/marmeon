@@ -2,7 +2,7 @@ import { SystemClock, type Application } from '@marmeon/core';
 import { Migrator, sql, type Connections } from '@marmeon/database';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
+import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { newAppKit } from './__fixtures__/kit.ts';
 import { PASSKEYS_TABLE, PasskeyStore } from './passkeys/store.ts';
 
@@ -13,7 +13,7 @@ const AUTH_TABLES = ['email_changes', 'passkeys', 'password_reset_tokens', 'pers
 const tablesOf = async (connections: Connections): Promise<string[]> =>
   (await connections.get<any>().introspection.getTables()).map((table: { name: string }) => table.name).filter((name: string) => !name.includes('migration')).sort();
 
-describe.each(driversWithMysql)('the starter kit migrations of a new app on %s', (driver) => {
+describe.each(drivers)('the starter kit migrations of a new app on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let kit: URL;

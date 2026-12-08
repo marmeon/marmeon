@@ -5,7 +5,7 @@ import { SystemClock } from '@marmeon/core';
 import { secret as secretColumn, type Connections } from '@marmeon/database';
 import type { HttpContext } from '@marmeon/http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { driversWithMysql, migratedConnections } from './__fixtures__/databases.ts';
+import { drivers, migratedConnections } from './__fixtures__/databases.ts';
 import { abilities, authenticate } from './middleware.ts';
 import { ACCESS_TOKEN_TABLE, DatabaseAccessTokens, hashToken, parseAccessToken, tokenCan, type AccessTokenTable, type WithToken } from './tokens.ts';
 import type { AuthUserId } from './user.ts';
@@ -15,7 +15,7 @@ import { openRoutes } from './test-helpers/open-routes.ts';
 
 const checksumOf = (value: string) => crc32(value).toString(16).padStart(8, '0');
 
-describe.each(driversWithMysql)('API tokens on %s', (driver) => {
+describe.each(drivers)('API tokens on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let tokens: DatabaseAccessTokens;

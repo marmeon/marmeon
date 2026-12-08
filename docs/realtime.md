@@ -360,7 +360,7 @@ migration.
 
 ### MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` driver works once it can. MySQL has no `RETURNING`,
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the `database` driver works on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). MySQL has no `RETURNING`,
 so a hint's id is the insert id of its statement, and the id column is `AUTO_INCREMENT`. A process finds a table made anew (`migrate:fresh`)
 by reading the table's counter, which is the next id, on one connection that turns off MySQL's cache of table statistics first. A counter it
 cannot read counts as "not made anew". The prune reads the ids of the rows it removes first (a read that locks nothing), then deletes them by id, and it runs a delete again when InnoDB picked it as a deadlock victim (three runs at most). InnoDB can make a lower id visible after a higher one, and the poller asks again for such an id, as it does on Postgres.

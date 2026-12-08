@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { drivers, freshConnections, withMysql } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, MYSQL_URL, otherDrivers } from './__fixtures__/databases.ts';
 import { Blueprint, ForeignIdColumn, Migrator, type Connections } from './index.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
 
@@ -55,7 +55,7 @@ describe.each(drivers)('a guessed table on %s', (driver) => {
   });
 });
 
-describe.each(drivers)('UUIDv7 columns on %s', (driver) => {
+describe.each(otherDrivers)('UUIDv7 columns on %s', (driver) => {
   const V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const timeOf = (uuid: string) => Number.parseInt(uuid.replaceAll('-', '').slice(0, 12), 16);
   let connections: Connections;
@@ -122,7 +122,7 @@ describe.each(drivers)('UUIDv7 columns on %s', (driver) => {
 });
 
 // MySQL runs in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL. There is no RETURNING there: the ids are read back with a select.
-withMysql('UUIDv7 columns on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('UUIDv7 columns on MySQL', () => {
   const V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const timeOf = (uuid: string) => Number.parseInt(uuid.replaceAll('-', '').slice(0, 12), 16);
   let connections: Connections;

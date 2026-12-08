@@ -97,7 +97,7 @@ works too. The [database](database.md#more-connections) page shows how to define
 
 ### MySQL
 
-MySQL cannot be selected yet ([MySQL](database.md#mysql)); this is how the `database` driver works once it can. The cache has no
+Select MySQL with `DB_DRIVER=mysql` ([MySQL](database.md#mysql)); this is how the `database` driver works on it. MariaDB is not supported ([D28](errors.md#server-error-codes)). The cache has no
 transactions on its own connection, and MySQL reports an upsert that changed nothing as a write. So the cache never decides on
 the affected rows of an upsert. An `add` and a lock delete the expired row, then insert. A duplicate key on `add` means the key
 is taken. On a lock it means the lock is held: its owner extends it and gets `true`, anyone else gets `false`. When InnoDB picks one

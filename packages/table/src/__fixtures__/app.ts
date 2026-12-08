@@ -17,12 +17,17 @@ import './schema.ts';
 
 /** Postgres runs when `MARMEON_TEST_PGSQL_URL` is set (`pnpm test:pgsql`). */
 export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
-export const drivers = PGSQL_URL ? (['sqlite', 'pgsql'] as const) : (['sqlite'] as const);
-/** MySQL runs when the variable named in `test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test. */
+/**
+ * MySQL runs when the variable of `pnpm test:mysql` is set. Spelled in parts: a file that only imports this module is not a MySQL test. The
+ * test files that use `drivers` name the variable themselves, which is what selects them for the MySQL project.
+ */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
-/** The drivers of a suite that also runs on MySQL: the file that uses it names the variable of `test:mysql` itself. */
-export const driversWithMysql = MYSQL_URL ? ([...drivers, 'mysql'] as const) : drivers;
-export type TestDriver = (typeof driversWithMysql)[number];
+/** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+export type TestDriver = (typeof drivers)[number];
+
+/** A statement's text with MySQL's backticks written as the double quotes of the other drivers, for a test that matches the names in it. */
+export const ansi = (sql: string): string => sql.replaceAll('`', '"');
 
 const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent } as unknown as Logger;
@@ -1036,18 +1041,16 @@ async function freshDatabase(driver: TestDriver): Promise<{ env: Record<string, 
 }
 
 /**
- * A new MySQL database, dropped by `drop()`. An app cannot select MySQL yet, so the app runs on SQLite's settings and the `Connections`
- * override in `tableApp` puts the MySQL connection in its place.
+ * A new MySQL database, dropped by `drop()`: the app selects it with `DB_DRIVER=mysql` and the address of the database.
  */
-async function freshMysqlDatabase(): Promise<{ env: Record<string, string>; drop: () => Promise<void>; url: string }> {
+async function freshMysqlDatabase(): Promise<{ env: Record<string, string>; drop: () => Promise<void> }> {
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const admin = new Connections({ connections: { default: { driver: 'mysql', url: MYSQL_URL!, poolMax: 1, managed: false } }, root: '/', logger: silent });
   await sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin.get());
   const url = new URL(MYSQL_URL!);
   url.pathname = `/${name}`;
   return {
-    env: { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' },
-    url: url.href,
+    env: { DB_MANAGED: 'false', DB_DRIVER: 'mysql', DB_URL: url.href, DB_POOL_MAX: '3' },
     drop: async () => {
       await sql`drop database ${sql.id(name)}`.execute(admin.get());
       await admin.destroy();
@@ -1091,10 +1094,6 @@ export async function tableApp(driver: TestDriver, options: { readonly translato
   }, {
     env: { ...database.env, APP_KEY: KEY, NODE_ENV: 'test', LOG_LEVEL: 'silent' },
     override: (container) => {
-      // The provider refuses MySQL for an app: the app's connections are built here.
-      if (database.url !== undefined) {
-        container.singleton(Connections, (c) => new Connections({ connections: { default: { driver: 'mysql', url: database.url!, poolMax: 3, managed: false } }, root: c.make(Application).root, logger: silent, app: c.make(Application), now: () => c.make(Clock).now() }));
-      }
       container.instance(Logger, silent);
       container.instance(Recorder, recorder);
       // A translator speaking the request's `x-test-locale` (English without it).

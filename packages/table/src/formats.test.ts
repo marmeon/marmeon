@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readCsv } from './csv-read.ts';
 import { drivers, endpoint, LedgerTable, tableApp, type TableTestApp, type TestDriver } from './__fixtures__/app.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 let open: TableTestApp | undefined;
 afterEach(async () => {
   vi.useRealTimers();
@@ -21,8 +23,8 @@ async function seed(application: TableTestApp, driver: TestDriver): Promise<void
     .get()
     .insertInto('ledger')
     .values([
-      { id: 1, note: 'Say "hi",\nthere', qty: 3, amount: '-12.50', paid: true, booked_at: '2026-10-06T12:00:00.000Z', meta: meta({ a: 1, list: ['x', null] }), formula: '=HYPERLINK("http://evil.example","x")' },
-      { id: 2, note: 'Zoë', qty: -7, amount: '1234.00', paid: false, booked_at: '2026-01-02T03:04:05.000Z', meta: meta({}), formula: "-1+cmd|' /C calc'!A0" },
+      { id: 1, note: 'Say "hi",\nthere', qty: 3, amount: '-12.50', paid: true, booked_at: new Date('2026-10-06T12:00:00.000Z'), meta: meta({ a: 1, list: ['x', null] }), formula: '=HYPERLINK("http://evil.example","x")' },
+      { id: 2, note: 'Zoë', qty: -7, amount: '1234.00', paid: false, booked_at: new Date('2026-01-02T03:04:05.000Z'), meta: meta({}), formula: "-1+cmd|' /C calc'!A0" },
     ] as never)
     .execute();
 }

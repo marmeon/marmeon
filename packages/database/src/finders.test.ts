@@ -1,6 +1,6 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from 'vitest';
-import { driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections } from './__fixtures__/databases.ts';
 import './__fixtures__/relations.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { Migrator, RecordNotFoundError, Repository, type Connections, type Json, type Connection, type QueryEvent } from './index.ts';
@@ -25,7 +25,7 @@ class ApiKeyRepository extends Repository<'api_keys', FixtureTables> {
 }
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('finders of a repository on %s', (driver) => {
+describe.each(drivers)('finders of a repository on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let db: Connection<FixtureTables>;

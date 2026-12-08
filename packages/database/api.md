@@ -81,7 +81,7 @@ export type ConnectionDefinitionOptions = {
     readonly driver: 'sqlite';
     readonly database: string;
     readonly managed?: boolean | undefined;
-} | PostgresConnectionOptions;
+} | PostgresConnectionOptions | MysqlConnectionOptions;
 // ConnectionOptions
 export type ConnectionOptions = {
     readonly driver: 'sqlite';
@@ -341,6 +341,19 @@ export type ModuleDatabase<All, Owners, Exposed, M extends string, Foreign = {}>
 export type ModuleTables<All, Owners, Exposed, M extends string, Foreign = {}> = OwnedTables<All, Owners, M> & ExposedToOthers<All, Owners, Exposed, M> & ForeignTables<Foreign>;
 // Modules
 export interface Modules {
+}
+// MysqlConnectionOptions
+export interface MysqlConnectionOptions {
+    readonly driver: 'mysql';
+    readonly url?: string | undefined;
+    readonly host?: string | undefined;
+    readonly port?: number | undefined;
+    readonly database?: string | undefined;
+    readonly username?: string | undefined;
+    readonly password?: string | undefined;
+    readonly poolMax?: number | undefined;
+    readonly infrastructurePoolMax?: number | undefined;
+    readonly managed?: boolean | undefined;
 }
 // NewRow
 export type NewRow<T extends keyof Tables> = NewRowOf<Tables[T]>;
@@ -923,11 +936,11 @@ interface SelectQueryBuilder<DB, TB extends keyof DB, O> {
 // DB_POOL_MAX
 `DB_POOL_MAX` = `10`
 // DB_PORT
-`DB_PORT` = `5432`
+`DB_PORT` — optional
 // DB_URL
 `DB_URL` — optional
 // DB_USERNAME
-`DB_USERNAME` = `"postgres"`
+`DB_USERNAME` — optional
 ```
 
 ## Commands

@@ -4,7 +4,7 @@ import type { Application } from '@marmeon/core';
 import { DummyDriver, Kysely, MysqlAdapter, MysqlIntrospector, MysqlQueryCompiler, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql, type RawBuilder } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../scripts/test/temp-dir.js';
-import { drivers, freshConnections, PGSQL_URL, type TestDriver } from '../__fixtures__/databases.ts';
+import { freshConnections, PGSQL_URL, type TestDriver, otherDrivers } from '../__fixtures__/databases.ts';
 import type { Connections } from '../connections.ts';
 import { Migrator } from '../index.ts';
 import { runMigration } from '../migrations/run.ts';
@@ -12,7 +12,7 @@ import type { Blueprint } from './blueprint.ts';
 import { assertNamesFitPgsql, executePlan, pgsqlCompared, pgsqlCuts, pgsqlNames, planOf, type PlanStep } from './plan.ts';
 import { Schema, SchemaError } from './schema.ts';
 
-describe.each(drivers)('the plan of a migration on %s', (driver: TestDriver) => {
+describe.each(otherDrivers)('the plan of a migration on %s', (driver: TestDriver) => {
   let connections: Connections;
   let close: () => Promise<void>;
 

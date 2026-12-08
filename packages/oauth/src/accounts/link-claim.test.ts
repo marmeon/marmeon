@@ -20,6 +20,8 @@ import { SocialAccounts } from './social-accounts.ts';
 import { SocialAccountStore } from './store.ts';
 import { SocialUserProvider } from './users.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 // The real `claimTransaction`, wrapped so that a test sees what link() hands it.
 const claimed = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock('@marmeon/auth/internal', async (importOriginal) => {
@@ -158,7 +160,6 @@ const routes = defineRoutes((Root) => {
   Route.post('/status', Status);
 });
 
-// Not run on MySQL yet: MySQL cannot be selected, so no booted app runs on it; the claim's own MySQL cases live in the auth package's tests.
 describe.each(drivers)('SocialAccounts.link() under the claim of the account, on a booted app on %s', (driver) => {
   let app: Application;
   let dropDatabase = async () => {};

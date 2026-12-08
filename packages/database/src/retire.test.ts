@@ -3,7 +3,7 @@ import type { ModuleDefinition } from '@marmeon/core';
 import { sql, type Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { tempDir, workspaceTempDir } from '../../../scripts/test/temp-dir.js';
-import { appOf as fakeApp, driversWithMysql, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { appOf as fakeApp, drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import type { ConnectionOptions } from './config.ts';
 import { Connections, Migrator } from './index.ts';
 import { dropAllTables } from './migrations/drop-all.ts';
@@ -17,7 +17,7 @@ const root = workspaceTempDir('marmeon-retire-');
 
 // A release retires columns and runs `migrate`; the process of the release before keeps serving, and still reads and writes them.
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('a retired column on %s', (driver) => {
+describe.each(drivers)('a retired column on %s', (driver) => {
   let options: ConnectionOptions;
   let drop: () => Promise<void>;
   const opened: Connections[] = [];

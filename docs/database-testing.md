@@ -32,7 +32,7 @@ Each test worker of Vitest gets a database of its own, so tests that run in para
 - **Postgres:** a database next to the configured one, named `<database>_test_<app>_<process>_<thread>`. The test run drops and creates it,
   and drops the ones of this app whose worker process is gone, so the database's user needs the right to create and drop databases. The name includes a hash of the host name and the app's directory, so runs on hosts with different host names never drop each other's databases. Two containers with the same fixed host name and the same app directory on one server can take each other's worker processes for dead and drop each other's databases. Give each container its own `MARMEON_TEST_DATABASE_TAG` to prevent it. It is a process environment variable, not read from `.env.test`, and it becomes part of the database name, so keep it short: a name has 63 bytes on Postgres and 64 characters on MySQL.
   Databases left by an earlier naming (`<database>_test_…` ending in a single number) are not removed automatically; drop them by hand.
-- **MySQL:** the same naming, within MySQL's 64 characters. [MySQL cannot be selected yet](database.md#mysql), so no test app runs on it. The database that `DB_URL` names must exist; there is no fallback database as on Postgres. The test run creates the worker's database as `utf8mb4` with the `utf8mb4_0900_bin` collation, so the user of `DB_URL` needs the right to create and drop databases. With `database: 'isolated'`, the tables are emptied with `truncate table` on one connection with foreign key checks off, so the user also needs `DROP` on them. A trigger that refuses `delete` does not stop it, and the `AUTO_INCREMENT` counters start again. `migrations` and the migrator's other tables stay. The query builder's schema changes (`createTable()`, `alterTable()`, …) inside a refreshed test are refused with [D30](errors.md#server-error-codes). A schema change written as `sql` text is not refused. MySQL commits the test's transaction at it, so the rows the test wrote stay. When the next test app with a database opens, the run empties the worker's database first; the table the schema change made stays. This also holds when the test closed its connections itself.
+- **MySQL:** the same naming, within MySQL's 64 characters. A test app runs on it with `DB_DRIVER=mysql` ([MySQL](database.md#mysql); MariaDB is not supported). The database that `DB_URL` names must exist; there is no fallback database as on Postgres. The test run creates the worker's database as `utf8mb4` with the `utf8mb4_0900_bin` collation, so the user of `DB_URL` needs the right to create and drop databases. With `database: 'isolated'`, the tables are emptied with `truncate table` on one connection with foreign key checks off, so the user also needs `DROP` on them. A trigger that refuses `delete` does not stop it, and the `AUTO_INCREMENT` counters start again. `migrations` and the migrator's other tables stay. The query builder's schema changes (`createTable()`, `alterTable()`, …) inside a refreshed test are refused with [D30](errors.md#server-error-codes). A schema change written as `sql` text is not refused. MySQL commits the test's transaction at it, so the rows the test wrote stay. When the next test app with a database opens, the run empties the worker's database first; the table the schema change made stays. This also holds when the test closed its connections itself.
 
 Each test file starts with a fresh database: before its first refreshed test, the file's worker drops its database, creates it
 and runs the migrations. Then each test app pins one connection of the `default` database connection and runs every query on it,
@@ -101,7 +101,7 @@ repository's `tryInsert()` does the same for a taken unique value and hands it b
 checks the `ok` of the result. Under `database: 'isolated'` every statement commits for real and a refusal stands alone, as in production, but that
 mode is slower.
 
-Under `database: 'refresh'` on MySQL ([it cannot be selected yet](database.md#mysql)), a deadlock with a writer on another connection rolls back the test's whole transaction. The test gets the
+Under `database: 'refresh'` on MySQL, a deadlock with a writer on another connection rolls back the test's whole transaction. The test gets the
 deadlock error itself, even where Marmeon runs work again after a deadlock outside a test, and the statements that follow are refused with
 [D24](errors.md#server-error-codes). Under `database: 'isolated'` every statement commits for real, and the work runs again as in production.
 
@@ -395,7 +395,7 @@ const attributes = app.factory(NoteFactory).make();
 `create()` inserts the rows and resolves with them as stored, with their ids and defaults. `count(n)` makes `n` rows, and
 `create()` then resolves with an array. `state(name)` applies a named state, and `state({ … })` a set of attributes. `make()`
 returns the attributes without inserting anything. `factory(UserFactory)` in a definition creates the related row first and puts
-its id in the column, with `create()`. `make()` creates no related row and leaves that column as the pending factory. On MySQL (which cannot be selected yet), `create()` reads each row back by its primary key and refuses a table without a primary key with [D29](errors.md#server-error-codes) before it creates a related row, and a key value it cannot read back by when its row is written; see [Writing on MySQL](queries.md#writing-on-mysql). The
+its id in the column, with `create()`. `make()` creates no related row and leaves that column as the pending factory. On MySQL, `create()` reads each row back by its primary key and refuses a table without a primary key with [D29](errors.md#server-error-codes) before it creates a related row, and a key value it cannot read back by when its row is written; see [Writing on MySQL](queries.md#writing-on-mysql). The
 [seeding](seeding.md#defining-factories) page explains how to write factories.
 
 The starter kit's `UserFactory` makes users with a confirmed address and the password `password`. Its `unverified` state makes a
@@ -551,7 +551,7 @@ app, with or without the generated module, finds the worker's database as it was
 data that outlives one app uses a database of its own as above.
 
 The recipe and the behaviour of `database: 'refresh'` above hold on SQLite and on Postgres alike. On Postgres, make the test's own database with
-`create database` on the server and drop it when the test ends. MySQL is not covered here.
+`create database` on the server and drop it when the test ends; that step is Postgres-only, SQLite takes a file of its own. On MySQL the builder's schema changes are refused (D30) and a schema change in `sql` text commits (see the MySQL bullet of [how the database is reset](#how-the-database-is-reset)), so a test of a migration uses a database of its own there as well: point `DB_URL` at one you create and drop yourself.
 
 ## Running the tests on Postgres
 

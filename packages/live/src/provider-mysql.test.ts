@@ -9,21 +9,15 @@ import { freshMysql, silent } from './__fixtures__/database.ts';
 import { LiveBackend, type LiveMessage } from './backend.ts';
 import { Broadcaster, LiveServiceProvider } from './index.ts';
 
-// An app cannot select MySQL yet: the default connection is made to answer as one, and everything else is the real thing.
+// An app that selects MySQL with `DB_DRIVER=mysql`: the store the provider makes runs on it.
 describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('LIVE_DRIVER=database on MySQL, with the backend the provider makes', () => {
   let app: Application;
   let drop: () => Promise<void>;
-  let restore: () => void;
 
   beforeAll(async () => {
     const fresh = await freshMysql();
     drop = fresh.drop;
     const url = (fresh.target as { url: string }).url;
-    const options = Connections.prototype.options;
-    const spy = vi.spyOn(Connections.prototype, 'options').mockImplementation(function (this: Connections, name?: string) {
-      return (name ?? 'default') === 'default' ? ({ driver: 'mysql', url, managed: false, poolMax: 10 } as never) : options.call(this, name);
-    });
-    restore = () => spy.mockRestore();
     app = await createApplication(
       {
         root: workspaceTempDir('marmeon-live-provider-mysql-'),
@@ -31,7 +25,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('LIVE_DRIVER=da
         providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, SessionServiceProvider, LiveServiceProvider],
       },
       {
-        env: { APP_KEY: generateKey(), NODE_ENV: 'test', LIVE_DRIVER: 'database', LIVE_POLL_MILLISECONDS: '50', SESSION_DRIVER: 'memory', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', DB_MANAGED: 'false' },
+        env: { APP_KEY: generateKey(), NODE_ENV: 'test', LIVE_DRIVER: 'database', LIVE_POLL_MILLISECONDS: '50', SESSION_DRIVER: 'memory', DB_DRIVER: 'mysql', DB_URL: url, DB_MANAGED: 'false' },
         override: (container) => container.instance(Logger, silent),
       },
     );
@@ -41,7 +35,6 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('LIVE_DRIVER=da
     try {
       await app?.shutdown();
     } finally {
-      restore?.();
       await drop?.();
     }
   });

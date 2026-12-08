@@ -1,7 +1,7 @@
 import { sql, type Generated, type Kysely } from 'kysely';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
-import { freshConnections, MYSQL_URL, withMysql } from './__fixtures__/databases.ts';
+import { freshConnections, MYSQL_URL } from './__fixtures__/databases.ts';
 import { Repository, type Connections } from './index.ts';
 
 interface Tables {
@@ -100,7 +100,7 @@ describe.each([
   });
 });
 
-withMysql('row locks on MySQL', () => {
+describe.runIf(MYSQL_URL !== undefined)('row locks on MySQL', () => {
   interface Rows {
     lockrows: { id: number };
   }

@@ -8,6 +8,8 @@ import { applyPlan, emptyProjection, type ProjectedTable, type SchemaProjection 
 import { planOf } from './plan.ts';
 import type { Schema } from './schema.ts';
 
+// The cases on MySQL run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
+
 type Up = (schema: Schema) => void;
 
 const project = (...ups: Up[]): SchemaProjection =>
@@ -196,7 +198,8 @@ describe.each(drivers)('oneOf() and check() on %s', (driver: TestDriver) => {
     });
   });
 
-  it('refuses a constraint name that Postgres would cut', async () => {
+  // The statement is Postgres's: MySQL has its own limits (schema/mysql-limits.test.ts).
+  it.skipIf(driver === 'mysql')('refuses a constraint name that Postgres would cut', async () => {
     const name = 'x'.repeat(64);
     const run = runMigration(connections, { up: (schema) => schema.create('memberships', (t) => { t.id(); t.check(name, 'id > 0'); }) });
     if (driver === 'pgsql') await expect(run).rejects.toThrow(/D5.*check constraint name/s);

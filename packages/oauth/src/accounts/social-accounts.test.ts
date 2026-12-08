@@ -1,7 +1,7 @@
 import { Registered, type AuthUserId } from '@marmeon/auth';
 import type { Connections } from '@marmeon/database';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { driversWithMysql, migratedConnections } from '../__fixtures__/databases.ts';
+import { drivers, migratedConnections } from '../__fixtures__/databases.ts';
 import { OAuthSetupError } from '../config.ts';
 import type { SocialUser } from '../definition.ts';
 import { idOf, marked, world, type World, type WorldOptions } from '../test-helpers/social-accounts.ts';
@@ -9,7 +9,7 @@ import { markVerified, verifiedInfo } from '../verified.ts';
 import { SocialAccountLinked } from './events.ts';
 
 // Also runs on MySQL: the variable MARMEON_TEST_MYSQL_URL of `pnpm test:mysql`; this mention selects the file for it.
-describe.each(driversWithMysql)('SocialAccounts sign-in on %s', (driver) => {
+describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let w: World;

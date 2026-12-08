@@ -5,7 +5,7 @@ import { DatabaseServiceProvider, sql } from '@marmeon/database';
 import { EncryptionServiceProvider } from '@marmeon/encryption';
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
-import { connectionOptions, databaseConnections, freshTarget, mysqlApp, openDriver, silent, type MysqlTarget } from './__fixtures__/targets.ts';
+import { connectionOptions, databaseConnections, freshTarget, openDriver, silent, targetEnv, type MysqlTarget, type SharedTarget } from './__fixtures__/targets.ts';
 import { QueueConnections } from './connections.ts';
 import { Queue, QueueServiceProvider, type JobPayload } from './index.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
@@ -32,10 +32,9 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('renewals of a 
     hold.entered = Promise.withResolvers<void>();
     hold.release = Promise.withResolvers<void>();
     const { target, drop } = await freshTarget('mysql');
-    const mysql = mysqlApp(target as MysqlTarget);
     const application = await createApplication(
-      { root: tempDir('marmeon-queue-heartbeat-mysql-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider, mysql.provider], modules: [{ name: 'test', jobs: [WaitJob] }] },
-      { env: { APP_KEY: KEY, NODE_ENV: 'test', ...mysql.env, QUEUE_DATABASE_RETRY_AFTER_SECONDS: '3' }, override: (container) => container.instance(Logger, silent) },
+      { root: tempDir('marmeon-queue-heartbeat-mysql-'), discover: false, providers: [DatabaseServiceProvider, EncryptionServiceProvider, CacheServiceProvider, QueueServiceProvider], modules: [{ name: 'test', jobs: [WaitJob] }] },
+      { env: { APP_KEY: KEY, NODE_ENV: 'test', ...targetEnv(target as SharedTarget), QUEUE_DATABASE_RETRY_AFTER_SECONDS: '3' }, override: (container) => container.instance(Logger, silent) },
     );
     const other = databaseConnections(connectionOptions(target as MysqlTarget, 2));
     try {
@@ -59,7 +58,6 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('renewals of a 
       hold.release.resolve();
       await other.destroy();
       await application.shutdown();
-      await mysql.close();
       await drop();
     }
   }, 30_000);

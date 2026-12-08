@@ -1,7 +1,7 @@
 import type { Application, ModuleDefinition } from '@marmeon/core';
 import { sql } from 'kysely';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { driversWithMysql, freshDatabase, silent } from './__fixtures__/databases.ts';
+import { drivers, freshDatabase, silent } from './__fixtures__/databases.ts';
 import { Connections, MigrationStateError, Migrator } from './index.ts';
 import { inspectionConnection, migratorConnection } from './migrator-connection.ts';
 
@@ -31,7 +31,7 @@ const failing = (step: string | undefined) => {
 };
 const failure = (work: () => Promise<unknown>) => work().then(() => undefined, (error: unknown) => error);
 
-describe.each(driversWithMysql)('one migration run on %s', (driver) => {
+describe.each(drivers)('one migration run on %s', (driver) => {
   let connections: Connections;
   let built = false;
   let drops: (() => Promise<void>)[] = [];

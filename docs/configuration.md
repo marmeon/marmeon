@@ -417,13 +417,13 @@ These are the settings a new app starts with. Each feature's page lists its own 
 | `PORT` | `3000` | The port the server listens on. `0` takes a free one. |
 | `HOST` | `127.0.0.1` | The interface the server listens on. `0.0.0.0` for other machines. |
 | `LOG_LEVEL` | `info` | The lowest level that is logged, or `silent`. |
-| `DB_DRIVER` | `sqlite` | `sqlite` or `pgsql`. |
-| `DB_DATABASE` | `storage/database.sqlite` | The SQLite file, or the name of the Postgres database, which has no default: set it or `DB_URL`, or the start fails. |
-| `DB_HOST` | `127.0.0.1` | Postgres: the server. |
-| `DB_PORT` | `5432` | Postgres: its port. |
-| `DB_USERNAME` | `postgres` | Postgres: the user. |
-| `DB_PASSWORD` | empty | Postgres: the password. |
-| `DB_URL` | none | Postgres: the whole address instead. When it is set, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` are not read. |
+| `DB_DRIVER` | `sqlite` | `sqlite`, `pgsql` or `mysql`. MariaDB is not supported ([D28](errors.md#server-error-codes)). |
+| `DB_DATABASE` | `storage/database.sqlite` | The SQLite file, or the name of the Postgres or MySQL database, which has no default: set it or `DB_URL`, or the start fails. |
+| `DB_HOST` | `127.0.0.1` | Postgres and MySQL: the server. |
+| `DB_PORT` | `5432` for Postgres, `3306` for MySQL | Postgres and MySQL: the port. |
+| `DB_USERNAME` | `postgres` for Postgres, `root` for MySQL | Postgres and MySQL: the user. |
+| `DB_PASSWORD` | empty | Postgres and MySQL: the password. |
+| `DB_URL` | none | Postgres and MySQL: the whole address instead, with the scheme of `DB_DRIVER` (`postgres://` or `mysql://`); with `DB_DRIVER=sqlite` it is not used (it is still checked as a URL). When it is set, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` and `DB_PASSWORD` are not read. |
 | `SESSION_DRIVER` | `file` | Where sessions live: `file`, `database`, `redis` or `memory`. |
 | `CACHE_DRIVER` | `file` | Where the cache lives: `file`, `database`, `redis`, `memory` or a driver a package brings. |
 | `QUEUE_DRIVER` | `database` | Where queued jobs wait: `database`, `redis`, `sync` or a driver a package brings. |
@@ -496,9 +496,9 @@ The Kind column says which rule a variable falls under: `driver`, `connection`, 
 | `DB_MANAGED` | database | switch | `true` | [Database: Getting Started](database.md#configuration) |
 | `DB_PASSWORD` | database | value | `""` | [Database: Getting Started](database.md#configuration) |
 | `DB_POOL_MAX` | database | value | `10` | [Database: Getting Started](database.md#configuration) |
-| `DB_PORT` | database | value | `5432` | [Database: Getting Started](database.md#configuration) |
+| `DB_PORT` | database | value | optional | [Database: Getting Started](database.md#configuration) |
 | `DB_URL` | database | value | optional | [Database: Getting Started](database.md#configuration) |
-| `DB_USERNAME` | database | value | `"postgres"` | [Database: Getting Started](database.md#configuration) |
+| `DB_USERNAME` | database | value | optional | [Database: Getting Started](database.md#configuration) |
 | `DEVTOOLS_ENABLED` | devtools | switch | optional | [Devtools](devtools.md#only-in-development) |
 | `FETCH_ALLOWED_ADDRESSES` | fetch | value | `""` | [HTTP Client](http-client.md#configuration) |
 | `FETCH_DRIVER` | fetch | driver | `"direct"` | [HTTP Client](http-client.md#configuration) |

@@ -2,7 +2,7 @@ import type { Application, ModuleDefinition, Result } from '@marmeon/core';
 import { sql, type Generated } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import type { RouteBindingContext } from '@marmeon/router';
-import { drivers, driversWithMysql, freshConnections } from './__fixtures__/databases.ts';
+import { drivers, freshConnections, otherDrivers } from './__fixtures__/databases.ts';
 import type { FixtureTables } from './__fixtures__/tables.ts';
 import { isUniqueViolation, Migrator, type DuplicateError, RecordNotFoundError, Repository, type Connections, type RowOf } from './index.ts';
 
@@ -27,7 +27,7 @@ const modules: ModuleDefinition[] = [
 ];
 
 // The MySQL cases run in `pnpm test:mysql`, which sets MARMEON_TEST_MYSQL_URL.
-describe.each(driversWithMysql)('Repository on %s', (driver) => {
+describe.each(drivers)('Repository on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   let users: UserRepository;
@@ -254,7 +254,7 @@ describe('Repository classes', () => {
   });
 });
 
-describe.each(driversWithMysql)('Repository as a route binder on %s', (driver) => {
+describe.each(drivers)('Repository as a route binder on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeAll(async () => {
@@ -304,7 +304,7 @@ describe.each(driversWithMysql)('Repository as a route binder on %s', (driver) =
 });
 
 // Created with Kysely's schema builder, whose identity column MySQL does not know.
-describe.each(drivers)('Repository without markers on %s', (driver) => {
+describe.each(otherDrivers)('Repository without markers on %s', (driver) => {
   interface LogTables {
     log_entries: { id: Generated<number>; message: string; deleted_at: string | null; updated_at: string | null };
   }
@@ -339,7 +339,7 @@ describe.each(drivers)('Repository without markers on %s', (driver) => {
   });
 });
 
-describe.each(driversWithMysql)('Repository on a table whose primary key is not id, on %s', (driver) => {
+describe.each(drivers)('Repository on a table whose primary key is not id, on %s', (driver) => {
   interface PageTables {
     pages: { slug: string; title: string };
   }
@@ -394,7 +394,7 @@ describe.each(driversWithMysql)('Repository on a table whose primary key is not 
   });
 });
 
-describe.each(driversWithMysql)('Repository on a table without a single-column primary key on %s', (driver) => {
+describe.each(drivers)('Repository on a table without a single-column primary key on %s', (driver) => {
   interface PivotTables {
     role_user: { role_id: number; user_id: number };
     audit_lines: { line: string };
@@ -452,7 +452,7 @@ describe.each(driversWithMysql)('Repository on a table without a single-column p
 });
 
 // Created with Kysely's schema builder, whose identity column MySQL does not know.
-describe.each(drivers)('Scoped route bindings under a parent keyed by a slug on %s', (driver) => {
+describe.each(otherDrivers)('Scoped route bindings under a parent keyed by a slug on %s', (driver) => {
   interface ProjectTables {
     projects: { slug: string; name: string };
     tasks: { id: Generated<number>; project_id: string; title: string };
@@ -497,7 +497,7 @@ describe.each(drivers)('Scoped route bindings under a parent keyed by a slug on 
   });
 });
 
-describe.each(driversWithMysql)('Repository lookups that need what the schema says, on %s', (driver) => {
+describe.each(drivers)('Repository lookups that need what the schema says, on %s', (driver) => {
   let connections: Connections;
   let close: () => Promise<void>;
   beforeAll(async () => {
