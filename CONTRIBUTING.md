@@ -202,7 +202,9 @@ Runs of any suites may run at the same time, in one checkout or in several, agai
 run tags the databases it creates with its host and process (`MARMEON_TEST_DATABASE_TAG`), drops its own at the end, and then
 drops those of runs on this host whose process is gone. A database that starts with the configured name and an underscore and
 contains `_<tag>_` is swept this way; a database without a tag is never dropped. Remove a database without a tag with
-`docker compose down && docker compose up -d --wait` while nothing runs.
+`docker compose down && docker compose up -d --wait` while nothing runs. The servers allow 300 (Postgres) and 500 (MySQL)
+connections, room for two runs side by side; after `compose.yaml` changes, `docker compose up -d --wait` recreates the changed
+servers, so run it while nothing runs.
 
 The servers are shared, so a test keeps to its own names:
 

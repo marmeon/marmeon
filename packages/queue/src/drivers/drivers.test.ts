@@ -1958,10 +1958,12 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
         await sql`set session optimizer_switch = 'index_condition_pushdown=off'`.execute(db);
         // What `prepare` does (the first use of a driver checks the shape of the table) is no part of the claim.
         const run = await prepare(db);
-        await sql`flush status`.execute(db);
+        // Counted as the difference of two readings: `flush status` would also reset counters of the whole server, which other runs read.
+        const handlerReads = async () =>
+          (await sql<{ Variable_name: string; Value: string }>`show session status like 'Handler_read%'`.execute(db)).rows.reduce((sum, row) => sum + Number(row.Value), 0);
+        const before = await handlerReads();
         await run();
-        const { rows } = await sql<{ Variable_name: string; Value: string }>`show session status like 'Handler_read%'`.execute(db);
-        return rows.reduce((sum, row) => sum + Number(row.Value), 0);
+        return (await handlerReads()) - before;
       });
   const READS = 60;
 
