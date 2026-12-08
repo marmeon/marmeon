@@ -2,6 +2,7 @@ import { globSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { marmeon } from '@marmeon/vite';
 import { defineConfig } from 'vitest/config';
+import { processWorkerLimit, slotSettings } from './scripts/test/slots.ts';
 import { groupByServices, processFiles, serviceFiles, splitTiming, timingEnv, tripwireEnv } from './scripts/test/services.ts';
 
 const include = [
@@ -26,13 +27,16 @@ const { timing: timingFiles, other: candidates } = splitTiming(found);
 //
 // The tests that start processes or render through Vite (`processFiles`) get a project of their own per set of services, named
 // `<services>-process`. It runs after the others with bounded workers: such a test takes as long as its child's work, and that
-// grows with the load next to it. Half the cores: with a third of them the local run got noticeably slower, because this
-// phase runs alone at the end. `MARMEON_TEST_PROCESS_WORKERS` (a positive integer) overrides the limit.
-const override = process.env.MARMEON_TEST_PROCESS_WORKERS;
-
-if (override !== undefined && !/^[1-9]\d*$/.test(override))
-  throw new Error(`MARMEON_TEST_PROCESS_WORKERS must be a positive integer, got '${override}'`);
-const processWorkers = override === undefined ? Math.max(1, Math.floor(availableParallelism() / 2)) : Number(override);
+// grows with the load next to it. Half the cores: with a third of them the local run got noticeably slower, because this phase runs
+// alone at the end. A local run with slots enabled (below) takes half its share instead, so that the phase stays quiet next to the other run.
+//
+// A local run shares the machine with others: it takes `floor((cores - 1) / slots)` workers (`slotSettings`), and a big run (at
+// least 50 test files) waits for one of the machine's test slots first (`scripts/test/slots.ts`, the first global setup).
+// `MARMEON_TEST_SLOTS=1` gives a run all the cores but one, `0` turns slots and the share off. `VITEST_MAX_WORKERS` replaces the
+// share for the other projects; `MARMEON_TEST_PROCESS_WORKERS` (a positive integer) replaces it for the process projects.
+// CI takes neither.
+const { workers: slotWorkers, processWorkers: slotProcessWorkers } = slotSettings(process.env, availableParallelism());
+const processWorkers = processWorkerLimit(process.env.MARMEON_TEST_PROCESS_WORKERS, slotProcessWorkers, availableParallelism());
 const starting = processFiles(root, candidates);
 const projects = [...groupByServices(serviceFiles(root, candidates), starting)].map(
   ([name, { services, process: starts, files }]) => ({
@@ -63,9 +67,11 @@ export default defineConfig({
   test: {
     // Console output of passing tests (the default logger prints every query) stays out of the CI log; a failing test still shows its own.
     silent: 'passed-only',
+    ...(slotWorkers !== undefined && process.env.VITEST_MAX_WORKERS === undefined ? { maxWorkers: slotWorkers } : {}),
     // A temporary directory per run (TMPDIR for every worker and process), and a red run when a test leaves a `marmeon-*` entry in it.
-    // With Postgres or MySQL: drops the test databases the run left behind (only this checkout's `<database>_test_<tag>_*` ones on the server of MARMEON_TEST_PGSQL_URL or the MySQL URL; another checkout's run keeps its own).
+    // With Postgres or MySQL: drops the test databases the run left behind (this run's `_<tag>_` ones, then those of dead runs of this host, on the server of MARMEON_TEST_PGSQL_URL or the MySQL URL; a run that still lives on this host keeps its own).
     globalSetup: [
+      'scripts/test/slots.ts',
       'scripts/test/temp-hygiene.ts',
       'scripts/test/ship-docs.ts',
       'packages/database/src/__fixtures__/test-databases.ts',

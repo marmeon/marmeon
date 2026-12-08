@@ -290,7 +290,7 @@ describe('where the worker databases live', () => {
     }
   });
 
-  it('puts the checkout’s tag of a run of the repository’s tests in front of the root’s hash', async () => {
+  it('puts the tag of a run of the repository’s tests in front of the root’s hash', async () => {
     vi.stubEnv('MARMEON_TEST_DATABASE_TAG', 'abcd1234');
     try {
       const worker = await workerDatabase('/some/app', { ...env, ...pgsql });
@@ -399,12 +399,15 @@ describe.skipIf(!PGSQL_URL)('stale worker databases on Postgres', () => {
     const main = new URL(PGSQL_URL!);
     const env = { APP_KEY: generateKey(), DB_DRIVER: 'pgsql', DB_URL: PGSQL_URL };
     const dotted = new URL(PGSQL_URL!);
+    // The run's tag in the name: a parallel run creates and drops its own, not this one.
+    // The dot stays within the first bytes: the worker name cuts the app name, and the sweep's escape of the dot is what this proves.
+    const dottedName = `marmeon_.dot_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_x`;
 
-    dotted.pathname = '/marmeon.dot';
+    dotted.pathname = `/${dottedName}`;
     const dottedEnv = { ...env, DB_URL: dotted.href };
 
     await expectSweep(root, env, main.pathname.slice(1));
-    await expectSweep(workspaceTempDir('marmeon-testing-db-'), dottedEnv, 'marmeon.dot');
+    await expectSweep(workspaceTempDir('marmeon-testing-db-'), dottedEnv, dottedName);
   });
 });
 
@@ -451,7 +454,7 @@ describe.skipIf(!PGSQL_URL)('a configured database that does not exist on Postgr
 
 describe.skipIf(!PGSQL_URL)('a database name with non-ASCII characters on Postgres', () => {
   it('creates the worker database under the decoded name the driver connects to', async () => {
-    // Short enough for the worker name to keep it whole next to the checkout tag, the root hash and two 10-digit ids (the name is cut to 63 bytes).
+    // Short enough for the worker name to keep it whole next to the run tag, the root hash and two 10-digit ids (the name is cut to 63 bytes).
     const configured = `caf\u00e9_${Math.random().toString(36).slice(2, 10)}`;
 
     expect(Buffer.byteLength(configured)).toBeLessThanOrEqual(14);
@@ -576,6 +579,8 @@ async function expectSweep(root: string, env: Record<string, string | undefined>
 
   {
     const own = new URL((await workerDatabase(root, env)).key).pathname.slice(1);
+
+    if (mainName.includes('.')) expect(own, 'the worker name kept the dot of the app name').toContain('.');
     const prefix = own.replace(/\d+_\d+$/, '');
     const other = new URL((await workerDatabase(`${root}-other`, env)).key).pathname.slice(1).replace(/\d+_\d+$/, '');
     const dead = `${prefix}4194305_1`;
