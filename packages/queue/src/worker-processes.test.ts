@@ -51,6 +51,8 @@ interface Fixture {
   dispatcher(args: readonly string[]): Promise<WorkerProcess>;
   /** The env name of the target's retryAfterSeconds. */
   retryAfterSeconds(seconds: number): Record<string, string>;
+  /** Makes every claim of the default queue count as run out, as the passing of `retryAfterSeconds` would after its worker died. */
+  expireClaims(): Promise<void>;
 }
 
 async function withFixture(kind: SharedTarget['kind'], test: (fixture: Fixture) => Promise<void>): Promise<void> {
@@ -132,6 +134,25 @@ async function withFixture(kind: SharedTarget['kind'], test: (fixture: Fixture) 
     retryAfterSeconds: (seconds) => ({
       [target.kind === 'redis' ? 'QUEUE_REDIS_RETRY_AFTER_SECONDS' : 'QUEUE_DATABASE_RETRY_AFTER_SECONDS']: String(seconds),
     }),
+    expireClaims: async () => {
+      if (target.kind !== 'redis') {
+        await sql`update jobs set reserved_at = 1 where queue = 'default' and reserved_at is not null`.execute(db);
+
+        return;
+      }
+
+      // The reserved set is scored by the claim's expiry.
+      const redis = redisConnections(target.url, target.prefix);
+
+      try {
+        const reserved = `${redis.get().key('queues:default')}:reserved`;
+
+        for (const member of await redis.get().command<string[]>(['ZRANGE', reserved, 0, -1]))
+          await redis.get().command(['ZADD', reserved, 'XX', 1, member]);
+      } finally {
+        await redis.close();
+      }
+    },
   };
 
   try {
@@ -632,7 +653,9 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
     { timeout: 60_000 },
     async () => {
       await withFixture(kind, async (fixture) => {
-        const env = fixture.retryAfterSeconds(3);
+        // The test ends the dead worker's claim itself. With a short retryAfterSeconds (3) a claim counts as lost after two
+        // seconds without a confirmed renewal, which a loaded database can cause before the first worker reaches `hang`.
+        const env = fixture.retryAfterSeconds(60);
         const run = async (n: number, once: boolean) => {
           await fixture.driver.push('default', record('fixture.mail-once', { n, once }), 0);
           const first = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
@@ -640,9 +663,11 @@ describe.each(processKinds)('queue:work processes on %s', (kind) => {
           await fixture.until(async () => (await fixture.handled('hang')).some((row) => row.n === n));
           first.child.kill('SIGKILL'); // after the mail, before the ack
           expect(await first.exited()).toBe('SIGKILL');
+          await fixture.expireClaims();
           const second = fixture.worker(['--stop-timeout=1', '--sleep=0.05'], env);
 
           await fixture.until(async () => (await fixture.jobs()).length === 0, 15_000);
+          expect(await fixture.failed()).toEqual([]); // the second attempt finished the job
           second.child.kill('SIGTERM');
           expect(await second.exited()).toBe(0);
 

@@ -224,12 +224,14 @@ export class UnguardedJob {
 /**
  * Sends its "mail" (a `mail` row) through `job.once` — and on its first attempt then hangs, like a worker that dies
  * after the mail went out and before the acknowledgement (the test kills it). `once: false` sends without the marker.
+ * The timeout leaves the first attempt time to reach that point. The second attempt does not hang, so the long timeout
+ * costs nothing.
  */
 export class MailOnceJob {
   static readonly job = 'fixture.mail-once';
   static readonly schema = v.object({ n: v.number(), once: v.boolean() });
   static readonly tries = 3;
-  static readonly timeout = 1;
+  static readonly timeout = 30;
 
   readonly #db: Database;
 
