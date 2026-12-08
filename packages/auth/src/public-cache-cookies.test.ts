@@ -19,8 +19,10 @@ class LoginController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     await this.#auth.signIn(ada, { remember: false });
+
     return { ok: true };
   }
 }
@@ -31,6 +33,7 @@ class WhoController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     return { id: (await this.#auth.user())?.id ?? null };
   }
@@ -43,8 +46,10 @@ class RememberController extends Controller {
     super();
     this.#session = session;
   }
+
   handle() {
     this.#session.put('visits' as never, 1 as never);
+
     return { ok: true };
   }
 }
@@ -59,19 +64,48 @@ const routes = openRoutes((Route) => {
 
 async function boot() {
   const users = new MemoryUsers<AuthUser>();
+
   users.add(ada);
-  const application = await createApplication({
-    root: workspaceTempDir('marmeon-public-cache-cookies-'),
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, AuthServiceProvider],
-    modules: [defineModule({ name: 'auth-public-cache-test', routes, migrations: new URL('./__fixtures__/migrations/', import.meta.url) })],
-  }, {
-    env: { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: 'memory', SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory', DB_DATABASE: ':memory:', HASH_ARGON_MEMORY_KB: '1024', HASH_ARGON_TIME: '1' },
-    override: (container: Container) => {
-      container.make(CsrfProtection).disable();
-      container.instance(UserProvider, users as UserProvider);
+  const application = await createApplication(
+    {
+      root: workspaceTempDir('marmeon-public-cache-cookies-'),
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ServerServiceProvider,
+        SessionServiceProvider,
+        DatabaseServiceProvider,
+        CacheServiceProvider,
+        AuthServiceProvider,
+      ],
+      modules: [
+        defineModule({
+          name: 'auth-public-cache-test',
+          routes,
+          migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+        }),
+      ],
     },
-  });
+    {
+      env: {
+        NODE_ENV: 'test',
+        APP_KEY: generateKey(),
+        SESSION_DRIVER: 'memory',
+        SESSION_LOTTERY: '0/1',
+        LOG_LEVEL: 'silent',
+        CACHE_DRIVER: 'memory',
+        DB_DATABASE: ':memory:',
+        HASH_ARGON_MEMORY_KB: '1024',
+        HASH_ARGON_TIME: '1',
+      },
+      override: (container: Container) => {
+        container.make(CsrfProtection).disable();
+        container.instance(UserProvider, users as UserProvider);
+      },
+    },
+  );
+
   await application.container.make(Migrator).migrate();
   const kernel = createHttpKernel(application);
   const cookieName = sessionCookieName(application.container.make(SessionConfig));
@@ -80,16 +114,25 @@ async function boot() {
     const jar = new Map<string, string>();
     const send = async (path: string, method = 'GET', extra: Record<string, string> = {}) => {
       const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
-      const response = await kernel.request(path, { method, headers: { cookie, accept: 'application/json', ...extra }, redirect: 'manual' });
+      const response = await kernel.request(path, {
+        method,
+        headers: { cookie, accept: 'application/json', ...extra },
+        redirect: 'manual',
+      });
+
       for (const header of response.headers.getSetCookie()) {
         const [pair] = header.split(';');
         const index = pair!.indexOf('=');
+
         jar.set(pair!.slice(0, index), pair!.slice(index + 1));
       }
+
       return response;
     };
+
     return { send, jar };
   };
+
   return { browser, cookieName };
 }
 
@@ -99,6 +142,7 @@ describe('cacheControl(public) and the session', () => {
   it('a sessionless guest keeps the public answer, without cookies', async () => {
     const { browser } = await boot();
     const response = await browser().send('/pricing');
+
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
     expect(response.headers.getSetCookie()).toEqual([]);
   });
@@ -106,9 +150,11 @@ describe('cacheControl(public) and the session', () => {
   it('a guest with a kept session gets a private answer', async () => {
     const { browser, cookieName } = await boot();
     const guest = browser();
+
     await guest.send('/remember', 'POST');
     const first = await guest.send('/pricing');
     const second = await guest.send('/pricing');
+
     for (const response of [first, second]) {
       expect(response.headers.get('cache-control')).toBe('private, max-age=300');
       expect(cookiesOf(response)).not.toContain(cookieName);
@@ -119,9 +165,11 @@ describe('cacheControl(public) and the session', () => {
     const { browser, cookieName } = await boot();
     const user = browser();
     const login = await user.send('/login', 'POST');
+
     expect(cookiesOf(login)).toContain(cookieName);
     const first = await user.send('/pricing');
     const second = await user.send('/pricing');
+
     for (const response of [first, second]) {
       expect(response.headers.get('cache-control')).toBe('private, max-age=300');
       expect(response.headers.get('cache-control')).not.toContain('public');
@@ -133,17 +181,22 @@ describe('cacheControl(public) and the session', () => {
   it('an answer a shared cache may store carries no session cookie, so replaying it signs nobody in', async () => {
     const { browser, cookieName } = await boot();
     const user = browser();
+
     await user.send('/login', 'POST');
     const stranger = browser();
+
     for (const response of [await user.send('/pricing'), await user.send('/pricing'), await user.send('/who')]) {
       const storable = /public|s-maxage/.test(response.headers.get('cache-control') ?? '');
+
       if (storable) expect(cookiesOf(response)).not.toContain(cookieName);
       for (const header of response.headers.getSetCookie()) {
         if (!header.startsWith(`${cookieName}=`)) continue;
         expect(storable).toBe(false);
       }
     }
+
     const who = await stranger.send('/who');
+
     expect(await who.json()).toEqual({ id: null });
   });
 });

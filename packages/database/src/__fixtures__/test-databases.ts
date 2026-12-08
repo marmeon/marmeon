@@ -5,10 +5,19 @@ import { Connections } from '../connections.ts';
 import { PGSQL_URL } from './databases.ts';
 
 /** Its statements are not worth a line; a failure is. */
-const quiet: Logger = { debug() {}, info() {}, warn: (message) => console.warn(message), error: (message) => console.error(message), child: () => quiet };
+const quiet: Logger = {
+  debug() {},
+  info() {},
+  warn: (message) => console.warn(message),
+  error: (message) => console.error(message),
+  child: () => quiet,
+};
 
 /** Names every test database of this checkout (`<kind>_<tag>_…`): another checkout on the same server has another. */
-const TAG = createHash('sha1').update(import.meta.dirname).digest('hex').slice(0, 8);
+const TAG = createHash('sha1')
+  .update(import.meta.dirname)
+  .digest('hex')
+  .slice(0, 8);
 
 /** The kinds of database the fixtures create (`marmeon_<kind>_<tag>_…`), and the workers' `<database>_test_<tag>_…`. */
 const KINDS = ['test', 'cache', 'queue', 'schedule', 'sessions', 'auth', 'types'];
@@ -16,6 +25,7 @@ const KINDS = ['test', 'cache', 'queue', 'schedule', 'sessions', 'auth', 'types'
 /** Of the server's databases, the ones a run of the checkout `tag` created — none of another checkout's. */
 export function ownDatabases(databases: readonly string[], name: string, tag: string = TAG): string[] {
   const prefixes = KINDS.map((kind) => `${name}_${kind}_${tag}_`);
+
   return databases.filter((database) => prefixes.some((prefix) => database.startsWith(prefix)));
 }
 
@@ -35,6 +45,7 @@ export function setup(): void {
 /** Both servers are cleaned whatever the other does; the first failure is thrown afterwards. */
 export async function teardown(): Promise<void> {
   const failures: unknown[] = [];
+
   for (const drop of [dropOwnMysqlDatabasesOfRun, dropPgsqlDatabases]) {
     try {
       await drop();
@@ -42,6 +53,7 @@ export async function teardown(): Promise<void> {
       failures.push(error);
     }
   }
+
   if (failures.length > 0) throw failures[0];
 }
 
@@ -51,12 +63,16 @@ export async function teardown(): Promise<void> {
  */
 export async function dropOwnMysqlDatabases(url: string, tag: string): Promise<void> {
   const name = new URL(url).pathname.slice(1) || 'marmeon';
-  await dropMysqlDatabases(url, (databases) => ownDatabases(databases, name, tag).filter((database) => database.includes(`_${tag}_`)));
+
+  await dropMysqlDatabases(url, (databases) =>
+    ownDatabases(databases, name, tag).filter((database) => database.includes(`_${tag}_`)),
+  );
 }
 
 /** The teardown's MySQL half: the server of the MySQL URL variable, this checkout's tag. */
 async function dropOwnMysqlDatabasesOfRun(): Promise<void> {
   const mysqlUrl = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
+
   if (mysqlUrl) await dropOwnMysqlDatabases(mysqlUrl, TAG);
 }
 
@@ -69,7 +85,12 @@ async function dropMysqlDatabases(url: string, pick: (databases: readonly string
   const { createConnection } = await import('mysql2');
   const connection = createConnection(url);
   const query = <Row>(statement: string) =>
-    new Promise<Row[]>((resolve, reject) => connection.query(statement, (error, rows) => (error ? reject(new Error(error.message, { cause: error })) : resolve(rows as Row[]))));
+    new Promise<Row[]>((resolve, reject) =>
+      connection.query(statement, (error, rows) =>
+        error ? reject(new Error(error.message, { cause: error })) : resolve(rows as Row[]),
+      ),
+    );
+
   try {
     for (const database of pick((await query<{ Database: string }>('show databases')).map((row) => row.Database))) {
       await query(`drop database if exists ${connection.escapeId(database)}`);
@@ -83,10 +104,19 @@ async function dropPgsqlDatabases(): Promise<void> {
   if (!PGSQL_URL) return;
   const url = new URL(PGSQL_URL);
   const name = url.pathname.slice(1) || 'marmeon';
-  const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL, poolMax: 1 } }, root: '/', logger: quiet });
+  const admin = new Connections({
+    connections: { default: { driver: 'pgsql', url: PGSQL_URL, poolMax: 1 } },
+    root: '/',
+    logger: quiet,
+  });
+
   try {
     const { rows } = await sql<{ datname: string }>`select datname from pg_database`.execute(admin.get());
-    for (const datname of ownDatabases(rows.map((row) => row.datname), name)) {
+
+    for (const datname of ownDatabases(
+      rows.map((row) => row.datname),
+      name,
+    )) {
       await sql`drop database if exists ${sql.id(datname)} with (force)`.execute(admin.get());
     }
   } finally {

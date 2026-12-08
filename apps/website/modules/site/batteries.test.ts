@@ -14,9 +14,21 @@ const JOB_FILES: Record<string, string> = {
 };
 /** Each schedule row: the file, the entry's name part and the cadence call, word for word. */
 const SCHEDULE_SOURCES: Record<string, { file: string; entry: string; cadence: string }> = {
-  'auth:prune-tokens': { file: 'apps/web-app/modules/auth/schedule.ts', entry: "s.command('auth:prune-tokens')", cadence: ".daily().at('03:10')" },
-  RebuildMemberStatsJob: { file: 'apps/web-app/modules/user-profile/schedule.ts', entry: 's.job(RebuildMemberStatsJob)', cadence: '.hourly()' },
-  'session:prune': { file: 'apps/web-app/modules/system/schedule.ts', entry: "s.command('session:prune')", cadence: '.everyFifteenMinutes()' },
+  'auth:prune-tokens': {
+    file: 'apps/web-app/modules/auth/schedule.ts',
+    entry: "s.command('auth:prune-tokens')",
+    cadence: ".daily().at('03:10')",
+  },
+  RebuildMemberStatsJob: {
+    file: 'apps/web-app/modules/user-profile/schedule.ts',
+    entry: 's.job(RebuildMemberStatsJob)',
+    cadence: '.hourly()',
+  },
+  'session:prune': {
+    file: 'apps/web-app/modules/system/schedule.ts',
+    entry: "s.command('session:prune')",
+    cadence: '.everyFifteenMinutes()',
+  },
 };
 /** What the card's `when` says, as the schedule file spells it. */
 const WHEN: Record<string, string> = { '03:10': ".at('03:10')", hourly: '.hourly()', 'every 15 min': '.everyFifteenMinutes()' };
@@ -103,7 +115,9 @@ describe('the batteries pictures show things that exist', () => {
     const show = read('apps/web-app/modules/user-profile/controllers/ShowUserProfileController.ts');
     expect(show).toContain(`this.view('${LIVE.page}'`);
     expect(show).toMatch(new RegExp(`\\.live\\(profileChannel\\(user\\.public_id\\), \\{ only: \\[[^\\]]*'${LIVE.prop}'`));
-    expect(read('apps/web-app/modules/user-profile/controllers/AddProfileLinkController.ts')).toContain(`this.#broadcast.refresh(profileChannel(ctx.params.user.public_id), { only: ['${LIVE.prop}'] })`);
+    expect(read('apps/web-app/modules/user-profile/controllers/AddProfileLinkController.ts')).toContain(
+      `this.#broadcast.refresh(profileChannel(ctx.params.user.public_id), { only: ['${LIVE.prop}'] })`,
+    );
     // The docs say the same: a hint reloads the props it names, and says that something changed, never what.
     expect(read('docs/realtime.md')).toContain('A hint says *that* something changed, never *what*');
   });
@@ -124,7 +138,9 @@ describe('the batteries pictures show things that exist', () => {
     expect(bell).toContain("body: 'From {ip} · {browser}'");
     expect(database.detail).toMatch(/^From \S+ · .+$/);
     // The open tabs reload the bell and the list: the page of the list follows the user's notifications channel for `notifications`, the shared `bell` prop follows it from the middleware.
-    expect(read('apps/web-app/modules/notifications/controllers/ShowNotificationsController.ts')).toContain(".live(notificationsChannel(me), { only: ['notifications'] })");
+    expect(read('apps/web-app/modules/notifications/controllers/ShowNotificationsController.ts')).toContain(
+      ".live(notificationsChannel(me), { only: ['notifications'] })",
+    );
     const shared = read('apps/web-app/middleware/ShareAppProps.ts');
     expect(shared).toContain("notificationsChannel({ type: 'user', id: user.id })");
     expect(shared).toContain("{ only: ['bell'] }");

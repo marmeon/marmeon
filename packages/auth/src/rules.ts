@@ -28,14 +28,20 @@ const bytes = (value: string) => Buffer.byteLength(value.normalize('NFKC'), 'utf
 export function password({ min = 8, messages = {} }: PasswordRuleOptions = {}): Rule<string, string> {
   // Framework texts by key, in the request's language (English without @marmeon/i18n).
   const required = messages.required ?? translatable('marmeon.validation.password.required', {}, 'Enter a password.');
-  const short = messages.min ?? translatable('marmeon.validation.password.min', { min }, 'The password needs at least {min} characters.');
+  const short =
+    messages.min ?? translatable('marmeon.validation.password.min', { min }, 'The password needs at least {min} characters.');
   const long = messages.max ?? translatable('marmeon.validation.password.max', {}, 'The password is too long.');
+
   // Missing, not a string, not well-formed (a lone surrogate the hasher would refuse) or with a NUL character (sign-in's
   // r.string() refuses it): "Enter a password".
-  return r
-    .value<string>((value) => (typeof value === 'string' && value.isWellFormed() && !value.includes('\0') ? undefined : required))
-    .custom((value) => length(value) >= min, short)
-    // The starter's sign-in caps the value as typed at 4096 characters, so a longer one is refused here even when it fits after NFKC.
-    .custom((value) => [...value].length <= MAX_PASSWORD_BYTES, long)
-    .custom((value) => bytes(value) <= MAX_PASSWORD_BYTES, long);
+  return (
+    r
+      .value<string>((value) =>
+        typeof value === 'string' && value.isWellFormed() && !value.includes('\0') ? undefined : required,
+      )
+      .custom((value) => length(value) >= min, short)
+      // The starter's sign-in caps the value as typed at 4096 characters, so a longer one is refused here even when it fits after NFKC.
+      .custom((value) => [...value].length <= MAX_PASSWORD_BYTES, long)
+      .custom((value) => bytes(value) <= MAX_PASSWORD_BYTES, long)
+  );
 }

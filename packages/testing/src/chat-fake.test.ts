@@ -35,7 +35,10 @@ const pagedSchema: StandardSchemaV1<{ service: string }> = {
   '~standard': {
     version: 1,
     vendor: 'test',
-    validate: (value) => (typeof value === 'object' && value !== null && typeof (value as { service?: unknown }).service === 'string' ? { value: value as { service: string } } : { issues: [{ message: 'service must be a string' }] }),
+    validate: (value) =>
+      typeof value === 'object' && value !== null && typeof (value as { service?: unknown }).service === 'string'
+        ? { value: value as { service: string } }
+        : { issues: [{ message: 'service must be a string' }] },
   },
 };
 
@@ -70,13 +73,29 @@ class Lost {
 const definition: ApplicationDefinition = {
   root: tempDir('marmeon-testing-chat-'),
   discover: false,
-  providers: [DatabaseServiceProvider, FetchServiceProvider, EncryptionServiceProvider, QueueServiceProvider, NotificationServiceProvider, ChatServiceProvider],
+  providers: [
+    DatabaseServiceProvider,
+    FetchServiceProvider,
+    EncryptionServiceProvider,
+    QueueServiceProvider,
+    NotificationServiceProvider,
+    ChatServiceProvider,
+  ],
   modules: [defineModule({ name: 'chat-fake', notifications: [Paged, Lost], recipients: { operator: Operators } })],
 };
 
 // Notifications need the database services; a chat-only notification writes no row, so an empty in-memory database serves.
 // CHAT_DRIVER and CHAT_WEBHOOKS are the values docs/fakes.md and docs/chat-notifications.md show for a test.
-const env = { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', APP_KEY: generateKey(), CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${opsUrl}`, QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'null' };
+const env = {
+  DB_MANAGED: 'false',
+  DB_DRIVER: 'sqlite',
+  DB_DATABASE: ':memory:',
+  APP_KEY: generateKey(),
+  CHAT_DRIVER: 'slack',
+  CHAT_WEBHOOKS: `ops=${opsUrl}`,
+  QUEUE_DRIVER: 'sync',
+  QUEUE_FAILED_DRIVER: 'null',
+};
 
 describe('app.chat', () => {
   it('is the ChatNotifier of the container, a fake that records', async () => {
@@ -91,13 +110,16 @@ describe('app.chat', () => {
     await using app = await createTestApp(definition, { env, chat: 'real' });
     // the real notifier is not exported; the next test proves by behaviour that it posts through app.http
     expect(app.make(ChatNotifier)).not.toBeInstanceOf(ChatFake);
-    expect(() => app.chat).toThrow("app.chat needs @marmeon/chat-notifications in the app (and not createTestApp(…, { chat: 'real' })).");
+    expect(() => app.chat).toThrow(
+      "app.chat needs @marmeon/chat-notifications in the app (and not createTestApp(…, { chat: 'real' })).",
+    );
   });
 
   it('posts through the app.http fake and runs the queued job with app.queue.work() under chat: real', async () => {
     await using app = await createTestApp(definition, { env, chat: 'real' });
     app.http.respond(/./, new Response('ok'));
     const real = app.make(ChatNotifier);
+
     await real.send({ to: 'ops', text: 'sent now' });
     await real.queue({ to: 'ops', title: 'Queued', text: 'queued for the worker' });
     app.http.assertSentCount(1);
@@ -109,7 +131,11 @@ describe('app.chat', () => {
   });
 
   it('is absent from an app without the provider, which still starts', async () => {
-    await using app = await createTestApp({ root: tempDir('marmeon-testing-chat-none-'), discover: false, modules: [defineModule({ name: 'no-chat' })] });
+    await using app = await createTestApp({
+      root: tempDir('marmeon-testing-chat-none-'),
+      discover: false,
+      modules: [defineModule({ name: 'no-chat' })],
+    });
     expect(app.container.has(ChatNotifier)).toBe(false);
     expect(() => app.chat).toThrow('app.chat needs @marmeon/chat-notifications');
   });
@@ -124,6 +150,7 @@ describe('app.chat', () => {
 
   it('refuses queue() in an app without the queue services, as the real notifier does', async () => {
     const noQueue: ApplicationDefinition = { ...definition, providers: [FetchServiceProvider, ChatServiceProvider] };
+
     await using app = await createTestApp(noQueue, { env });
     await expect(app.chat.queue({ to: 'ops', text: 'queued' })).rejects.toThrow('chat.queue() needs @marmeon/queue');
   });
@@ -150,10 +177,33 @@ describe('app.chat with the database of a test', () => {
   const refreshDefinition: ApplicationDefinition = {
     root: workspaceTempDir('marmeon-testing-chat-db-'),
     discover: false,
-    providers: [EncryptionServiceProvider, FetchServiceProvider, QueueServiceProvider, DatabaseServiceProvider, NotificationServiceProvider, ChatServiceProvider],
-    modules: [defineModule({ name: 'chat-refresh', migrations: new URL('./__fixtures__/migrations/', import.meta.url), notifications: [Paged], recipients: { operator: Operators } })],
+    providers: [
+      EncryptionServiceProvider,
+      FetchServiceProvider,
+      QueueServiceProvider,
+      DatabaseServiceProvider,
+      NotificationServiceProvider,
+      ChatServiceProvider,
+    ],
+    modules: [
+      defineModule({
+        name: 'chat-refresh',
+        migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+        notifications: [Paged],
+        recipients: { operator: Operators },
+      }),
+    ],
   };
-  const refreshEnv = { APP_KEY: generateKey(), CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${opsUrl}`, QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'null', DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' };
+  const refreshEnv = {
+    APP_KEY: generateKey(),
+    CHAT_DRIVER: 'slack',
+    CHAT_WEBHOOKS: `ops=${opsUrl}`,
+    QUEUE_DRIVER: 'sync',
+    QUEUE_FAILED_DRIVER: 'null',
+    DB_DRIVER: 'sqlite',
+    DB_URL: undefined,
+    DB_DATABASE: ':memory:',
+  };
 
   it('records a message queued in the transaction of the test, and a delivered notification', async () => {
     await using app = await createTestApp(refreshDefinition, { env: refreshEnv, database: 'refresh' });
@@ -167,6 +217,7 @@ describe('app.chat with the database of a test', () => {
   it('records a message queued in a transaction when it commits, with inTransaction, and never after a rollback', async () => {
     await using app = await createTestApp(refreshDefinition, { env: refreshEnv, database: 'refresh' });
     const connections = app.make(Connections);
+
     await connections
       .transaction(async () => {
         await app.chat.queue({ to: 'ops', text: 'rolled back' });
@@ -187,6 +238,7 @@ describe('importChat', () => {
 
   it('loads both entries of the package', async () => {
     const modules = await importChat();
+
     expect(modules?.ChatNotifier).toBe(ChatNotifier);
     expect(modules?.ChatFake).toBe(ChatFake);
   });
@@ -197,14 +249,24 @@ describe('importChat', () => {
     ["Cannot find module '@marmeon/chat-notifications/testing' imported from /app/dist/import-chat.js"],
   ])('throws when the package is installed, whatever the message names: %s', async (message) => {
     const error = notFound(message);
+
     await expect(importChat(() => Promise.reject(error))).rejects.toBe(error);
   });
 
   it.each([
-    ['a package it needs is missing', notFound("Cannot find package '@marmeon/fetch' imported from /app/node_modules/@marmeon/chat-notifications/dist/index.js")],
-    ['only the importer is the package', notFound("Cannot find package 'valibot' imported from /app/node_modules/@marmeon/chat-notifications/dist/index.js")],
+    [
+      'a package it needs is missing',
+      notFound("Cannot find package '@marmeon/fetch' imported from /app/node_modules/@marmeon/chat-notifications/dist/index.js"),
+    ],
+    [
+      'only the importer is the package',
+      notFound("Cannot find package 'valibot' imported from /app/node_modules/@marmeon/chat-notifications/dist/index.js"),
+    ],
     ['the code does not parse', new SyntaxError('Unexpected token')],
-    ['another error carries the code', Object.assign(new Error("Cannot find package '@marmeon/chat-notifications'"), { code: 'ERR_OTHER' })],
+    [
+      'another error carries the code',
+      Object.assign(new Error("Cannot find package '@marmeon/chat-notifications'"), { code: 'ERR_OTHER' }),
+    ],
   ])('throws the error when %s, so a test never runs against the real notifier by accident', async (_name, error) => {
     await expect(importChat(() => Promise.reject(error))).rejects.toBe(error);
   });

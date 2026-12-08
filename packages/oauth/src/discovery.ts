@@ -30,7 +30,8 @@ const FAILED_FOR = 10 * 1000;
 const SHOWN = 200;
 
 /** A value from a document as text for a message, cut short: it is the other side's text. */
-const shown = (value: unknown): string => (typeof value === 'string' ? JSON.stringify(value.slice(0, SHOWN)) : `a value of type ${typeof value}`);
+const shown = (value: unknown): string =>
+  typeof value === 'string' ? JSON.stringify(value.slice(0, SHOWN)) : `a value of type ${typeof value}`;
 
 /**
  * Finds the endpoints in the discovery document of an OpenID Connect provider. The result is kept for an hour, a failure for ten
@@ -44,12 +45,25 @@ export function createDiscovery(options: DiscoveryOptions): (http: OAuthHttp) =>
 
   const fetchDocument = async (http: OAuthHttp): Promise<Discovered> => {
     const document = await http.json(options.url, { maxBytes: MAX_BYTES });
+
     if (typeof document !== 'object' || document === null || Array.isArray(document)) throw new OAuthHttpError(0);
-    const { issuer, authorization_endpoint: authorizeUrl, token_endpoint: tokenUrl, userinfo_endpoint: userinfo } = document as Record<string, unknown>;
+    const {
+      issuer,
+      authorization_endpoint: authorizeUrl,
+      token_endpoint: tokenUrl,
+      userinfo_endpoint: userinfo,
+    } = document as Record<string, unknown>;
+
     // An issuer that differs by one character is another provider: its endpoints would receive the code and the secret.
     if (issuer !== options.issuer) {
-      throw new OAuthSetupError(withCode('A10', `The discovery document at ${options.url} names the issuer ${shown(issuer)}, but the issuer is ${JSON.stringify(options.issuer)}. They must be the same text, character for character.`));
+      throw new OAuthSetupError(
+        withCode(
+          'A10',
+          `The discovery document at ${options.url} names the issuer ${shown(issuer)}, but the issuer is ${JSON.stringify(options.issuer)}. They must be the same text, character for character.`,
+        ),
+      );
     }
+
     // A document that does not give usable endpoints is the provider's state, like no document: dropped here, so that it is kept for
     // ten seconds and not for an hour. The fixed reason of the check stays in the cause, for the log.
     const usable = <T>(check: () => T): T => {
@@ -60,19 +74,27 @@ export function createDiscovery(options: DiscoveryOptions): (http: OAuthHttp) =>
         throw error;
       }
     };
-    const endpoints = usable(() => checkEndpoints({ authorizeUrl, tokenUrl, issuer }, 'The discovery document', 'A10', options.local));
-    const userinfoUrl = options.userinfo ? usable(() => checkEndpoint(userinfo, 'The userinfo_endpoint of the discovery document', 'A10', options.local).href) : undefined;
+    const endpoints = usable(() =>
+      checkEndpoints({ authorizeUrl, tokenUrl, issuer }, 'The discovery document', 'A10', options.local),
+    );
+    const userinfoUrl = options.userinfo
+      ? usable(() => checkEndpoint(userinfo, 'The userinfo_endpoint of the discovery document', 'A10', options.local).href)
+      : undefined;
+
     return { endpoints, userinfoUrl };
   };
 
   return (http) => {
     const now = options.now();
+
     if (cached !== undefined && now < cached.expires) return cached.promise;
     const entry = { promise: fetchDocument(http), expires: now + FOUND_FOR };
+
     cached = entry;
     entry.promise.catch(() => {
       entry.expires = options.now() + FAILED_FOR;
     });
+
     return entry.promise;
   };
 }

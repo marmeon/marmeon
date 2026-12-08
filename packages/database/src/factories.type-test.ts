@@ -11,11 +11,14 @@ export async function derivedFactoryColumns(factories: Factories) {
       expectTypeOf(row.title).toEqualTypeOf<string | PendingFactory<any, any, false>>();
       expectTypeOf(row.user_id).toEqualTypeOf<number | PendingFactory<any, any, false>>();
       expectTypeOf(row.slug).toEqualTypeOf<string | null | PendingFactory<any, any, false> | undefined>();
+
       return String(row.title);
     },
   }));
   // A state takes a derived function and a related factory as a value.
-  define('articles', () => ({ user_id: 1, title: 'T' }), { states: { slugged: { slug: (row) => String(row.title) }, by: ({ factory }) => ({ user_id: factory(UserFactory) }) } });
+  define('articles', () => ({ user_id: 1, title: 'T' }), {
+    states: { slugged: { slug: (row) => String(row.title) }, by: ({ factory }) => ({ user_id: factory(UserFactory) }) },
+  });
   factories.for(UserFactory).state({ name: 'Ada' });
   // @ts-expect-error — a column the table does not have
   define('articles', () => ({ user_id: 1, title: 'T', slug: (row) => String(row.titel) }));

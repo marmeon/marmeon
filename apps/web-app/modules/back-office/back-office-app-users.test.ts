@@ -20,7 +20,11 @@ beforeEach(async () => {
   [ada, alan, grace] = customers as [User, User, User];
 });
 
-const entries = () => app.make(EditorSignInLog).entries().map((entry) => [entry.guard, entry.userId]);
+const entries = () =>
+  app
+    .make(EditorSignInLog)
+    .entries()
+    .map((entry) => [entry.guard, entry.userId]);
 const browser = () => app.keepingCookies();
 const signIn = (as: TestApp, who: { email: string }) => as.post('/login', { form: { email: who.email, password: 'password' } });
 const propsOf = async (as: TestApp, path: string) => (await as.navigating().get(path)).page()!.props as Record<string, any>;
@@ -43,7 +47,13 @@ describe('the back office with the app’s users', () => {
 
   it('refuses a customer without a role, with 403, though the id has a row in `office_users`', async () => {
     // Victor, the viewer of the back office's own table, has Alan's id: that row must not make Alan an editor.
-    const rows = await app.make(Connections).get().selectFrom('office_users').select(['id', 'role']).where('id', '=', alan.id).execute();
+    const rows = await app
+      .make(Connections)
+      .get()
+      .selectFrom('office_users')
+      .select(['id', 'role'])
+      .where('id', '=', alan.id)
+      .execute();
     expect(rows).toEqual([{ id: alan.id, role: 'viewer' }]);
     await app.actingAs(alan).get('/office').assertForbidden();
     // Grace has no row at all.
@@ -64,7 +74,10 @@ describe('the back office with the app’s users', () => {
   it('refuses everybody while the app binds no access', async () => {
     await app.close();
     const unbound = await createTestApp(
-      { ...application, modules: application.modules!.map((module) => (module.name === 'back-office' ? { ...module, providers: [] } : module)) },
+      {
+        ...application,
+        modules: application.modules!.map((module) => (module.name === 'back-office' ? { ...module, providers: [] } : module)),
+      },
       { database: 'refresh', seed: true, env: { BACK_OFFICE_USERS: 'app' } },
     );
     const [admin] = (await unbound.make(UserRepository).query().selectAll().orderBy('id').execute()) as User[];
@@ -74,14 +87,25 @@ describe('the back office with the app’s users', () => {
 
   it('has none of the package’s own routes, so nothing signs in, confirms or lists sign-ins there', async () => {
     const customer = app.actingAs(ada);
-    for (const path of ['/office/login', '/office/sessions', '/office/confirm-password', '/office/secure']) await customer.get(path).assertNotFound();
-    for (const path of ['/office/login', '/office/logout', '/office/confirm-password', '/office/sessions/anything/end']) await customer.post(path, { form: { email: 'eve@office.example.com', password: 'password' } }).assertNotFound();
+    for (const path of ['/office/login', '/office/sessions', '/office/confirm-password', '/office/secure'])
+      await customer.get(path).assertNotFound();
+    for (const path of ['/office/login', '/office/logout', '/office/confirm-password', '/office/sessions/anything/end'])
+      await customer.post(path, { form: { email: 'eve@office.example.com', password: 'password' } }).assertNotFound();
     // The editor of the other mode does not exist here: his address and password sign in nowhere.
-    await app.post('/login', { form: { email: 'eve@office.example.com', password: 'password' } }).assertInvalid(['email']).assertGuest();
+    await app
+      .post('/login', { form: { email: 'eve@office.example.com', password: 'password' } })
+      .assertInvalid(['email'])
+      .assertGuest();
   });
 
   it('has none of the package’s second-factor and passkey routes either: GET and POST answer 404, for a guest, for a customer and before any session is read', async () => {
-    const get = ['/office/two-factor-challenge', '/office/two-factor-verify', '/office/security', '/office/security/two-factor/confirm', '/office/security/two-factor/recovery-codes'];
+    const get = [
+      '/office/two-factor-challenge',
+      '/office/two-factor-verify',
+      '/office/security',
+      '/office/security/two-factor/confirm',
+      '/office/security/two-factor/recovery-codes',
+    ];
     const post = [
       '/office/two-factor-challenge',
       '/office/two-factor-challenge/passkey/options',
@@ -110,7 +134,21 @@ describe('the back office with the app’s users', () => {
   });
 
   it('waits for the six tables in this mode as in the other: the app migrates them all, and the guard is registered', () => {
-    expect(app.make(SchemaRequirements).all().map((requirement) => requirement.table).filter((table) => table.startsWith('office_')).sort()).toEqual(['office_passkeys', 'office_password_reset_tokens', 'office_sign_ins', 'office_two_factor_authentications', 'office_two_factor_recovery_codes', 'office_users']);
+    expect(
+      app
+        .make(SchemaRequirements)
+        .all()
+        .map((requirement) => requirement.table)
+        .filter((table) => table.startsWith('office_'))
+        .sort(),
+    ).toEqual([
+      'office_passkeys',
+      'office_password_reset_tokens',
+      'office_sign_ins',
+      'office_two_factor_authentications',
+      'office_two_factor_recovery_codes',
+      'office_users',
+    ]);
   });
 
   it('has the routes of the other mode, the same names, methods and paths, so the app’s route list never depends on BACK_OFFICE_USERS', async () => {
@@ -127,20 +165,23 @@ describe('the back office with the app’s users', () => {
     expect(listed(app)).toEqual(ownRoutes);
   });
 
-  it.each([null, 'suspended', '', 'Editor', 1, true])('admits nobody when the app’s OfficeAccess answers %j: no role the package knows is no role', async (answer) => {
-    await app.close();
-    app = await createTestApp(application, {
-      database: 'refresh',
-      seed: true,
-      env: { BACK_OFFICE_USERS: 'app' },
-      override: (container) => container.instance(OfficeAccess, { roleOf: () => answer as never }),
-    });
-    const customers: User[] = await app.make(UserRepository).query().selectAll().orderBy('id').execute();
-    [ada] = customers as [User, ...User[]];
-    await app.actingAs(ada).get('/office').assertForbidden();
-    await signIn(browser(), ada).assertRedirect();
-    expect(entries()).toEqual([]);
-  });
+  it.each([null, 'suspended', '', 'Editor', 1, true])(
+    'admits nobody when the app’s OfficeAccess answers %j: no role the package knows is no role',
+    async (answer) => {
+      await app.close();
+      app = await createTestApp(application, {
+        database: 'refresh',
+        seed: true,
+        env: { BACK_OFFICE_USERS: 'app' },
+        override: (container) => container.instance(OfficeAccess, { roleOf: () => answer as never }),
+      });
+      const customers: User[] = await app.make(UserRepository).query().selectAll().orderBy('id').execute();
+      [ada] = customers as [User, ...User[]];
+      await app.actingAs(ada).get('/office').assertForbidden();
+      await signIn(browser(), ada).assertRedirect();
+      expect(entries()).toEqual([]);
+    },
+  );
 
   it('refuses an administrator whose address is not confirmed, and records no sign-in of theirs, as the status board does', async () => {
     await app.make(UserRepository).update(ada.id, { email_verified_at: null });
@@ -152,7 +193,6 @@ describe('the back office with the app’s users', () => {
   });
 
   describe('the editor sign-ins the app lists', () => {
-
     it('records the sign-in of an editor of the app as (web, 1)', async () => {
       await signIn(browser(), ada).assertRedirect();
       expect(entries()).toEqual([['web', ada.id]]);

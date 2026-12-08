@@ -19,6 +19,7 @@ export interface PostmarkOptions {
 function codeOf(body: unknown): string | undefined {
   if (typeof body !== 'object' || body === null) return undefined;
   const { ErrorCode } = body as { ErrorCode?: unknown };
+
   return typeof ErrorCode === 'number' && Number.isSafeInteger(ErrorCode) && ErrorCode >= 0 ? String(ErrorCode) : undefined;
 }
 
@@ -79,6 +80,7 @@ export class PostmarkTransport implements MailTransport {
       codeOf,
     });
     const { MessageID } = typeof body === 'object' && body !== null ? (body as { MessageID?: unknown }) : {};
+
     return { messageId: messageIdOf(MessageID) };
   }
 }

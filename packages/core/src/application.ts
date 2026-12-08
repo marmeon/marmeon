@@ -9,7 +9,14 @@ import { Redactor, redactorFor, type RedactionAdditions } from './redact.ts';
 import { ErrorSolutions } from './solutions.ts';
 import { loadDiscoveredPackages } from './discovery/discover.ts';
 import { environment, environmentChecks, resolveEnvironment } from './environment.ts';
-import { EventDispatcher, EventRegistry, isQueuedListener, ListenerQueue, missingListenerQueue, type ListenerBinding } from './events.ts';
+import {
+  EventDispatcher,
+  EventRegistry,
+  isQueuedListener,
+  ListenerQueue,
+  missingListenerQueue,
+  type ListenerBinding,
+} from './events.ts';
 import { EventFake } from './events-fake.ts';
 import { Clock, SystemClock } from './clock.ts';
 import { ErrorReports } from './error-reports.ts';
@@ -144,9 +151,20 @@ export class Application {
     for (const Provider of providers) {
       const provider = this.container.make(Provider);
       const hooks = [provider.register, provider.boot, provider.shutdown].some((hook) => typeof hook === 'function');
+
       if (!hooks && !declaresStatics(Provider)) {
-        throw new TypeError(withCode('K9', `${Provider.name} is listed as a service provider but has no register(), boot(), shutdown(), ${STARTUP_STATICS.map((key) => `static ${startupName(key)}`).join(', ').replace(/, ([^,]*)$/, ' or $1')}.`));
+        throw new TypeError(
+          withCode(
+            'K9',
+            `${Provider.name} is listed as a service provider but has no register(), boot(), shutdown(), ${STARTUP_STATICS.map(
+              (key) => `static ${startupName(key)}`,
+            )
+              .join(', ')
+              .replace(/, ([^,]*)$/, ' or $1')}.`,
+          ),
+        );
       }
+
       provider.register?.(this.container);
       this.#providers.push(provider);
     }
@@ -154,7 +172,10 @@ export class Application {
 
   /** @internal Boot phase: runs once every provider has registered. `createApplication()` calls it; an app never does. */
   async boot(): Promise<void> {
-    if (this.phase === 'build') throw new Error('An app in the build phase is never booted: createApplication(definition, { phase: \'build\' }) registers its providers only.');
+    if (this.phase === 'build')
+      throw new Error(
+        "An app in the build phase is never booted: createApplication(definition, { phase: 'build' }) registers its providers only.",
+      );
     for (const provider of this.#providers) await provider.boot?.(this);
   }
 
@@ -173,27 +194,35 @@ export class Application {
       this.#shutdownRunning = true;
       try {
         const errors: unknown[] = [];
+
         // Reporters send what they buffer while the providers they may depend on are still up; waits at most 2 s, never throws.
         if (this.phase !== 'build') await this.container.make(ErrorReports).flush();
         // Read here, not above: a build's app never shuts providers down, so its (possibly invalid) env must not matter.
         const limit = this.phase === 'build' ? 0 : this.shutdownTimeoutMs;
+
         for (const provider of this.phase === 'build' ? [] : this.#providers.toReversed()) {
           try {
             if (!provider.shutdown) continue;
             if (!(await this.#within(provider.shutdown(this), limit, provider.constructor.name))) {
               this.#stuck.push(provider.constructor.name);
-              this.container.make(Logger).warn(`${provider.constructor.name}.shutdown() did not finish within ${limit / 1000} s (APP_SHUTDOWN_TIMEOUT_SECONDS); going on with the next provider`);
+              this.container
+                .make(Logger)
+                .warn(
+                  `${provider.constructor.name}.shutdown() did not finish within ${limit / 1000} s (APP_SHUTDOWN_TIMEOUT_SECONDS); going on with the next provider`,
+                );
             }
           } catch (error) {
             errors.push(error);
           }
         }
+
         if (errors.length === 1) throw errors[0];
         if (errors.length > 1) throw new AggregateError(errors, `${errors.length} providers failed to shut down.`);
       } finally {
         this.#shutdownRunning = false;
       }
     })();
+
     return this.#shutdown;
   }
 
@@ -208,12 +237,19 @@ export class Application {
       }, limit);
     });
     const settled = Promise.resolve(work).then(() => true as const);
+
     // A provider left behind may still fail later: said here, since nobody awaits it any more (and it must not turn into an unhandled rejection).
     settled.catch((error: unknown) => {
       if (!timedOut) return;
       // Like a failing error reporter: the message through the redactor, the class name beside it — never the error object, its stack or its cause chain.
       const redactor = this.container.has(Redactor) ? this.container.make(Redactor) : new Redactor();
-      this.container.make(Logger).warn(`${name}.shutdown() failed after its time limit: ${redactor.text(error instanceof Error ? error.message : String(error))}`, { exception: error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'Error' });
+
+      this.container
+        .make(Logger)
+        .warn(
+          `${name}.shutdown() failed after its time limit: ${redactor.text(error instanceof Error ? error.message : String(error))}`,
+          { exception: error instanceof Error && /^[A-Za-z_$][\w$]*$/.test(error.name) ? error.name : 'Error' },
+        );
     });
     try {
       return await Promise.race([settled, timeout]);
@@ -257,13 +293,35 @@ export const DISCOVERY_SAID = 'MARMEON_DISCOVERY_SAID';
  * The statics a package's provider lists drivers in — each service package adds its own through declaration merging —
  * `checks`, what `marmeon check` runs, `migrations`, the migrations a package ships, and `publishes`, the files it lets an app copy in.
  */
-const DRIVER_STATICS = ['queueDrivers', 'failedJobDrivers', 'diskDrivers', 'cacheDrivers', 'mailDrivers', 'fetchDrivers', 'oauthProviders', 'chatDrivers', 'searchDrivers', 'searchIndexes', 'checks', 'migrations', 'publishes'] as const;
+const DRIVER_STATICS = [
+  'queueDrivers',
+  'failedJobDrivers',
+  'diskDrivers',
+  'cacheDrivers',
+  'mailDrivers',
+  'fetchDrivers',
+  'oauthProviders',
+  'chatDrivers',
+  'searchDrivers',
+  'searchIndexes',
+  'checks',
+  'migrations',
+  'publishes',
+] as const;
 
 /**
  * Every static of a provider class (docs/package-development.md#provider-statics), the symbol key of `static [providerJobs]` last:
  * the table of the page and the K9 message list exactly these. @internal
  */
-export const STARTUP_STATICS = ['config', 'health', 'errorReporters', 'solutions', 'commands', ...DRIVER_STATICS, providerJobs] as const;
+export const STARTUP_STATICS = [
+  'config',
+  'health',
+  'errorReporters',
+  'solutions',
+  'commands',
+  ...DRIVER_STATICS,
+  providerJobs,
+] as const;
 
 /** How the K9 message and the page of the package protocol write a key of {@link STARTUP_STATICS}. @internal */
 export const startupName = (key: (typeof STARTUP_STATICS)[number]): string => (typeof key === 'symbol' ? '[providerJobs]' : key);
@@ -272,6 +330,7 @@ export const startupName = (key: (typeof STARTUP_STATICS)[number]): string => (t
 function declaresStatics(Provider: ServiceProviderClass): boolean {
   return STARTUP_STATICS.some((key) => {
     const value = (Provider as unknown as Record<string | symbol, unknown>)[key];
+
     return typeof value === 'object' && value !== null && Object.keys(value).length > 0;
   });
 }
@@ -291,7 +350,9 @@ function quietWhileBooting(container: Container): { end(): void } {
     child: (bindings) => quiet(inner.child(bindings)),
     enabled: (level) => (level === 'warn' && booting ? false : (inner.enabled?.(level) ?? true)),
   });
+
   container.instance(Logger, quiet(logger));
+
   return {
     end: () => {
       booting = false;
@@ -326,10 +387,20 @@ const BOOT_OPTIONS = ['env', 'phase', 'container', 'override'] as const;
  * (`env`, `phase`, `override`) are what tests and scripts decide; the definition never carries them: one that
  * does — also by a spread, which the types cannot see — is refused, so no test double or foreign environment ships.
  */
-export async function createApplication(definition: ApplicationDefinition, options: CreateApplicationOptions = {}): Promise<Application> {
+export async function createApplication(
+  definition: ApplicationDefinition,
+  options: CreateApplicationOptions = {},
+): Promise<Application> {
   for (const key of BOOT_OPTIONS) {
-    if (key in definition) throw new TypeError(withCode('K10', `\`${key}\` is a boot option: pass it as createApplication(definition, { ${key} }), not in the definition.`));
+    if (key in definition)
+      throw new TypeError(
+        withCode(
+          'K10',
+          `\`${key}\` is a boot option: pass it as createApplication(definition, { ${key} }), not in the definition.`,
+        ),
+      );
   }
+
   // The first thing: a pattern that cannot be accepted stops the start before discovery and before any provider logs.
   const redactor = redactorFor(definition);
   const container = options.container ?? new Container();
@@ -348,10 +419,12 @@ export async function createApplication(definition: ApplicationDefinition, optio
   // that boots the app itself gets the same answer here. An app given its own `env` (a test fixture) decides for itself.
   const resolved = options.env ? undefined : resolveEnvironment(definition.root);
   const env = options.env ?? loadEnv(definition.root);
+
   // An unknown NODE_ENV stops the start before anything asks it — also for an app given its own `env`.
   environmentChecks.check(env);
   const phase = options.phase ?? 'run';
   const { resolved: config, problems } = await validateConfig([...definitions], env);
+
   if (problems.size > 0 && phase === 'run') throw invalidConfiguration(problems);
   for (const [definition, value] of config) container.instance(definition, value);
   // The build phase goes on without them — the runtime secrets a build has no business with. Whoever reads one learns why.
@@ -361,7 +434,16 @@ export async function createApplication(definition: ApplicationDefinition, optio
     });
   }
 
-  const app = new Application({ root: definition.root, container, modules, packages: discovered?.packages ?? [], providers: Object.freeze([...providers]), definition, phase });
+  const app = new Application({
+    root: definition.root,
+    container,
+    modules,
+    packages: discovered?.packages ?? [],
+    providers: Object.freeze([...providers]),
+    definition,
+    phase,
+  });
+
   container.instance(Application, app);
   container.instance(Container, container);
   // Fields every log entry carries besides the request's or job's (@marmeon/otel: the active span's ids).
@@ -372,11 +454,18 @@ export async function createApplication(definition: ApplicationDefinition, optio
   // What may be shown or recorded of a value — packages add names (the session's cookie) while booting.
   container.instance(Redactor, redactor);
   // The solutions the development error page shows: every provider's `static solutions` (the specific ones), then the core's.
-  container.instance(ErrorSolutions, new ErrorSolutions([...providers.flatMap((Provider) => Provider.solutions ?? []), ...coreSolutions]));
+  container.instance(
+    ErrorSolutions,
+    new ErrorSolutions([...providers.flatMap((Provider) => Provider.solutions ?? []), ...coreSolutions]),
+  );
   // The readiness checks of `/up/ready`: the packages' (database, redis, cache, queue), then the app's and its modules'.
   container.instance(
     HealthChecks,
-    new HealthChecks([...providers.flatMap((Provider) => Provider.health ?? []), ...(definition.health ?? []), ...modules.flatMap((module) => module.health ?? [])]),
+    new HealthChecks([
+      ...providers.flatMap((Provider) => Provider.health ?? []),
+      ...(definition.health ?? []),
+      ...modules.flatMap((module) => module.health ?? []),
+    ]),
   );
   // Where the errors of requests, jobs, tasks and commands go: the log line, then every provider's `static errorReporters`, masked.
   container.singleton(
@@ -387,7 +476,9 @@ export async function createApplication(definition: ApplicationDefinition, optio
         container.make(Redactor),
         container,
         providers.flatMap((Provider) => Provider.errorReporters ?? []),
-        new Map(providers.flatMap((Provider) => (Provider.errorReporters ?? []).map((Reporter) => [Reporter, Provider.name] as const))),
+        new Map(
+          providers.flatMap((Provider) => (Provider.errorReporters ?? []).map((Reporter) => [Reporter, Provider.name] as const)),
+        ),
       ),
   );
   // A defaulted or optional constructor parameter of an injectable type is never injected: said once per class, in
@@ -397,9 +488,8 @@ export async function createApplication(definition: ApplicationDefinition, optio
   }
 
   // One registry; a dispatcher per resolution, bound to the asking container (e.g. the request scope).
-  const events = new EventRegistry()
-    .add(definition.listeners ?? [])
-    .add(modules.flatMap((module) => module.listeners ?? []));
+  const events = new EventRegistry().add(definition.listeners ?? []).add(modules.flatMap((module) => module.listeners ?? []));
+
   container.instance(EventRegistry, events);
   // Queued listeners go to the app's ListenerQueue (@marmeon/queue); a test's EventFake sees every event first.
   container.bind(
@@ -421,6 +511,7 @@ export async function createApplication(definition: ApplicationDefinition, optio
     said = true;
     new ConsoleLogger({}).warn(discovered.warning);
   };
+
   try {
     app.register(providers);
     options.override?.(container);
@@ -428,6 +519,7 @@ export async function createApplication(definition: ApplicationDefinition, optio
     if (phase !== 'build' || process.env[DISCOVERY_SAID] !== String(process.ppid)) sayOnConsole();
     throw error;
   }
+
   // The build phase ends here: registered, not booted — no connection, no driver check, no secret needed.
   if (phase === 'build') {
     // What discovery reports (an unwritable .marmeon/, a dependency out of reach, a package with providers the app does not list) is said
@@ -435,11 +527,14 @@ export async function createApplication(definition: ApplicationDefinition, optio
     // The core's own logger, not the app's binding: a build holds no secret, and the app's factory may read one or connect.
     // `marmeon build` runs several of these commands: after the first it sets DISCOVERY_SAID, so the notice comes once per build.
     if (process.env[DISCOVERY_SAID] !== String(process.ppid)) sayOnConsole();
+
     return app;
   }
+
   // A worker of `marmeon start --workers=N` keeps the boot's warnings to itself: its primary said them once. Only in a
   // node:cluster worker — the variable left in an operator's environment must not silence a single process.
   const quiet = process.env[CLUSTER_WORKER] === '1' && cluster.isWorker ? quietWhileBooting(container) : undefined;
+
   try {
     await app.boot();
     // The error reporters are built now, outside any request: what their constructors start is the app's, not a request's.
@@ -450,9 +545,11 @@ export async function createApplication(definition: ApplicationDefinition, optio
       container.make(Logger).warn(discovered.warning);
       said = true;
     }
+
     for (const warning of resolved?.warnings ?? []) container.make(Logger).warn(warning);
     // Modules that changed since `marmeon build`: they were analysed at start — said once per process.
     const staleInjections = takeInjectionWarning();
+
     if (staleInjections) container.make(Logger).warn(staleInjections);
   } catch (error) {
     // The app's logger may be the one that failed: the console says what discovery found before the error leaves.
@@ -461,9 +558,12 @@ export async function createApplication(definition: ApplicationDefinition, optio
   } finally {
     quiet?.end();
   }
+
   // A queued listener in an app without a queue fails the start, not its first dispatch.
   const queued = events.all().find((binding) => isQueuedListener(binding.listener));
+
   if (queued && !container.has(ListenerQueue)) throw new ConfigError(missingListenerQueue(queued.listener as { name: string }));
+
   return app;
 }
 
@@ -473,6 +573,8 @@ function unavailableWhileBuilding(definition: ConfigDefinition<unknown>, issues:
     `The configuration "${definition.name}" is not available while building — the build boots the app without runtime secrets:\n${issues.join('\n')}\n` +
       'Read it when the app runs (in boot(), a request, a job, a command) — not while a provider registers or the build runs.',
   );
+
   error.stack = `${error.name}: ${error.message}`;
+
   return error;
 }

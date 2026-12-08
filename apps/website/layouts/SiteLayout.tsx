@@ -46,7 +46,14 @@ export function SiteLayout({ children }: LayoutProps) {
           <div className="site-header-end">
             <SearchTrigger hint={hint} className="site-search" />
             {/* Below 900 px the labelled link is hidden and the menu is closed: the magnifier keeps a visible trigger for the shortcut. */}
-            <Link route="docs.search" layer className="site-search-icon" data-search-trigger aria-keyshortcuts={SEARCH_KEYSHORTCUTS} aria-label="Search the docs">
+            <Link
+              route="docs.search"
+              layer
+              className="site-search-icon"
+              data-search-trigger
+              aria-keyshortcuts={SEARCH_KEYSHORTCUTS}
+              aria-label="Search the docs"
+            >
               <SearchGlyph />
             </Link>
             <a href={GITHUB_URL} rel="noopener" className="button button--ghost site-github">
@@ -57,10 +64,32 @@ export function SiteLayout({ children }: LayoutProps) {
             </Link>
             <details className="site-menu">
               <summary>
-                <svg className="site-menu-open" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                <svg
+                  className="site-menu-open"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  focusable="false"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                >
                   <path d="M4 7h16M4 12h16M4 17h16" />
                 </svg>
-                <svg className="site-menu-close" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                <svg
+                  className="site-menu-close"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  focusable="false"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                >
                   <path d="M6 6l12 12M18 6L6 18" />
                 </svg>
                 <span className="visually-hidden">Menu</span>
@@ -95,7 +124,16 @@ export function SiteLayout({ children }: LayoutProps) {
 
 function SearchGlyph() {
   return (
-    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      focusable="false"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+    >
       <circle cx="7" cy="7" r="4.5" />
       <path d="M10.5 10.5L14 14" />
     </svg>

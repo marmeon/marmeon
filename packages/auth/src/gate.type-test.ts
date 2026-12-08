@@ -17,14 +17,22 @@ interface ShopUser {
 declare class OfficeUsers implements UserProvider<OfficeUser> {
   findById(id: string): Promise<Credentials<OfficeUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<OfficeUser> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
 declare class ShopUsers implements UserProvider<ShopUser> {
   findById(id: string): Promise<Credentials<ShopUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<ShopUser> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
@@ -43,7 +51,11 @@ interface Admin {
 declare class StaffUsers implements UserProvider<Editor | Admin> {
   findById(id: string): Promise<Credentials<Editor | Admin> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<Editor | Admin> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
@@ -66,9 +78,11 @@ class PagePolicy {
   edit(user: OfficeUser, page: Page) {
     return user.name !== '' && page.id > 0;
   }
+
   create(user: OfficeUser) {
     return user.name !== '';
   }
+
   before(_user: OfficeUser) {
     return undefined;
   }
@@ -145,20 +159,27 @@ export async function aGuardWithUnionUsers() {
 export function theStaticDecides() {
   // An explicit third argument cannot name another user than the class has: the type comes from the class.
   // @ts-expect-error AppPagePolicy judges the app's users, so OfficeUser is not its user
-  void gate.allows<AppPagePolicy, 'edit', PolicyClass<AppPagePolicy> & { guard: typeof OfficeGuard }>(AppPagePolicy, 'edit', page);
+  void gate.allows<AppPagePolicy, 'edit', PolicyClass<AppPagePolicy> & { guard: typeof OfficeGuard }>(
+    AppPagePolicy,
+    'edit',
+    page,
+  );
   // @ts-expect-error a policy of the guard is not a policy of the app's users, whatever the generics say
   void gate.allows<PagePolicy, 'edit', typeof AppPagePolicy>(PagePolicy, 'edit', page);
 
   // A variable that holds either class has no single user: its abilities are none.
   const either = Math.random() > 0.5 ? PagePolicy : AppPagePolicy;
+
   // @ts-expect-error one policy judges the guard's users, the other the app's: no ability fits both
   void gate.allows(either, 'edit', page);
   const two = Math.random() > 0.5 ? PagePolicy : ShopPolicy;
+
   // @ts-expect-error two guards: no ability fits both
   void gate.allows(two, 'edit', page);
 
   // A class held as `PolicyClass<…>` says nothing of its guard: the methods that need the guard's user are no abilities.
   const wide: PolicyClass<PagePolicy> = PagePolicy;
+
   // @ts-expect-error the type of `wide` does not tell whose users it judges
   void gate.allows(wide, 'edit', page);
   // A static that is not a guard definition is no guard: its methods have no user type.
@@ -168,8 +189,10 @@ export function theStaticDecides() {
 
 export function canNeedsTheGuardsUser() {
   const OFFICE = { loginRoute: 'office.login' } as const;
+
   openRoutes((Route) => {
     const signedIn = Route.middleware(OfficeGuard.authenticate(OFFICE));
+
     signedIn.authorize(can(PagePolicy, 'create'));
     signedIn.authorize(can(PagePolicy, 'edit', () => page));
     Route.middleware(authenticate()).authorize(can(AppPagePolicy, 'edit', () => page));

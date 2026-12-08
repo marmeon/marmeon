@@ -17,6 +17,13 @@ export class ShowLandingController extends Controller {
   }
 
   handle() {
-    return this.view('site/Landing', { snippets: this.#snippets.all(), chain: this.#snippets.chain(), packages: PACKAGES, packageGroups: PACKAGE_GROUPS, moduleFiles: MODULE_FILES, stack: this.#stack.stack });
+    return this.view('site/Landing', {
+      snippets: this.#snippets.all(),
+      chain: this.#snippets.chain(),
+      packages: PACKAGES,
+      packageGroups: PACKAGE_GROUPS,
+      moduleFiles: MODULE_FILES,
+      stack: this.#stack.stack,
+    });
   }
 }

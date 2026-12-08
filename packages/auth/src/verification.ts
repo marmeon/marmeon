@@ -1,7 +1,17 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Duration } from '@marmeon/core';
 import { UrlSigner } from '@marmeon/http';
-import { addVary, EXPECTS_JSON_VARY, Router, type CheckRouteName, type HttpContext, type MiddlewareClass, type Next, type RouteName, type RouteNameInput } from '@marmeon/router';
+import {
+  addVary,
+  EXPECTS_JSON_VARY,
+  Router,
+  type CheckRouteName,
+  type HttpContext,
+  type MiddlewareClass,
+  type Next,
+  type RouteName,
+  type RouteNameInput,
+} from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
 import { refusePackageUser, RequestGuard } from './request-guard.ts';
 
@@ -41,10 +51,14 @@ export class EmailVerification {
     this.#signer = signer;
   }
 
-  link<const N extends RouteNameInput = never>(user: { readonly id: string | number; readonly email: string }, options: VerificationLinkOptions<N>): string {
+  link<const N extends RouteNameInput = never>(
+    user: { readonly id: string | number; readonly email: string },
+    options: VerificationLinkOptions<N>,
+  ): string {
     const { base, expiresIn = { minutes: 60 } } = options;
     // A configurable name is only known at runtime: checked there (`Route [...] is not defined`).
     const route = (options.route ?? 'auth.verification.verify') as RouteName;
+
     return this.#signer.signedRoute(route, { id: user.id, hash: emailHash(user.email) }, { expiresIn, base });
   }
 
@@ -52,10 +66,14 @@ export class EmailVerification {
    * Whether a (signed) link is for `user` and their current address. A signed link of someone else
    * opened while signed in is `false`: the signature proves the app made it, not that it is yours.
    */
-  matches(user: { readonly id: string | number; readonly email: string }, params: { readonly id: string; readonly hash: string }): boolean {
+  matches(
+    user: { readonly id: string | number; readonly email: string },
+    params: { readonly id: string; readonly hash: string },
+  ): boolean {
     if (params.id !== String(user.id)) return false;
     const expected = Buffer.from(emailHash(user.email));
     const given = Buffer.from(params.hash);
+
     return expected.byteLength === given.byteLength && timingSafeEqual(expected, given);
   }
 }
@@ -69,7 +87,9 @@ export interface VerifiedOptions<N extends string = string> {
  * Only for users with a verified e-mail: after `authenticate()`; the user type
  * must have `email_verified_at`. Others get 403 (JSON) or the notice page.
  */
-export function verified<const N extends RouteNameInput = never>(options: VerifiedOptions<N> = {}): MiddlewareClass<{ readonly user: VerifiableUser }, {}> {
+export function verified<const N extends RouteNameInput = never>(
+  options: VerifiedOptions<N> = {},
+): MiddlewareClass<{ readonly user: VerifiableUser }, {}> {
   const noticeRoute: string = options.noticeRoute ?? 'auth.verification.notice';
   const EnsureEmailIsVerified = class {
     // Written out because `request` is optional: an app wraps this middleware and builds it by hand (`new Verified(router)`, as the
@@ -90,10 +110,14 @@ export function verified<const N extends RouteNameInput = never>(options: Verifi
       this.#request?.requireApp('verified()');
       // Fail closed: a user whose provider did not load the column (undefined) is not verified either.
       if (ctx.user.email_verified_at != null) return next();
-      if (ctx.expectsJson()) return Response.json({ message: 'Your e-mail address is not verified.' }, { status: 403, headers: VARY });
+      if (ctx.expectsJson())
+        return Response.json({ message: 'Your e-mail address is not verified.' }, { status: 403, headers: VARY });
+
       return new Response(null, { status: 302, headers: { location: urlFor(this.#router, noticeRoute), ...VARY } });
     }
   };
+
   Object.defineProperty(EnsureEmailIsVerified, 'name', { value: 'verified' });
+
   return EnsureEmailIsVerified;
 }

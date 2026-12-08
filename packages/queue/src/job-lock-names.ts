@@ -6,10 +6,12 @@
 export function lockNamePairs(names: readonly string[]): [string, string][] {
   const unique = [...new Set(names)].sort();
   const pairs: [string, string][] = [];
+
   for (const short of unique) {
     for (const long of unique) {
       if (long.startsWith(`${short}:`)) pairs.push([short, long]);
     }
   }
+
   return pairs;
 }

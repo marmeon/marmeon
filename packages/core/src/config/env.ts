@@ -46,11 +46,14 @@ export class EnvBlock<T> implements EnvVariable<T> {
   readonly '~env' = (raw: string | undefined, name: string): EnvRead<T> => {
     if (raw === undefined || raw === '') return fail(this.#spec.missing ?? `${name} is required.`);
     const parsed = this.#spec.parse(raw, name);
+
     if (parsed.problem !== undefined) return parsed;
     for (const check of this.#spec.checks) {
       const problem = check(parsed.value, name);
+
       if (problem !== undefined) return fail(problem);
     }
+
     return parsed;
   };
 
@@ -67,13 +70,18 @@ export class EnvBlock<T> implements EnvVariable<T> {
   /** A missing variable is `undefined`. */
   optional(): EnvVariable<T | undefined> {
     const read = this['~env'];
+
     return { '~env': (raw, name) => (raw === undefined || raw === '' ? ok(undefined) : read(raw, name)) };
   }
 
   /** A missing variable is `value` — not checked, so give one that is valid. */
   default(value: T): EnvVariable<T> {
     const read = this['~env'];
-    return { '~env': (raw, name) => (raw === undefined || raw === '' ? ok(Array.isArray(value) ? ([...value] as T) : value) : read(raw, name)) };
+
+    return {
+      '~env': (raw, name) =>
+        raw === undefined || raw === '' ? ok(Array.isArray(value) ? ([...value] as T) : value) : read(raw, name),
+    };
   }
 
   protected derive(spec: BlockSpec<T>): this {
@@ -89,17 +97,22 @@ export class EnvBlock<T> implements EnvVariable<T> {
 export class EnvString extends EnvBlock<string> {
   /** At least `length` characters. */
   min(length: number, message?: string): this {
-    return this.withCheck((value, name) => (value.length >= length ? undefined : (message ?? `${name} must be at least ${length} characters long.`)));
+    return this.withCheck((value, name) =>
+      value.length >= length ? undefined : (message ?? `${name} must be at least ${length} characters long.`),
+    );
   }
 
   /** At most `length` characters. */
   max(length: number, message?: string): this {
-    return this.withCheck((value, name) => (value.length <= length ? undefined : (message ?? `${name} must be at most ${length} characters long.`)));
+    return this.withCheck((value, name) =>
+      value.length <= length ? undefined : (message ?? `${name} must be at most ${length} characters long.`),
+    );
   }
 
   /** Matches `pattern` (its `g`/`y` flags are dropped, so it matches the same way every time). */
   regex(pattern: RegExp, message?: string): this {
     const stable = new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''));
+
     return this.withCheck((value, name) => (stable.test(value) ? undefined : (message ?? `${name} must match ${stable}.`)));
   }
 }
@@ -126,6 +139,7 @@ const EMAIL = /^[\w+-]+(?:\.[\w+-]+)*@[\da-zA-Z]+(?:[.-][\da-zA-Z]+)*\.[a-zA-Z]{
 
 function toNumber(raw: string, pattern: RegExp = NUMBER): number | undefined {
   const number = pattern.test(raw) ? Number(raw) : Number.NaN;
+
   return Number.isFinite(number) ? number : undefined;
 }
 
@@ -140,6 +154,7 @@ const number = (message?: string): EnvNumber =>
   new EnvNumber({
     parse: (raw, name) => {
       const value = toNumber(raw);
+
       return value === undefined ? fail(message ?? `${name} must be a number.`) : ok(value);
     },
     checks: [],
@@ -149,41 +164,57 @@ const integer = (message?: string): EnvNumber =>
   new EnvNumber({
     parse: (raw, name) => {
       const value = toNumber(raw, INTEGER);
+
       return value === undefined || !Number.isSafeInteger(value) ? fail(message ?? `${name} must be a whole number.`) : ok(value);
     },
     checks: [],
   });
 
 // A Map, not an object literal: `constructor` or `__proto__` must not find what Object.prototype has.
-const BOOLEANS: ReadonlyMap<string, boolean> = new Map([['true', true], ['false', false], ['1', true], ['0', false]]);
+const BOOLEANS: ReadonlyMap<string, boolean> = new Map([
+  ['true', true],
+  ['false', false],
+  ['1', true],
+  ['0', false],
+]);
 
 const boolean = (message?: string): EnvBlock<boolean> =>
   new EnvBlock({
     parse: (raw, name) => {
       const value = BOOLEANS.get(raw.toLowerCase());
+
       return value === undefined ? fail(message ?? `${name} must be true or false (or 1 or 0).`) : ok(value);
     },
     checks: [],
   });
 
 const choice = <const T extends readonly [string, ...string[]]>(values: T, message?: string): EnvBlock<T[number]> => {
-  if (values.includes('')) throw new TypeError('env.in(): an empty variable is a missing one, so "" is never a value — use .optional() or .default().');
+  if (values.includes(''))
+    throw new TypeError('env.in(): an empty variable is a missing one, so "" is never a value — use .optional() or .default().');
   const allowed = new Set<string>(values);
+
   return new EnvBlock({
     parse: (raw, name) => (allowed.has(raw) ? ok(raw as T[number]) : fail(message ?? `${name} must be ${either(values)}.`)),
     checks: [],
   });
 };
 
-const url = ({ protocols = ['http', 'https'], message }: { readonly protocols?: readonly [string, ...string[]]; readonly message?: string } = {}): EnvBlock<string> => {
+const url = ({
+  protocols = ['http', 'https'],
+  message,
+}: { readonly protocols?: readonly [string, ...string[]]; readonly message?: string } = {}): EnvBlock<string> => {
   const names = protocols.map((protocol) => protocol.replace(/:$/, '').toLowerCase());
   const allowed = new Set(names.map((protocol) => `${protocol}:`));
+
   return new EnvBlock({
     parse: (raw, name) => {
       const parsed = /\s/.test(raw) ? null : URL.parse(raw);
       // `scheme://…`: an address with an authority, as every URL a server connects to has (`localhost:6379` parses too — with the scheme `localhost:`).
       const valid = parsed !== null && allowed.has(parsed.protocol) && raw.slice(parsed.protocol.length).startsWith('//');
-      return valid ? ok(raw) : fail(message ?? `${name} must be a URL starting with ${either(names.map((protocol) => `${protocol}://`))}.`);
+
+      return valid
+        ? ok(raw)
+        : fail(message ?? `${name} must be a URL starting with ${either(names.map((protocol) => `${protocol}://`))}.`);
     },
     checks: [],
   });
@@ -193,26 +224,39 @@ const port = (message?: string): EnvNumber =>
   new EnvNumber({
     parse: (raw, name) => {
       const value = toNumber(raw, INTEGER);
-      return value !== undefined && Number.isSafeInteger(value) && value >= 1 && value <= 65_535 ? ok(value) : fail(message ?? `${name} must be a port from 1 to 65535.`);
+
+      return value !== undefined && Number.isSafeInteger(value) && value >= 1 && value <= 65_535
+        ? ok(value)
+        : fail(message ?? `${name} must be a port from 1 to 65535.`);
     },
     checks: [],
   });
 
 const email = (message?: string): EnvBlock<string> =>
-  new EnvBlock({ parse: (raw, name) => (EMAIL.test(raw) ? ok(raw) : fail(message ?? `${name} must be an e-mail address.`)), checks: [] });
+  new EnvBlock({
+    parse: (raw, name) => (EMAIL.test(raw) ? ok(raw) : fail(message ?? `${name} must be an e-mail address.`)),
+    checks: [],
+  });
 
 const listOf = <T>(item: EnvBlock<T>, { separator = ',' }: { readonly separator?: string } = {}): EnvBlock<T[]> => {
   if (separator === '') throw new TypeError('env.list(): the separator cannot be empty.');
+
   return new EnvBlock({
     parse: (raw, name) => {
-      const entries = raw.split(separator).map((entry) => entry.trim()).filter((entry) => entry !== '');
+      const entries = raw
+        .split(separator)
+        .map((entry) => entry.trim())
+        .filter((entry) => entry !== '');
       const values: T[] = [];
+
       for (const [index, entry] of entries.entries()) {
         // One problem per variable: the first entry that is wrong, by its place (`ADMINS entry 2`), never by its value.
         const read = item['~env'](entry, `${name} entry ${index + 1}`);
+
         if (read.problem !== undefined) return read;
         values.push(read.value);
       }
+
       return ok(values);
     },
     checks: [],
@@ -288,20 +332,35 @@ export class EnvSchema<Out, In = Readonly<Record<string, string | undefined>>> i
    */
   renamed(from: string, to: keyof Out & string, options: RenamedOptions = {}): EnvSchema<Out, In> {
     const { conversion } = options;
-    if (!VARIABLE_NAME.test(from) || !VARIABLE_NAME.test(to)) throw new TypeError(`env.renamed(): ${from} and ${to} must be variable names in upper case, such as NOTES_PER_PAGE.`);
-    if (conversion !== undefined && conversion.trim() === '') throw new TypeError(`env.renamed(): the conversion of ${from} is empty — say how the value changes, or leave it out.`);
+
+    if (!VARIABLE_NAME.test(from) || !VARIABLE_NAME.test(to))
+      throw new TypeError(`env.renamed(): ${from} and ${to} must be variable names in upper case, such as NOTES_PER_PAGE.`);
+    if (conversion !== undefined && conversion.trim() === '')
+      throw new TypeError(`env.renamed(): the conversion of ${from} is empty — say how the value changes, or leave it out.`);
     if (from === to) throw new TypeError(`env.renamed(): ${from} cannot be renamed to itself.`);
     if (!Object.hasOwn(this.#fields, to)) throw new TypeError(`env.renamed(): ${to} is not a variable of this schema.`);
-    if (Object.hasOwn(this.#fields, from)) throw new TypeError(`env.renamed(): ${from} is a variable of this schema, so it cannot be retired.`);
+    if (Object.hasOwn(this.#fields, from))
+      throw new TypeError(`env.renamed(): ${from} is a variable of this schema, so it cannot be retired.`);
     if (this.#renamed.has(from)) throw new TypeError(`env.renamed(): ${from} is retired already.`);
-    return this.#derive(this.#checks, new Map([...this.#renamed, [from, to]]), conversion === undefined ? this.#notes : new Map([...this.#notes, [from, conversion]]));
+
+    return this.#derive(
+      this.#checks,
+      new Map([...this.#renamed, [from, to]]),
+      conversion === undefined ? this.#notes : new Map([...this.#notes, [from, conversion]]),
+    );
   }
 
   /** A copy with other checks and locks — the locks are set here only, so every one passed the tests of `.renamed()`. */
-  #derive(checks: readonly CrossCheck<Out>[], renamed: ReadonlyMap<string, string>, notes: ReadonlyMap<string, string>): EnvSchema<Out, In> {
+  #derive(
+    checks: readonly CrossCheck<Out>[],
+    renamed: ReadonlyMap<string, string>,
+    notes: ReadonlyMap<string, string>,
+  ): EnvSchema<Out, In> {
     const schema = new EnvSchema<Out, In>(this.#fields, checks);
+
     schema.#renamed = new Map(renamed);
     schema.#notes = new Map(notes);
+
     return schema;
   }
 
@@ -314,33 +373,44 @@ export class EnvSchema<Out, In = Readonly<Record<string, string | undefined>>> i
   }
 
   #validate(environment: unknown): StandardResult<Out> {
-    if (typeof environment !== 'object' || environment === null) return { issues: [{ message: 'The environment must be an object of strings.' }] };
+    if (typeof environment !== 'object' || environment === null)
+      return { issues: [{ message: 'The environment must be an object of strings.' }] };
     const source = environment as Readonly<Record<string, unknown>>;
     const entries: [string, unknown][] = [];
     const issues: StandardIssue[] = [];
+
     // First, and whatever the new name holds: a retired name that is set stops the start, with no precedence between the two.
     for (const [from, to] of this.#renamed) {
       const old = Object.hasOwn(source, from) ? source[from] : undefined;
+
       if (old === undefined || old === '') continue;
       const advice = this.#notes.get(from) ?? 'same value; rename it in .env and wherever the environment is set';
+
       issues.push({ message: `${from} was renamed ${to} — ${advice} (docs/configuration.md#renamed-variables).`, path: [from] });
     }
+
     for (const [name, field] of Object.entries(this.#fields)) {
       const raw = Object.hasOwn(source, name) ? source[name] : undefined;
+
       if (raw !== undefined && typeof raw !== 'string') {
         issues.push({ message: `${name} must be a string, as every environment variable is.`, path: [name] });
         continue;
       }
+
       const read = field['~env'](raw, name);
+
       if (read.problem !== undefined) issues.push({ message: read.problem, path: [name] });
       else entries.push([name, read.value]);
     }
+
     if (issues.length > 0) return { issues };
     // Own properties only — a variable named `__proto__` is a key like any other, never the object's prototype.
     const values = Object.fromEntries(entries);
+
     for (const check of this.#checks) {
       if (!check.test(values as Out)) issues.push({ message: text(check.message, values as Out), path: [check.variable] });
     }
+
     return issues.length > 0 ? { issues } : { value: values as Out };
   }
 }
@@ -349,7 +419,9 @@ export class EnvSchema<Out, In = Readonly<Record<string, string | undefined>>> i
  * The environment variables of a config definition, by name — each read by a building block (`env.string()`,
  * `env.integer()`, `env.in([...])`, `env.list(block)` …). See docs/configuration.md#reading-variables.
  */
-function envSchema<const F extends Fields>(fields: F): EnvSchema<{ -readonly [K in keyof F]: F[K] extends EnvVariable<infer Out> ? Out : never }, InputOf<F>> {
+function envSchema<const F extends Fields>(
+  fields: F,
+): EnvSchema<{ -readonly [K in keyof F]: F[K] extends EnvVariable<infer Out> ? Out : never }, InputOf<F>> {
   return new EnvSchema(fields);
 }
 

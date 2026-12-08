@@ -16,7 +16,7 @@ export type ActionAnswerOf<N extends string> = [ControllerOf<N>] extends [never]
     handle: (...args: never[]) => infer R;
 } ? Awaited<R> : unknown;
 // ActionBodyOf
-export type ActionBodyOf<N extends string> = N extends keyof Routes ? (MethodOf<N> extends 'get' ? never : FormOf<Instance<ControllerOf<N>>>) : Record<string, unknown>;
+export type ActionBodyOf<N extends string> = N extends keyof Routes ? MethodOf<N> extends 'get' ? never : FormOf<Instance<ControllerOf<N>>> : Record<string, unknown>;
 // ActionConflictOf
 export type ActionConflictOf<N extends string> = unknown extends ActionAnswerOf<N> ? unknown : ConflictOf<ActionAnswerOf<N>>;
 // ActionConflicts
@@ -236,9 +236,9 @@ export type InstantProps<C> = C extends {
     readonly instant: infer P;
 } ? (P extends object ? P : never) : never;
 // IslandOf
-export type IslandOf<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? (TResult extends IslandResult<ViewProps, infer V> ? V : never) : never;
+export type IslandOf<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? TResult extends IslandResult<ViewProps, infer V> ? V : never : never;
 // IslandProps
-export type IslandProps<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? (TResult extends IslandResult<infer TProps> ? Serialize<ResolvedProps<TProps>> : never) : never;
+export type IslandProps<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? TResult extends IslandResult<infer TProps> ? Serialize<ResolvedProps<TProps>> : never : never;
 // IslandResult
 export interface IslandResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> {
     readonly [ISLAND_RESULT]: true;
@@ -483,7 +483,7 @@ export type { RequestDefinition } from '@marmeon/router';
 // RequestNonce
 export { RequestNonce } from '@marmeon/router';
 // ResolvedProp
-export type ResolvedProp<V> = V extends PageProp<infer K, infer T> ? (K extends 'optional' | 'defer' ? T | undefined : T) : V extends () => infer R ? Awaited<R> : V;
+export type ResolvedProp<V> = V extends PageProp<infer K, infer T> ? K extends 'optional' | 'defer' ? T | undefined : T : V extends () => infer R ? Awaited<R> : V;
 // ResolvedProps
 export type ResolvedProps<P> = {
     [K in keyof P]: ResolvedProp<P[K]>;
@@ -815,7 +815,7 @@ type SerializeKnown<T> = T extends string | number | boolean | null ? T : T exte
 type SerializeObject<T> = Simplify<{
     [K in keyof T as K extends symbol ? never : [T[K]] extends [never] ? K : undefined extends T[K] ? never : T[K] extends Unserializable ? never : K]: Serialize<T[K]>;
 } & {
-    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : never]?: Serialize<Exclude<T[K], undefined>>;
+    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? [Exclude<T[K], undefined>] extends [never] ? never : K : never]?: Serialize<Exclude<T[K], undefined>>;
 }>;
 // SignedParams
 export type SignedParams<N extends string> = ParamsOf<N> & Readonly<Record<string, Param>>;
@@ -1281,7 +1281,7 @@ type SerializeKnown<T> = T extends string | number | boolean | null ? T : T exte
 type SerializeObject<T> = Simplify<{
     [K in keyof T as K extends symbol ? never : [T[K]] extends [never] ? K : undefined extends T[K] ? never : T[K] extends Unserializable ? never : K]: Serialize<T[K]>;
 } & {
-    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : never]?: Serialize<Exclude<T[K], undefined>>;
+    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? [Exclude<T[K], undefined>] extends [never] ? never : K : never]?: Serialize<Exclude<T[K], undefined>>;
 }>;
 // Simplify
 type Simplify<T> = {
@@ -2490,7 +2490,7 @@ type SerializeKnown<T> = T extends string | number | boolean | null ? T : T exte
 type SerializeObject<T> = Simplify<{
     [K in keyof T as K extends symbol ? never : [T[K]] extends [never] ? K : undefined extends T[K] ? never : T[K] extends Unserializable ? never : K]: Serialize<T[K]>;
 } & {
-    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : never]?: Serialize<Exclude<T[K], undefined>>;
+    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? [Exclude<T[K], undefined>] extends [never] ? never : K : never]?: Serialize<Exclude<T[K], undefined>>;
 }>;
 // Simplify
 type Simplify<T> = {
@@ -2534,7 +2534,7 @@ export type ActionAnswerOf<N extends string> = [ControllerOf<N>] extends [never]
     handle: (...args: never[]) => infer R;
 } ? Awaited<R> : unknown;
 // ActionBodyOf
-export type ActionBodyOf<N extends string> = N extends keyof Routes ? (MethodOf<N> extends 'get' ? never : FormOf<Instance<ControllerOf<N>>>) : Record<string, unknown>;
+export type ActionBodyOf<N extends string> = N extends keyof Routes ? MethodOf<N> extends 'get' ? never : FormOf<Instance<ControllerOf<N>>> : Record<string, unknown>;
 // ActionConflictOf
 export type ActionConflictOf<N extends string> = unknown extends ActionAnswerOf<N> ? unknown : ConflictOf<ActionAnswerOf<N>>;
 // ActionConflicts
@@ -2627,9 +2627,9 @@ export type InstantProps<C> = C extends {
     readonly instant: infer P;
 } ? (P extends object ? P : never) : never;
 // IslandOf
-export type IslandOf<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? (TResult extends IslandResult<ViewProps, infer V> ? V : never) : never;
+export type IslandOf<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? TResult extends IslandResult<ViewProps, infer V> ? V : never : never;
 // IslandProps
-export type IslandProps<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? (TResult extends IslandResult<infer TProps> ? Serialize<ResolvedProps<TProps>> : never) : never;
+export type IslandProps<TAction extends IslandAction> = Awaited<ReturnType<TAction['handle']>> extends infer TResult ? TResult extends IslandResult<infer TProps> ? Serialize<ResolvedProps<TProps>> : never : never;
 // IslandResult
 export interface IslandResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> {
     readonly [ISLAND_RESULT]: true;
@@ -2741,7 +2741,7 @@ export type RegionResult = {
     readonly status: 'browser';
 };
 // ResolvedProp
-export type ResolvedProp<V> = V extends PageProp<infer K, infer T> ? (K extends 'optional' | 'defer' ? T | undefined : T) : V extends () => infer R ? Awaited<R> : V;
+export type ResolvedProp<V> = V extends PageProp<infer K, infer T> ? K extends 'optional' | 'defer' ? T | undefined : T : V extends () => infer R ? Awaited<R> : V;
 // ResolvedProps
 export type ResolvedProps<P> = {
     [K in keyof P]: ResolvedProp<P[K]>;
@@ -3011,7 +3011,7 @@ type SerializeKnown<T> = T extends string | number | boolean | null ? T : T exte
 type SerializeObject<T> = Simplify<{
     [K in keyof T as K extends symbol ? never : [T[K]] extends [never] ? K : undefined extends T[K] ? never : T[K] extends Unserializable ? never : K]: Serialize<T[K]>;
 } & {
-    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : never]?: Serialize<Exclude<T[K], undefined>>;
+    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? [Exclude<T[K], undefined>] extends [never] ? never : K : never]?: Serialize<Exclude<T[K], undefined>>;
 }>;
 // Simplify
 type Simplify<T> = {
@@ -3197,7 +3197,7 @@ type SerializeKnown<T> = T extends string | number | boolean | null ? T : T exte
 type SerializeObject<T> = Simplify<{
     [K in keyof T as K extends symbol ? never : [T[K]] extends [never] ? K : undefined extends T[K] ? never : T[K] extends Unserializable ? never : K]: Serialize<T[K]>;
 } & {
-    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? ([Exclude<T[K], undefined>] extends [never] ? never : K) : never]?: Serialize<Exclude<T[K], undefined>>;
+    [K in keyof T as K extends symbol ? never : undefined extends T[K] ? [Exclude<T[K], undefined>] extends [never] ? never : K : never]?: Serialize<Exclude<T[K], undefined>>;
 }>;
 // Simplify
 type Simplify<T> = {

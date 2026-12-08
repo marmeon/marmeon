@@ -44,10 +44,12 @@ type BindOptions<TScope extends string, TWith, TScoping extends boolean> =
     };
 
 /** What `scopedBy` takes for a binder that does not say it scopes — the message the compiler shows. */
-type NotScoping = 'this binder does not say it finds a record within its parent — declare static readonly routeBindingScoped = true and read binding.scope, as a repository does';
+type NotScoping =
+  'this binder does not say it finds a record within its parent — declare static readonly routeBindingScoped = true and read binding.scope, as a repository does';
 
 /** What `scopedBy` takes before any parameter is bound — the message the compiler shows. */
-type NoParent = 'scopedBy names a parameter bound before this one — bind the parent first: Route.bind(parent, …).bind(child, …, { scopedBy: parent })';
+type NoParent =
+  'scopedBy names a parameter bound before this one — bind the parent first: Route.bind(parent, …).bind(child, …, { scopedBy: parent })';
 
 /** A registrar made by `authorize()`; `used` turns true when a route is registered through it or one derived from it. */
 export interface RegistrarAudit {
@@ -121,7 +123,8 @@ type GetRouteAction<
 > = [TSchema] extends [never] ? RouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery> : typeof GET_HAS_NO_BODY;
 
 /** @internal The route types': what a route of another method than GET says to a controller that answers with an island. */
-export const ISLAND_IS_GET_ONLY = 'this.island(…) answers GET requests only — an island reads, it never changes anything: register it with Route.get';
+export const ISLAND_IS_GET_ONLY =
+  'this.island(…) answers GET requests only — an island reads, it never changes anything: register it with Route.get';
 
 /** The action of a route that is not a GET: like any other, but an island (`this.island(…)`) is refused. */
 type NonGetRouteAction<
@@ -146,6 +149,7 @@ export function isFallbackDefinition(route: RouteDefinition): boolean {
 
 export function joinPaths(...segments: string[]): string {
   const parts = segments.flatMap((segment) => segment.split('/')).filter(Boolean);
+
   return `/${parts.join('/')}`;
 }
 
@@ -153,7 +157,11 @@ export function joinPaths(...segments: string[]): string {
  * Fluent, immutable route registrar: every attribute call returns a *new* registrar, so the
  * accumulated context type (`TState`) and path parameters (`TParams`) flow into nested groups. See docs/routing.md#route-groups.
  */
-export class Route<TState extends object = EmptyObject, TParams extends object = EmptyObject, TBindings extends object = EmptyObject> {
+export class Route<
+  TState extends object = EmptyObject,
+  TParams extends object = EmptyObject,
+  TBindings extends object = EmptyObject,
+> {
   readonly #register: (route: RouteDefinition) => void;
   readonly #attributes: GroupAttributes;
 
@@ -181,8 +189,11 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
    */
   localized(): Route<TState, Simplify<TParams & { locale: string }>, TBindings> {
     if (this.#attributes.localized || this.#attributes.prefix !== '/') {
-      throw new TypeError(`Route.localized() cannot follow ${this.#attributes.localized ? 'Route.localized()' : `Route.prefix('${this.#attributes.prefix}')`}: call localized() first: the locale is the first segment of the path.`);
+      throw new TypeError(
+        `Route.localized() cannot follow ${this.#attributes.localized ? 'Route.localized()' : `Route.prefix('${this.#attributes.prefix}')`}: call localized() first: the locale is the first segment of the path.`,
+      );
     }
+
     return this.#with({ prefix: '/:locale', localized: true });
   }
 
@@ -195,12 +206,18 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
    * Appends middleware. It must accept the context built so far, and whatever it
    * passes to `next()` becomes available to everything registered after it.
    */
-  middleware<TAdds extends object & NoReservedKeys = EmptyObject>(middleware: MiddlewareLike<TState, TAdds>): Route<Merge<TState, Omit<TAdds, ReservedContextKey>>, TParams, TBindings> {
+  middleware<TAdds extends object & NoReservedKeys = EmptyObject>(
+    middleware: MiddlewareLike<TState, TAdds>,
+  ): Route<Merge<TState, Omit<TAdds, ReservedContextKey>>, TParams, TBindings> {
     // Untyped code gets past the signature; a second argument dropped silently would leave the route without that middleware.
     if (arguments.length > 1) {
-      throw new TypeError(`Route.middleware() takes one middleware — got ${arguments.length} at ${this.#attributes.prefix}; chain them: Route.middleware(a).middleware(b).`);
+      throw new TypeError(
+        `Route.middleware() takes one middleware — got ${arguments.length} at ${this.#attributes.prefix}; chain them: Route.middleware(a).middleware(b).`,
+      );
     }
+
     assertMiddleware(middleware, `Route.middleware() at ${this.#attributes.prefix}`);
+
     return this.#with({ middleware: [...this.#attributes.middleware, middleware] });
   }
 
@@ -212,20 +229,39 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
    * `routeBindingScoped` takes `scopedBy`; without it the app does not start. See docs/routing.md#scoped-bindings. `with`
    * names relations a repository loads with the record, in the same query: docs/routing.md#loading-relations-with-the-record.
    */
-  bind<const TName extends string, B extends RouteBinderClass<unknown>, const TScope extends keyof TBindings & string = keyof TBindings & string, const W extends BindingWith<B> = never>(
+  bind<
+    const TName extends string,
+    B extends RouteBinderClass<unknown>,
+    const TScope extends keyof TBindings & string = keyof TBindings & string,
+    const W extends BindingWith<B> = never,
+  >(
     param: TName,
     binder: B & ConsistentBinder<B> & CheckBinderState<B, TState>,
-    options?: BindOptions<TScope, [BindingWith<B>] extends [never] ? NoRelations : readonly W[], [B] extends [{ readonly routeBindingScoped: true }] ? true : false>,
+    options?: BindOptions<
+      TScope,
+      [BindingWith<B>] extends [never] ? NoRelations : readonly W[],
+      [B] extends [{ readonly routeBindingScoped: true }] ? true : false
+    >,
   ): Route<TState, TParams, Merge<TBindings, { [K in TName]: BoundValue<B, W> }>> {
     // Untyped code gets past the options type: a column without its parent would bind the record unscoped.
     if (options?.column !== undefined && options.scopedBy === undefined) {
-      throw new Error(`Route.bind('${param}') has a column (${options.column}) but no scopedBy — name the parent parameter, or the record is looked up without it.`);
+      throw new Error(
+        `Route.bind('${param}') has a column (${options.column}) but no scopedBy — name the parent parameter, or the record is looked up without it.`,
+      );
     }
+
     const scopedBy: unknown = options?.scopedBy;
+
     // The router and the access check read `scopedBy` with the same test: '', null or false must not leave a binding quietly unscoped.
-    if (scopedBy !== undefined && (!isScoped({ scopedBy } as RouteBinding) || !(this.#attributes.bindings ?? []).some((bound) => bound.param === scopedBy))) {
-      throw new Error(`Route.bind('${param}') is scoped by ${JSON.stringify(scopedBy)}, which is not the name of a parameter bound before it — bind the parent first: Route.bind(parent, …).bind('${param}', …, { scopedBy: parent }).`);
+    if (
+      scopedBy !== undefined &&
+      (!isScoped({ scopedBy } as RouteBinding) || !(this.#attributes.bindings ?? []).some((bound) => bound.param === scopedBy))
+    ) {
+      throw new Error(
+        `Route.bind('${param}') is scoped by ${JSON.stringify(scopedBy)}, which is not the name of a parameter bound before it — bind the parent first: Route.bind(parent, …).bind('${param}', …, { scopedBy: parent }).`,
+      );
     }
+
     const binding: RouteBinding = {
       param,
       binder,
@@ -233,6 +269,7 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
       ...(options?.public ? { public: true as const } : {}),
       ...(options?.with?.length ? { with: [...options.with] } : {}),
     };
+
     return this.#with({ bindings: [...(this.#attributes.bindings ?? []), binding] });
   }
 
@@ -247,17 +284,29 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
   ): Route<TState, TParams, TBindings> {
     // Untyped code gets past the signature; a second check dropped silently would leave the route open to more callers.
     if (arguments.length > 1) {
-      throw new TypeError(`Route.authorize() takes one check — got ${arguments.length} at ${this.#attributes.prefix}; chain them: Route.authorize(a).authorize(b).`);
+      throw new TypeError(
+        `Route.authorize() takes one check — got ${arguments.length} at ${this.#attributes.prefix}; chain them: Route.authorize(a).authorize(b).`,
+      );
     }
+
     // Untyped code gets past the parameter type; a check that is not callable would otherwise fail on the first request.
     if (typeof check !== 'function') {
-      throw new TypeError(`Route.authorize() takes a function (ctx, resolve) => boolean — got ${typeof check} at ${this.#attributes.prefix}.`);
+      throw new TypeError(
+        `Route.authorize() takes a function (ctx, resolve) => boolean — got ${typeof check} at ${this.#attributes.prefix}.`,
+      );
     }
+
     const holder: { stack?: string } = {};
+
     Error.captureStackTrace(holder, this.authorize);
     const entry: RegistrarAudit = { used: false, site: siteOf(holder.stack) };
+
     this.#attributes.audit?.push(entry);
-    return this.#with({ checks: [...(this.#attributes.checks ?? []), check as AccessCheck], pending: [...(this.#attributes.pending ?? []), entry] });
+
+    return this.#with({
+      checks: [...(this.#attributes.checks ?? []), check as AccessCheck],
+      pending: [...(this.#attributes.pending ?? []), entry],
+    });
   }
 
   /**
@@ -271,16 +320,28 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
     hook: (ctx: RouteContext<TState, TParams, TBindings, ''>, resolve: ClassResolver) => void | Promise<void>,
   ): Route<TState, TParams, TBindings> {
     if (arguments.length > 1) {
-      throw new TypeError(`Route.afterAuthorize() takes one hook — got ${arguments.length} at ${this.#attributes.prefix}; chain them: Route.afterAuthorize(a).afterAuthorize(b).`);
+      throw new TypeError(
+        `Route.afterAuthorize() takes one hook — got ${arguments.length} at ${this.#attributes.prefix}; chain them: Route.afterAuthorize(a).afterAuthorize(b).`,
+      );
     }
+
     if (typeof hook !== 'function') {
-      throw new TypeError(`Route.afterAuthorize() takes a function (ctx, resolve) => void — got ${typeof hook} at ${this.#attributes.prefix}.`);
+      throw new TypeError(
+        `Route.afterAuthorize() takes a function (ctx, resolve) => void — got ${typeof hook} at ${this.#attributes.prefix}.`,
+      );
     }
+
     const holder: { stack?: string } = {};
+
     Error.captureStackTrace(holder, this.afterAuthorize);
     const entry: RegistrarAudit = { used: false, site: siteOf(holder.stack), method: 'afterAuthorize' };
+
     this.#attributes.audit?.push(entry);
-    return this.#with({ afterAuthorize: [...(this.#attributes.afterAuthorize ?? []), hook as AfterAuthorizeHook], pending: [...(this.#attributes.pending ?? []), entry] });
+
+    return this.#with({
+      afterAuthorize: [...(this.#attributes.afterAuthorize ?? []), hook as AfterAuthorizeHook],
+      pending: [...(this.#attributes.pending ?? []), entry],
+    });
   }
 
   /**
@@ -298,6 +359,7 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
    */
   maxBodyBytes(bytes: number): Route<TState, TParams, TBindings> {
     const limit = checkedBodyLimit(bytes, `Route.prefix('${this.#attributes.prefix}')`);
+
     return this.#with({ maxBodyBytes: Math.min(limit, this.#attributes.maxBodyBytes ?? limit) });
   }
 
@@ -305,8 +367,11 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
     // Calling group() is use, even with an empty callback.
     for (const entry of this.#attributes.pending ?? []) entry.used = true;
     const returned: unknown = callback(this);
+
     if (typeof (returned as { then?: unknown } | undefined)?.then === 'function') {
-      throw new Error('Route.group() takes a synchronous callback: routes registered after its first await would escape the checks made at load.');
+      throw new Error(
+        'Route.group() takes a synchronous callback: routes registered after its first await would escape the checks made at load.',
+      );
     }
   }
 
@@ -320,42 +385,57 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
     return this.#add(['GET'], path, action as unknown as AnyAction, Route.prototype.get);
   }
 
-  post<const TPath extends string, TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TResult = unknown>(
-    path: TPath,
-    action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>,
-  ): RouteDefinition {
+  post<
+    const TPath extends string,
+    TSchema extends StandardSchemaV1 = never,
+    TQuery extends StandardSchemaV1 = never,
+    TResult = unknown,
+  >(path: TPath, action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>): RouteDefinition {
     return this.#add(['POST'], path, action, Route.prototype.post);
   }
 
-  put<const TPath extends string, TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TResult = unknown>(
-    path: TPath,
-    action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>,
-  ): RouteDefinition {
+  put<
+    const TPath extends string,
+    TSchema extends StandardSchemaV1 = never,
+    TQuery extends StandardSchemaV1 = never,
+    TResult = unknown,
+  >(path: TPath, action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>): RouteDefinition {
     return this.#add(['PUT'], path, action, Route.prototype.put);
   }
 
-  patch<const TPath extends string, TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TResult = unknown>(
-    path: TPath,
-    action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>,
-  ): RouteDefinition {
+  patch<
+    const TPath extends string,
+    TSchema extends StandardSchemaV1 = never,
+    TQuery extends StandardSchemaV1 = never,
+    TResult = unknown,
+  >(path: TPath, action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>): RouteDefinition {
     return this.#add(['PATCH'], path, action, Route.prototype.patch);
   }
 
-  delete<const TPath extends string, TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TResult = unknown>(
-    path: TPath,
-    action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>,
-  ): RouteDefinition {
+  delete<
+    const TPath extends string,
+    TSchema extends StandardSchemaV1 = never,
+    TQuery extends StandardSchemaV1 = never,
+    TResult = unknown,
+  >(path: TPath, action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>): RouteDefinition {
     return this.#add(['DELETE'], path, action, Route.prototype.delete);
   }
 
-  options<const TPath extends string, TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TResult = unknown>(
-    path: TPath,
-    action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>,
-  ): RouteDefinition {
+  options<
+    const TPath extends string,
+    TSchema extends StandardSchemaV1 = never,
+    TQuery extends StandardSchemaV1 = never,
+    TResult = unknown,
+  >(path: TPath, action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>): RouteDefinition {
     return this.#add(['OPTIONS'], path, action, Route.prototype.options);
   }
 
-  match<const TPath extends string, TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TResult = unknown>(
+  match<
+    const TPath extends string,
+    TSchema extends StandardSchemaV1 = never,
+    TQuery extends StandardSchemaV1 = never,
+    TResult = unknown,
+  >(
     methods: readonly HttpMethod[],
     path: TPath,
     action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>,
@@ -363,10 +443,12 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
     return this.#add(methods, path, action, Route.prototype.match);
   }
 
-  any<const TPath extends string, TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TResult = unknown>(
-    path: TPath,
-    action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>,
-  ): RouteDefinition {
+  any<
+    const TPath extends string,
+    TSchema extends StandardSchemaV1 = never,
+    TQuery extends StandardSchemaV1 = never,
+    TResult = unknown,
+  >(path: TPath, action: NonGetRouteAction<TState, TParams, TBindings, TPath, TSchema, TQuery, TResult>): RouteDefinition {
     return this.#add(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], path, action, Route.prototype.any);
   }
 
@@ -381,9 +463,16 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
   ): RouteDefinition<RouteContext<TState, TParams, TBindings, '/:path*'>> {
     // Under `localized()` the locale is the one parameter a prefix may have: the languages are a fixed, known set, so it takes no first segment of another fallback.
     const prefix = this.#attributes.localized ? this.#attributes.prefix.replace(/^\/:locale/, '') : this.#attributes.prefix;
+
     if (tokenizePattern(prefix).some((token) => 'name' in token)) {
-      throw new TypeError(withCode('H15', `Route.fallback() under ${this.#attributes.prefix}: the prefix of a fallback has no parameter${this.#attributes.localized ? ' besides the locale' : ''} — a parameter takes any first segment and would hide every other fallback. See docs/routing.md#the-fallback-route.`));
+      throw new TypeError(
+        withCode(
+          'H15',
+          `Route.fallback() under ${this.#attributes.prefix}: the prefix of a fallback has no parameter${this.#attributes.localized ? ' besides the locale' : ''} — a parameter takes any first segment and would hide every other fallback. See docs/routing.md#the-fallback-route.`,
+        ),
+      );
     }
+
     return this.#add(['GET'], '/:path*', action as unknown as AnyAction, Route.prototype.fallback, true);
   }
 
@@ -395,21 +484,34 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
     return new Route(this.#register, { ...this.#attributes, ...attributes });
   }
 
-  #add(methods: readonly HttpMethod[], path: string, action: AnyAction | string, caller: (...args: never[]) => unknown, fallback = false): RouteDefinition<any> {
+  #add(
+    methods: readonly HttpMethod[],
+    path: string,
+    action: AnyAction | string,
+    caller: (...args: never[]) => unknown,
+    fallback = false,
+  ): RouteDefinition<any> {
     const fullPath = joinPaths(this.#attributes.prefix, path);
     // The types refuse this already; a route built without them fails at boot.
     const request = typeof action === 'function' ? (action as { request?: { schema?: unknown } }).request : undefined;
+
     if (request?.schema && methods.every((method) => method === 'GET' || method === 'HEAD')) {
-      throw new Error(`Route GET ${fullPath}: ${GET_HAS_NO_BODY} — ${(action as { name?: string }).name || 'its controller'} has a body schema.`);
+      throw new Error(
+        `Route GET ${fullPath}: ${GET_HAS_NO_BODY} — ${(action as { name?: string }).name || 'its controller'} has a body schema.`,
+      );
     }
+
     const problem = patternProblem(fullPath);
+
     if (problem) throw new Error(withCode('H13', `${problem} See docs/routing.md#parameter-names.`));
     const names = new Set(tokenizePattern(fullPath).flatMap((token) => ('name' in token ? [token.name] : [])));
     const bindings = this.#attributes.bindings ?? [];
+
     for (const { param } of bindings) {
       // The types already refuse this; a route built without them (plain JS) fails here, at boot.
       if (!names.has(param)) throw new Error(`Route.bind('${param}') needs a :${param} parameter in ${fullPath}.`);
     }
+
     const route = new RouteDefinition({
       methods,
       path: fullPath,
@@ -428,10 +530,12 @@ export class Route<TState extends object = EmptyObject, TParams extends object =
       // `authorize` included — so no route attached to it answers a caller the page refuses.
       attacher: (page, site) => this.#with({ prefix: fullPath, checks: [...routeAccess(page)], pending: [], site }),
     });
+
     for (const entry of this.#attributes.pending ?? []) entry.used = true;
     // Before the router sees it: `register` may already ask whether it is one.
     if (fallback) FALLBACKS.add(route);
     this.#register(route);
+
     return route;
   }
 }

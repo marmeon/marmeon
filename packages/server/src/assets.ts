@@ -24,16 +24,21 @@ export function serveAssets(clientDir: string): MiddlewareHandler[] {
       passed = true;
       await next();
     });
+
     if (passed || !answer) return;
     // Only a file the file server sent gets the year: a page of the app under /assets/ must never go out as public and immutable.
     if (answer.status === 200 || answer.status === 206) {
       answer.headers.set('cache-control', ASSET_CACHE_CONTROL);
       if (COMPRESSIBLE.test(answer.headers.get('content-type') ?? '')) {
         const vary = answer.headers.get('vary');
-        if (!vary?.toLowerCase().includes('accept-encoding')) answer.headers.set('vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
+
+        if (!vary?.toLowerCase().includes('accept-encoding'))
+          answer.headers.set('vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
       }
     }
+
     return answer;
   };
+
   return [assets];
 }

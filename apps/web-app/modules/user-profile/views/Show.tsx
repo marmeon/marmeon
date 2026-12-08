@@ -19,7 +19,6 @@ import { useState, ViewTransition } from 'react';
 import { ActionFailure } from '../../../layouts/ActionFailure.tsx';
 import type { ShowUserProfileController } from '../controllers/ShowUserProfileController.ts';
 
-
 /** How often the recent activity is refreshed while the page is open (ms). */
 const ACTIVITY_POLL = 15_000;
 
@@ -44,7 +43,9 @@ export default function Show({ profile, email, isOwnProfile, abilities, lastLogi
       params: { user: profile.public_id, link: id },
       // Asked first — a no sends nothing, and nothing disappears.
       confirm: { message: t('show.remove_confirm', { label }), confirmLabel: t('show.remove'), destructive: true },
-      optimistic: router.optimistic((props) => ({ profile: { ...props.profile, links: props.profile.links.filter((link) => link.id !== id) } })),
+      optimistic: router.optimistic((props) => ({
+        profile: { ...props.profile, links: props.profile.links.filter((link) => link.id !== id) },
+      })),
       // Its "Link removed." comes with the action's answer — a toast, once.
       reload: router.reloading({ only: ['profile'] }),
     });
@@ -57,7 +58,12 @@ export default function Show({ profile, email, isOwnProfile, abilities, lastLogi
       {profile.avatar && (
         <ViewTransition name={`avatar-${profile.public_id}`} share="avatar">
           {profile.avatarSize ? (
-            <Image src={{ src: profile.avatar, ...profile.avatarSize }} alt={t('show.avatar', { name: profile.name })} style={{ width: 96, height: 96 }} className="avatar" />
+            <Image
+              src={{ src: profile.avatar, ...profile.avatarSize }}
+              alt={t('show.avatar', { name: profile.name })}
+              style={{ width: 96, height: 96 }}
+              className="avatar"
+            />
           ) : (
             <img src={profile.avatar} alt={t('show.avatar', { name: profile.name })} width={96} height={96} className="avatar" />
           )}
@@ -67,7 +73,9 @@ export default function Show({ profile, email, isOwnProfile, abilities, lastLogi
       <p>{profile.bio}</p>
       {email !== null && <p>{email}</p>}
       <p>
-        <small>{t('show.member_since', { date: t.format.date(profile.created_at, { dateStyle: 'long', timeZone: 'UTC' }) })}</small>
+        <small>
+          {t('show.member_since', { date: t.format.date(profile.created_at, { dateStyle: 'long', timeZone: 'UTC' }) })}
+        </small>
       </p>
       <p>
         <small>
@@ -128,10 +136,12 @@ export default function Show({ profile, email, isOwnProfile, abilities, lastLogi
       <section aria-labelledby="stats">
         <h2 id="stats">{t('show.stats')}</h2>
         {/* `stats` is optional: never sent with the page — asked for (a partial reload) once this section scrolls into view. */}
-        <WhenVisible<ShowUserProfileController> data="stats" buffer={100} fallback={<p aria-busy="true">{t('show.stats_loading')}</p>}>
-          {() => (
-            <p>{t('show.stats_text', { links: stats!.links, number: stats!.memberNumber, members: stats!.members })}</p>
-          )}
+        <WhenVisible<ShowUserProfileController>
+          data="stats"
+          buffer={100}
+          fallback={<p aria-busy="true">{t('show.stats_loading')}</p>}
+        >
+          {() => <p>{t('show.stats_text', { links: stats!.links, number: stats!.memberNumber, members: stats!.members })}</p>}
         </WhenVisible>
       </section>
 
@@ -154,7 +164,11 @@ export default function Show({ profile, email, isOwnProfile, abilities, lastLogi
                 {link.can.delete && (
                   <>
                     {' '}
-                    <button type="button" onClick={() => removeLink(link.id, link.label)} aria-label={t('show.remove_label', { label: link.label })}>
+                    <button
+                      type="button"
+                      onClick={() => removeLink(link.id, link.label)}
+                      aria-label={t('show.remove_label', { label: link.label })}
+                    >
                       {t('show.remove')}
                     </button>
                     {abilities.update && <RenameLink userId={profile.public_id} link={link} />}
@@ -238,8 +252,20 @@ function AddLink({ userId }: { userId: string }) {
         }
       }}
     >
-      <input aria-label={t('show.add_label')} placeholder={t('show.add_label')} value={label} onChange={(e) => (setLabel(e.target.value), add.clearErrors('label'))} aria-invalid={!!add.errors.label} />{' '}
-      <input aria-label={t('show.add_url')} placeholder="https://…" value={url} onChange={(e) => (setUrl(e.target.value), add.clearErrors('url'))} aria-invalid={!!add.errors.url} />{' '}
+      <input
+        aria-label={t('show.add_label')}
+        placeholder={t('show.add_label')}
+        value={label}
+        onChange={(e) => (setLabel(e.target.value), add.clearErrors('label'))}
+        aria-invalid={!!add.errors.label}
+      />{' '}
+      <input
+        aria-label={t('show.add_url')}
+        placeholder="https://…"
+        value={url}
+        onChange={(e) => (setUrl(e.target.value), add.clearErrors('url'))}
+        aria-invalid={!!add.errors.url}
+      />{' '}
       <button>{t('show.add')}</button>
       {add.errors.label && <small role="alert"> {add.errors.label}</small>}
       {add.errors.url && <small role="alert"> {add.errors.url}</small>}
@@ -269,7 +295,15 @@ function RenameLink({ userId, link }: { userId: string; link: { id: string; labe
   return <RenameForm userId={userId} link={link} onClose={() => setEditing(false)} />;
 }
 
-function RenameForm({ userId, link, onClose }: { userId: string; link: { id: string; label: string; version: string }; onClose: () => void }) {
+function RenameForm({
+  userId,
+  link,
+  onClose,
+}: {
+  userId: string;
+  link: { id: string; label: string; version: string };
+  onClose: () => void;
+}) {
   const t = useTranslation('user-profile');
   const router = useRouter<ShowUserProfileController>();
   const rename = useAction('user-profile.links.rename', { user: userId, link: link.id });
@@ -286,7 +320,12 @@ function RenameForm({ userId, link, onClose }: { userId: string; link: { id: str
         if (result.ok) onClose();
       }}
     >
-      <input aria-label={t('show.rename_label', { label: link.label })} value={draft} onChange={(e) => (setDraft(e.target.value), rename.clearErrors('label'))} aria-invalid={!!rename.errors.label} />{' '}
+      <input
+        aria-label={t('show.rename_label', { label: link.label })}
+        value={draft}
+        onChange={(e) => (setDraft(e.target.value), rename.clearErrors('label'))}
+        aria-invalid={!!rename.errors.label}
+      />{' '}
       <button>{t('show.rename_save')}</button>
       {rename.errors.label && <small role="alert"> {rename.errors.label}</small>}
       {rename.result?.kind === 'conflict' && (

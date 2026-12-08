@@ -1,4 +1,15 @@
-import { Clock, defineConfig, env, environment, Logger, Redactor, type Application, type ConfigOf, type Container, type ServiceProvider } from '@marmeon/core';
+import {
+  Clock,
+  defineConfig,
+  env,
+  environment,
+  Logger,
+  Redactor,
+  type Application,
+  type ConfigOf,
+  type Container,
+  type ServiceProvider,
+} from '@marmeon/core';
 import type { ProviderMigrations } from '@marmeon/database';
 import { RateLimiter } from '@marmeon/cache';
 import { withCode } from '@marmeon/core/internal';
@@ -51,17 +62,81 @@ export { defineGuard } from './define-guard.ts';
 export type { GuardEvents, SlotEvents } from './guard-events.ts';
 export { defineGuardSlot } from './guard-slot.ts';
 export type { GuardSlot, TwoFactorGuardSlot } from './guard-slot.ts';
-export type { GuardAccountSessions, GuardAuth, GuardAuthenticateOptions, GuardConfirmedPasswordOptions, GuardConfirmedSecondFactorOptions, GuardDefinition, GuardGuestOptions, GuardOptions, GuardPasskeys, GuardPasskeysDefinition, GuardPasswordBroker, GuardSettings, GuardTwoFactor, GuardTwoFactorDefinition, GuardTwoFactorOptions } from './define-guard.ts';
+export type {
+  GuardAccountSessions,
+  GuardAuth,
+  GuardAuthenticateOptions,
+  GuardConfirmedPasswordOptions,
+  GuardConfirmedSecondFactorOptions,
+  GuardDefinition,
+  GuardGuestOptions,
+  GuardOptions,
+  GuardPasskeys,
+  GuardPasskeysDefinition,
+  GuardPasswordBroker,
+  GuardSettings,
+  GuardTwoFactor,
+  GuardTwoFactorDefinition,
+  GuardTwoFactorOptions,
+} from './define-guard.ts';
 export type { GuardRouteLimit } from './route-limits.ts';
 export { credentialWriter } from './credential-writer.ts';
 export type { CredentialWriter } from './credential-writer.ts';
 export type { AttemptError, SignInOptions } from './auth.ts';
 export { AuthConfig, rememberCookieName } from './config.ts';
 export { NO_STORE, NoStoreWhenSignedIn } from './caching.ts';
-export { EmailChanged, EverySessionEnded, SignInFailed, SignInLockedOut, SignedIn, SignedOut, PasswordChanged, PasswordReset, RecoveryCodesGenerated, RecoveryCodeUsed, RememberTokenReused, PasskeyCloneSuspected, PasskeyRegistered, PasskeyRemoved, PasskeySignInFailed, Registered, TwoFactorChallengeFailed, TwoFactorDisabled, TwoFactorEnabled } from './events.ts';
-export type { SignInVia, EverySessionEndedInput, EverySessionEndedPayload, SignedInInput, SignedInPayload, PasskeyCloneSuspectedPayload, PasskeyRegisteredPayload, PasskeyRemovedInput, PasskeyRemovedPayload, PasskeySignInFailedInput, PasskeySignInFailedPayload, RecoveryCodeUsedPayload, RecoveryCodesGeneratedPayload, RegisteredPayload, RememberTokenReusedInput, RememberTokenReusedPayload, TwoFactorChallengeFailedInput, TwoFactorChallengeFailedPayload, TwoFactorDisabledPayload, TwoFactorEnabledPayload } from './events.ts';
+export {
+  EmailChanged,
+  EverySessionEnded,
+  SignInFailed,
+  SignInLockedOut,
+  SignedIn,
+  SignedOut,
+  PasswordChanged,
+  PasswordReset,
+  RecoveryCodesGenerated,
+  RecoveryCodeUsed,
+  RememberTokenReused,
+  PasskeyCloneSuspected,
+  PasskeyRegistered,
+  PasskeyRemoved,
+  PasskeySignInFailed,
+  Registered,
+  TwoFactorChallengeFailed,
+  TwoFactorDisabled,
+  TwoFactorEnabled,
+} from './events.ts';
+export type {
+  SignInVia,
+  EverySessionEndedInput,
+  EverySessionEndedPayload,
+  SignedInInput,
+  SignedInPayload,
+  PasskeyCloneSuspectedPayload,
+  PasskeyRegisteredPayload,
+  PasskeyRemovedInput,
+  PasskeyRemovedPayload,
+  PasskeySignInFailedInput,
+  PasskeySignInFailedPayload,
+  RecoveryCodeUsedPayload,
+  RecoveryCodesGeneratedPayload,
+  RegisteredPayload,
+  RememberTokenReusedInput,
+  RememberTokenReusedPayload,
+  TwoFactorChallengeFailedInput,
+  TwoFactorChallengeFailedPayload,
+  TwoFactorDisabledPayload,
+  TwoFactorEnabledPayload,
+} from './events.ts';
 export { EmailChange } from './email-change.ts';
-export type { ApplyEmail, ConfirmEmailChangeError, EmailChangeHandlers, EmailChangeRequested, PendingEmailChange, RequestEmailChangeError } from './email-change.ts';
+export type {
+  ApplyEmail,
+  ConfirmEmailChangeError,
+  EmailChangeHandlers,
+  EmailChangeRequested,
+  PendingEmailChange,
+  RequestEmailChangeError,
+} from './email-change.ts';
 export { DatabaseEmailChanges, EMAIL_CHANGES_TABLE, EmailChangeStore } from './email-changes.ts';
 export type { DeviceCookie } from './sign-in-throttle.ts';
 export { DatabasePasswordResetTokens, PASSWORD_RESET_TABLE, PasswordBroker, PasswordResetTokenStore } from './password-reset.ts';
@@ -71,7 +146,18 @@ export { combineFactors, TwoFactorState } from './two-factor/state.ts';
 export type { SecondFactor } from './two-factor/state.ts';
 export { TwoFactorStore } from './two-factor/store.ts';
 export { allow, AuthorizationError, can, deny, denyAsNotFound, Gate, PolicyResponse } from './gate.ts';
-export type { Abilities, AbilityOf, PolicyClass, PolicyResult, ProjectableAbility, Projection, ResourcelessAbility, ResourceOf, ResourcesOf, WithAbilities } from './gate.ts';
+export type {
+  Abilities,
+  AbilityOf,
+  PolicyClass,
+  PolicyResult,
+  ProjectableAbility,
+  Projection,
+  ResourcelessAbility,
+  ResourceOf,
+  ResourcesOf,
+  WithAbilities,
+} from './gate.ts';
 export type { PolicyUser } from './policy-guard.ts';
 export { describeDevice } from './device.ts';
 export type { DeviceDescription } from './device.ts';
@@ -93,7 +179,13 @@ export type { Argon2Options, HashDriver, HasherOptions, PasswordHash, ScryptOpti
 /** A password sign-in without a rate limiter is a free guessing oracle: with a `UserProvider` bound or a package guard registered, the cache package has to be registered. */
 function requireRateLimiter(container: Container): void {
   if (!authenticationIsSetUp(container) && !hasPackageGuards(container)) return;
-  if (!container.has(RateLimiter)) throw new Error(withCode('A7', "Signing in needs @marmeon/cache in the app: marmeon add cache (or add CacheServiceProvider to the app's providers)."));
+  if (!container.has(RateLimiter))
+    throw new Error(
+      withCode(
+        'A7',
+        "Signing in needs @marmeon/cache in the app: marmeon add cache (or add CacheServiceProvider to the app's providers).",
+      ),
+    );
 }
 
 const whole = (fallback: number, [min, max]: readonly [number, number]) => env.integer().min(min).max(max).default(fallback);
@@ -127,7 +219,15 @@ export class AuthServiceProvider implements ServiceProvider {
   static config = [HashConfig, AuthConfig];
   /** `guard-slots` for `marmeon check`: a guard slot with listeners that is unbound or bound to a guard no provider registered. See docs/check.md#the-app-checks. */
   static checks: readonly AppCheckClass[] = [GuardSlotsCheck];
-  static commands: readonly CommandClass[] = [MakeAuthCommand, MakeSignInsTableCommand, PruneTokensCommand, EndAllSessionsCommand, EndSessionsCommand, ResetTwoFactorCommand];
+  static commands: readonly CommandClass[] = [
+    MakeAuthCommand,
+    MakeSignInsTableCommand,
+    PruneTokensCommand,
+    EndAllSessionsCommand,
+    EndSessionsCommand,
+    ResetTwoFactorCommand,
+  ];
+
   /** The migrations for the sign-ins table, which `marmeon publish` and the `make:*-table` command copy into the app. */
   static migrations = { from: new URL('../stubs/migrations', import.meta.url), module: 'system' } satisfies ProviderMigrations;
 
@@ -139,7 +239,18 @@ export class AuthServiceProvider implements ServiceProvider {
     // Built now, not on first use: a Node without argon2 stops the boot with the fix, not the first login.
     container.instance(Hasher, new PasswordHasher(container.make(HashConfig)));
     container.singleton(SessionFingerprints, (c) => new SessionFingerprints(c.make(EncryptionConfig)));
-    container.singleton(SignInThrottle, (c) => new SignInThrottle(c.make(RateLimiter), c.make(EncryptionConfig), c.make(AuthConfig), c.make(SessionConfig), c.make(Clock), c.make(Logger)));
+    container.singleton(
+      SignInThrottle,
+      (c) =>
+        new SignInThrottle(
+          c.make(RateLimiter),
+          c.make(EncryptionConfig),
+          c.make(AuthConfig),
+          c.make(SessionConfig),
+          c.make(Clock),
+          c.make(Logger),
+        ),
+    );
     // One per service, built for the container that makes the service (a request's scope, or the root for a singleton and a command).
     container.bind(GuardContext, (c) => new AppGuardContext(c, container));
     // Built for the container that makes an operator command, so the command's guard is resolved in its scope, as everything else it is given.
@@ -187,17 +298,26 @@ export class AuthServiceProvider implements ServiceProvider {
     // Again: the router may be bound only after this provider registered.
     stampRoutes(app.container.make(Router), (Class) => app.container.make(Class as never));
     // After every provider has booted, the start asks: a listener of a slot nobody bound would stay silent, and no route says so.
-    app.container.make(Router).checkStart(() => guardSlotProblems(app.container).map((message) => ({ message, code: 'A8' as const, docs: 'docs/errors.md#server-error-codes' })));
+    app.container.make(Router).checkStart(() =>
+      guardSlotProblems(app.container).map((message) => ({
+        message,
+        code: 'A8' as const,
+        docs: 'docs/errors.md#server-error-codes',
+      })),
+    );
     // Nothing a signed-in user saw stays in the browser's HTTP cache (Back after signing out).
     app.container.make(Router).middleware.append('web', NoStoreWhenSignedIn, MiddlewarePriority.preventCaching);
     // Private registration turned off where it counts: said once, at boot — like the log mailer.
     const config = app.container.make(AuthConfig);
+
     // The remember-me cookie's value signs in: never shown or recorded, whatever its name.
     if (app.container.has(Redactor) && app.container.has(SessionConfig)) {
       app.container.make(Redactor).addKeys(rememberCookieName(config, app.container.make(SessionConfig)));
     }
+
     // Protected: every `NODE_ENV` but `development` and `test`.
-    if (environment.isProtected() && !config.privateRegistration) app.container.make(Logger).warn(PRIVATE_REGISTRATION_OFF_WARNING, { privateRegistration: false });
+    if (environment.isProtected() && !config.privateRegistration)
+      app.container.make(Logger).warn(PRIVATE_REGISTRATION_OFF_WARNING, { privateRegistration: false });
     // /up/ready is red until the tables of the stores in use have every column the stores need.
     await requireAuthTables(app.container);
     requireSignInFinder(app.container);
@@ -210,6 +330,7 @@ export class AuthServiceProvider implements ServiceProvider {
     // The limits of the auth routes (`throttle('auth.login')` …); an app's limiter of the same name replaces one. Without @marmeon/cache no route throttles.
     if (app.container.has(RateLimiter)) {
       const limiter = app.container.make(RateLimiter);
+
       defineAuthRouteLimits(limiter);
       for (const guard of guardRegistry(app.container).all()) defineGuardRouteLimits(limiter, guard.name);
     }

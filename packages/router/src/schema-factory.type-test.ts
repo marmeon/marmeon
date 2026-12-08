@@ -11,7 +11,13 @@ interface Event {
 const AnswersRequest = defineRequest({
   schema: async (_resolve, ctx: HttpContext<{}, { event: Event }>) => {
     const keys: string[] = ctx.params.event.questions;
-    return v.object({ answers: v.record(v.string(), v.string()), size: v.optional(v.string()), count: v.number(), keys: v.literal(keys.length) });
+
+    return v.object({
+      answers: v.record(v.string(), v.string()),
+      size: v.optional(v.string()),
+      count: v.number(),
+      keys: v.literal(keys.length),
+    });
   },
 });
 
@@ -31,6 +37,7 @@ const missing: FormOf<AnswersController>['sizes'] = undefined;
 
 // A synchronous factory builds the same form.
 const SyncRequest = defineRequest({ schema: (_resolve, _ctx: HttpContext) => v.object({ title: v.string() }) });
+
 class SyncController {
   static request = SyncRequest;
   handle(ctx: ContextOf<typeof SyncRequest>) {

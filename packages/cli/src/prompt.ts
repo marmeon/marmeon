@@ -56,15 +56,19 @@ export function createPrompt(options: PromptOptions = {}): Prompt {
   const env = options.env ?? process.env;
   const noInteraction = options.noInteraction === true || flagSet(env[NO_INTERACTION_ENV]);
   // Streams are injected by tests; otherwise the process's own, asked by file descriptor so `process.stdin` stays untouched until a question.
-  const terminal = options.input || options.output ? options.input?.isTTY === true && options.output?.isTTY === true : isatty(0) && isatty(1);
+  const terminal =
+    options.input || options.output ? options.input?.isTTY === true && options.output?.isTTY === true : isatty(0) && isatty(1);
   const interactive = terminal && !ciSet(env) && !noInteraction;
 
   return {
     interactive,
     async choose(question, choices, { multiple = false } = {}) {
       if (!interactive) {
-        throw new Error('Cannot ask a question: there is no terminal, CI is set or --no-interaction was given. Check prompt.interactive first and take the answer from an option.');
+        throw new Error(
+          'Cannot ask a question: there is no terminal, CI is set or --no-interaction was given. Check prompt.interactive first and take the answer from an option.',
+        );
       }
+
       if (choices.length === 0) return [];
       const input = options.input ?? process.stdin;
       const output = options.output ?? process.stdout;
@@ -73,15 +77,18 @@ export function createPrompt(options: PromptOptions = {}): Prompt {
       const readline = createInterface({ input, output });
       // Ctrl-C and the end of input close the interface; a pending question then never settles by itself.
       const closed = new Promise<never>((_, reject) => readline.once('close', () => reject(abortError())));
+
       closed.catch(() => {});
       try {
         output.write(`${lines.join('\n')}\n`);
         for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
           const answer = await Promise.race([readline.question(`${hint}: `), closed]);
           const picked = parseAnswer(answer, choices.length, multiple);
+
           if (picked) return picked;
           output.write(`Not a choice of 1 to ${choices.length}.\n`);
         }
+
         return [];
       } finally {
         readline.close();
@@ -93,13 +100,17 @@ export function createPrompt(options: PromptOptions = {}): Prompt {
 /** Indexes the answer names, or undefined when it is not an answer to this question. */
 function parseAnswer(answer: string, count: number, multiple: boolean): readonly number[] | undefined {
   const text = answer.trim().toLowerCase();
+
   if (text === '') return [];
   if (text === 'a' && multiple) return Array.from({ length: count }, (_, index) => index);
   const words = text.split(/[,\s]+/).filter(Boolean);
+
   if (!words.every((word) => /^\d+$/.test(word))) return undefined;
   const indexes = [...new Set(words.map((word) => Number(word) - 1))];
+
   if (indexes.some((index) => index < 0 || index >= count)) return undefined;
   if (!multiple && indexes.length > 1) return undefined;
+
   return indexes.sort((a, b) => a - b);
 }
 

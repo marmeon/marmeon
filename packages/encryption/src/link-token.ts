@@ -19,6 +19,7 @@ const LONGEST = 512;
  */
 export function linkToken(): LinkToken {
   const token = randomBytes(32).toString('base64url');
+
   return { token, hash: hashLinkToken(token) };
 }
 
@@ -30,7 +31,8 @@ export function linkToken(): LinkToken {
  */
 export function hashLinkToken(presented: string): string {
   if (typeof presented === 'string' && SHAPE.test(presented)) return sha256(`${DOMAIN}${presented}`);
-  return sha256(`${MALFORMED_DOMAIN}${(typeof presented === 'string' ? presented.slice(0, LONGEST) : '')}`);
+
+  return sha256(`${MALFORMED_DOMAIN}${typeof presented === 'string' ? presented.slice(0, LONGEST) : ''}`);
 }
 
 function sha256(value: string): string {

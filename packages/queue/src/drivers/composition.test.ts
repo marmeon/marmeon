@@ -1,8 +1,30 @@
 import { sql, type Connection } from '@marmeon/database';
 import { describe, expect, it, vi } from 'vitest';
-import { composingQueue, connectionOptions, databaseConnections, databaseKindsAndMysql, openDriver, queueKindsAndMysql, redisConnections, type MysqlTarget, type QueueKind, type QueueTarget, type QueueUnderTest, type SharedTarget } from '../__fixtures__/targets.ts';
+import {
+  composingQueue,
+  connectionOptions,
+  databaseConnections,
+  databaseKindsAndMysql,
+  openDriver,
+  queueKindsAndMysql,
+  redisConnections,
+  type MysqlTarget,
+  type QueueKind,
+  type QueueTarget,
+  type QueueUnderTest,
+  type SharedTarget,
+} from '../__fixtures__/targets.ts';
 import { MAX_FLOW_CHILDREN } from '../composition.ts';
-import { BatchRefusedError, type BatchSettlement, type NewBatch, type QueueComposition, type ReservedJob, type ResultWrite, type Settlement, type StoredPush } from '../driver.ts';
+import {
+  BatchRefusedError,
+  type BatchSettlement,
+  type NewBatch,
+  type QueueComposition,
+  type ReservedJob,
+  type ResultWrite,
+  type Settlement,
+  type StoredPush,
+} from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { DatabaseQueueDriver } from './database.ts';
 
@@ -24,6 +46,7 @@ async function refused(attempt: Promise<unknown>, message?: RegExp): Promise<voi
     () => undefined,
     (thrown: unknown) => thrown,
   );
+
   expect(error).toBeInstanceOf(BatchRefusedError);
   expect(error).not.toBeInstanceOf(QueueError);
   if (message !== undefined) expect((error as Error).message).toMatch(message);
@@ -36,7 +59,12 @@ interface Harness {
   readonly clock: QueueUnderTest['clock'];
   readonly retryAfterSeconds: number;
   /** Creates a batch (or flow) of `total` jobs, each on a queue of its own, with continuations that name themselves (`payload`: the record a continuation has, by its label). */
-  create(options: { kind?: 'batch' | 'flow'; total: number; allowFailures?: boolean; payload?: (label: string) => string }): Promise<{ id: string; members: string[] }>;
+  create(options: {
+    kind?: 'batch' | 'flow';
+    total: number;
+    allowFailures?: boolean;
+    payload?: (label: string) => string;
+  }): Promise<{ id: string; members: string[] }>;
   /** Lets every claim expire and claims `member` again: the token (`attempts`) of the new claim. */
   reclaim(member: string): Promise<ReservedJob | undefined>;
   markFormat(id: string, v: unknown): Promise<void>;
@@ -66,10 +94,14 @@ const RETRY_AFTER_SECONDS = 90;
 const record = (label: string) => JSON.stringify({ v: 1, label });
 const push = (label: string, payload = record): StoredPush => ({ queue: 'follow', payload: payload(label) });
 
-async function harness(kind: Kind, options: { retryAfterSeconds?: number } = {}): Promise<{ h: Harness; close: () => Promise<void>; queue: Under }> {
+async function harness(
+  kind: Kind,
+  options: { retryAfterSeconds?: number } = {},
+): Promise<{ h: Harness; close: () => Promise<void>; queue: Under }> {
   const queue = await composingQueue(kind, { retryAfterSeconds: RETRY_AFTER_SECONDS, ...options });
   const { driver, clock } = queue;
   const composition = await driver.composition?.();
+
   if (composition === undefined) throw new Error(`The ${kind} driver has no composition store, though COMPOSES says it has.`);
   clock.freeze();
   const queueOf = (member: string) => `member:${member}`;
@@ -84,10 +116,12 @@ async function harness(kind: Kind, options: { retryAfterSeconds?: number } = {})
     markResult: (batch, member, value) => queue.markResult(batch, member, value),
     async reclaim(member) {
       clock.travel({ seconds: (options.retryAfterSeconds ?? RETRY_AFTER_SECONDS) + 1 });
+
       return driver.reserve([queueOf(member)]);
     },
     async reclaimQueue(name) {
       clock.travel({ seconds: (options.retryAfterSeconds ?? RETRY_AFTER_SECONDS) + 1 });
+
       return driver.reserve([name]);
     },
     async create({ kind: batchKind = 'batch', total, allowFailures = false, payload }) {
@@ -95,24 +129,48 @@ async function harness(kind: Kind, options: { retryAfterSeconds?: number } = {})
       const members = Array.from({ length: total }, () => crypto.randomUUID());
       const batch: NewBatch =
         batchKind === 'batch'
-          // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
-          ? { id, kind: 'batch', total, allowFailures, then: push('then', payload), catch: push('catch', payload), finally: push('finally', payload) }
-          : { id, kind: 'flow', total, allowFailures, members: members.map((member) => ({ id: member, job: 'test.child' })), parent: push('parent', payload) };
-      await composition.create([batch], members.map((member) => ({ queue: queueOf(member), payload: JSON.stringify({ member }), delaySeconds: 0 })));
+          ? {
+              id,
+              kind: 'batch',
+              total,
+              allowFailures,
+              // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+              then: push('then', payload),
+              catch: push('catch', payload),
+              finally: push('finally', payload),
+            }
+          : {
+              id,
+              kind: 'flow',
+              total,
+              allowFailures,
+              members: members.map((member) => ({ id: member, job: 'test.child' })),
+              parent: push('parent', payload),
+            };
+
+      await composition.create(
+        [batch],
+        members.map((member) => ({ queue: queueOf(member), payload: JSON.stringify({ member }), delaySeconds: 0 })),
+      );
+
       return { id, members };
     },
     async claim(member) {
       const job = await driver.reserve([queueOf(member)]);
+
       if (!job) throw new Error(`No job of member ${member} to claim.`);
+
       return job;
     },
     async claimAgain(member) {
       await driver.push(queueOf(member), JSON.stringify({ member }), 0);
+
       return h.claim(member);
     },
     settlement: (batch, member, outcome) => ({ id: batch, member, outcome, job: member }),
     async end(batch, member, outcome, job, result) {
       const settlement = { batch: h.settlement(batch, member, outcome), ...(result === undefined ? {} : { result }) };
+
       return outcome === 'failed' ? driver.fail(job, settlement) : driver.ack(job, undefined, settlement);
     },
     async run(batch, member, outcome) {
@@ -120,22 +178,31 @@ async function harness(kind: Kind, options: { retryAfterSeconds?: number } = {})
     },
     async drain() {
       const payloads: string[] = [];
+
       for (let job = await driver.reserve(['follow']); job; job = await driver.reserve(['follow'])) {
         payloads.push(job.payload);
         // A continuation is a record of its own: it carries `availableAt` from when it was queued.
         expect((JSON.parse(job.payload) as { availableAt?: number }).availableAt).toBe(clock.now());
         await driver.ack(job);
       }
+
       return payloads;
     },
     async follows() {
       return (await h.drain()).map((payload) => (JSON.parse(payload) as { label: string }).label);
     },
   };
+
   return { h, queue, close: () => queue.close() };
 }
 
-const resultOf = (id: string, expiresAt: number, batch?: string): ResultWrite => ({ id, job: 'test.child', value: JSON.stringify({ v: 1, data: id }), expiresAt, ...(batch === undefined ? {} : { batch }) });
+const resultOf = (id: string, expiresAt: number, batch?: string): ResultWrite => ({
+  id,
+  job: 'test.child',
+  value: JSON.stringify({ v: 1, data: id }),
+  expiresAt,
+  ...(batch === undefined ? {} : { batch }),
+});
 
 interface Scenario {
   readonly name: string;
@@ -148,6 +215,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'queues then and finally once each when every job succeeded',
     async run(h) {
       const { id, members } = await h.create({ total: 3 });
+
       for (const member of members.slice(0, 2)) expect(await h.run(id, member, 'succeeded')).toBe(true);
       expect(await h.follows()).toEqual([]);
       await h.run(id, members[2]!, 'succeeded');
@@ -162,9 +230,14 @@ const SCENARIOS: readonly Scenario[] = [
       const { id, members } = await h.create({ total: 3 });
       const first = await h.claim(members[0]!);
       const second = await h.claim(members[1]!);
+
       expect(await h.end(id, members[0]!, 'failed', first)).toBe(true);
       expect(await h.follows()).toEqual(['catch']);
-      expect(await h.composition.find(id)).toMatchObject({ cancelledAt: h.clock.now(), failedJobs: 1, failedJobIds: [members[0]!] });
+      expect(await h.composition.find(id)).toMatchObject({
+        cancelledAt: h.clock.now(),
+        failedJobs: 1,
+        failedJobIds: [members[0]!],
+      });
       // A job that was running already fails too: a second failure queues no second catch.
       expect(await h.end(id, members[1]!, 'failed', second)).toBe(true);
       expect(await h.follows()).toEqual([]);
@@ -177,6 +250,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'goes on after a failure with allowFailures: finally when everything ran, then never',
     async run(h) {
       const { id, members } = await h.create({ total: 3, allowFailures: true });
+
       await h.run(id, members[0]!, 'failed');
       expect(await h.follows()).toEqual(['catch']);
       expect((await h.composition.find(id))?.cancelledAt).toBeUndefined();
@@ -191,6 +265,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'counts a second failure of the same member once',
     async run(h) {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
+
       await h.run(id, members[0]!, 'failed');
       expect(await h.end(id, members[0]!, 'failed', await h.claimAgain(members[0]!))).toBe(true);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1, failedJobIds: [members[0]!] });
@@ -201,6 +276,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'queues then after a retry succeeded, and finally not again',
     async run(h) {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
+
       await h.run(id, members[0]!, 'failed');
       await h.run(id, members[1]!, 'succeeded');
       expect(await h.follows()).toEqual(['catch', 'finally']);
@@ -213,6 +289,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'counts the members a cancelled batch skips, queues finally and never then',
     async run(h) {
       const { id, members } = await h.create({ total: 2 });
+
       expect(await h.composition.cancel(id)).toBe(true);
       expect(await h.composition.cancel(id)).toBe(false);
       expect(await h.follows()).toEqual([]);
@@ -225,6 +302,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'queues the parent of a strict flow at the first failed child, once, and nothing for later children',
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 3 });
+
       await h.run(id, members[0]!, 'failed');
       expect(await h.follows()).toEqual(['parent']);
       await h.run(id, members[1]!, 'skipped');
@@ -236,6 +314,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'queues the parent of a strict flow after the last child succeeded',
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2 });
+
       await h.run(id, members[0]!, 'succeeded');
       expect(await h.follows()).toEqual([]);
       await h.run(id, members[1]!, 'succeeded');
@@ -246,6 +325,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'queues the parent of a flow that continues only when every child ran',
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
+
       await h.run(id, members[0]!, 'failed');
       expect(await h.follows()).toEqual([]);
       expect((await h.composition.find(id))?.cancelledAt).toBeUndefined();
@@ -257,6 +337,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'queues the parent of a cancelled flow at once, once',
     async run(h) {
       const { id } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
+
       expect(await h.composition.cancel(id)).toBe(true);
       expect(await h.follows()).toEqual(['parent']);
       expect(await h.composition.cancel(id)).toBe(false);
@@ -268,6 +349,7 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ total: 1 });
       const extra = crypto.randomUUID();
+
       expect(await h.composition.add(id, [{ queue: `member:${extra}`, payload: '{}', delaySeconds: 0 }])).toBe(true);
       expect(await h.composition.find(id)).toMatchObject({ totalJobs: 2, pendingJobs: 2 });
       expect(await h.driver.size(`member:${extra}`)).toBe(1);
@@ -280,11 +362,14 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const job = { queue: 'late', payload: '{}', delaySeconds: 0 };
       const flow = await h.create({ kind: 'flow', total: 1 });
+
       expect(await h.composition.add(flow.id, [job])).toBe(false);
       const finished = await h.create({ total: 1 });
+
       await h.run(finished.id, finished.members[0]!, 'succeeded');
       expect(await h.composition.add(finished.id, [job])).toBe(false);
       const cancelled = await h.create({ total: 2 });
+
       await h.composition.cancel(cancelled.id);
       expect(await h.composition.add(cancelled.id, [job])).toBe(false);
       expect(await h.composition.add(crypto.randomUUID(), [job])).toBe(false);
@@ -297,6 +382,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'refuses a cancel of a finished batch, of an unknown one and of an invalid id',
     async run(h) {
       const { id, members } = await h.create({ total: 1 });
+
       await h.run(id, members[0]!, 'succeeded');
       expect(await h.composition.cancel(id)).toBe(false);
       expect(await h.composition.cancel(crypto.randomUUID())).toBe(false);
@@ -308,10 +394,13 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
       const stale = await h.claim(members[0]!);
+
       h.clock.travel({ seconds: 91 });
       const holder = await h.driver.reserve([`member:${members[0]}`]);
+
       expect(holder?.attempts).toBe(2);
       const result = resultOf(members[0]!, h.clock.now() + 60_000, id);
+
       expect(await h.end(id, members[0]!, 'succeeded', stale, result)).toBe(false);
       expect(await h.end(id, members[0]!, 'failed', stale, result)).toBe(false);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 0 });
@@ -331,6 +420,7 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ total: 1 });
       const unknown = await h.claim(members[0]!);
+
       expect(await h.end(crypto.randomUUID(), members[0]!, 'succeeded', unknown)).toBe(true);
       expect(await h.driver.size(`member:${members[0]}`)).toBe(0);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1 });
@@ -341,9 +431,19 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'reports counters and ids of a batch, never a payload',
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
+
       await h.run(id, members[0]!, 'failed');
       const found = await h.composition.find(id);
-      expect(found).toMatchObject({ kind: 'flow', totalJobs: 2, pendingJobs: 2, failedJobs: 1, failedJobIds: [members[0]!], allowFailures: true, createdAt: h.clock.now() });
+
+      expect(found).toMatchObject({
+        kind: 'flow',
+        totalJobs: 2,
+        pendingJobs: 2,
+        failedJobs: 1,
+        failedJobIds: [members[0]!],
+        allowFailures: true,
+        createdAt: h.clock.now(),
+      });
       expect(found?.members?.map(({ id: member }) => member)).toEqual(members);
       expect(found).not.toHaveProperty('parent');
       expect(JSON.stringify(found)).not.toContain('"label"');
@@ -357,7 +457,10 @@ const SCENARIOS: readonly Scenario[] = [
       const other = crypto.randomUUID();
       const job = { queue: 'created', payload: '{}', delaySeconds: 0 };
       const one: NewBatch = { id, kind: 'batch', total: 1, allowFailures: false };
-      await expect(h.composition.create([{ ...one, total: 2 }], [job, { ...job, delaySeconds: Number.NaN }])).rejects.toThrow(QueueError);
+
+      await expect(h.composition.create([{ ...one, total: 2 }], [job, { ...job, delaySeconds: Number.NaN }])).rejects.toThrow(
+        QueueError,
+      );
       await expect(h.composition.create([one, { ...one, id: 'not-an-id' }], [job])).rejects.toThrow(QueueError);
       await expect(h.composition.create([one, one], [job])).rejects.toThrow(QueueError);
       expect(await h.composition.find(id)).toBeUndefined();
@@ -373,6 +476,7 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
       const expiresAt = h.clock.now() + 60_000;
+
       await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), resultOf(members[0]!, expiresAt, id));
       expect(await h.composition.result(members[0]!)).toEqual(resultOf(members[0]!, expiresAt, id));
       expect(await h.composition.result(crypto.randomUUID())).toBeUndefined();
@@ -388,6 +492,7 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ total: 1, allowFailures: true });
       const job = await h.claim(members[0]!);
+
       expect(await h.end(id, members[0]!, 'failed', job, resultOf(members[0]!, h.clock.now() + 1000))).toBe(true);
       expect(await h.composition.result(members[0]!)).toMatchObject({ id: members[0] });
     },
@@ -396,10 +501,12 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'prunes batches that finished before the given time, and no other',
     async run(h) {
       const finished = await h.create({ total: 1 });
+
       await h.run(finished.id, finished.members[0]!, 'succeeded');
       h.clock.travel({ seconds: 10 });
       const open = await h.create({ total: 1 });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now })).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.prune({ now, finishedBefore: now - 20_000 })).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.prune({ now, finishedBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
@@ -411,19 +518,31 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'keeps a batch that finished with a failed job for failedBefore, and prunes one with nothing open or one that was cancelled by finishedBefore',
     async run(h) {
       const failing = await h.create({ total: 2, allowFailures: true });
+
       await h.run(failing.id, failing.members[0]!, 'failed');
       await h.run(failing.id, failing.members[1]!, 'succeeded');
       const clean = await h.create({ total: 2, allowFailures: true });
+
       await h.run(clean.id, clean.members[0]!, 'succeeded');
       await h.run(clean.id, clean.members[1]!, 'skipped');
       const cancelled = await h.create({ total: 2, allowFailures: true });
+
       await h.composition.cancel(cancelled.id);
       await h.run(cancelled.id, cancelled.members[0]!, 'failed');
       await h.run(cancelled.id, cancelled.members[1]!, 'succeeded');
-      expect(await h.composition.find(failing.id)).toMatchObject({ pendingJobs: 1, failedJobs: 1, finishedAt: expect.any(Number) });
-      expect(await h.composition.find(cancelled.id)).toMatchObject({ pendingJobs: 1, cancelledAt: expect.any(Number), finishedAt: expect.any(Number) });
+      expect(await h.composition.find(failing.id)).toMatchObject({
+        pendingJobs: 1,
+        failedJobs: 1,
+        finishedAt: expect.any(Number),
+      });
+      expect(await h.composition.find(cancelled.id)).toMatchObject({
+        pendingJobs: 1,
+        cancelledAt: expect.any(Number),
+        finishedAt: expect.any(Number),
+      });
       h.clock.travel({ seconds: 10 });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 2, results: 0 });
       expect(await h.composition.find(failing.id)).toBeDefined();
       expect(await h.composition.find(clean.id)).toBeUndefined();
@@ -437,11 +556,19 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'keeps a flow while its parent has not ended: finishedBefore and failedBefore never match it, unfinishedBefore does',
     async run(h) {
       const flow = await h.create({ kind: 'flow', total: 2 });
+
       for (const member of flow.members) await h.run(flow.id, member, 'succeeded');
       h.clock.travel({ seconds: 10 });
       const now = h.clock.now();
-      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
-      expect(await h.composition.prune({ now, cancelledBefore: now + 1000, unfinishedBefore: now - 20_000 })).toEqual({ batches: 0, results: 0 });
+
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({
+        batches: 0,
+        results: 0,
+      });
+      expect(await h.composition.prune({ now, cancelledBefore: now + 1000, unfinishedBefore: now - 20_000 })).toEqual({
+        batches: 0,
+        results: 0,
+      });
       expect(await h.composition.find(flow.id)).toBeDefined();
       expect(await h.composition.prune({ now, unfinishedBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.find(flow.id)).toBeUndefined();
@@ -451,15 +578,22 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'keeps a flow that was cancelled before it finished while its parent has not ended, and removes it with cancelledBefore; once the parent failed it goes by failedBefore',
     async run(h) {
       const waiting = await h.create({ kind: 'flow', total: 2 });
+
       expect(await h.composition.cancel(waiting.id)).toBe(true);
       const failing = await h.create({ kind: 'flow', total: 2 });
+
       expect(await h.composition.cancel(failing.id)).toBe(true);
       h.clock.travel({ seconds: 10 });
       const now = h.clock.now();
-      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
+
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({
+        batches: 0,
+        results: 0,
+      });
       expect(await h.composition.prune({ now, cancelledBefore: now - 20_000 })).toEqual({ batches: 0, results: 0 });
       // The parents of both are queued; the second one fails for good (its FlowFailedError).
       const parents = [(await h.driver.reserve(['follow']))!, (await h.driver.reserve(['follow']))!];
+
       expect(await h.driver.fail(parents[0]!, { parentOf: failing.id })).toBe(true);
       expect(await h.composition.prune({ now, cancelledBefore: now + 1000 })).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.find(waiting.id)).toBeUndefined();
@@ -474,15 +608,19 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const failing = await h.create({ kind: 'flow', total: 1 });
       const retried = await h.create({ kind: 'flow', total: 1 });
+
       await h.run(failing.id, failing.members[0]!, 'succeeded');
       await h.run(retried.id, retried.members[0]!, 'succeeded');
       const failParent = async (flow: string) => {
         const job = (await h.driver.reserve(['follow']))!;
+
         expect(await h.driver.fail(job, { parentOf: flow })).toBe(true);
       };
+
       await failParent(failing.id);
       await failParent(retried.id);
       const first = h.clock.now();
+
       h.clock.travel({ seconds: 100 });
       // A retry: the parent runs again and fails again, which moves the time; for the other flow it succeeds.
       await h.driver.push('follow', '{}', 0);
@@ -490,9 +628,20 @@ const SCENARIOS: readonly Scenario[] = [
       await h.driver.push('follow', '{}', 0);
       expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: retried.id })).toBe(true);
       const second = h.clock.now();
+
       expect(second).toBeGreaterThan(first);
-      expect(await h.composition.prune({ now: second, finishedBefore: second, failedBefore: second })).toEqual({ batches: 0, results: 0 });
-      expect(await h.composition.prune({ now: second, failedBefore: second + 1, unfinishedBefore: second + 1, cancelledBefore: second + 1 })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.prune({ now: second, finishedBefore: second, failedBefore: second })).toEqual({
+        batches: 0,
+        results: 0,
+      });
+      expect(
+        await h.composition.prune({
+          now: second,
+          failedBefore: second + 1,
+          unfinishedBefore: second + 1,
+          cancelledBefore: second + 1,
+        }),
+      ).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.find(failing.id)).toBeUndefined();
       expect(await h.composition.find(retried.id)).toBeDefined();
       expect(await h.composition.prune({ now: second, finishedBefore: second + 1 })).toEqual({ batches: 1, results: 0 });
@@ -503,17 +652,23 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const flow = await h.create({ kind: 'flow', total: 1 });
       const plain = await h.create({ total: 1 });
+
       await h.run(flow.id, flow.members[0]!, 'succeeded');
       expect(await h.driver.fail((await h.driver.reserve(['follow']))!, { parentOf: flow.id })).toBe(true);
       h.clock.travel({ seconds: 10 });
       const now = h.clock.now();
+
       expect(await h.composition.reopenParent(flow.id)).toBe(true);
-      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
+      expect(await h.composition.prune({ now, finishedBefore: now + 1000, failedBefore: now + 1000 })).toEqual({
+        batches: 0,
+        results: 0,
+      });
       // A flow without a mark is a stored flow too; an unknown id, one that is no UUID and a plain batch are not.
       expect(await h.composition.reopenParent(flow.id)).toBe(true);
       expect(await h.composition.reopenParent(crypto.randomUUID())).toBe(false);
       expect(await h.composition.reopenParent('x')).toBe(false);
       const stored = await h.raw(plain.id);
+
       expect(await h.composition.reopenParent(plain.id)).toBe(false);
       expect(await h.raw(plain.id)).toBe(stored);
       // The parent runs and ends: the flow goes by that time.
@@ -530,18 +685,27 @@ const SCENARIOS: readonly Scenario[] = [
       // An inner flow that is cancelled, so that its parent is queued, while its children never end; the outer flow is cancelled too, and skips the inner parent.
       const inner = await h.create({ kind: 'flow', total: 1 });
       const outer = await h.create({ kind: 'flow', total: 1 });
+
       expect(await h.composition.cancel(inner.id)).toBe(true);
       expect(await h.composition.cancel(outer.id)).toBe(true);
       const skipped = (await h.driver.reserve(['follow']))!;
-      expect(await h.driver.ack(skipped, undefined, { batch: h.settlement(outer.id, outer.members[0]!, 'skipped'), parentOf: inner.id })).toBe(true);
+
+      expect(
+        await h.driver.ack(skipped, undefined, {
+          batch: h.settlement(outer.id, outer.members[0]!, 'skipped'),
+          parentOf: inner.id,
+        }),
+      ).toBe(true);
       expect((await h.composition.find(inner.id))?.finishedAt).toBeUndefined();
       // Another cancelled flow whose parent fails for good while its children have not ended.
       const failing = await h.create({ kind: 'flow', total: 1 });
+
       expect(await h.composition.cancel(failing.id)).toBe(true);
       expect(await h.driver.fail((await h.driver.reserve(['follow']))!, { parentOf: failing.id })).toBe(true);
       expect((await h.composition.find(failing.id))?.finishedAt).toBeUndefined();
       h.clock.travel({ seconds: 25 * 3600 });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now, finishedBefore: now - 24 * hours })).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.find(inner.id)).toBeUndefined();
       expect(await h.composition.find(failing.id)).toBeDefined();
@@ -554,11 +718,13 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'prunes a flow by finishedBefore from the end of its parent, not from the end of its children, and not by failedBefore',
     async run(h) {
       const flow = await h.create({ kind: 'flow', total: 2 });
+
       for (const member of flow.members) await h.run(flow.id, member, 'succeeded');
       h.clock.travel({ seconds: 10 });
       expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: flow.id })).toBe(true);
       h.clock.travel({ seconds: 10 });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now, failedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.prune({ now, finishedBefore: now - 15_000 })).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.prune({ now, finishedBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
@@ -570,12 +736,18 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const inner = await h.create({ kind: 'flow', total: 1 });
       const outer = await h.create({ kind: 'flow', total: 1 });
+
       await h.run(inner.id, inner.members[0]!, 'succeeded');
       h.clock.travel({ seconds: 10 });
-      const settled = await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { batch: h.settlement(outer.id, outer.members[0]!, 'succeeded'), parentOf: inner.id });
+      const settled = await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, {
+        batch: h.settlement(outer.id, outer.members[0]!, 'succeeded'),
+        parentOf: inner.id,
+      });
+
       expect(settled).toBe(true);
       expect(await h.composition.find(outer.id)).toMatchObject({ pendingJobs: 0, finishedAt: expect.any(Number) });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.find(inner.id)).toBeUndefined();
       expect(await h.composition.find(outer.id)).toBeDefined();
@@ -586,12 +758,16 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const flow = await h.create({ kind: 'flow', total: 1 });
       const plain = await h.create({ total: 1 });
+
       await h.run(flow.id, flow.members[0]!, 'succeeded');
       const stale = (await h.driver.reserve(['follow']))!;
+
       await expect(h.driver.ack(stale, undefined, { parentOf: 'x' })).rejects.toThrow(QueueError);
       const current = (await h.reclaimQueue('follow'))!;
+
       expect(await h.driver.ack(stale, undefined, { parentOf: flow.id })).toBe(false);
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
       expect(await h.driver.ack(current, undefined, { parentOf: flow.id })).toBe(true);
       expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 1, results: 0 });
@@ -599,6 +775,7 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: crypto.randomUUID() })).toBe(true);
       await h.driver.push('follow', '{}', 0);
       const stored = await h.raw(plain.id);
+
       expect(stored).toBeDefined();
       expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: plain.id })).toBe(true);
       expect(await h.raw(plain.id)).toBe(stored);
@@ -612,10 +789,12 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'prunes cancelled batches that have not finished before the given time',
     async run(h) {
       const cancelled = await h.create({ total: 2 });
+
       await h.composition.cancel(cancelled.id);
       h.clock.travel({ seconds: 10 });
       const open = await h.create({ total: 1 });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now, finishedBefore: now + 1000 })).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.prune({ now, cancelledBefore: now - 20_000 })).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.prune({ now, cancelledBefore: now - 5000 })).toEqual({ batches: 1, results: 0 });
@@ -628,12 +807,15 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const old = await h.create({ total: 1 });
       const cancelled = await h.create({ total: 2 });
+
       await h.composition.cancel(cancelled.id);
       const finished = await h.create({ total: 1 });
+
       await h.run(finished.id, finished.members[0]!, 'succeeded');
       h.clock.travel({ seconds: 10 });
       const fresh = await h.create({ total: 1 });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now, unfinishedBefore: now - 5000 })).toEqual({ batches: 2, results: 0 });
       expect(await h.composition.find(old.id)).toBeUndefined();
       expect(await h.composition.find(cancelled.id)).toBeUndefined();
@@ -646,12 +828,15 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 3, allowFailures: true });
       const expiresAt = h.clock.now() + 60_000;
+
       for (const member of members) await h.end(id, member, 'succeeded', await h.claim(member), resultOf(member, expiresAt, id));
       await h.markResult(id, members[1]!, '{"v":1,"data":');
       const found = await h.composition.results(id);
+
       expect(found.map((result) => result.id)).toEqual(members);
       // A store gives the raw text or an empty job: either way a reader of the class refuses it.
       const broken = found[1]!;
+
       expect(broken.job === '' || broken.value === '{"v":1,"data":').toBe(true);
       expect(found[0]).toEqual(resultOf(members[0]!, expiresAt, id));
       expect(found[2]).toEqual(resultOf(members[2]!, expiresAt, id));
@@ -662,12 +847,17 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
       const expiresAt = h.clock.now() + 1000;
+
       await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), resultOf(members[0]!, expiresAt, id));
       const loose = crypto.randomUUID();
+
       await h.driver.push('loose', '{}', 0);
-      expect(await h.driver.ack((await h.driver.reserve(['loose']))!, undefined, { result: resultOf(loose, expiresAt) })).toBe(true);
+      expect(await h.driver.ack((await h.driver.reserve(['loose']))!, undefined, { result: resultOf(loose, expiresAt) })).toBe(
+        true,
+      );
       h.clock.travel({ seconds: 5 });
       const now = h.clock.now();
+
       expect(await h.composition.prune({ now })).toEqual({ batches: 0, results: 1 });
       expect(await h.composition.results(id)).toHaveLength(1);
       expect(await h.composition.prune({ now, unfinishedBefore: now + 1 })).toEqual({ batches: 1, results: 1 });
@@ -678,6 +868,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'counts a member once when its job succeeds twice',
     async run(h) {
       const { id, members } = await h.create({ total: 2 });
+
       await h.run(id, members[0]!, 'succeeded');
       expect(await h.end(id, members[0]!, 'succeeded', await h.claimAgain(members[0]!))).toBe(true);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1 });
@@ -690,6 +881,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'ignores the failure of a copy of a member that succeeded, and the success of a copy of a member that was skipped',
     async run(h) {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
+
       await h.run(id, members[0]!, 'succeeded');
       expect(await h.end(id, members[0]!, 'failed', await h.claimAgain(members[0]!))).toBe(true);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
@@ -703,6 +895,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'counts a retry that succeeded once: a copy of the retried job changes nothing',
     async run(h) {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
+
       await h.run(id, members[0]!, 'failed');
       await h.run(id, members[1]!, 'succeeded');
       expect(await h.follows()).toEqual(['catch', 'finally']);
@@ -719,6 +912,7 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
       const stranger = crypto.randomUUID();
+
       await h.driver.push('stranger', '{}', 0);
       expect(await h.end(id, stranger, 'succeeded', (await h.driver.reserve(['stranger']))!)).toBe(true);
       await h.driver.push('stranger', '{}', 0);
@@ -733,12 +927,14 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'changes nothing for a cancel after every job ran, a surplus success and a failure when none is left',
     async run(h) {
       const failedAll = await h.create({ total: 2, allowFailures: true });
+
       await h.run(failedAll.id, failedAll.members[0]!, 'failed');
       await h.run(failedAll.id, failedAll.members[1]!, 'failed');
       expect(await h.follows()).toEqual(['catch', 'finally']);
       expect(await h.composition.cancel(failedAll.id)).toBe(false);
       expect(await h.follows()).toEqual([]);
       const surplus = crypto.randomUUID();
+
       await h.driver.push('surplus', '{}', 0);
       expect(await h.end(failedAll.id, surplus, 'failed', (await h.driver.reserve(['surplus']))!)).toBe(true);
       await h.driver.push('surplus', '{}', 0);
@@ -746,6 +942,7 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.composition.find(failedAll.id)).toMatchObject({ pendingJobs: 2, failedJobs: 2 });
 
       const ran = await h.create({ total: 1 });
+
       await h.run(ran.id, ran.members[0]!, 'succeeded');
       await h.follows();
       await h.driver.push('surplus', '{}', 0);
@@ -758,6 +955,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'queues the due continuations of a batch of no job at once',
     async run(h) {
       const { id } = await h.create({ total: 0 });
+
       expect(await h.follows()).toEqual(['then', 'finally']);
       expect(await h.composition.find(id)).toMatchObject({ totalJobs: 0, pendingJobs: 0, finishedAt: h.clock.now() });
       expect(await h.composition.cancel(id)).toBe(false);
@@ -768,18 +966,50 @@ const SCENARIOS: readonly Scenario[] = [
   {
     name: 'creates a flow nested in another in one step, queues the inner parent after its children and counts the inner parent as a member of the outer flow',
     run: async (h) => {
-      const [outer, inner, child, innerParent, innerChild] = Array.from({ length: 5 }, () => crypto.randomUUID()) as [string, string, string, string, string];
-      const batches: NewBatch[] = [
-        { id: outer, kind: 'flow', total: 2, allowFailures: false, members: [{ id: child, job: 'test.child' }, { id: innerParent, job: 'test.parent' }], parent: push('outer parent') },
-        { id: inner, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') },
+      const [outer, inner, child, innerParent, innerChild] = Array.from({ length: 5 }, () => crypto.randomUUID()) as [
+        string,
+        string,
+        string,
+        string,
+        string,
       ];
-      await h.composition.create(batches, [child, innerChild].map((member) => ({ queue: `member:${member}`, payload: JSON.stringify({ member }), delaySeconds: 0 })));
+      const batches: NewBatch[] = [
+        {
+          id: outer,
+          kind: 'flow',
+          total: 2,
+          allowFailures: false,
+          members: [
+            { id: child, job: 'test.child' },
+            { id: innerParent, job: 'test.parent' },
+          ],
+          parent: push('outer parent'),
+        },
+        {
+          id: inner,
+          kind: 'flow',
+          total: 1,
+          allowFailures: false,
+          members: [{ id: innerChild, job: 'test.child' }],
+          parent: push('inner parent'),
+        },
+      ];
+
+      await h.composition.create(
+        batches,
+        [child, innerChild].map((member) => ({
+          queue: `member:${member}`,
+          payload: JSON.stringify({ member }),
+          delaySeconds: 0,
+        })),
+      );
       expect(await h.composition.find(outer)).toMatchObject({ kind: 'flow', totalJobs: 2, pendingJobs: 2 });
       expect(await h.composition.find(inner)).toMatchObject({ kind: 'flow', totalJobs: 1, pendingJobs: 1 });
       await h.run(outer, child, 'succeeded');
       await h.run(inner, innerChild, 'succeeded');
       // The inner parent is queued by the inner flow; the outer one waits for it.
       const parent = await h.driver.reserve(['follow']);
+
       expect(JSON.parse(parent!.payload)).toMatchObject({ label: 'inner parent' });
       expect(await h.composition.find(outer)).toMatchObject({ pendingJobs: 1 });
       expect((await h.composition.find(outer))?.finishedAt).toBeUndefined();
@@ -791,14 +1021,37 @@ const SCENARIOS: readonly Scenario[] = [
   {
     name: 'queues the parent of the outer flow when the parent of a nested flow fails, and cancels the outer flow',
     run: async (h) => {
-      const [outer, inner, innerParent, innerChild] = Array.from({ length: 4 }, () => crypto.randomUUID()) as [string, string, string, string];
-      const batches: NewBatch[] = [
-        { id: outer, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerParent, job: 'test.parent' }], parent: push('outer parent') },
-        { id: inner, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') },
+      const [outer, inner, innerParent, innerChild] = Array.from({ length: 4 }, () => crypto.randomUUID()) as [
+        string,
+        string,
+        string,
+        string,
       ];
-      await h.composition.create(batches, [{ queue: `member:${innerChild}`, payload: JSON.stringify({ member: innerChild }), delaySeconds: 0 }]);
+      const batches: NewBatch[] = [
+        {
+          id: outer,
+          kind: 'flow',
+          total: 1,
+          allowFailures: false,
+          members: [{ id: innerParent, job: 'test.parent' }],
+          parent: push('outer parent'),
+        },
+        {
+          id: inner,
+          kind: 'flow',
+          total: 1,
+          allowFailures: false,
+          members: [{ id: innerChild, job: 'test.child' }],
+          parent: push('inner parent'),
+        },
+      ];
+
+      await h.composition.create(batches, [
+        { queue: `member:${innerChild}`, payload: JSON.stringify({ member: innerChild }), delaySeconds: 0 },
+      ]);
       await h.run(inner, innerChild, 'succeeded');
       const parent = await h.driver.reserve(['follow']);
+
       expect(await h.driver.fail(parent!, { batch: h.settlement(outer, innerParent, 'failed') })).toBe(true);
       expect(await h.follows()).toEqual(['outer parent']);
       expect(await h.composition.find(outer)).toMatchObject({ failedJobs: 1, failedJobIds: [innerParent] });
@@ -808,11 +1061,31 @@ const SCENARIOS: readonly Scenario[] = [
   {
     name: 'creates nothing when the inner flow of a nested pair is refused, though its parent is a member with no job of its own',
     run: async (h) => {
-      const [outer, inner, innerParent, innerChild] = Array.from({ length: 4 }, () => crypto.randomUUID()) as [string, string, string, string];
+      const [outer, inner, innerParent, innerChild] = Array.from({ length: 4 }, () => crypto.randomUUID()) as [
+        string,
+        string,
+        string,
+        string,
+      ];
       const job = { queue: `member:${innerChild}`, payload: JSON.stringify({ member: innerChild }), delaySeconds: 0 };
-      const good: NewBatch = { id: outer, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerParent, job: 'test.parent' }], parent: push('outer parent') };
+      const good: NewBatch = {
+        id: outer,
+        kind: 'flow',
+        total: 1,
+        allowFailures: false,
+        members: [{ id: innerParent, job: 'test.parent' }],
+        parent: push('outer parent'),
+      };
       // The inner flow says it has two children but lists one.
-      const bad: NewBatch = { id: inner, kind: 'flow', total: 2, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') };
+      const bad: NewBatch = {
+        id: inner,
+        kind: 'flow',
+        total: 2,
+        allowFailures: false,
+        members: [{ id: innerChild, job: 'test.child' }],
+        parent: push('inner parent'),
+      };
+
       await expect(h.composition.create([good, bad], [job])).rejects.toThrow(QueueError);
       expect(await h.composition.find(outer)).toBeUndefined();
       expect(await h.composition.find(inner)).toBeUndefined();
@@ -823,14 +1096,46 @@ const SCENARIOS: readonly Scenario[] = [
   {
     name: 'queues the outer parent of a flow that continues only after every member ended, the failed inner parent counted',
     run: async (h) => {
-      const [outer, inner, child, innerParent, innerChild] = Array.from({ length: 5 }, () => crypto.randomUUID()) as [string, string, string, string, string];
-      const batches: NewBatch[] = [
-        { id: outer, kind: 'flow', total: 2, allowFailures: true, members: [{ id: child, job: 'test.child' }, { id: innerParent, job: 'test.parent' }], parent: push('outer parent') },
-        { id: inner, kind: 'flow', total: 1, allowFailures: false, members: [{ id: innerChild, job: 'test.child' }], parent: push('inner parent') },
+      const [outer, inner, child, innerParent, innerChild] = Array.from({ length: 5 }, () => crypto.randomUUID()) as [
+        string,
+        string,
+        string,
+        string,
+        string,
       ];
-      await h.composition.create(batches, [child, innerChild].map((member) => ({ queue: `member:${member}`, payload: JSON.stringify({ member }), delaySeconds: 0 })));
+      const batches: NewBatch[] = [
+        {
+          id: outer,
+          kind: 'flow',
+          total: 2,
+          allowFailures: true,
+          members: [
+            { id: child, job: 'test.child' },
+            { id: innerParent, job: 'test.parent' },
+          ],
+          parent: push('outer parent'),
+        },
+        {
+          id: inner,
+          kind: 'flow',
+          total: 1,
+          allowFailures: false,
+          members: [{ id: innerChild, job: 'test.child' }],
+          parent: push('inner parent'),
+        },
+      ];
+
+      await h.composition.create(
+        batches,
+        [child, innerChild].map((member) => ({
+          queue: `member:${member}`,
+          payload: JSON.stringify({ member }),
+          delaySeconds: 0,
+        })),
+      );
       await h.run(inner, innerChild, 'succeeded');
       const parent = await h.driver.reserve(['follow']);
+
       expect(await h.driver.fail(parent!, { batch: h.settlement(outer, innerParent, 'failed') })).toBe(true);
       // The outer child has not ended: the outer parent waits, and the flow is not cancelled.
       expect(await h.follows()).toEqual([]);
@@ -871,9 +1176,17 @@ const SCENARIOS: readonly Scenario[] = [
         { id, kind: 'flow', total: 2, allowFailures: false, members: [member(1)] },
         { id, kind: 'flow', total: 2, allowFailures: false, members: [dup, dup] },
         { id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: '../x', job: 'a' }] },
-        { id, kind: 'flow', total: MAX_FLOW_CHILDREN + 1, allowFailures: false, members: Array.from({ length: MAX_FLOW_CHILDREN + 1 }, (_, n) => member(n)) },
+        {
+          id,
+          kind: 'flow',
+          total: MAX_FLOW_CHILDREN + 1,
+          allowFailures: false,
+          members: Array.from({ length: MAX_FLOW_CHILDREN + 1 }, (_, n) => member(n)),
+        },
       ];
-      for (const batch of refused) await expect(h.composition.create([batch], [job]), JSON.stringify(batch).slice(0, 80)).rejects.toThrow(QueueError);
+
+      for (const batch of refused)
+        await expect(h.composition.create([batch], [job]), JSON.stringify(batch).slice(0, 80)).rejects.toThrow(QueueError);
       expect(await h.composition.find(id)).toBeUndefined();
       expect(await h.driver.size('created')).toBe(0);
     },
@@ -883,6 +1196,7 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const id = crypto.randomUUID();
       const members = Array.from({ length: MAX_FLOW_CHILDREN }, (_, n) => ({ id: crypto.randomUUID(), job: `test.child${n}` }));
+
       await h.composition.create([{ id, kind: 'flow', total: MAX_FLOW_CHILDREN, allowFailures: false, members }], []);
       expect((await h.composition.find(id))?.members).toEqual(members.map((member) => ({ ...member, state: 'pending' })));
     },
@@ -892,7 +1206,10 @@ const SCENARIOS: readonly Scenario[] = [
       ['a batch id that is no UUID', (settlement: BatchSettlement) => ({ ...settlement, id: '../x' })],
       ['a member that is no UUID', (settlement: BatchSettlement) => ({ ...settlement, member: 'm1' })],
       ['a job that is no UUID', (settlement: BatchSettlement) => ({ ...settlement, job: "1' or '1'='1" })],
-      ['an outcome that is none of the three', (settlement: BatchSettlement) => ({ ...settlement, outcome: 'done' as BatchSettlement['outcome'] })],
+      [
+        'an outcome that is none of the three',
+        (settlement: BatchSettlement) => ({ ...settlement, outcome: 'done' as BatchSettlement['outcome'] }),
+      ],
     ] as const
   ).map(([what, bad]): Scenario => ({
     name: `refuses an ack and a fail with ${what}, and the job stays claimed`,
@@ -900,6 +1217,7 @@ const SCENARIOS: readonly Scenario[] = [
       const { id, members } = await h.create({ total: 2, allowFailures: true });
       const job = await h.claim(members[0]!);
       const settlement: Settlement = { batch: bad(h.settlement(id, members[0]!, 'succeeded')) };
+
       await expect(h.driver.ack(job, undefined, settlement)).rejects.toThrow(QueueError);
       await expect(h.driver.fail(job, settlement)).rejects.toThrow(QueueError);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 0 });
@@ -910,12 +1228,36 @@ const SCENARIOS: readonly Scenario[] = [
   ...(
     [
       ['a result id that is no UUID', (id: string) => ({ id: 'r1', job: 'test.child', value: '{}', expiresAt: 1, batch: id })],
-      ['a result batch that is no UUID', (_id: string, member: string) => ({ id: member, job: 'test.child', value: '{}', expiresAt: 1, batch: '../x' })],
-      ['a result of another batch than the one it settles', (_id: string, member: string) => ({ id: member, job: 'test.child', value: '{}', expiresAt: 1, batch: crypto.randomUUID() })],
-      ['a result of another job than the one it settles', (id: string) => ({ id: crypto.randomUUID(), job: 'test.child', value: '{}', expiresAt: 1, batch: id })],
-      ['a result without a job name', (id: string, member: string) => ({ id: member, value: '{}', expiresAt: 1, batch: id }) as unknown as ResultWrite],
-      ['a result without a value', (id: string, member: string) => ({ id: member, job: 'test.child', expiresAt: 1, batch: id }) as unknown as ResultWrite],
-      ['a result that expires at no time', (id: string, member: string) => ({ id: member, job: 'test.child', value: '{}', expiresAt: Number.NaN, batch: id })],
+      [
+        'a result batch that is no UUID',
+        (_id: string, member: string) => ({ id: member, job: 'test.child', value: '{}', expiresAt: 1, batch: '../x' }),
+      ],
+      [
+        'a result of another batch than the one it settles',
+        (_id: string, member: string) => ({
+          id: member,
+          job: 'test.child',
+          value: '{}',
+          expiresAt: 1,
+          batch: crypto.randomUUID(),
+        }),
+      ],
+      [
+        'a result of another job than the one it settles',
+        (id: string) => ({ id: crypto.randomUUID(), job: 'test.child', value: '{}', expiresAt: 1, batch: id }),
+      ],
+      [
+        'a result without a job name',
+        (id: string, member: string) => ({ id: member, value: '{}', expiresAt: 1, batch: id }) as unknown as ResultWrite,
+      ],
+      [
+        'a result without a value',
+        (id: string, member: string) => ({ id: member, job: 'test.child', expiresAt: 1, batch: id }) as unknown as ResultWrite,
+      ],
+      [
+        'a result that expires at no time',
+        (id: string, member: string) => ({ id: member, job: 'test.child', value: '{}', expiresAt: Number.NaN, batch: id }),
+      ],
     ] as const
   ).map(([what, bad]): Scenario => ({
     name: `refuses an ack and a fail with ${what}, and the job stays claimed`,
@@ -923,6 +1265,7 @@ const SCENARIOS: readonly Scenario[] = [
       const { id, members } = await h.create({ total: 2, allowFailures: true });
       const job = await h.claim(members[0]!);
       const settlement: Settlement = { batch: h.settlement(id, members[0]!, 'succeeded'), result: bad(id, members[0]!) };
+
       await expect(h.driver.ack(job, undefined, settlement)).rejects.toThrow(QueueError);
       await expect(h.driver.fail(job, settlement)).rejects.toThrow(QueueError);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 0 });
@@ -935,9 +1278,11 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
       const expiresAt = h.clock.now() + 1000;
+
       await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), resultOf(members[0]!, expiresAt));
       h.clock.travel({ seconds: 5 });
       const now = h.clock.now();
+
       expect(await h.composition.result(members[0]!)).toBeUndefined();
       expect(await h.composition.prune({ now })).toEqual({ batches: 0, results: 0 });
       expect(await h.composition.results(id)).toEqual([resultOf(members[0]!, expiresAt, id)]);
@@ -949,26 +1294,42 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'keeps the structure of a flow the same size, with no member list in it, however many children ended',
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 300, allowFailures: true });
+
       await h.run(id, members[0]!, 'succeeded');
       const first = (await h.raw(id))!;
+
       expect(first).not.toContain('"members"');
       for (const [n, member] of members.slice(1, 201).entries()) await h.run(id, member, n % 2 === 0 ? 'failed' : 'succeeded');
       expect((await h.raw(id))!.length - first.length).toBeLessThan(8);
       const found = await h.composition.find(id);
+
       expect(found).toMatchObject({ pendingJobs: 300 - 1 - 100, failedJobs: 100 });
-      const ended = new Map([[members[0]!, 'done'], ...members.slice(1, 201).map((member, n) => [member, n % 2 === 0 ? 'failed' : 'done'] as const)]);
-      expect(found?.members).toEqual(members.map((member) => ({ id: member, job: 'test.child', state: ended.get(member) ?? 'pending' })));
+      const ended = new Map([
+        [members[0]!, 'done'],
+        ...members.slice(1, 201).map((member, n) => [member, n % 2 === 0 ? 'failed' : 'done'] as const),
+      ]);
+
+      expect(found?.members).toEqual(
+        members.map((member) => ({ id: member, job: 'test.child', state: ended.get(member) ?? 'pending' })),
+      );
     },
   },
   {
     name: 'reports where each member of a flow stands: pending until it ends, then done or failed, and a skipped one as done',
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 4, allowFailures: true });
-      expect((await h.composition.find(id))?.members?.map((member) => member.state)).toEqual(['pending', 'pending', 'pending', 'pending']);
+
+      expect((await h.composition.find(id))?.members?.map((member) => member.state)).toEqual([
+        'pending',
+        'pending',
+        'pending',
+        'pending',
+      ]);
       await h.run(id, members[0]!, 'succeeded');
       await h.run(id, members[1]!, 'failed');
       await h.run(id, members[2]!, 'skipped');
       const found = await h.composition.find(id);
+
       expect(found?.members?.map(({ id: member, state }) => [member, state])).toEqual([
         [members[0], 'done'],
         [members[1], 'failed'],
@@ -983,10 +1344,24 @@ const SCENARIOS: readonly Scenario[] = [
       const plain = await h.create({ total: 2 });
       const flow = await h.create({ kind: 'flow', total: 1 });
       const expiresAt = h.clock.now() + 1000;
-      await h.end(plain.id, plain.members[0]!, 'succeeded', await h.claim(plain.members[0]!), resultOf(plain.members[0]!, expiresAt));
+
+      await h.end(
+        plain.id,
+        plain.members[0]!,
+        'succeeded',
+        await h.claim(plain.members[0]!),
+        resultOf(plain.members[0]!, expiresAt),
+      );
       // A result that names its plain batch, and one that names the flow without being a member's, are no flow child's either.
-      await h.end(plain.id, plain.members[1]!, 'succeeded', await h.claim(plain.members[1]!), resultOf(plain.members[1]!, expiresAt, plain.id));
+      await h.end(
+        plain.id,
+        plain.members[1]!,
+        'succeeded',
+        await h.claim(plain.members[1]!),
+        resultOf(plain.members[1]!, expiresAt, plain.id),
+      );
       const stranger = crypto.randomUUID();
+
       await h.driver.push('stranger', '{}', 0);
       await h.driver.ack((await h.driver.reserve(['stranger']))!, undefined, { result: resultOf(stranger, expiresAt, flow.id) });
       await h.end(flow.id, flow.members[0]!, 'succeeded', await h.claim(flow.members[0]!), resultOf(flow.members[0]!, expiresAt));
@@ -994,6 +1369,7 @@ const SCENARIOS: readonly Scenario[] = [
       expect(await h.composition.result(flow.members[0]!)).toMatchObject({ batch: flow.id });
       h.clock.travel({ seconds: 30 * 86_400 });
       const now = h.clock.now();
+
       expect(await h.composition.find(plain.id)).toMatchObject({ pendingJobs: 0 });
       expect(await h.composition.prune({ now })).toEqual({ batches: 0, results: 3 });
       expect(await h.composition.results(flow.id)).toEqual([resultOf(flow.members[0]!, expiresAt, flow.id)]);
@@ -1006,10 +1382,14 @@ const SCENARIOS: readonly Scenario[] = [
       const member = crypto.randomUUID();
       const batch: NewBatch = { id, kind: 'batch', total: 2, allowFailures: true };
       const jobs = [{ queue: `member:${member}`, payload: '{}', delaySeconds: 0 }];
+
       await h.composition.create([batch], jobs);
       expect(await h.end(id, member, 'failed', await h.claim(member))).toBe(true);
       h.clock.travel({ seconds: 10 });
-      expect(await h.composition.prune({ now: h.clock.now(), unfinishedBefore: h.clock.now() })).toEqual({ batches: 1, results: 0 });
+      expect(await h.composition.prune({ now: h.clock.now(), unfinishedBefore: h.clock.now() })).toEqual({
+        batches: 1,
+        results: 0,
+      });
       await h.composition.create([batch], jobs);
       expect(await h.end(id, member, 'succeeded', await h.claim(member))).toBe(true);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
@@ -1019,8 +1399,10 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'keeps the batch structure the same size however many jobs ended',
     async run(h) {
       const { id, members } = await h.create({ total: 300, allowFailures: true });
+
       await h.run(id, members[0]!, 'succeeded');
       const first = (await h.raw(id))!.length;
+
       for (const [n, member] of members.slice(1, 201).entries()) await h.run(id, member, n % 2 === 0 ? 'failed' : 'succeeded');
       // What is written for a job is its own member and the counters: a few digits more, never a share of the 200 members that ended.
       expect((await h.raw(id))!.length - first).toBeLessThan(8);
@@ -1032,8 +1414,11 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ total: 1 });
       const stale = await h.claim(members[0]!);
+
       await h.reclaim(members[0]!);
-      await expect(h.driver.ack(stale, undefined, { batch: { ...h.settlement(id, members[0]!, 'succeeded'), id: 'x' } })).rejects.toThrow(QueueError);
+      await expect(
+        h.driver.ack(stale, undefined, { batch: { ...h.settlement(id, members[0]!, 'succeeded'), id: 'x' } }),
+      ).rejects.toThrow(QueueError);
     },
   },
   {
@@ -1041,15 +1426,20 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
       const expiresAt = h.clock.now() + 60_000;
+
       await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), resultOf(members[0]!, expiresAt, id));
       // A result that names the flow without being the result of one of its jobs is not the flow's.
       const stranger = crypto.randomUUID();
+
       await h.driver.push('stranger', '{}', 0);
       await h.driver.ack((await h.driver.reserve(['stranger']))!, undefined, { result: resultOf(stranger, expiresAt, id) });
       // Nor is the result of one of its members that names another batch.
       const other = await h.create({ kind: 'flow', total: 1 });
+
       await h.driver.push('stranger', '{}', 0);
-      await h.driver.ack((await h.driver.reserve(['stranger']))!, undefined, { result: resultOf(members[1]!, expiresAt, other.id) });
+      await h.driver.ack((await h.driver.reserve(['stranger']))!, undefined, {
+        result: resultOf(members[1]!, expiresAt, other.id),
+      });
       expect(await h.composition.results(id)).toEqual([resultOf(members[0]!, expiresAt, id)]);
       expect(await h.composition.results(other.id)).toEqual([]);
       expect(await h.composition.results(crypto.randomUUID())).toEqual([]);
@@ -1062,6 +1452,7 @@ const SCENARIOS: readonly Scenario[] = [
       const expiresAt = h.clock.now() + 60_000;
       // A fixed shuffle: neither the order of the members nor its reverse, so a store that returns them in the order they were written fails.
       const shuffled = [5, 2, 7, 0, 3, 6, 1, 4].map((index) => members[index]!);
+
       for (const member of shuffled) await h.end(id, member, 'succeeded', await h.claim(member), resultOf(member, expiresAt, id));
       expect((await h.composition.results(id)).map((result) => result.id)).toEqual(members);
     },
@@ -1070,11 +1461,30 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'refuses a prune with a time that is not a whole number of epoch milliseconds of 0 or more, and deletes nothing',
     async run(h) {
       const { id, members } = await h.create({ total: 1 });
+
       await h.run(id, members[0]!, 'succeeded');
       const now = h.clock.now() + 1000;
-      for (const options of [{ now: Number.NaN }, { now: Number.POSITIVE_INFINITY }, { now, finishedBefore: Number.POSITIVE_INFINITY }, { now, cancelledBefore: Number.NaN }, { now, failedBefore: Number.POSITIVE_INFINITY }, { now, failedBefore: Number.NaN }, { now, unfinishedBefore: Number.NEGATIVE_INFINITY }, { now, finishedBefore: Number.POSITIVE_INFINITY, unfinishedBefore: 0 }, { now, finishedBefore: 1.5 }, { now, failedBefore: -1 }, { now: -1 }, { now: 1.5 }, { now, cancelledBefore: -1 }, { now, unfinishedBefore: 2 ** 53 }, {} as never]) {
+
+      for (const options of [
+        { now: Number.NaN },
+        { now: Number.POSITIVE_INFINITY },
+        { now, finishedBefore: Number.POSITIVE_INFINITY },
+        { now, cancelledBefore: Number.NaN },
+        { now, failedBefore: Number.POSITIVE_INFINITY },
+        { now, failedBefore: Number.NaN },
+        { now, unfinishedBefore: Number.NEGATIVE_INFINITY },
+        { now, finishedBefore: Number.POSITIVE_INFINITY, unfinishedBefore: 0 },
+        { now, finishedBefore: 1.5 },
+        { now, failedBefore: -1 },
+        { now: -1 },
+        { now: 1.5 },
+        { now, cancelledBefore: -1 },
+        { now, unfinishedBefore: 2 ** 53 },
+        {} as never,
+      ]) {
         await expect(h.composition.prune(options), JSON.stringify(options)).rejects.toThrow(QueueError);
       }
+
       expect(await h.composition.find(id)).toBeDefined();
     },
   },
@@ -1083,9 +1493,11 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
       const job = await h.claim(members[0]!);
+
       await h.markFormat(id, version);
       const before = await h.raw(id);
       const late = { queue: 'late', payload: '{}', delaySeconds: 0 };
+
       await refused(h.driver.ack(job, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') }), /cannot be read/);
       await refused(h.driver.fail(job, { batch: h.settlement(id, members[0]!, 'failed') }), /cannot be read/);
       await refused(h.composition.state!(id));
@@ -1095,7 +1507,14 @@ const SCENARIOS: readonly Scenario[] = [
       await expect(h.composition.results(id)).rejects.toThrow(QueueError);
       expect(await h.driver.size('late')).toBe(0);
       // Pruning leaves it for the release that wrote it, however old it is.
-      expect(await h.composition.prune({ now: h.clock.now() + 1e9, unfinishedBefore: h.clock.now() + 1e9, finishedBefore: h.clock.now() + 1e9, cancelledBefore: h.clock.now() + 1e9 })).toEqual({ batches: 0, results: 0 });
+      expect(
+        await h.composition.prune({
+          now: h.clock.now() + 1e9,
+          unfinishedBefore: h.clock.now() + 1e9,
+          finishedBefore: h.clock.now() + 1e9,
+          cancelledBefore: h.clock.now() + 1e9,
+        }),
+      ).toEqual({ batches: 0, results: 0 });
       expect(await h.raw(id)).toBe(before);
       // The job stayed claimed: it is claimed again only after its claim expires, with the next token.
       expect(await h.driver.reserve([`member:${members[0]}`])).toBeUndefined();
@@ -1106,10 +1525,12 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'refuses the end of a parent and the reopening of its flow when the flow has another format version, as a newer release may own it, and writes nothing',
     async run(h) {
       const flow = await h.create({ kind: 'flow', total: 1 });
+
       await h.run(flow.id, flow.members[0]!, 'succeeded');
       await h.markFormat(flow.id, 2);
       const before = await h.raw(flow.id);
       const parent = (await h.driver.reserve(['follow']))!;
+
       await refused(h.driver.ack(parent, undefined, { parentOf: flow.id }), /cannot be read/);
       await refused(h.driver.fail(parent, { parentOf: flow.id }), /cannot be read/);
       await refused(h.composition.reopenParent(flow.id), /cannot be read/);
@@ -1124,9 +1545,14 @@ const SCENARIOS: readonly Scenario[] = [
       const flow = await h.create({ kind: 'flow', total: 1 });
       const { id, members } = await h.create({ total: 2, allowFailures: true });
       const job = await h.claim(members[0]!);
+
       await h.markFormat(unreadable === 'the flow' ? flow.id : id, 2);
       const [flowBefore, batchBefore] = [await h.raw(flow.id), await h.raw(id)];
-      await refused(h.driver.ack(job, undefined, { batch: h.settlement(id, members[0]!, 'succeeded'), parentOf: flow.id }), /cannot be read/);
+
+      await refused(
+        h.driver.ack(job, undefined, { batch: h.settlement(id, members[0]!, 'succeeded'), parentOf: flow.id }),
+        /cannot be read/,
+      );
       await refused(h.driver.fail(job, { batch: h.settlement(id, members[0]!, 'failed'), parentOf: flow.id }), /cannot be read/);
       expect([await h.raw(flow.id), await h.raw(id)]).toEqual([flowBefore, batchBefore]);
       // The job stayed claimed.
@@ -1137,9 +1563,11 @@ const SCENARIOS: readonly Scenario[] = [
     name: `reports a member of a flow whose stored state is "${stored}" (one this release does not write) as pending, and the member after it by its own state`,
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 3, allowFailures: true });
+
       await h.run(id, members[2]!, 'succeeded');
       await h.markMember(id, members[0]!, stored);
       const found = await h.composition.find(id);
+
       expect(found?.members?.map((member) => member.state)).toEqual(['pending', 'pending', 'done']);
     },
   })),
@@ -1148,15 +1576,19 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id, members } = await h.create({ kind, total: 2, allowFailures: true });
       const job = await h.claim(members[0]!);
+
       await h.markMember(id, members[0]!, 'running');
       const before = await h.raw(id);
       const found = await h.composition.find(id);
+
       // A flow reports a state it does not know as pending: a caller that compensates for work then treats the job as possibly running.
       if (kind === 'flow') expect(found?.members?.[0]?.state).toBe('pending');
       const result = resultOf(members[0]!, h.clock.now() + 60_000, id);
+
       for (const outcome of ['succeeded', 'skipped', 'failed'] as const) {
         await refused(h.end(id, members[0]!, outcome, job, result), /state this release does not know/);
       }
+
       // Nothing visible was written: not the batch structure (`raw`), its counts, a continuation, a result. A driver's own tests compare the member store too.
       expect(await h.raw(id)).toBe(before);
       expect(await h.composition.find(id)).toEqual(found);
@@ -1173,6 +1605,7 @@ const SCENARIOS: readonly Scenario[] = [
     async run(h) {
       const { id } = await h.create({ total: 1 });
       const ok = { queue: 'late', payload: '{}', delaySeconds: 0 };
+
       await expect(h.composition.add(id, [ok, { ...ok, delaySeconds: Number.NaN }, ok])).rejects.toThrow(QueueError);
       expect(await h.composition.find(id)).toMatchObject({ totalJobs: 1, pendingJobs: 1 });
       expect(await h.driver.size('late')).toBe(0);
@@ -1185,7 +1618,11 @@ const SCENARIOS: readonly Scenario[] = [
       const { id, members } = await h.create({ total: 2 });
       const stale = await h.claim(members[0]!);
       const holder = await h.reclaim(members[0]!);
-      const outcomes = await Promise.all([h.end(id, members[0]!, 'succeeded', stale), h.end(id, members[0]!, 'succeeded', holder!)]);
+      const outcomes = await Promise.all([
+        h.end(id, members[0]!, 'succeeded', stale),
+        h.end(id, members[0]!, 'succeeded', holder!),
+      ]);
+
       expect(outcomes.filter(Boolean)).toHaveLength(1);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1 });
     },
@@ -1196,6 +1633,7 @@ const SCENARIOS: readonly Scenario[] = [
       const { id, members } = await h.create({ total: 2 });
       const jobs = await Promise.all(members.map((member) => h.claim(member)));
       const outcomes = await Promise.all(members.map((member, n) => h.end(id, member, 'succeeded', jobs[n]!)));
+
       expect(outcomes).toEqual([true, true]);
       expect(await h.follows()).toEqual(['then', 'finally']);
     },
@@ -1203,18 +1641,31 @@ const SCENARIOS: readonly Scenario[] = [
   {
     name: 'queues a continuation with its payload as it was, and availableAt added',
     async run(h) {
-      const extra = { list: [], object: {}, nothing: null, big: Number.MAX_SAFE_INTEGER, text: 'héllo ☃ 日本', nested: { a: { b: [1, { c: 2 }] } } };
+      const extra = {
+        list: [],
+        object: {},
+        nothing: null,
+        big: Number.MAX_SAFE_INTEGER,
+        text: 'héllo ☃ 日本',
+        nested: { a: { b: [1, { c: 2 }] } },
+      };
       const original = (label: string) => ({ v: 1, label, extra });
       const { id, members } = await h.create({ total: 1, payload: (label) => JSON.stringify(original(label)) });
+
       await h.run(id, members[0]!, 'succeeded');
       const payloads = (await h.drain()).map((payload) => JSON.parse(payload) as unknown);
-      expect(payloads).toEqual([{ ...original('then'), availableAt: h.clock.now() }, { ...original('finally'), availableAt: h.clock.now() }]);
+
+      expect(payloads).toEqual([
+        { ...original('then'), availableAt: h.clock.now() },
+        { ...original('finally'), availableAt: h.clock.now() },
+      ]);
     },
   },
   {
     name: 'reads a result only while it has not expired: at its time it is gone',
     async run(h) {
       const { id, members } = await h.create({ kind: 'flow', total: 1 });
+
       await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), resultOf(members[0]!, h.clock.now() + 1, id));
       expect(await h.composition.result(members[0]!)).toBeDefined();
       h.clock.travel({ milliseconds: 1 });
@@ -1226,11 +1677,14 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'prunes a result at the time it expires, not before',
     async run(h) {
       const now = h.clock.now();
+
       for (const expiresAt of [now, now + 1]) {
         const id = crypto.randomUUID();
+
         await h.driver.push('loose', '{}', 0);
         await h.driver.ack((await h.driver.reserve(['loose']))!, undefined, { result: resultOf(id, expiresAt) });
       }
+
       expect(await h.composition.prune({ now })).toEqual({ batches: 0, results: 1 });
       expect(await h.composition.prune({ now: now + 1 })).toEqual({ batches: 0, results: 1 });
     },
@@ -1239,12 +1693,18 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'prunes batches strictly before a cutoff: a batch at the cutoff stays',
     async run(h) {
       const finished = await h.create({ total: 1 });
+
       await h.run(finished.id, finished.members[0]!, 'succeeded');
       const cancelled = await h.create({ total: 2 });
+
       await h.composition.cancel(cancelled.id);
       const open = await h.create({ total: 1 });
       const at = h.clock.now();
-      expect(await h.composition.prune({ now: at, finishedBefore: at, cancelledBefore: at, unfinishedBefore: at })).toEqual({ batches: 0, results: 0 });
+
+      expect(await h.composition.prune({ now: at, finishedBefore: at, cancelledBefore: at, unfinishedBefore: at })).toEqual({
+        batches: 0,
+        results: 0,
+      });
       expect(await h.composition.prune({ now: at, finishedBefore: at + 1 })).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.prune({ now: at, cancelledBefore: at + 1 })).toEqual({ batches: 1, results: 0 });
       expect(await h.composition.prune({ now: at, unfinishedBefore: at + 1 })).toEqual({ batches: 1, results: 0 });
@@ -1255,12 +1715,17 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'refuses the retry of a member of a plain batch whose stored state it does not know, and the job stays claimed',
     async run(h) {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
+
       expect(await h.run(id, members[0]!, 'failed')).toBe(true);
       await h.follows();
       await h.markMember(id, members[0]!, 'unknown');
       const retry = await h.claimAgain(members[0]!);
       const before = await h.raw(id);
-      await refused(h.driver.ack(retry, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') }), /state this release does not know/);
+
+      await refused(
+        h.driver.ack(retry, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') }),
+        /state this release does not know/,
+      );
       expect(await h.raw(id)).toBe(before);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1 });
       expect(await h.follows()).toEqual([]);
@@ -1271,10 +1736,12 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'reads the state of a batch and of a flow as find reads them, without the members and the failed ids',
     async run(h) {
       const batch = await h.create({ total: 3, allowFailures: true });
+
       expect(await h.run(batch.id, batch.members[0]!, 'failed')).toBe(true);
       expect(await h.run(batch.id, batch.members[1]!, 'succeeded')).toBe(true);
       const { members: _m, failedJobIds: _f, ...found } = (await h.composition.find(batch.id))!;
       const state = (await h.composition.state!(batch.id))!;
+
       expect(state).toEqual(found);
       expect(state).toMatchObject({ kind: 'batch', pendingJobs: 2, failedJobs: 1 });
       expect(Object.keys(state)).not.toContain('failedJobIds');
@@ -1283,9 +1750,11 @@ const SCENARIOS: readonly Scenario[] = [
       expect((await h.composition.state!(batch.id))?.cancelledAt).toBe(h.clock.now());
 
       const flow = await h.create({ kind: 'flow', total: 2, allowFailures: true });
+
       expect(await h.run(flow.id, flow.members[0]!, 'succeeded')).toBe(true);
       expect(await h.run(flow.id, flow.members[1]!, 'succeeded')).toBe(true);
       const { members: _n, failedJobIds: _g, ...flowFound } = (await h.composition.find(flow.id))!;
+
       expect(await h.composition.state!(flow.id)).toEqual(flowFound);
       expect(await h.composition.state!(flow.id)).toMatchObject({ kind: 'flow', finishedAt: h.clock.now() });
     },
@@ -1302,6 +1771,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'refuses to read the state of a batch of another format version, as find does',
     async run(h) {
       const { id } = await h.create({ total: 1 });
+
       await h.markFormat(id, 2);
       await refused(h.composition.state!(id));
       await expect(h.composition.find(id)).rejects.toBeInstanceOf(QueueError);
@@ -1312,6 +1782,7 @@ const SCENARIOS: readonly Scenario[] = [
 describe.each(queueKindsAndMysql)('the %s queue driver, composing batches', (kind) => {
   it('says whether it keeps batches and results', async () => {
     const queue = await composingQueue(kind);
+
     try {
       expect((await queue.driver.composition?.()) !== undefined).toBe(COMPOSES[kind]);
     } finally {
@@ -1322,11 +1793,13 @@ describe.each(queueKindsAndMysql)('the %s queue driver, composing batches', (kin
   describe.runIf(COMPOSES[kind])('that composes', () => {
     it('keeps a result value as it was written, byte for byte', async () => {
       const { h, close } = await harness(kind);
+
       try {
         const { id, members } = await h.create({ total: 1 });
         // Text a store must not re-encode: astral and non-Latin characters, an escaped surrogate, whitespace and key order a parser would not keep.
         const value = `{"v":1,  "data":{"b":"€😀\\ud800 \u2028","a":${JSON.stringify('x'.repeat(60_000))},"b":2}}`;
         const written = { ...resultOf(members[0]!, h.clock.now() + 60_000), value };
+
         expect(await h.end(id, members[0]!, 'succeeded', await h.claim(members[0]!), written)).toBe(true);
         expect((await h.composition.result(members[0]!))?.value).toBe(value);
       } finally {
@@ -1336,6 +1809,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver, composing batches', (kin
 
     it.each(SCENARIOS.map(({ name, run }) => [name, run] as const))('%s', async (_name, run) => {
       const { h, close } = await harness(kind);
+
       try {
         await run(h);
       } finally {
@@ -1349,10 +1823,12 @@ describe.each(queueKindsAndMysql)('the %s queue driver, settling two jobs of one
   describe.runIf(COMPOSES[kind])('that composes', () => {
     it('counts a retry that succeeded once when its failure comes first: pending 1, failed 0, catch once', async () => {
       const { h, close } = await harness(kind);
+
       try {
         const { id, members } = await h.create({ total: 2, allowFailures: true });
         const first = await h.claim(members[0]!);
         const second = await h.claimAgain(members[0]!);
+
         expect(await h.end(id, members[0]!, 'failed', second)).toBe(true);
         expect(await h.end(id, members[0]!, 'succeeded', first)).toBe(true);
         expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
@@ -1364,10 +1840,12 @@ describe.each(queueKindsAndMysql)('the %s queue driver, settling two jobs of one
 
     it('ignores the failure of a second job of a member that succeeded already: pending 1, failed 0, nothing queued', async () => {
       const { h, close } = await harness(kind);
+
       try {
         const { id, members } = await h.create({ total: 2, allowFailures: true });
         const first = await h.claim(members[0]!);
         const second = await h.claimAgain(members[0]!);
+
         expect(await h.end(id, members[0]!, 'succeeded', first)).toBe(true);
         expect(await h.end(id, members[0]!, 'failed', second)).toBe(true);
         expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
@@ -1389,9 +1867,18 @@ async function waitForLockWaiters(queue: Under, count: number): Promise<void> {
       const db = queue.connections!.get();
       const { rows } =
         queue.target.kind === 'mysql'
-          ? await sql<{ n: number | string }>`select count(distinct w.requesting_engine_transaction_id) as n from performance_schema.data_lock_waits w
-              join performance_schema.data_locks l on l.engine_lock_id = w.requesting_engine_lock_id where l.object_schema = database()`.execute(db)
-          : await sql<{ n: number | string }>`select count(*) as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`.execute(db);
+          ? await sql<{
+              n: number | string;
+            }>`select count(distinct w.requesting_engine_transaction_id) as n from performance_schema.data_lock_waits w
+              join performance_schema.data_locks l on l.engine_lock_id = w.requesting_engine_lock_id where l.object_schema = database()`.execute(
+              db,
+            )
+          : await sql<{
+              n: number | string;
+            }>`select count(*) as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`.execute(
+              db,
+            );
+
       expect(Number(rows[0]!.n)).toBeGreaterThanOrEqual(count);
     },
     { timeout: 10_000, interval: 20 },
@@ -1401,11 +1888,21 @@ async function waitForLockWaiters(queue: Under, count: number): Promise<void> {
 /** A trigger that refuses a job with the payload `explode`. */
 async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql' | 'mysql'): Promise<void> {
   if (kind === 'sqlite') {
-    await sql`create trigger refuse before insert on jobs when new.payload = 'explode' begin select raise(abort, 'refused'); end`.execute(db);
+    await sql`create trigger refuse before insert on jobs when new.payload = 'explode' begin select raise(abort, 'refused'); end`.execute(
+      db,
+    );
   } else if (kind === 'mysql') {
-    await sql.raw(`create trigger refuse before insert on jobs for each row begin if new.payload = 'explode' then signal sqlstate '45000' set message_text = 'refused'; end if; end`).execute(db);
+    await sql
+      .raw(
+        `create trigger refuse before insert on jobs for each row begin if new.payload = 'explode' then signal sqlstate '45000' set message_text = 'refused'; end if; end`,
+      )
+      .execute(db);
   } else {
-    await sql.raw(`create function refuse() returns trigger language plpgsql as $$ begin if new.payload = 'explode' then raise exception 'refused'; end if; return new; end $$`).execute(db);
+    await sql
+      .raw(
+        `create function refuse() returns trigger language plpgsql as $$ begin if new.payload = 'explode' then raise exception 'refused'; end if; return new; end $$`,
+      )
+      .execute(db);
     await sql`create trigger refuse before insert on jobs for each row execute function refuse()`.execute(db);
   }
 }
@@ -1416,7 +1913,9 @@ async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql' | 'my
  * transaction at a time, so the two drivers interleave their statements between transactions only.
  */
 function otherConnections(queue: Under) {
-  return queue.target.kind === 'pgsql' || queue.target.kind === 'mysql' ? databaseConnections(connectionOptions(queue.target)) : queue.connections!;
+  return queue.target.kind === 'pgsql' || queue.target.kind === 'mysql'
+    ? databaseConnections(connectionOptions(queue.target))
+    : queue.connections!;
 }
 
 describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing batches in its own transaction', (kind) => {
@@ -1424,11 +1923,16 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     const { h, queue, close } = await harness(kind);
     const secondConnections = otherConnections(queue);
     const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
+
     try {
       const { id, members } = await h.create({ total: 20 });
       const jobs = await Promise.all(members.map((member) => h.claim(member)));
-      const settle = (driver: typeof h.driver, member: string, job: ReservedJob) => driver.ack(job, undefined, { batch: h.settlement(id, member, 'succeeded') });
-      const outcomes = await Promise.all(members.map((member, n) => settle(n % 2 === 0 ? h.driver : second.driver, member, jobs[n]!)));
+      const settle = (driver: typeof h.driver, member: string, job: ReservedJob) =>
+        driver.ack(job, undefined, { batch: h.settlement(id, member, 'succeeded') });
+      const outcomes = await Promise.all(
+        members.map((member, n) => settle(n % 2 === 0 ? h.driver : second.driver, member, jobs[n]!)),
+      );
+
       expect(outcomes).toEqual(members.map(() => true));
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
       expect(await h.follows()).toEqual(['then', 'finally']);
@@ -1443,51 +1947,76 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
   });
 
   // The race a plain read loses: the transaction of the app took its snapshot of the batch (REPEATABLE READ) before the other worker committed the last-but-one member.
-  it.runIf(kind === 'mysql')('queues then and finally once each when the app\'s transaction read the batch before the other worker ended the last-but-one member, and ends the last', async () => {
-    const { h, queue, close } = await harness(kind);
-    const secondConnections = databaseConnections(connectionOptions(queue.target as SharedTarget));
-    const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
-    try {
-      const { id, members } = await h.create({ total: 2 });
-      const [first, last] = [await h.claim(members[0]!), await h.claim(members[1]!)];
-      const connections = queue.connections!;
-      const app = new DatabaseQueueDriver(
-        { db: connections.get(), driver: 'mysql', hasPriority: async () => true, hasTables: async () => true, inTransaction: () => connections.inTransaction(), transaction: (work, options) => connections.transaction(() => work(), options) },
-        { retryAfterSeconds: RETRY_AFTER_SECONDS, clock: queue.clock },
-      );
-      const ended = await connections.transaction(async () => {
-        const level = await sql<{ level: string }>`select @@transaction_isolation as level`.execute(connections.get());
-        expect(level.rows[0]!.level, 'the transaction of the app runs at the default level').toBe('REPEATABLE-READ');
-        // The snapshot of this transaction: it has read the batch with both members open.
-        const seen = await sql<{ pending: number | string }>`select pending_jobs as pending from job_batches where id = ${id}`.execute(connections.get());
-        expect(Number(seen.rows[0]!.pending)).toBe(2);
-        // The other worker ends the last-but-one member, and commits.
-        expect(await second.driver.ack(last, undefined, { batch: h.settlement(id, members[1]!, 'succeeded') })).toBe(true);
-        // This transaction ends the other member: it counts the commit that happened after its snapshot.
-        return app.ack(first, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') });
-      });
-      expect(ended).toBe(true);
-      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
-      expect(await h.follows()).toEqual(['then', 'finally']);
-    } finally {
-      await second.close();
-      await secondConnections.destroy();
-      await close();
-    }
-  });
+  it.runIf(kind === 'mysql')(
+    "queues then and finally once each when the app's transaction read the batch before the other worker ended the last-but-one member, and ends the last",
+    async () => {
+      const { h, queue, close } = await harness(kind);
+      const secondConnections = databaseConnections(connectionOptions(queue.target as SharedTarget));
+      const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
+
+      try {
+        const { id, members } = await h.create({ total: 2 });
+        const [first, last] = [await h.claim(members[0]!), await h.claim(members[1]!)];
+        const connections = queue.connections!;
+        const app = new DatabaseQueueDriver(
+          {
+            db: connections.get(),
+            driver: 'mysql',
+            hasPriority: async () => true,
+            hasTables: async () => true,
+            inTransaction: () => connections.inTransaction(),
+            transaction: (work, options) => connections.transaction(() => work(), options),
+          },
+          { retryAfterSeconds: RETRY_AFTER_SECONDS, clock: queue.clock },
+        );
+        const ended = await connections.transaction(async () => {
+          const level = await sql<{ level: string }>`select @@transaction_isolation as level`.execute(connections.get());
+
+          expect(level.rows[0]!.level, 'the transaction of the app runs at the default level').toBe('REPEATABLE-READ');
+          // The snapshot of this transaction: it has read the batch with both members open.
+          const seen = await sql<{
+            pending: number | string;
+          }>`select pending_jobs as pending from job_batches where id = ${id}`.execute(connections.get());
+
+          expect(Number(seen.rows[0]!.pending)).toBe(2);
+          // The other worker ends the last-but-one member, and commits.
+          expect(await second.driver.ack(last, undefined, { batch: h.settlement(id, members[1]!, 'succeeded') })).toBe(true);
+
+          // This transaction ends the other member: it counts the commit that happened after its snapshot.
+          return app.ack(first, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') });
+        });
+
+        expect(ended).toBe(true);
+        expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 0, failedJobs: 0 });
+        expect(await h.follows()).toEqual(['then', 'finally']);
+      } finally {
+        await second.close();
+        await secondConnections.destroy();
+        await close();
+      }
+    },
+  );
 
   it('rolls the delete, the counters, the member and the result back when the insert of a continuation is refused, and the job stays claimed', async () => {
     const { h, queue, close } = await harness(kind);
+
     try {
       const { id, members } = await h.create({ total: 1, payload: () => 'explode' });
       const job = await h.claim(members[0]!);
+
       await refuseExplode(queue.connections!.get(), kind);
       const before = await h.raw(id);
-      await expect(h.end(id, members[0]!, 'succeeded', job, resultOf(members[0]!, h.clock.now() + 1000, id))).rejects.toThrow(/refused/);
+
+      await expect(h.end(id, members[0]!, 'succeeded', job, resultOf(members[0]!, h.clock.now() + 1000, id))).rejects.toThrow(
+        /refused/,
+      );
       expect(await h.raw(id)).toBe(before);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0 });
       expect(await h.composition.result(members[0]!)).toBeUndefined();
-      const { rows } = await sql<{ n: number | string }>`select count(*) as n from job_batch_members`.execute(queue.connections!.get());
+      const { rows } = await sql<{ n: number | string }>`select count(*) as n from job_batch_members`.execute(
+        queue.connections!.get(),
+      );
+
       expect(Number(rows[0]!.n)).toBe(0);
       expect(await h.driver.reserve([`member:${members[0]}`])).toBeUndefined();
       expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
@@ -1498,13 +2027,21 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('leaves neither a batch nor a job when the app transaction that created them rolls back, and keeps both when it commits', async () => {
     const { queue, close } = await harness(kind);
+
     try {
       const driver = queue.driver as DatabaseQueueDriver;
       const id = crypto.randomUUID();
-      const batch: NewBatch = { id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: crypto.randomUUID(), job: 'test.child' }] };
+      const batch: NewBatch = {
+        id,
+        kind: 'flow',
+        total: 1,
+        allowFailures: false,
+        members: [{ id: crypto.randomUUID(), job: 'test.child' }],
+      };
       const jobs = [{ queue: 'created', payload: '{}', delaySeconds: 0 }];
-      await queue.connections!
-        .get()
+
+      await queue
+        .connections!.get()
         .transaction()
         .execute(async (trx) => {
           await (await driver.using(trx).composition())!.create([batch], jobs);
@@ -1514,13 +2051,18 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         .catch(() => {});
       expect(await (await driver.composition())!.find(id)).toBeUndefined();
       expect(await driver.size('created')).toBe(0);
-      const { rows } = await sql<{ n: number | string }>`select count(*) as n from job_batch_members`.execute(queue.connections!.get());
+      const { rows } = await sql<{ n: number | string }>`select count(*) as n from job_batch_members`.execute(
+        queue.connections!.get(),
+      );
+
       expect(Number(rows[0]!.n)).toBe(0);
-      await queue.connections!
-        .get()
+      await queue
+        .connections!.get()
         .transaction()
         .execute(async (trx) => (await driver.using(trx).composition())!.create([batch], jobs));
-      expect((await (await driver.composition())!.find(id))?.members).toEqual(batch.members?.map((member) => ({ ...member, state: 'pending' })));
+      expect((await (await driver.composition())!.find(id))?.members).toEqual(
+        batch.members?.map((member) => ({ ...member, state: 'pending' })),
+      );
       expect(await driver.size('created')).toBe(1);
     } finally {
       await close();
@@ -1529,12 +2071,14 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('offers no store, and refuses a settlement with a message that names the migration, while a table of batches and results is missing', async () => {
     const queue = await composingQueue(kind, { batches: false });
+
     try {
       expect(await queue.driver.composition?.()).toBeUndefined();
       await queue.driver.push('default', '{}', 0);
       const job = (await queue.driver.reserve(['default']))!;
       const id = crypto.randomUUID();
       const attempt = queue.driver.ack(job, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } });
+
       // Missing tables can pass later: not a refusal the worker may answer by writing the job again without its batch.
       await refused(attempt, /make:queue-table/);
       expect(await queue.driver.size('default')).toBe(1);
@@ -1546,9 +2090,11 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('offers no store while only some of the tables exist', async () => {
     const queue = await composingQueue(kind);
+
     try {
       await sql`drop table job_results`.execute(queue.connections!.get());
       const fresh = openDriver(queue.target as SharedTarget, queue.connections!);
+
       expect(await fresh.driver.composition?.()).toBeUndefined();
     } finally {
       await queue.close();
@@ -1557,14 +2103,26 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('reads the flow members in the order they were given, and the job name in full', async () => {
     const { h, close } = await harness(kind);
+
     try {
       const members = Array.from({ length: 12 }, (_, n) => ({ id: crypto.randomUUID(), job: `${'a'.repeat(80)}.${n}` }));
       const id = crypto.randomUUID();
+
       await h.composition.create([{ id, kind: 'flow', total: 12, allowFailures: true, members }], []);
       for (const member of members.slice().reverse().slice(0, 6)) await h.driver.push(`member:${member.id}`, '{}', 0);
-      for (const member of members.slice().reverse().slice(0, 6)) await h.end(id, member.id, 'succeeded', await h.claim(member.id));
-      const ended = new Set(members.slice().reverse().slice(0, 6).map(({ id: member }) => member));
-      expect((await h.composition.find(id))?.members).toEqual(members.map((member) => ({ ...member, state: ended.has(member.id) ? 'done' : 'pending' })));
+      for (const member of members.slice().reverse().slice(0, 6))
+        await h.end(id, member.id, 'succeeded', await h.claim(member.id));
+      const ended = new Set(
+        members
+          .slice()
+          .reverse()
+          .slice(0, 6)
+          .map(({ id: member }) => member),
+      );
+
+      expect((await h.composition.find(id))?.members).toEqual(
+        members.map((member) => ({ ...member, state: ended.has(member.id) ? 'done' : 'pending' })),
+      );
     } finally {
       await close();
     }
@@ -1575,26 +2133,46 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     if (kind === 'sqlite') {
       await sql`create trigger refuse_result before insert on job_results begin select raise(abort, 'refused'); end`.execute(db);
     } else if (kind === 'mysql') {
-      await sql.raw(`create trigger refuse_result before insert on job_results for each row signal sqlstate '45000' set message_text = 'refused'`).execute(db);
+      await sql
+        .raw(
+          `create trigger refuse_result before insert on job_results for each row signal sqlstate '45000' set message_text = 'refused'`,
+        )
+        .execute(db);
     } else {
-      await sql.raw(`create function refuse_result() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`).execute(db);
-      await sql`create trigger refuse_result before insert on job_results for each row execute function refuse_result()`.execute(db);
+      await sql
+        .raw(`create function refuse_result() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`)
+        .execute(db);
+      await sql`create trigger refuse_result before insert on job_results for each row execute function refuse_result()`.execute(
+        db,
+      );
     }
   }
 
-  const countOf = async (queue: Under, table: string) => Number((await sql<{ n: number | string }>`select count(*) as n from ${sql.id(table)}`.execute(queue.connections!.get())).rows[0]!.n);
+  const countOf = async (queue: Under, table: string) =>
+    Number(
+      (await sql<{ n: number | string }>`select count(*) as n from ${sql.id(table)}`.execute(queue.connections!.get())).rows[0]!
+        .n,
+    );
 
   it('rolls the delete, the counters and the member back when the insert of the result is refused', async () => {
     const { h, queue, close } = await harness(kind);
+
     try {
       const { id, members } = await h.create({ kind: 'flow', total: 2 });
       const job = await h.claim(members[0]!);
+
       await refuseResults(queue.connections!.get());
       const before = await h.raw(id);
-      await expect(h.end(id, members[0]!, 'succeeded', job, resultOf(members[0]!, h.clock.now() + 1000, id))).rejects.toThrow(/refused/);
+
+      await expect(h.end(id, members[0]!, 'succeeded', job, resultOf(members[0]!, h.clock.now() + 1000, id))).rejects.toThrow(
+        /refused/,
+      );
       expect(await h.raw(id)).toBe(before);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 0 });
-      const { rows } = await sql<{ state: string }>`select state from job_batch_members where member = ${members[0]!}`.execute(queue.connections!.get());
+      const { rows } = await sql<{ state: string }>`select state from job_batch_members where member = ${members[0]!}`.execute(
+        queue.connections!.get(),
+      );
+
       expect(rows.map((row) => row.state)).toEqual(['pending']);
       expect(await countOf(queue, 'job_results')).toBe(0);
       expect((await h.reclaim(members[0]!))?.attempts).toBe(2);
@@ -1611,20 +2189,28 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
     it('takes back the delete, the counters, the member and the result when the database refuses a write, and leaves the transaction of the app usable', async () => {
       const { h, queue, close } = await harness(kind);
+
       try {
         const driver = queue.driver as DatabaseQueueDriver;
         const { id, members } = await h.create({ total: 1, allowFailures: name === 'fail', payload: () => 'explode' });
         const job = await h.claim(members[0]!);
+
         await refuseExplode(queue.connections!.get(), kind);
         const before = await h.raw(id);
-        await queue.connections!
-          .get()
+
+        await queue
+          .connections!.get()
           .transaction()
           .execute(async (trx) => {
-            const settlement = { batch: h.settlement(id, members[0]!, outcome), result: resultOf(members[0]!, h.clock.now() + 1000, id) };
+            const settlement = {
+              batch: h.settlement(id, members[0]!, outcome),
+              result: resultOf(members[0]!, h.clock.now() + 1000, id),
+            };
+
             await expect(end(driver.using(trx), job, settlement)).rejects.toThrow(/refused/);
             // The app catches the refusal and goes on: its transaction still runs statements, and commits.
             const { rows } = await sql<{ n: number | string }>`select count(*) as n from jobs`.execute(trx);
+
             expect(Number(rows[0]!.n)).toBe(1);
           });
         expect(await h.raw(id)).toBe(before);
@@ -1643,14 +2229,17 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
       ['a member state it does not know', async (h: Harness, id: string, member: string) => h.markMember(id, member, 'unknown')],
     ] as const)('takes back the claim it ended for %s, and the job stays when the app commits', async (_what, plant) => {
       const { h, queue, close } = await harness(kind);
+
       try {
         const driver = queue.driver as DatabaseQueueDriver;
         const { id, members } = await h.create({ kind: 'flow', total: 2, allowFailures: true });
         const job = await h.claim(members[0]!);
+
         await plant(h, id, members[0]!);
         const before = await h.raw(id);
-        await queue.connections!
-          .get()
+
+        await queue
+          .connections!.get()
           .transaction()
           .execute(async (trx) => {
             await refused(end(driver.using(trx), job, { batch: h.settlement(id, members[0]!, outcome) }));
@@ -1667,19 +2256,36 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('takes back a cancel and an add through using(trx) when the database refuses a write, and the transaction of the app stays usable', async () => {
     const { h, queue, close } = await harness(kind);
+
     try {
       const driver = queue.driver as DatabaseQueueDriver;
       const { id } = await h.create({ total: 1 });
+
       await refuseExplode(queue.connections!.get(), kind);
       const before = await h.raw(id);
-      await queue.connections!
-        .get()
+
+      await queue
+        .connections!.get()
         .transaction()
         .execute(async (trx) => {
           const store = (await driver.using(trx).composition())!;
+
           await expect(store.add(id, [{ queue: 'late', payload: 'explode', delaySeconds: 0 }])).rejects.toThrow(/refused/);
           expect(await store.cancel(id)).toBe(true);
-          await expect(store.create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: 'explode' } }], [])).rejects.toThrow(/refused/);
+          await expect(
+            store.create(
+              [
+                {
+                  id: crypto.randomUUID(),
+                  kind: 'batch',
+                  total: 0,
+                  allowFailures: false,
+                  finally: { queue: 'follow', payload: 'explode' },
+                },
+              ],
+              [],
+            ),
+          ).rejects.toThrow(/refused/);
         });
       expect(await h.composition.find(id)).toMatchObject({ totalJobs: 1, pendingJobs: 1, cancelledAt: h.clock.now() });
       expect(await h.raw(id)).not.toBe(before);
@@ -1692,12 +2298,17 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('refuses a member state "failed" without the job that failed like a state it does not know', async () => {
     const { h, queue, close } = await harness(kind);
+
     try {
       const { id, members } = await h.create({ total: 2, allowFailures: true });
+
       await h.run(id, members[0]!, 'failed');
-      await sql`update job_batch_members set failed_job_id = null where batch_id = ${id} and member = ${members[0]!}`.execute(queue.connections!.get());
+      await sql`update job_batch_members set failed_job_id = null where batch_id = ${id} and member = ${members[0]!}`.execute(
+        queue.connections!.get(),
+      );
       const retry = await h.claimAgain(members[0]!);
       const before = await h.raw(id);
+
       await refused(h.end(id, members[0]!, 'succeeded', retry), /state this release does not know/);
       expect(await h.raw(id)).toBe(before);
       expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1 });
@@ -1709,23 +2320,32 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
   it('settles through a plain connection in a transaction of its own: a refused write takes everything back and leaves the connection usable, a good one commits', async () => {
     const { h, queue, close } = await harness(kind);
     const other = databaseConnections(connectionOptions(queue.target as SharedTarget));
+
     try {
       const driver = queue.driver as DatabaseQueueDriver;
       const plain = driver.using(queue.connections!.get());
       const seen = openDriver(queue.target as SharedTarget, other, { clock: queue.clock }).driver;
+
       // The first call checks the shapes of `jobs` and the three batch tables. The trigger is created afterwards, so `seen` does not see it.
       await seen.size('shape');
       const { id, members } = await h.create({ total: 1, payload: () => 'explode' });
       const refused = await h.claim(members[0]!);
       const good = await h.create({ total: 1 });
       const accepted = await h.claim(good.members[0]!);
+
       await refuseExplode(queue.connections!.get(), kind);
       const before = await h.raw(id);
-      await expect(plain.ack(refused, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') })).rejects.toThrow(/refused/);
+
+      await expect(plain.ack(refused, undefined, { batch: h.settlement(id, members[0]!, 'succeeded') })).rejects.toThrow(
+        /refused/,
+      );
       expect(await h.raw(id)).toBe(before);
       expect(await driver.size(`member:${members[0]}`)).toBe(1);
       // The connection is no transaction now, and a transaction of the app starts on it.
-      await queue.connections!.get().transaction().execute((trx) => sql`select 1`.execute(trx));
+      await queue
+        .connections!.get()
+        .transaction()
+        .execute((trx) => sql`select 1`.execute(trx));
       // Another connection sees what a push of this process wrote: nothing is left open.
       await plain.push('visible', '{}', 0);
       expect(await seen.size('visible')).toBe(1);
@@ -1742,21 +2362,28 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('keeps two units on one transaction of the app apart: the one the database refuses is taken back, the other stays', async () => {
     const { h, queue, close } = await harness(kind);
+
     try {
       const driver = queue.driver as DatabaseQueueDriver;
+
       await refuseExplode(queue.connections!.get(), kind);
       const refused = crypto.randomUUID();
       const kept = crypto.randomUUID();
       const job = { queue: 'kept', payload: '{}', delaySeconds: 0 };
       let outcomes: PromiseSettledResult<void>[] = [];
-      await queue.connections!
-        .get()
+
+      await queue
+        .connections!.get()
         .transaction()
         .execute(async (trx) => {
           const first = (await driver.using(trx).composition())!;
           const second = (await driver.using(trx).composition())!;
+
           outcomes = await Promise.allSettled([
-            first.create([{ id: refused, kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: 'explode' } }], [{ ...job, queue: 'refused' }]),
+            first.create(
+              [{ id: refused, kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: 'explode' } }],
+              [{ ...job, queue: 'refused' }],
+            ),
             second.create([{ id: kept, kind: 'batch', total: 1, allowFailures: false }], [job]),
           ]);
         });
@@ -1770,33 +2397,43 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     }
   });
 
-  it.runIf(kind === 'pgsql')('lets exactly one of two workers on two pools fail the same claim, and counts the failure and queues catch once', async () => {
-    const { h, queue, close } = await harness(kind);
-    const secondConnections = databaseConnections(connectionOptions(queue.target as SharedTarget));
-    const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
-    try {
-      const { id, members } = await h.create({ total: 2 });
-      const job = await h.claim(members[0]!);
-      const settlement = { batch: h.settlement(id, members[0]!, 'failed') };
-      const outcomes = await Promise.all([h.driver.fail(job, settlement), second.driver.fail(job, settlement)]);
-      expect(outcomes.filter(Boolean)).toHaveLength(1);
-      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1, failedJobIds: [members[0]!] });
-      expect(await h.follows()).toEqual(['catch']);
-    } finally {
-      await second.close();
-      await secondConnections.destroy();
-      await close();
-    }
-  });
+  it.runIf(kind === 'pgsql')(
+    'lets exactly one of two workers on two pools fail the same claim, and counts the failure and queues catch once',
+    async () => {
+      const { h, queue, close } = await harness(kind);
+      const secondConnections = databaseConnections(connectionOptions(queue.target as SharedTarget));
+      const second = openDriver(queue.target as SharedTarget, secondConnections, { clock: queue.clock });
+
+      try {
+        const { id, members } = await h.create({ total: 2 });
+        const job = await h.claim(members[0]!);
+        const settlement = { batch: h.settlement(id, members[0]!, 'failed') };
+        const outcomes = await Promise.all([h.driver.fail(job, settlement), second.driver.fail(job, settlement)]);
+
+        expect(outcomes.filter(Boolean)).toHaveLength(1);
+        expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 2, failedJobs: 1, failedJobIds: [members[0]!] });
+        expect(await h.follows()).toEqual(['catch']);
+      } finally {
+        await second.close();
+        await secondConnections.destroy();
+        await close();
+      }
+    },
+  );
 
   it('keeps a plain connection out of the transaction path of the existing writes: a refused successor leaves the job claimed', async () => {
     const { queue, close } = await harness(kind);
+
     try {
       const driver = queue.driver as DatabaseQueueDriver;
+
       await driver.push('chain', '{}', 0);
       const job = (await driver.reserve(['chain']))!;
+
       await refuseExplode(queue.connections!.get(), kind);
-      await expect(driver.using(queue.connections!.get()).ack(job, [{ queue: 'x', payload: 'explode', delaySeconds: 0 }])).rejects.toThrow(/refused/);
+      await expect(
+        driver.using(queue.connections!.get()).ack(job, [{ queue: 'x', payload: 'explode', delaySeconds: 0 }]),
+      ).rejects.toThrow(/refused/);
       expect(await driver.size('chain')).toBe(1);
       expect(await driver.size('x')).toBe(0);
     } finally {
@@ -1805,37 +2442,66 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
   });
 
   it.each([
-    ['an ack with a successor', async (driver: DatabaseQueueDriver, job: ReservedJob) => driver.ack(job, [{ queue: 'next', payload: '{}', delaySeconds: 0 }]), 'next'],
+    [
+      'an ack with a successor',
+      async (driver: DatabaseQueueDriver, job: ReservedJob) =>
+        driver.ack(job, [{ queue: 'next', payload: '{}', delaySeconds: 0 }]),
+      'next',
+    ],
     ['a push', async (driver: DatabaseQueueDriver) => driver.push('pushed', '{}', 0), 'pushed'],
-    ['a push of many', async (driver: DatabaseQueueDriver) => driver.pushMany([{ queue: 'pushed', payload: '{}', delaySeconds: 0 }]), 'pushed'],
-  ] as const)('keeps %s that resolves on a transaction of the app while a unit of it is taken back', async (_what, write, queueName) => {
-    const { queue, close } = await harness(kind);
-    try {
-      const driver = queue.driver as DatabaseQueueDriver;
-      await driver.push('chain', '{}', 0);
-      const job = (await driver.reserve(['chain']))!;
-      await refuseExplode(queue.connections!.get(), kind);
-      let outcomes: PromiseSettledResult<unknown>[] = [];
-      await queue.connections!
-        .get()
-        .transaction()
-        .execute(async (trx) => {
-          const store = (await driver.using(trx).composition())!;
-          outcomes = await Promise.allSettled([
-            store.create([{ id: crypto.randomUUID(), kind: 'batch', total: 0, allowFailures: false, finally: { queue: 'follow', payload: 'explode' } }], []),
-            write(driver.using(trx), job),
-          ]);
-        });
-      expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
-      // What resolved is there after the commit.
-      expect(await driver.size(queueName)).toBe(1);
-    } finally {
-      await close();
-    }
-  });
+    [
+      'a push of many',
+      async (driver: DatabaseQueueDriver) => driver.pushMany([{ queue: 'pushed', payload: '{}', delaySeconds: 0 }]),
+      'pushed',
+    ],
+  ] as const)(
+    'keeps %s that resolves on a transaction of the app while a unit of it is taken back',
+    async (_what, write, queueName) => {
+      const { queue, close } = await harness(kind);
+
+      try {
+        const driver = queue.driver as DatabaseQueueDriver;
+
+        await driver.push('chain', '{}', 0);
+        const job = (await driver.reserve(['chain']))!;
+
+        await refuseExplode(queue.connections!.get(), kind);
+        let outcomes: PromiseSettledResult<unknown>[] = [];
+
+        await queue
+          .connections!.get()
+          .transaction()
+          .execute(async (trx) => {
+            const store = (await driver.using(trx).composition())!;
+
+            outcomes = await Promise.allSettled([
+              store.create(
+                [
+                  {
+                    id: crypto.randomUUID(),
+                    kind: 'batch',
+                    total: 0,
+                    allowFailures: false,
+                    finally: { queue: 'follow', payload: 'explode' },
+                  },
+                ],
+                [],
+              ),
+              write(driver.using(trx), job),
+            ]);
+          });
+        expect(outcomes.map((outcome) => outcome.status)).toEqual(['rejected', 'fulfilled']);
+        // What resolved is there after the commit.
+        expect(await driver.size(queueName)).toBe(1);
+      } finally {
+        await close();
+      }
+    },
+  );
 
   it('offers no store while a table lacks one of its columns', async () => {
     const queue = await composingQueue(kind);
+
     try {
       await sql`alter table job_batch_members drop column "position"`.execute(queue.connections!.get());
       expect(await openDriver(queue.target as SharedTarget, queue.connections!).driver.composition?.()).toBeUndefined();
@@ -1846,15 +2512,30 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   describe('asking the connection whether the tables exist', () => {
     const open = (queue: Under, hasTables: () => Promise<boolean | { found: boolean; keep: boolean }>) =>
-      new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind, hasTables }, { retryAfterSeconds: 90, clock: queue.clock });
+      new DatabaseQueueDriver(
+        { db: queue.connections!.get(), driver: kind, hasTables },
+        { retryAfterSeconds: 90, clock: queue.clock },
+      );
 
     it('does not keep an answer that may not stay, and asks again', async () => {
       const queue = await composingQueue(kind);
+
       try {
         // On MySQL the check of the shapes asks first, then the store: the first call asks twice.
-        const answers = kind === 'mysql' ? [{ found: true, keep: false }, { found: true, keep: false }, { found: true, keep: true }] : [{ found: true, keep: false }, { found: true, keep: true }];
+        const answers =
+          kind === 'mysql'
+            ? [
+                { found: true, keep: false },
+                { found: true, keep: false },
+                { found: true, keep: true },
+              ]
+            : [
+                { found: true, keep: false },
+                { found: true, keep: true },
+              ];
         let asked = 0;
         const driver = open(queue, async () => answers[asked++]!);
+
         expect(await driver.composition()).toBeUndefined();
         expect(await driver.composition()).toBeDefined();
         expect(await driver.composition()).toBeDefined();
@@ -1865,38 +2546,60 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     });
 
     // MySQL: the first answer may not stay, and the check of the shapes skips the tables then; the "yes" that follows must not hand out the store or write before they were checked.
-    it.runIf(kind === 'mysql')('checks the shapes of the tables after a yes that follows an answer that did not stay: the store and a settlement refuse D6 while a table differs', async () => {
-      const queue = await composingQueue(kind);
-      const db = queue.connections!.get();
-      try {
-        await sql`alter table job_results add column extra int null`.execute(db);
-        const answers = () => {
-          const given = [{ found: true, keep: false }, { found: true, keep: true }];
-          let asked = 0;
-          return async () => given[Math.min(asked++, given.length - 1)]!;
-        };
-        await expect(open(queue, answers()).composition()).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
-        const id = crypto.randomUUID();
-        await expect(open(queue, answers()).ack({ id: '1', queue: 'default', payload: '{}', attempts: 1, reservedAt: 0 }, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } })).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
-      } finally {
-        await sql`alter table job_results drop column extra`.execute(db).catch(() => {});
-        await queue.close();
-      }
-    });
+    it.runIf(kind === 'mysql')(
+      'checks the shapes of the tables after a yes that follows an answer that did not stay: the store and a settlement refuse D6 while a table differs',
+      async () => {
+        const queue = await composingQueue(kind);
+        const db = queue.connections!.get();
+
+        try {
+          await sql`alter table job_results add column extra int null`.execute(db);
+          const answers = () => {
+            const given = [
+              { found: true, keep: false },
+              { found: true, keep: true },
+            ];
+            let asked = 0;
+
+            return async () => given[Math.min(asked++, given.length - 1)]!;
+          };
+
+          await expect(open(queue, answers()).composition()).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
+          const id = crypto.randomUUID();
+
+          await expect(
+            open(queue, answers()).ack({ id: '1', queue: 'default', payload: '{}', attempts: 1, reservedAt: 0 }, undefined, {
+              batch: { id, member: id, job: id, outcome: 'succeeded' },
+            }),
+          ).rejects.toThrow(/^\[marmeon:D6\].*job_results/s);
+        } finally {
+          await sql`alter table job_results drop column extra`.execute(db).catch(() => {});
+          await queue.close();
+        }
+      },
+    );
 
     it('keeps a yes or a no, but not a failed load', async () => {
       const queue = await composingQueue(kind);
+
       try {
         let asked = 0;
         let outage = true;
         const driver = open(queue, async () => {
           asked++;
           if (outage) throw new Error('database unreachable');
+
           return true;
         });
+
         await expect(driver.composition()).rejects.toThrow(/unreachable/);
         const id = crypto.randomUUID();
-        await expect(driver.ack({ id: '1', queue: 'default', payload: '{}', attempts: 1, reservedAt: 0 }, undefined, { batch: { id, member: id, job: id, outcome: 'succeeded' } })).rejects.toThrow(/unreachable/);
+
+        await expect(
+          driver.ack({ id: '1', queue: 'default', payload: '{}', attempts: 1, reservedAt: 0 }, undefined, {
+            batch: { id, member: id, job: id, outcome: 'succeeded' },
+          }),
+        ).rejects.toThrow(/unreachable/);
         outage = false;
         asked = 0;
         expect(await driver.composition()).toBeDefined();
@@ -1909,8 +2612,11 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
     it('counts a connection that says anything but yes as one without the tables', async () => {
       const queue = await composingQueue(kind);
+
       try {
-        expect(await new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind }, { retryAfterSeconds: 90 }).composition()).toBeUndefined();
+        expect(
+          await new DatabaseQueueDriver({ db: queue.connections!.get(), driver: kind }, { retryAfterSeconds: 90 }).composition(),
+        ).toBeUndefined();
         expect(await open(queue, (async () => 'yes') as unknown as () => Promise<boolean>).composition()).toBeUndefined();
       } finally {
         await queue.close();
@@ -1920,19 +2626,33 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('refuses a job name it cannot store, before anything is written', async () => {
     const { h, queue, close } = await harness(kind);
+
     try {
       const id = crypto.randomUUID();
       const member = (job: string) => ({ id: crypto.randomUUID(), job });
-      await expect(h.composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [member('a'.repeat(256))] }], [{ queue: 'created', payload: '{}', delaySeconds: 0 }])).rejects.toThrow(/at most 255 characters/);
+
+      await expect(
+        h.composition.create(
+          [{ id, kind: 'flow', total: 1, allowFailures: false, members: [member('a'.repeat(256))] }],
+          [{ queue: 'created', payload: '{}', delaySeconds: 0 }],
+        ),
+      ).rejects.toThrow(/at most 255 characters/);
       expect(await h.composition.find(id)).toBeUndefined();
       expect(await driverSize(queue, 'created')).toBe(0);
       const longest = member('a'.repeat(255));
+
       await h.composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [longest] }], []);
       expect((await h.composition.find(id))?.members).toEqual([{ ...longest, state: 'pending' }]);
       // The name of the job of a result is checked before the claim ends.
       const batch = await h.create({ total: 1 });
       const job = await h.claim(batch.members[0]!);
-      await expect(h.end(batch.id, batch.members[0]!, 'succeeded', job, { ...resultOf(batch.members[0]!, h.clock.now() + 1000, batch.id), job: 'a'.repeat(256) })).rejects.toThrow(/at most 255 characters/);
+
+      await expect(
+        h.end(batch.id, batch.members[0]!, 'succeeded', job, {
+          ...resultOf(batch.members[0]!, h.clock.now() + 1000, batch.id),
+          job: 'a'.repeat(256),
+        }),
+      ).rejects.toThrow(/at most 255 characters/);
       expect(await h.composition.find(batch.id)).toMatchObject({ pendingJobs: 1 });
       expect((await h.reclaim(batch.members[0]!))?.attempts).toBe(2);
     } finally {
@@ -1942,6 +2662,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
 
   it('keeps a batch another release rewrote after the ids were read, and removes the others', async () => {
     const { h, queue, close } = await harness(kind);
+
     try {
       const rewritten = await h.create({ kind: 'flow', total: 1 });
       const other = await h.create({ kind: 'flow', total: 1 });
@@ -1956,6 +2677,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
           transaction: async (work) => {
             hooked++;
             await queue.markBatchFormat(rewritten.id, 2);
+
             return connections.transaction(() => work());
           },
           inTransaction: () => connections.inTransaction(),
@@ -1963,6 +2685,7 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
         { retryAfterSeconds: 90, clock: queue.clock },
       );
       const now = queue.clock.now() + 1000;
+
       expect(await (await driver.composition())!.prune({ now, unfinishedBefore: now })).toEqual({ batches: 1, results: 0 });
       // MySQL prunes the results in a transaction of its own as well (at READ COMMITTED).
       expect(hooked).toBe(kind === 'mysql' ? 2 : 1);
@@ -1978,128 +2701,164 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, composing
     ['unfinished', (before: number) => ({ unfinishedBefore: before })],
     ['cancelled', (before: number) => ({ cancelledBefore: before })],
     // The flow's parent ends at `before - 1000`: not before this `finishedBefore`, so the finished half of the test keeps it too.
-    ['unfinished (finished ones asked for too)', (before: number) => ({ unfinishedBefore: before, finishedBefore: before - 1000 })],
-  ] as const)('keeps a %s batch that finished after the ids were read, and the results its parent reads', async (label, cutoff) => {
-    const { h, queue, close } = await harness(kind);
-    try {
-      const flow = await h.create({ kind: 'flow', total: 1, allowFailures: label === 'unfinished' });
-      const job = await h.claim(flow.members[0]!);
-      if (label === 'cancelled') expect(await h.composition.cancel(flow.id)).toBe(true);
-      const expiresAt = h.clock.now() + 10;
-      const connections = queue.connections!;
-      let hooked = 0;
-      const driver = new DatabaseQueueDriver(
-        {
-          db: connections.get(),
-          driver: kind,
-          hasTables: async () => true,
-          // The ids are read before the transaction begins: a worker ends the last member in between, and the flow finishes.
-          transaction: async (work) => {
-            // Once: a prune that reads ids with more than one statement opens a transaction for each of them.
-            if (hooked++ === 0) {
-              expect(await h.end(flow.id, flow.members[0]!, 'succeeded', job, resultOf(flow.members[0]!, expiresAt))).toBe(true);
-              // A flow goes with its parent: this one ends in the same breath, so only `finishedBefore` can match it, from that time.
-              expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: flow.id })).toBe(true);
-            }
-            return connections.transaction(() => work());
+    [
+      'unfinished (finished ones asked for too)',
+      (before: number) => ({ unfinishedBefore: before, finishedBefore: before - 1000 }),
+    ],
+  ] as const)(
+    'keeps a %s batch that finished after the ids were read, and the results its parent reads',
+    async (label, cutoff) => {
+      const { h, queue, close } = await harness(kind);
+
+      try {
+        const flow = await h.create({ kind: 'flow', total: 1, allowFailures: label === 'unfinished' });
+        const job = await h.claim(flow.members[0]!);
+
+        if (label === 'cancelled') expect(await h.composition.cancel(flow.id)).toBe(true);
+        const expiresAt = h.clock.now() + 10;
+        const connections = queue.connections!;
+        let hooked = 0;
+        const driver = new DatabaseQueueDriver(
+          {
+            db: connections.get(),
+            driver: kind,
+            hasTables: async () => true,
+            // The ids are read before the transaction begins: a worker ends the last member in between, and the flow finishes.
+            transaction: async (work) => {
+              // Once: a prune that reads ids with more than one statement opens a transaction for each of them.
+              if (hooked++ === 0) {
+                expect(await h.end(flow.id, flow.members[0]!, 'succeeded', job, resultOf(flow.members[0]!, expiresAt))).toBe(
+                  true,
+                );
+                // A flow goes with its parent: this one ends in the same breath, so only `finishedBefore` can match it, from that time.
+                expect(await h.driver.ack((await h.driver.reserve(['follow']))!, undefined, { parentOf: flow.id })).toBe(true);
+              }
+
+              return connections.transaction(() => work());
+            },
+            inTransaction: () => connections.inTransaction(),
           },
-          inTransaction: () => connections.inTransaction(),
-        },
-        { retryAfterSeconds: 90, clock: queue.clock },
-      );
-      const now = h.clock.now() + 1000;
-      expect(await (await driver.composition())!.prune({ now, ...cutoff(now) })).toEqual({ batches: 0, results: 0 });
-      expect(hooked).toBeGreaterThanOrEqual(1);
-      // The flow finished after its cutoff and stays, with its member; its parent can still read the child's expired result.
-      expect(await h.composition.find(flow.id)).toMatchObject({ pendingJobs: 0 });
-      expect(await countOf(queue, 'job_batch_members')).toBe(1);
-      expect(await countOf(queue, 'job_results')).toBe(1);
-    } finally {
-      await close();
-    }
-  });
+          { retryAfterSeconds: 90, clock: queue.clock },
+        );
+        const now = h.clock.now() + 1000;
 
-  it.runIf(kind !== 'sqlite')('locks a batch before its members when it prunes, so a settlement that holds the batch cannot deadlock with it', async () => {
-    const { h, queue, close } = await harness(kind);
-    const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
-    try {
-      const { id, members } = await h.create({ kind: 'flow', total: 1 });
-      const now = h.clock.now() + 1000;
-      let pruning: Promise<{ batches: number; results: number }> | undefined;
-      await holder
-        .get()
-        .transaction()
-        .execute(async (trx) => {
-          // What a settlement holds: the batch row, and next it wants the member row.
-          await sql`select id from job_batches where id = ${id} for update`.execute(trx);
-          pruning = h.composition.prune({ now, unfinishedBefore: now });
-          await waitForLockWaiters(queue, 1);
-          await sql`select member from job_batch_members where batch_id = ${id} and member = ${members[0]!} for update`.execute(trx);
-        });
-      expect(await pruning).toEqual({ batches: 1, results: 0 });
-      expect(await h.composition.find(id)).toBeUndefined();
-    } finally {
-      await holder.destroy();
-      await close();
-    }
-  });
+        expect(await (await driver.composition())!.prune({ now, ...cutoff(now) })).toEqual({ batches: 0, results: 0 });
+        expect(hooked).toBeGreaterThanOrEqual(1);
+        // The flow finished after its cutoff and stays, with its member; its parent can still read the child's expired result.
+        expect(await h.composition.find(flow.id)).toMatchObject({ pendingJobs: 0 });
+        expect(await countOf(queue, 'job_batch_members')).toBe(1);
+        expect(await countOf(queue, 'job_results')).toBe(1);
+      } finally {
+        await close();
+      }
+    },
+  );
 
-  it.runIf(kind !== 'sqlite')('judges a batch again after waiting for its lock, and keeps one a settlement finished meanwhile', async () => {
-    const { h, queue, close } = await harness(kind);
-    const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
-    try {
-      const { id } = await h.create({ total: 1 });
-      const now = h.clock.now() + 1000;
-      let pruning: Promise<{ batches: number; results: number }> | undefined;
-      await holder
-        .get()
-        .transaction()
-        .execute(async (trx) => {
-          // A settlement holds the batch row while prune waits for it, and finishes the batch before it lets go.
-          await sql`select id from job_batches where id = ${id} for update`.execute(trx);
-          pruning = h.composition.prune({ now, unfinishedBefore: now });
-          await waitForLockWaiters(queue, 1);
-          // What a real settlement writes: the structure and the columns together, the batch finished with nothing open.
-          const { rows } = await sql<{ options: string }>`select options from job_batches where id = ${id}`.execute(trx);
-          const state = { ...JSON.parse(rows[0]!.options), pendingJobs: 0, finishedAt: h.clock.now() };
-          await sql`update job_batches set pending_jobs = 0, finished_at = ${h.clock.now()}, options = ${JSON.stringify(state)} where id = ${id}`.execute(trx);
-        });
-      expect(await pruning).toEqual({ batches: 0, results: 0 });
-      expect(await h.composition.find(id)).toBeDefined();
-    } finally {
-      await holder.destroy();
-      await close();
-    }
-  });
+  it.runIf(kind !== 'sqlite')(
+    'locks a batch before its members when it prunes, so a settlement that holds the batch cannot deadlock with it',
+    async () => {
+      const { h, queue, close } = await harness(kind);
+      const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
 
-  it.runIf(kind !== 'sqlite')('settles two jobs of one member that wait for the same batch lock, in either order, and counts the member once', async () => {
-    const { h, queue, close } = await harness(kind);
-    const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
-    try {
-      const { id, members } = await h.create({ total: 2, allowFailures: true });
-      const first = await h.claim(members[0]!);
-      const second = await h.claimAgain(members[0]!);
-      let ended: Promise<boolean[]> | undefined;
-      await holder
-        .get()
-        .transaction()
-        .execute(async (trx) => {
-          await sql`select id from job_batches where id = ${id} for update`.execute(trx);
-          ended = Promise.all([h.end(id, members[0]!, 'succeeded', first), h.end(id, members[0]!, 'failed', second)]);
-          await waitForLockWaiters(queue, 2);
-        });
-      expect(await ended).toEqual([true, true]);
-      expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
-      const follows = await h.follows();
-      expect(follows.length).toBeLessThanOrEqual(1);
-      expect(follows.filter((label) => label !== 'catch')).toEqual([]);
-      const { rows } = await sql<{ state: string }>`select state from job_batch_members where batch_id = ${id}`.execute(queue.connections!.get());
-      expect(rows.map((row) => row.state)).toEqual(['done']);
-    } finally {
-      await holder.destroy();
-      await close();
-    }
-  });
+      try {
+        const { id, members } = await h.create({ kind: 'flow', total: 1 });
+        const now = h.clock.now() + 1000;
+        let pruning: Promise<{ batches: number; results: number }> | undefined;
+
+        await holder
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            // What a settlement holds: the batch row, and next it wants the member row.
+            await sql`select id from job_batches where id = ${id} for update`.execute(trx);
+            pruning = h.composition.prune({ now, unfinishedBefore: now });
+            await waitForLockWaiters(queue, 1);
+            await sql`select member from job_batch_members where batch_id = ${id} and member = ${members[0]!} for update`.execute(
+              trx,
+            );
+          });
+        expect(await pruning).toEqual({ batches: 1, results: 0 });
+        expect(await h.composition.find(id)).toBeUndefined();
+      } finally {
+        await holder.destroy();
+        await close();
+      }
+    },
+  );
+
+  it.runIf(kind !== 'sqlite')(
+    'judges a batch again after waiting for its lock, and keeps one a settlement finished meanwhile',
+    async () => {
+      const { h, queue, close } = await harness(kind);
+      const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
+
+      try {
+        const { id } = await h.create({ total: 1 });
+        const now = h.clock.now() + 1000;
+        let pruning: Promise<{ batches: number; results: number }> | undefined;
+
+        await holder
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            // A settlement holds the batch row while prune waits for it, and finishes the batch before it lets go.
+            await sql`select id from job_batches where id = ${id} for update`.execute(trx);
+            pruning = h.composition.prune({ now, unfinishedBefore: now });
+            await waitForLockWaiters(queue, 1);
+            // What a real settlement writes: the structure and the columns together, the batch finished with nothing open.
+            const { rows } = await sql<{ options: string }>`select options from job_batches where id = ${id}`.execute(trx);
+            const state = { ...JSON.parse(rows[0]!.options), pendingJobs: 0, finishedAt: h.clock.now() };
+
+            await sql`update job_batches set pending_jobs = 0, finished_at = ${h.clock.now()}, options = ${JSON.stringify(state)} where id = ${id}`.execute(
+              trx,
+            );
+          });
+        expect(await pruning).toEqual({ batches: 0, results: 0 });
+        expect(await h.composition.find(id)).toBeDefined();
+      } finally {
+        await holder.destroy();
+        await close();
+      }
+    },
+  );
+
+  it.runIf(kind !== 'sqlite')(
+    'settles two jobs of one member that wait for the same batch lock, in either order, and counts the member once',
+    async () => {
+      const { h, queue, close } = await harness(kind);
+      const holder = databaseConnections(connectionOptions(queue.target as SharedTarget));
+
+      try {
+        const { id, members } = await h.create({ total: 2, allowFailures: true });
+        const first = await h.claim(members[0]!);
+        const second = await h.claimAgain(members[0]!);
+        let ended: Promise<boolean[]> | undefined;
+
+        await holder
+          .get()
+          .transaction()
+          .execute(async (trx) => {
+            await sql`select id from job_batches where id = ${id} for update`.execute(trx);
+            ended = Promise.all([h.end(id, members[0]!, 'succeeded', first), h.end(id, members[0]!, 'failed', second)]);
+            await waitForLockWaiters(queue, 2);
+          });
+        expect(await ended).toEqual([true, true]);
+        expect(await h.composition.find(id)).toMatchObject({ pendingJobs: 1, failedJobs: 0, failedJobIds: [] });
+        const follows = await h.follows();
+
+        expect(follows.length).toBeLessThanOrEqual(1);
+        expect(follows.filter((label) => label !== 'catch')).toEqual([]);
+        const { rows } = await sql<{ state: string }>`select state from job_batch_members where batch_id = ${id}`.execute(
+          queue.connections!.get(),
+        );
+
+        expect(rows.map((row) => row.state)).toEqual(['done']);
+      } finally {
+        await holder.destroy();
+        await close();
+      }
+    },
+  );
 });
 
 describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose continuation is broken', (kind) => {
@@ -2113,11 +2872,16 @@ describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose co
   describe.runIf(COMPOSES[kind])('that composes', () => {
     it.each(broken)('refuses a batch whose then %s', async (_name, part, value) => {
       const queue = await composingQueue(kind);
+
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
-        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
-        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+
+        await composition.create(
+          // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+          [{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }],
+          [{ queue: 'member', payload: '{}', delaySeconds: 0 }],
+        );
         expect(await composition.find(id)).toMatchObject({ id });
         await queue.markContinuation(id, 'then', part, value);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
@@ -2125,6 +2889,7 @@ describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose co
         // A settlement of its member is refused the same way, for a newer release to count, and the claim stays held.
         const job = (await queue.driver.reserve(['member']))!;
         const member = crypto.randomUUID();
+
         await refused(queue.driver.ack(job, undefined, { batch: { id, member, outcome: 'succeeded', job: member } }));
         expect(await queue.driver.ack(job)).toBe(true);
       } finally {
@@ -2136,35 +2901,78 @@ describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose co
   // `state` is only the cheap read if its script leaves the keys that grow with the jobs alone: the failed hash, the order list and the members hash. A key of the wrong type makes any command on it fail,
   // so a read that never touches them still answers, and `find`, which reads them, does not — the same on every size of batch, with no count of commands that another test of the shared Redis could disturb.
   describe.runIf(COMPOSES[kind] && kind === 'redis')('reading the state of a batch', () => {
-    it.each(['batch', 'flow'] as const)('does not touch the failed hash, the order list or the members hash of a %s', async (batchKind) => {
-      const queue = await composingQueue(kind);
-      const redis = redisConnections((queue.target as Extract<SharedTarget, { kind: 'redis' }>).url, (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix);
-      try {
-        const composition = (await queue.driver.composition?.())!;
-        const id = crypto.randomUUID();
-        const members = Array.from({ length: 3 }, () => crypto.randomUUID());
-        const created = batchKind === 'batch' ? { id, kind: 'batch' as const, total: 3, allowFailures: true } : { id, kind: 'flow' as const, total: 3, allowFailures: true, members: members.map((member) => ({ id: member, job: 'test.child' })), parent: push('parent') };
-        await composition.create([created], members.map((member) => ({ queue: 'member', payload: JSON.stringify({ member }), delaySeconds: 0 })));
-        expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
-        const hash = redis.get().key(`queues-batch:${id}`);
-        for (const key of [`${hash}:failed`, `${hash}:order`, redis.get().key(`queues-batch-members:${id}`)]) await redis.get().command(['DEL', key]).then(() => redis.get().command(['SET', key, 'not a hash or a list']));
-        // The keys that grow with the jobs are unreadable now: the state is still there, the whole batch is not.
-        expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
-        await expect(composition.find(id)).rejects.toThrow();
-      } finally {
-        await redis.close();
-        await queue.close();
-      }
-    });
+    it.each(['batch', 'flow'] as const)(
+      'does not touch the failed hash, the order list or the members hash of a %s',
+      async (batchKind) => {
+        const queue = await composingQueue(kind);
+        const redis = redisConnections(
+          (queue.target as Extract<SharedTarget, { kind: 'redis' }>).url,
+          (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix,
+        );
+
+        try {
+          const composition = (await queue.driver.composition?.())!;
+          const id = crypto.randomUUID();
+          const members = Array.from({ length: 3 }, () => crypto.randomUUID());
+          const created =
+            batchKind === 'batch'
+              ? { id, kind: 'batch' as const, total: 3, allowFailures: true }
+              : {
+                  id,
+                  kind: 'flow' as const,
+                  total: 3,
+                  allowFailures: true,
+                  members: members.map((member) => ({ id: member, job: 'test.child' })),
+                  parent: push('parent'),
+                };
+
+          await composition.create(
+            [created],
+            members.map((member) => ({ queue: 'member', payload: JSON.stringify({ member }), delaySeconds: 0 })),
+          );
+          expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
+          const hash = redis.get().key(`queues-batch:${id}`);
+
+          for (const key of [`${hash}:failed`, `${hash}:order`, redis.get().key(`queues-batch-members:${id}`)])
+            await redis
+              .get()
+              .command(['DEL', key])
+              .then(() => redis.get().command(['SET', key, 'not a hash or a list']));
+          // The keys that grow with the jobs are unreadable now: the state is still there, the whole batch is not.
+          expect(await composition.state!(id)).toMatchObject({ id, kind: batchKind, totalJobs: 3, pendingJobs: 3 });
+          await expect(composition.find(id)).rejects.toThrow();
+        } finally {
+          await redis.close();
+          await queue.close();
+        }
+      },
+    );
 
     it.each(['parentSettled', 'parentFailed'] as const)('refuses a flow whose %s is no time, as find does', async (field) => {
       const queue = await composingQueue(kind);
-      const redis = redisConnections((queue.target as Extract<SharedTarget, { kind: 'redis' }>).url, (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix);
+      const redis = redisConnections(
+        (queue.target as Extract<SharedTarget, { kind: 'redis' }>).url,
+        (queue.target as Extract<SharedTarget, { kind: 'redis' }>).prefix,
+      );
+
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
         const member = crypto.randomUUID();
-        await composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: member, job: 'test.child' }], parent: push('parent') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+
+        await composition.create(
+          [
+            {
+              id,
+              kind: 'flow',
+              total: 1,
+              allowFailures: false,
+              members: [{ id: member, job: 'test.child' }],
+              parent: push('parent'),
+            },
+          ],
+          [{ queue: 'member', payload: '{}', delaySeconds: 0 }],
+        );
         await redis.get().command(['HSET', redis.get().key(`queues-batch:${id}`), field, 'not-a-time']);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
         await refused(composition.state!(id));
@@ -2177,24 +2985,52 @@ describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose co
 
   // The Lua scripts take only the text of an object with fields as a continuation's payload; the memory and database stores keep any text.
   describe.runIf(COMPOSES[kind] && kind === 'redis')('with a payload the scripts refuse', () => {
-    const payloads = [['is missing', undefined], ['is no object', 'x'], ['is an empty object', '{}'], ['is an object of spaces', '{ }'], ['is a list', '[1]']] as const;
+    const payloads = [
+      ['is missing', undefined],
+      ['is no object', 'x'],
+      ['is an empty object', '{}'],
+      ['is an object of spaces', '{ }'],
+      ['is a list', '[1]'],
+    ] as const;
     // `then` and `finally` are taken when the only member succeeds, `catch` when it fails.
-    const names = [['then', 'succeeded'], ['catch', 'failed'], ['finally', 'succeeded']] as const;
+    const names = [
+      ['then', 'succeeded'],
+      ['catch', 'failed'],
+      ['finally', 'succeeded'],
+    ] as const;
     const rows = names.flatMap(([name, outcome]) => payloads.map(([label, value]) => [name, outcome, label, value] as const));
+
     it.each(rows)('refuses a batch whose %s settles on %s and has a payload that %s', async (name, outcome, _label, value) => {
       const queue = await composingQueue(kind);
+
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
-        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
-        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then'), catch: push('catch'), finally: push('finally') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+
+        await composition.create(
+          [
+            {
+              id,
+              kind: 'batch',
+              total: 1,
+              allowFailures: false,
+              // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+              then: push('then'),
+              catch: push('catch'),
+              finally: push('finally'),
+            },
+          ],
+          [{ queue: 'member', payload: '{}', delaySeconds: 0 }],
+        );
         await queue.markContinuation(id, name, 'payload', value);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
         // The settlement that would queue it is refused with a BatchRefusedError, and the claim stays held.
         const member = crypto.randomUUID();
+
         await queue.driver.push('member', '{}', 0);
         const job = (await queue.driver.reserve(['member']))!;
         const settlement = { batch: { id, member, outcome, job: member } };
+
         await refused(outcome === 'failed' ? queue.driver.fail(job, settlement) : queue.driver.ack(job, undefined, settlement));
         // A plain ack succeeds only while the claim is still held.
         expect(await queue.driver.ack(job)).toBe(true);
@@ -2205,11 +3041,16 @@ describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose co
 
     it('refuses a batch whose then has a payload and no queue, which the scripts only skip', async () => {
       const queue = await composingQueue(kind);
+
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
-        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
-        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+
+        await composition.create(
+          // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+          [{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }],
+          [{ queue: 'member', payload: '{}', delaySeconds: 0 }],
+        );
         await queue.markContinuation(id, 'then', 'queue', undefined);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
       } finally {
@@ -2219,11 +3060,25 @@ describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose co
 
     it.each(payloads)('refuses a flow whose parent has a payload that %s', async (_label, value) => {
       const queue = await composingQueue(kind);
+
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
         const member = crypto.randomUUID();
-        await composition.create([{ id, kind: 'flow', total: 1, allowFailures: false, members: [{ id: member, job: 'test.child' }], parent: push('parent') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+
+        await composition.create(
+          [
+            {
+              id,
+              kind: 'flow',
+              total: 1,
+              allowFailures: false,
+              members: [{ id: member, job: 'test.child' }],
+              parent: push('parent'),
+            },
+          ],
+          [{ queue: 'member', payload: '{}', delaySeconds: 0 }],
+        );
         await queue.markContinuation(id, 'parent', 'payload', value);
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
       } finally {
@@ -2235,11 +3090,16 @@ describe.each(queueKindsAndMysql)('the %s queue driver, reading a batch whose co
   describe.runIf(COMPOSES[kind] && kind === 'redis')('with a queue name the driver cannot use', () => {
     it('refuses a batch whose then names a queue that collides with a key of the driver', async () => {
       const queue = await composingQueue(kind);
+
       try {
         const composition = (await queue.driver.composition?.())!;
         const id = crypto.randomUUID();
-        // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
-        await composition.create([{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }], [{ queue: 'member', payload: '{}', delaySeconds: 0 }]);
+
+        await composition.create(
+          // oxlint-disable-next-line unicorn/no-thenable -- `then` names the job a batch queues when it succeeded
+          [{ id, kind: 'batch', total: 1, allowFailures: false, then: push('then') }],
+          [{ queue: 'member', payload: '{}', delaySeconds: 0 }],
+        );
         await queue.markContinuation(id, 'then', 'queue', 'follow:delayed');
         await expect(composition.find(id)).rejects.toBeInstanceOf(QueueError);
       } finally {

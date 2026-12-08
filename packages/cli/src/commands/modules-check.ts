@@ -8,7 +8,9 @@ import { warnUnlisted } from '../unlisted.ts';
  */
 export class ModulesCheckCommand {
   static command = 'modules:check';
-  static description = 'Warn about job classes that no module and no provider of the app lists, and notification classes that no module lists';
+  static description =
+    'Warn about job classes that no module and no provider of the app lists, and notification classes that no module lists';
+
   static hidden = true;
   /** Registers the modules and boots nothing, like `route:types` — `marmeon build` runs it without secrets. */
   static boots = 'build' as const;
@@ -21,6 +23,7 @@ export class ModulesCheckCommand {
 
   handle({ output, root }: CommandInput): number {
     warnUnlisted(output, root, this.#app);
+
     return 0;
   }
 }

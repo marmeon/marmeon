@@ -35,9 +35,11 @@ export type RouteGuard = { readonly guard: string } | { readonly conflict: strin
 /** Whether the guard `middleware` names can be told now: a middleware that names none, or a slot that is bound. */
 function knows(middleware: object, resolve: ClassResolver): boolean {
   const named = NAMING.get(middleware);
+
   if (named === undefined) return true;
   try {
     named(resolve);
+
     return true;
   } catch (error) {
     if (error instanceof GuardSlotError) return false;
@@ -63,20 +65,27 @@ export function routeGuardOf(pipeline: readonly object[], resolve: ClassResolver
   if (ROUTE_GUARDS.has(pipeline)) return ROUTE_GUARDS.get(pipeline);
   let found: { guard: string; by: string } | undefined;
   let result: RouteGuard | undefined;
+
   for (const middleware of pipeline) {
     const named = NAMING.get(middleware);
+
     if (named === undefined) continue;
     const guard = named(resolve);
     const by = (middleware as { name?: unknown }).name;
     const label = typeof by === 'string' && by !== '' ? by : 'a middleware';
+
     if (found === undefined) found = { guard, by: label };
     else if (!compatible(found.guard, guard)) {
-      result = { conflict: `${found.by} acts for the guard '${found.guard}' and ${label} for '${guard}': a route belongs to one guard.` };
+      result = {
+        conflict: `${found.by} acts for the guard '${found.guard}' and ${label} for '${guard}': a route belongs to one guard.`,
+      };
       break;
     }
   }
+
   result ??= found === undefined ? undefined : { guard: found.guard };
   ROUTE_GUARDS.set(pipeline, result);
+
   return result;
 }
 
@@ -94,7 +103,9 @@ export function markPackageUser(user: unknown, guard: string): void {
  */
 export function refusePackageUser(user: unknown, by: string): void {
   const guard = typeof user === 'object' && user !== null ? PACKAGE_USERS.get(user) : undefined;
-  if (guard !== undefined) refuse(`${by} asks the app's guard, but ctx.user is a user of the guard '${guard}': use the middleware of '${guard}'.`);
+
+  if (guard !== undefined)
+    refuse(`${by} asks the app's guard, but ctx.user is a user of the guard '${guard}': use the middleware of '${guard}'.`);
 }
 
 /** A `RequestGuard` for a test that builds a middleware or a gate by hand. @internal */
@@ -104,7 +115,8 @@ export function newRequestGuard(): RequestGuard {
 
 /** `resolve` that also hands out a fresh `RequestGuard`, for a test that builds a `Gate` with a resolver of its own. @internal */
 export function withRequestGuard<R extends (Class: never) => unknown>(resolve: R): R {
-  return ((Class: unknown) => (Class === RequestGuard ? newRequestGuard() : (resolve as unknown as (c: unknown) => unknown)(Class))) as unknown as R;
+  return ((Class: unknown) =>
+    Class === RequestGuard ? newRequestGuard() : (resolve as unknown as (c: unknown) => unknown)(Class)) as unknown as R;
 }
 
 const WIRED = new WeakSet<Router>();
@@ -119,12 +131,14 @@ export function stampRoutes(router: Router, start: ClassResolver = NO_RESOLVER):
   WIRED.add(router);
   router.beforeMiddleware((_route, pipeline, resolve) => {
     const found = routeGuardOf(pipeline, resolve);
+
     if (found === undefined) return;
     if ('conflict' in found) return refuse(found.conflict);
     resolve(RequestGuard).stamp(found.guard);
   });
   router.checkPipelines((_route, pipeline) => {
     let found: RouteGuard | undefined;
+
     try {
       found = routeGuardOf(pipeline, start);
     } catch (error) {
@@ -132,10 +146,18 @@ export function stampRoutes(router: Router, start: ClassResolver = NO_RESOLVER):
       // Exact: a route uses a slot that has no guard. `marmeon check` registers the app and never boots it, so a slot a provider binds
       // at boot is unbound there: only the start, after the boot, may say so. Until then the rest of the list is still judged.
       if (slotsSealed(start)) return { message: error.detail, code: 'A8', docs: 'docs/errors.md#server-error-codes' };
-      found = routeGuardOf(pipeline.filter((middleware) => knows(middleware, start)), start);
+      found = routeGuardOf(
+        pipeline.filter((middleware) => knows(middleware, start)),
+        start,
+      );
     }
+
     const refused = slotProblem(pipeline, start);
+
     if (refused !== undefined) return { message: refused, code: 'A8', docs: 'docs/errors.md#server-error-codes' };
-    return found !== undefined && 'conflict' in found ? { message: found.conflict, code: 'A9', docs: 'docs/errors.md#server-error-codes' } : undefined;
+
+    return found !== undefined && 'conflict' in found
+      ? { message: found.conflict, code: 'A9', docs: 'docs/errors.md#server-error-codes' }
+      : undefined;
   });
 }

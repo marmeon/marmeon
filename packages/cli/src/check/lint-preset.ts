@@ -16,21 +16,39 @@ const FINGERPRINT = /^\/\/ marmeon:server-modules ([0-9a-f]{16}) /;
 export function lintPresetDrift(root: string): CheckProblem[] {
   // First, whatever the preset is: a broken declaration is an error in every lint run, never skipped.
   let declared: readonly string[];
+
   try {
     declared = declaredServerModules(root);
   } catch (error) {
-    return [{ severity: 'error', message: (error as Error).message.replace(/^\[marmeon:H14\] /, ''), file: 'package.json', code: 'H14', rule: 'marmeon(server-modules)', docs: 'docs/vite.md#server-folders-of-your-own' }];
+    return [
+      {
+        severity: 'error',
+        message: (error as Error).message.replace(/^\[marmeon:H14\] /, ''),
+        file: 'package.json',
+        code: 'H14',
+        rule: 'marmeon(server-modules)',
+        docs: 'docs/vite.md#server-folders-of-your-own',
+      },
+    ];
   }
+
   let lines: string[];
+
   try {
     lines = readFileSync(join(root, LINT_CONFIG_FILE), 'utf8').split('\n');
   } catch {
     return [];
   }
+
   if (!lines[0]?.startsWith(GENERATED)) return [];
-  const written = lines.slice(0, 20).map((line) => FINGERPRINT.exec(line)?.[1]).find((hash) => hash !== undefined);
+  const written = lines
+    .slice(0, 20)
+    .map((line) => FINGERPRINT.exec(line)?.[1])
+    .find((hash) => hash !== undefined);
+
   if (written === serverModulesFingerprint(declared)) return [];
   const command = `marmeon make:lint-config --force${lines[0].includes('--boundaries') ? ' --boundaries' : ''}`;
+
   return [
     {
       severity: 'warning',

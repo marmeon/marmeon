@@ -24,7 +24,14 @@ export class UpdateLocaleController extends Controller {
   readonly #history: ClientHistory;
   readonly #translator: Translator;
 
-  constructor(locales: Locales, session: Session, auth: Auth, users: UserRepository, history: ClientHistory, translator: Translator) {
+  constructor(
+    locales: Locales,
+    session: Session,
+    auth: Auth,
+    users: UserRepository,
+    history: ClientHistory,
+    translator: Translator,
+  ) {
     super();
     this.#locales = locales;
     this.#session = session;
@@ -46,6 +53,9 @@ export class UpdateLocaleController extends Controller {
     // freshness, so the browser asks again on a normal visit (Back/Forward may show a page in the old language until the
     // next visit), and "cache" makes Chrome scan its whole disk cache. The other tabs reload through the tabSync feature: the session's epoch includes the locale.
     this.#history.clear({ siteData: false });
-    return this.back('/').flash('toast', { kind: 'success', message: this.#translator.forLocale(locale).get('app.locale.changed') });
+    return this.back('/').flash('toast', {
+      kind: 'success',
+      message: this.#translator.forLocale(locale).get('app.locale.changed'),
+    });
   }
 }

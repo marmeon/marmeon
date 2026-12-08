@@ -16,9 +16,15 @@ import './prop-loader.ts';
 
 export const ORIGIN = 'https://app.test';
 
-export const page = (url: string, props: Record<string, unknown> = {}, component = 'pages/Show'): PageObject => ({ component, props, url, version: null });
+export const page = (url: string, props: Record<string, unknown> = {}, component = 'pages/Show'): PageObject => ({
+  component,
+  props,
+  url,
+  version: null,
+});
 
-export const pageResponse = (body: PageObject) => new Response(JSON.stringify(body), { headers: { ...protocolHeaders(), 'content-type': 'application/json' } });
+export const pageResponse = (body: PageObject) =>
+  new Response(JSON.stringify(body), { headers: { ...protocolHeaders(), 'content-type': 'application/json' } });
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -33,21 +39,26 @@ export class FakeEventSource extends EventTarget {
     super();
     this.url = url;
   }
+
   /** The channels it follows — from its URL. */
   get channels(): string[] {
     return new URL(this.url, ORIGIN).searchParams.getAll('c').map((pair) => pair.slice(pair.indexOf('.') + 1));
   }
+
   get closed(): boolean {
     return this.readyState === 2;
   }
+
   emit(event: string, data: unknown): void {
     this.readyState = 1;
     this.dispatchEvent(Object.assign(new Event(event), { data: JSON.stringify(data) }));
   }
+
   fail(closed = false): void {
     this.readyState = closed ? 2 : 0;
     this.dispatchEvent(new Event('error'));
   }
+
   close(): void {
     this.readyState = 2;
   }
@@ -66,6 +77,7 @@ export class FakeChannels {
   constructorFor(win: { frozen: boolean }): new (name: string) => BroadcastChannel {
     const open = this.#open;
     const posted = this.posted;
+
     return class extends EventTarget {
       readonly name: string;
       readonly #self: { readonly name: string; readonly target: EventTarget; readonly win: { frozen: boolean } };
@@ -75,10 +87,13 @@ export class FakeChannels {
         this.#self = { name, target: this, win };
         open.add(this.#self);
       }
+
       postMessage(data: unknown): void {
         const clone = structuredClone(data);
+
         posted.push({ name: this.name, data: clone });
         const from = this.#self;
+
         setTimeout(() => {
           for (const other of open) {
             if (other === from || other.name !== from.name || other.win.frozen) continue;
@@ -86,6 +101,7 @@ export class FakeChannels {
           }
         }, 0);
       }
+
       close(): void {
         open.delete(this.#self);
       }
@@ -99,7 +115,8 @@ export class FakeChannels {
 
   /** A message as another page of the site would post it (any shape) — to every tab's channel `name`. */
   inject(data: unknown, name = 'marmeon'): void {
-    for (const other of this.#open) if (other.name === name && !other.win.frozen) other.target.dispatchEvent(new MessageEvent('message', { data }));
+    for (const other of this.#open)
+      if (other.name === name && !other.win.frozen) other.target.dispatchEvent(new MessageEvent('message', { data }));
   }
 }
 
@@ -158,7 +175,11 @@ class FakeNavigateEvent extends Event implements NavigateEvent {
   /** What `intercept()` was given, in order — empty: not intercepted. */
   readonly intercepted: { scroll?: string; focusReset?: string; handler?: () => unknown; precommitHandler?: unknown }[] = [];
 
-  constructor(init: Pick<FakeNavigateEvent, 'navigationType' | 'canIntercept' | 'userInitiated' | 'info' | 'hashChange' | 'destination'> & { cancelable: boolean }) {
+  constructor(
+    init: Pick<FakeNavigateEvent, 'navigationType' | 'canIntercept' | 'userInitiated' | 'info' | 'hashChange' | 'destination'> & {
+      cancelable: boolean;
+    },
+  ) {
     super('navigate', { cancelable: init.cancelable });
     this.navigationType = init.navigationType;
     this.canIntercept = init.canIntercept;
@@ -187,6 +208,7 @@ interface FakeNavigationResult {
 /** An early error (an unknown key, a traversal refused): both promises reject — nobody catching them is an unhandled rejection. */
 const early = (name: string, message: string): FakeNavigationResult => {
   const error = new DOMException(message, name);
+
   return { committed: Promise.reject(error), finished: Promise.reject(error) };
 };
 
@@ -194,6 +216,7 @@ const early = (name: string, message: string): FakeNavigationResult => {
 const handled = (result: FakeNavigationResult): FakeNavigationResult => {
   result.committed.catch(() => undefined);
   result.finished.catch(() => undefined);
+
   return result;
 };
 
@@ -225,6 +248,7 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
 
   #view(entry: FakeEntry): NavigationEntry & { readonly url: string; readonly sameDocument: boolean; readonly id: string } {
     const index = this.#win.entries.indexOf(entry);
+
     return {
       key: entry.key,
       id: `${entry.key}:${entry.navigation ?? ''}`,
@@ -251,7 +275,11 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
     return this.#win.index < this.#win.entries.length - 1;
   }
 
-  navigate(url: string, { state, history = 'auto', info }: { state?: unknown; history?: 'auto' | 'push' | 'replace'; info?: unknown } = {}, userInitiated = false): FakeNavigationResult {
+  navigate(
+    url: string,
+    { state, history = 'auto', info }: { state?: unknown; history?: 'auto' | 'push' | 'replace'; info?: unknown } = {},
+    userInitiated = false,
+  ): FakeNavigationResult {
     const win = this.#win;
     const to = new URL(url, win.current.url);
     const replace = history === 'replace';
@@ -263,17 +291,28 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
       userInitiated,
       info,
       hashChange: isHashChange(win.current.url, to.href),
-      destination: { key: replace ? win.current.key : '', index: replace ? win.index : win.index + 1, url: to.href, sameDocument: false, getState: () => (serialized === undefined ? undefined : JSON.parse(serialized)) },
+      destination: {
+        key: replace ? win.current.key : '',
+        index: replace ? win.index : win.index + 1,
+        url: to.href,
+        sameDocument: false,
+        getState: () => (serialized === undefined ? undefined : JSON.parse(serialized)),
+      },
     });
+
     if (event.defaultPrevented) return handled(early('AbortError', 'Navigation was aborted'));
     if (event.intercepted.length === 0 && !event.hashChange) {
       // Not intercepted: the browser loads the document — whose promises never settle (it is gone).
       win.loads.push(`${replace ? 'replace' : 'assign'} ${to.href}`);
+
       return { committed: new Promise(() => {}), finished: new Promise(() => {}) };
     }
+
     const from = this.currentEntry;
     const entry = new FakeEntry(to.href, 'null', serialized, replace ? win.current.key : undefined);
+
     win.commit(entry, replace);
+
     return this.#run(event, entry, from);
   }
 
@@ -294,19 +333,30 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
   traverseTo(key: string): FakeNavigationResult {
     if (this.#refusing) return early('InvalidStateError', 'Invalid key');
     const target = this.#win.entries.findIndex((entry) => entry.key === key);
+
     if (target < 0) return early('InvalidStateError', 'Invalid key');
     let done!: (result: FakeNavigationResult | undefined) => void;
     const result = new Promise<FakeNavigationResult | undefined>((resolve) => (done = resolve));
+
     setTimeout(() => done(this.traverse(target, { userInitiated: false, cancelable: true })));
     const finished = result.then((inner) => inner?.finished);
+
     finished.catch(() => undefined);
-    return { committed: result.then((inner) => inner?.committed) as Promise<NavigationEntry>, finished: finished as Promise<NavigationEntry> };
+
+    return {
+      committed: result.then((inner) => inner?.committed) as Promise<NavigationEntry>,
+      finished: finished as Promise<NavigationEntry>,
+    };
   }
 
   /** Traverses to the entry at `target` now: `navigate` (traverse), then — unless cancelled — the commit, `popstate`, the handlers. */
-  traverse(target: number, { userInitiated, cancelable }: { userInitiated: boolean; cancelable: boolean }): FakeNavigationResult | undefined {
+  traverse(
+    target: number,
+    { userInitiated, cancelable }: { userInitiated: boolean; cancelable: boolean },
+  ): FakeNavigationResult | undefined {
     const win = this.#win;
     const entry = win.entries[target];
+
     if (!entry || target === win.index) return undefined;
     const event = this.fire({
       navigationType: 'traverse',
@@ -317,26 +367,35 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
       hashChange: isHashChange(win.current.url, entry.url),
       destination: this.#stateless ? { ...this.#view(entry), getState: () => undefined } : this.#view(entry),
     });
+
     if (event.defaultPrevented) {
       this.#refusing = true;
       setTimeout(() => (this.#refusing = false));
+
       // Its promises reject (AbortError) — the browser's Back has none, a script's may not listen: nothing unhandled.
       return handled(early('AbortError', 'Navigation was aborted'));
     }
+
     if (entry.crossDocument) {
       // Another document: the browser loads it (this one is gone).
       win.loads.push(`traverse ${entry.url}`);
+
       return { committed: new Promise(() => {}), finished: new Promise(() => {}) };
     }
+
     const from = this.currentEntry;
+
     win.moveTo(target);
+
     return this.#run(event, entry, from);
   }
 
   fire(init: ConstructorParameters<typeof FakeNavigateEvent>[0]): FakeNavigateEvent {
     const event = new FakeNavigateEvent(init);
+
     this.events.push(event);
     this.dispatchEvent(event);
+
     return event;
   }
 
@@ -344,6 +403,7 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
   #run(event: FakeNavigateEvent, entry: FakeEntry, from: NavigationEntry): FakeNavigationResult {
     const handlers = event.intercepted.flatMap((options) => (options.handler ? [options.handler] : []));
     const view = this.#view(entry);
+
     if (handlers.length === 0) return { committed: Promise.resolve(view), finished: Promise.resolve(view) };
     const finished = Promise.resolve()
       .then(() => Promise.all(handlers.map((handler) => handler())))
@@ -351,9 +411,14 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
       .finally(() => {
         if (this.transition?.finished === done) this.transition = null;
       });
-    const done = finished.then(() => undefined, () => undefined);
+    const done = finished.then(
+      () => undefined,
+      () => undefined,
+    );
+
     this.transition = { navigationType: event.navigationType, from, finished: done };
     finished.catch(() => undefined);
+
     return { committed: Promise.resolve(view), finished };
   }
 }
@@ -361,6 +426,7 @@ export class FakeNavigation extends EventTarget implements NavigationLike {
 /** Whether `to` differs from `from` only in its fragment (and has one). */
 function isHashChange(from: string, to: string): boolean {
   const [a, b] = [new URL(from), new URL(to)];
+
   return b.hash !== '' && a.href.replace(a.hash, '') === b.href.replace(b.hash, '');
 }
 
@@ -417,8 +483,10 @@ export class FakeWindow implements NavigatorWindow {
   /** An element has `ratio` of itself in view (0: gone) — what the observer reports, if it watches the element. */
   see(element: Element, ratio: number): void {
     this.#ratios.set(element, ratio);
-    if (this.watching.has(element)) this.#intersected?.([{ target: element, isIntersecting: ratio > 0, intersectionRatio: ratio }]);
+    if (this.watching.has(element))
+      this.#intersected?.([{ target: element, isIntersecting: ratio > 0, intersectionRatio: ratio }]);
   }
+
   /** The user prefers reduced motion (`prefers-reduced-motion: reduce`). */
   reducedMotion = false;
   /** The view transitions the document started — once it has them (`supportViewTransitions()`). */
@@ -442,10 +510,13 @@ export class FakeWindow implements NavigatorWindow {
   promptAnswer: string | null = null;
   confirm = (message?: string): boolean => {
     this.asked.push(`confirm ${message ?? ''}`);
+
     return this.confirmAnswer;
   };
+
   prompt = (message?: string): string | null => {
     this.asked.push(`prompt ${message ?? ''}`);
+
     return this.promptAnswer;
   };
 
@@ -456,6 +527,7 @@ export class FakeWindow implements NavigatorWindow {
     this.navigation = path === 'history' ? undefined : new FakeNavigation(this, path === 'webkit');
     this.index = 0;
     const self = this;
+
     this.document = {
       querySelectorAll: (selector: string) => (selector === '[scroll-region]' ? this.regions : []),
       getElementById: () => null,
@@ -473,25 +545,35 @@ export class FakeWindow implements NavigatorWindow {
       removeEventListener: (type: string, listener: () => void) => void this.#documentListeners.get(type)?.delete(listener),
     };
     const watching = this.watching;
+
     this.IntersectionObserver = class {
-      constructor(callback: NonNullable<FakeWindow['IntersectionObserver']> extends new (callback: infer C, ...rest: never) => unknown ? C : never) {
+      constructor(
+        callback: NonNullable<FakeWindow['IntersectionObserver']> extends new (callback: infer C, ...rest: never) => unknown
+          ? C
+          : never,
+      ) {
         self.#intersected = callback as never;
       }
+
       observe(element: Element) {
         watching.add(element);
         // As a browser does: the element's state now, once it is watched.
         const ratio = self.#ratios.get(element);
+
         if (ratio !== undefined) queueMicrotask(() => self.see(element, ratio));
       }
+
       unobserve(element: Element) {
         watching.delete(element);
       }
+
       disconnect() {
         watching.clear();
       }
     };
     this.performance = { getEntriesByType: () => [{ nextHopProtocol: self.protocol }] as never };
     const sources = this.sources;
+
     this.EventSource = class extends FakeEventSource {
       constructor(url: string) {
         super(url);
@@ -511,29 +593,44 @@ export class FakeWindow implements NavigatorWindow {
    */
   supportViewTransitions({ types = true }: { types?: boolean } = {}): void {
     const { transitions, log } = this;
+
     (this.document as { startViewTransition?: StartViewTransition }).startViewTransition = (options) => {
-      if (!types) throw new TypeError("Failed to execute 'startViewTransition' on 'Document': The callback provided as parameter 1 is not a function.");
+      if (!types)
+        throw new TypeError(
+          "Failed to execute 'startViewTransition' on 'Document': The callback provided as parameter 1 is not a function.",
+        );
       // A newer transition skips the one still animating.
       const previous = transitions.at(-1) as (FakeViewTransition & { animated?: boolean }) | undefined;
+
       if (previous && !previous.animated) previous.skipped = true;
       const started: FakeViewTransition & { animated?: boolean } = { types: [...options.types], updated: false, skipped: false };
+
       transitions.push(started);
       log.push(`transition ${options.types.join(' ')}`);
       const updateCallbackDone = new Promise<void>((resolve) => setTimeout(resolve)).then(options.update).then(() => {
         started.updated = true;
         log.push('updated');
       });
-      const finished = updateCallbackDone.then(() => new Promise<void>((resolve) => setTimeout(resolve, 5))).then(() => {
-        started.animated = true;
-        if (!started.skipped) log.push('animated');
-      });
-      return { updateCallbackDone, ready: updateCallbackDone, finished, skipTransition: () => void (started.skipped ||= !started.animated) };
+      const finished = updateCallbackDone
+        .then(() => new Promise<void>((resolve) => setTimeout(resolve, 5)))
+        .then(() => {
+          started.animated = true;
+          if (!started.skipped) log.push('animated');
+        });
+
+      return {
+        updateCallbackDone,
+        ready: updateCallbackDone,
+        finished,
+        skipTransition: () => void (started.skipped ||= !started.animated),
+      };
     };
   }
 
   /** The live stream open now (the last one, unless it was closed). */
   get source(): FakeEventSource | undefined {
     const last = this.sources.at(-1);
+
     return last && !last.closed ? last : undefined;
   }
 
@@ -567,6 +664,7 @@ export class FakeWindow implements NavigatorWindow {
 
   get history(): NavigatorWindow['history'] {
     const win = this;
+
     return {
       get state(): unknown {
         return JSON.parse(win.current.history);
@@ -583,6 +681,7 @@ export class FakeWindow implements NavigatorWindow {
       go(delta: number) {
         setTimeout(() => {
           const index = win.index + delta;
+
           if (delta === 0 || index < 0 || index >= win.entries.length) return;
           if (win.navigation) return void win.navigation.traverse(index, { userInitiated: false, cancelable: true });
           win.moveTo(index);
@@ -603,6 +702,7 @@ export class FakeWindow implements NavigatorWindow {
 
   #write(state: unknown, url: string | URL | null | undefined, replace: boolean): void {
     const to = this.#resolve(url);
+
     if (this.navigation) {
       const event = this.navigation.fire({
         navigationType: replace ? 'replace' : 'push',
@@ -611,10 +711,18 @@ export class FakeWindow implements NavigatorWindow {
         userInitiated: false,
         info: undefined,
         hashChange: false,
-        destination: { key: replace ? this.current.key : '', index: replace ? this.index : this.index + 1, url: to, sameDocument: true, getState: () => undefined },
+        destination: {
+          key: replace ? this.current.key : '',
+          index: replace ? this.index : this.index + 1,
+          url: to,
+          sameDocument: true,
+          getState: () => undefined,
+        },
       });
+
       if (event.defaultPrevented) return;
     }
+
     this.commit(new FakeEntry(to, JSON.stringify(state), undefined, replace ? this.current.key : undefined), replace);
   }
 
@@ -626,6 +734,7 @@ export class FakeWindow implements NavigatorWindow {
       this.entries.push(entry);
       this.index++;
     }
+
     this.shownUrls.push(entry.url);
     this.log.push(`${replace ? 'replace' : 'push'} ${new URL(entry.url).pathname}`);
     this.navigation?.dispatchEvent(new Event('currententrychange'));
@@ -665,6 +774,7 @@ export class FakeWindow implements NavigatorWindow {
 
   get location(): NavigatorWindow['location'] {
     const url = new URL(this.current.url);
+
     return {
       href: url.href,
       origin: url.origin,
@@ -684,7 +794,9 @@ export class FakeWindow implements NavigatorWindow {
 
   async fetch(input: string, init: RequestInit = {}): Promise<Response> {
     const url = new URL(input, this.current.url).href;
+
     this.requests.push({ url, method: init.method ?? 'GET', headers: { ...(init.headers as Record<string, string>) } });
+
     return this.handler(url, init);
   }
 
@@ -700,18 +812,22 @@ export class FakeWindow implements NavigatorWindow {
   /** How many listeners the window (`window:pageshow`) or its document (`document:visibilitychange`) has — what stays after a stop. */
   listening(target: `${'window' | 'document'}:${string}`): number {
     const [where, type] = target.split(':') as ['window' | 'document', string];
+
     return (where === 'window' ? this.#listeners : this.#documentListeners).get(type)?.size ?? 0;
   }
 
   dispatch(type: string, init: Record<string, unknown>) {
     const event = Object.assign(new Event(type), init);
+
     for (const listener of this.#listeners.get(type) ?? []) listener(event);
   }
 
   /** The user closes the tab or reloads: `beforeunload` — returns whether the page asked to stay (the browser's question). */
   unload(): boolean {
     const event = new Event('beforeunload', { cancelable: true });
+
     for (const listener of this.#listeners.get('beforeunload') ?? []) listener(event);
+
     return event.defaultPrevented;
   }
 
@@ -732,10 +848,13 @@ export class FakeWindow implements NavigatorWindow {
   goTo(index: number): void {
     if (this.navigation) {
       const cancelable = this.#activated;
+
       this.#activated = false;
       this.navigation.traverse(index, { userInitiated: true, cancelable });
+
       return;
     }
+
     this.index = index;
     this.shownUrls.push(this.current.url);
     this.dispatch('popstate', { state: this.history.state });
@@ -756,7 +875,14 @@ export class FakeWindow implements NavigatorWindow {
 /** The features an adapter attaches to a navigator on this tab from the start: the History fallback, where it has no Navigation API. */
 export const historyFeatures = (win: FakeWindow): Feature[] => (win.navigation ? [] : [historyFallback]);
 
-export function boot(win: FakeWindow, initial: PageObject, options: Pick<ConstructorParameters<typeof Navigator>[0], 'cacheSize' | 'confirm' | 'features' | 'loadLayers' | 'viewTransition'> = {}) {
+export function boot(
+  win: FakeWindow,
+  initial: PageObject,
+  options: Pick<
+    ConstructorParameters<typeof Navigator>[0],
+    'cacheSize' | 'confirm' | 'features' | 'loadLayers' | 'viewTransition'
+  > = {},
+) {
   const shown: PageObject[] = [];
   /** The region owner handed with each page rendered (islands live there). */
   const owners: RegionOwner[] = [];
@@ -765,7 +891,10 @@ export function boot(win: FakeWindow, initial: PageObject, options: Pick<Constru
   /** Every render in order — an instant visit's placeholder too, which `shown` leaves out (it is no page). */
   const renders: { page: PageObject; placeholder: boolean; transition?: readonly string[] }[] = [];
   // Without the Navigation API, the adapter attaches the History fallback from the start (createMarmeonApp does).
-  const features = win.navigation || options.features?.some((feature) => feature.name === 'history') ? options.features : [historyFallback, ...(options.features ?? [])];
+  const features =
+    win.navigation || options.features?.some((feature) => feature.name === 'history')
+      ? options.features
+      : [historyFallback, ...(options.features ?? [])];
   const navigator = new Navigator({
     initialPage: initial,
     window: win,
@@ -782,6 +911,7 @@ export function boot(win: FakeWindow, initial: PageObject, options: Pick<Constru
   });
   const stop = navigator.start();
   const { layers: _layers, ...base } = initial;
+
   return {
     navigator,
     shown,
@@ -808,6 +938,7 @@ export function withActions(navigator: Navigator) {
   const run = navigator.use(actions);
   const patches = navigator.use(optimistic);
   const page = () => patches.target(navigator.regionOwner.entry!);
+
   return {
     action: (url: string, options?: ActionOptions) => run.run(url, options),
     optimistic: (patch: PropsPatch): OptimisticUpdate => ({ target: page(), patch }),
@@ -825,4 +956,3 @@ const PEEK = defineFeature('test-peek', (host) => host);
 export function keptRegions(navigator: Navigator, owner: RegionOwner): ReadonlyMap<string, KeptRegion> {
   return navigator.use(PEEK).peek(REGIONS, owner.entry!) ?? new Map();
 }
-

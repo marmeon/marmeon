@@ -30,7 +30,11 @@ export class OfficeNotices {
    * never the app's table) lost the authenticator app only and is still protected, so the mail says that and not "off". An operator's or a reset's
    * removal takes the passkeys along and says so.
    */
-  async sendTwoFactorDisabled(payload: { readonly guard?: string | undefined; readonly userId: number | string; readonly via: 'user' | 'operator' | 'reset' }): Promise<void> {
+  async sendTwoFactorDisabled(payload: {
+    readonly guard?: string | undefined;
+    readonly userId: number | string;
+    readonly via: 'user' | 'operator' | 'reset';
+  }): Promise<void> {
     if (payload.guard !== OfficeGuard.name) return;
     if (payload.via === 'reset') return this.send(payload, { kind: 'twoFactorDisabledByReset' });
     if (payload.via === 'operator') return this.send(payload, { kind: 'twoFactorDisabledByOperator' });
@@ -41,10 +45,14 @@ export class OfficeNotices {
       .where('user_id', '=', Number(payload.userId))
       .limit(1)
       .executeTakeFirst();
+
     await this.send(payload, { kind: left ? 'authenticatorRemoved' : 'twoFactorDisabled' });
   }
 
-  async send(payload: { readonly guard?: string | undefined; readonly userId: number | string }, notice: OfficeSecurityNotice): Promise<void> {
+  async send(
+    payload: { readonly guard?: string | undefined; readonly userId: number | string },
+    notice: OfficeSecurityNotice,
+  ): Promise<void> {
     if (payload.guard !== OfficeGuard.name) return;
     const editor = await this.#connections
       .get<{ office_users: { id: number; name: string; email: string } }>()
@@ -52,6 +60,7 @@ export class OfficeNotices {
       .select(['name', 'email'])
       .where('id', '=', Number(payload.userId))
       .executeTakeFirst();
+
     if (!editor) return;
     await this.#mailer.queue(new OfficeSecurityMail(editor, notice, this.#translators.for(null)), { queue: 'mail' });
   }

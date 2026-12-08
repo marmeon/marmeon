@@ -4,10 +4,15 @@ import type { RouteLookup } from '@marmeon/router/internal';
 import { describe, expect, it } from 'vitest';
 import { createResponseFactory } from './render.ts';
 
-const lookup = (unprefixedLocale: string | undefined, locales: readonly string[] | undefined): RouteLookup => ({ findByName: () => undefined, unprefixedLocale, locales });
+const lookup = (unprefixedLocale: string | undefined, locales: readonly string[] | undefined): RouteLookup => ({
+  findByName: () => undefined,
+  unprefixedLocale,
+  locales,
+});
 const pageOf = async (routes: RouteLookup | undefined) => {
   const request = new Request('http://app.test/x', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } });
   const response = await createResponseFactory(undefined, routes)(view('x/Show', {}), { request } as never, undefined);
+
   return (await response.json()) as PageObject;
 };
 

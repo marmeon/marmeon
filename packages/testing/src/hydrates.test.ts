@@ -14,6 +14,7 @@ const markup = vi.hoisted(() => ({
   'pages/Nested': '<nav><ul><li>Home<li>Guests</li></li></ul></nav>',
   'pages/Valid': '<nav><ul><li>Home<ul><li>Guests</li></ul></li></ul></nav>',
 }));
+
 vi.mock('@marmeon/server/internal', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@marmeon/server/internal')>()),
   createViteDevRenderer: async () => ({
@@ -61,6 +62,7 @@ function appAt(root: string): ApplicationDefinition {
 describe('assertHydrates() on a rendered page', () => {
   it('fails for an <li> inside an <li> and passes for a list inside a list item', async () => {
     const app = await createTestApp(appAt(tempDir('marmeon-hydrates-')), { env, ssr: true });
+
     await expect(Promise.resolve(app.get('/nested', page).assertHydrates())).rejects.toThrow(/<li> inside <li>/);
     await app.get('/valid', page).assertHydrates();
     await app.close();

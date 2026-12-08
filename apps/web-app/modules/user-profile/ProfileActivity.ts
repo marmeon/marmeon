@@ -27,7 +27,11 @@ export class ProfileActivity {
     // One after the other: inside a transaction (a test's, or a caller's) the three share one connection — queries sent at once
     // would queue on it (pg warns: an error from pg 9 on).
     const user = await this.#db.selectFrom('users').select('created_at').where('id', '=', userId).executeTakeFirst();
-    const login = await this.#db.selectFrom('login_activity').select('last_login_at').where('user_id', '=', userId).executeTakeFirst();
+    const login = await this.#db
+      .selectFrom('login_activity')
+      .select('last_login_at')
+      .where('user_id', '=', userId)
+      .executeTakeFirst();
     const links = await this.#db
       .selectFrom('profile_links')
       .select(['label', 'created_at'])

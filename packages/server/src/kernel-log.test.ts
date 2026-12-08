@@ -1,4 +1,12 @@
-import { createApplication, defineModule, ErrorSolutions, Logger, Redactor, type Container, type LogContext } from '@marmeon/core';
+import {
+  createApplication,
+  defineModule,
+  ErrorSolutions,
+  Logger,
+  Redactor,
+  type Container,
+  type LogContext,
+} from '@marmeon/core';
 import { EncryptionServiceProvider, generateKey } from '@marmeon/encryption';
 import { ExceptionHandler, HttpServiceProvider, island, SharedData, view, type HttpContext, type SsrRender } from '@marmeon/http';
 import type { Next } from '@marmeon/router';
@@ -16,6 +24,7 @@ const QUERY_SECRET = 'q7Zk29WmXp41vB8nRt5L';
 
 /** Everything the kernel logged at `error` — message and context, as the log writes it. */
 const entries: { message: string; context: LogContext }[] = [];
+
 class MemoryLogger implements Logger {
   debug(): void {}
   info(): void {}
@@ -23,6 +32,7 @@ class MemoryLogger implements Logger {
   error(message: string, context: LogContext = {}): void {
     entries.push({ message, context });
   }
+
   child(): Logger {
     return this;
   }
@@ -44,7 +54,10 @@ const failingBody = () =>
 /** A UI-free SSR entry that asks the server for each island of the page (`props.islands`). */
 const render: SsrRender = async (page, options = {}) => {
   const islands = (page.props as { islands?: string[] }).islands ?? [];
-  const parts = await Promise.all(islands.map(async (url) => (options.resolveIsland ? JSON.stringify(await options.resolveIsland(url)) : '')));
+  const parts = await Promise.all(
+    islands.map(async (url) => (options.resolveIsland ? JSON.stringify(await options.resolveIsland(url)) : '')),
+  );
+
   return { html: `<main>shell</main>${parts.join('')}` };
 };
 
@@ -54,31 +67,53 @@ class SharesAFailingProp {
   constructor(shared: SharedData) {
     this.#shared = shared;
   }
+
   handle(_ctx: HttpContext, next: Next<{}>) {
     (this.#shared as unknown as { share(key: string, value: unknown): void }).share('broken', () => {
       throw new Error(`shared prop failed for /reset-password/${PATH_SECRET}?token=${QUERY_SECRET}`);
     });
+
     return next();
   }
 }
 
 describe('createHttpKernel — what its error lines write', async () => {
   const routes = openRoutes((Route) => {
-    Route.get('/page', (ctx: HttpContext) => view('pages/Show', { islands: (new URL(ctx.request.url).searchParams.get('islands') ?? '').split(',').filter(Boolean) }));
-    Route.get('/islands/never/:token', islandRoute(() => new Promise(() => {})));
+    Route.get('/page', (ctx: HttpContext) =>
+      view('pages/Show', { islands: (new URL(ctx.request.url).searchParams.get('islands') ?? '').split(',').filter(Boolean) }),
+    );
+    Route.get(
+      '/islands/never/:token',
+      islandRoute(() => new Promise(() => {})),
+    );
     // Answers as an island but not with an island's JSON: reading it fails.
-    Route.get('/islands/garbled/:token', islandRoute(() => new Response(failingBody(), { headers: { 'x-marmeon-region': 'island', 'content-type': 'application/json' } })));
-    Route.get('/islands/writes/:token', islandRoute((ctx) => {
-      ctx.cookies.set('tracking', 'yes');
-      return island('log/Island', {});
-    }));
+    Route.get(
+      '/islands/garbled/:token',
+      islandRoute(
+        () => new Response(failingBody(), { headers: { 'x-marmeon-region': 'island', 'content-type': 'application/json' } }),
+      ),
+    );
+    Route.get(
+      '/islands/writes/:token',
+      islandRoute((ctx) => {
+        ctx.cookies.set('tracking', 'yes');
+
+        return island('log/Island', {});
+      }),
+    );
     // Answers as a page but not with a page's JSON: reading the layer's base fails.
-    Route.get('/bases/:token', () => new Response(failingBody(), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json' } })).name('bases.show');
-    Route.get('/bases/:token/edit', (ctx: HttpContext<{}, { token: string }>) => view('bases/Edit', {}).layer({ base: 'bases.show', params: { token: ctx.params.token } }));
+    Route.get(
+      '/bases/:token',
+      () => new Response(failingBody(), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json' } }),
+    ).name('bases.show');
+    Route.get('/bases/:token/edit', (ctx: HttpContext<{}, { token: string }>) =>
+      view('bases/Edit', {}).layer({ base: 'bases.show', params: { token: ctx.params.token } }),
+    );
     Route.get('/fails', () => {
       throw new Error('the controller failed');
     });
   });
+
   class FailingSolutions {
     register(container: Container) {
       container.instance(ErrorSolutions, {
@@ -98,15 +133,25 @@ describe('createHttpKernel — what its error lines write', async () => {
     }
   }
   const create = async (extra: { sharing?: boolean; solutions?: boolean; rendering?: boolean }) =>
-    createApplication({
-      root: import.meta.dirname,
-      discover: false,
-      providers: [EncryptionServiceProvider, HttpServiceProvider, LoggingProvider, ...(extra.solutions ? [FailingSolutions] : []), ...(extra.rendering ? [FailingHandler] : [])],
-      ...(extra.sharing ? { middleware: { web: [SharesAFailingProp] } } : {}),
-      modules: [defineModule({ name: 'log', routes })],
-    }, { env: { APP_KEY: generateKey() } });
+    createApplication(
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [
+          EncryptionServiceProvider,
+          HttpServiceProvider,
+          LoggingProvider,
+          ...(extra.solutions ? [FailingSolutions] : []),
+          ...(extra.rendering ? [FailingHandler] : []),
+        ],
+        ...(extra.sharing ? { middleware: { web: [SharesAFailingProp] } } : {}),
+        modules: [defineModule({ name: 'log', routes })],
+      },
+      { env: { APP_KEY: generateKey() } },
+    );
   const renderer = createDocumentRenderer({ template: () => FALLBACK_TEMPLATE, ssr: () => render });
   const application = await create({});
+
   application.container.make(Redactor);
   const app = createHttpKernel(application, { renderer, islandTimeoutMs: 50 });
 
@@ -115,7 +160,11 @@ describe('createHttpKernel — what its error lines write', async () => {
     entries.length = 0;
     await act();
     const written = JSON.stringify(entries);
-    expect(entries.some((entry) => expected.test(entry.message)), `no error line like ${expected}: ${written}`).toBe(true);
+
+    expect(
+      entries.some((entry) => expected.test(entry.message)),
+      `no error line like ${expected}: ${written}`,
+    ).toBe(true);
     expect(written, 'the path secret reached the log').not.toContain(PATH_SECRET);
     expect(written, 'the query secret reached the log').not.toContain(QUERY_SECRET);
   };
@@ -124,11 +173,13 @@ describe('createHttpKernel — what its error lines write', async () => {
 
   it('refuses the old islandTimeout, which no type check may have seen', () => {
     const options = { renderer, islandTimeout: 50 };
+
     expect(() => createHttpKernel(application, options)).toThrow(/islandTimeoutMs/);
   });
 
   it('refuses the old version, which no type check may have seen', () => {
     const options = { renderer, version: 'x' };
+
     expect(() => createHttpKernel(application, options)).toThrow(/assetVersion/);
     // @ts-expect-error the option is called assetVersion
     expect(() => createHttpKernel(application, { renderer, version: 'x' })).toThrow(/assetVersion/);
@@ -161,14 +212,21 @@ describe('createHttpKernel — what its error lines write', async () => {
 
   it('masks the path in the read-only report of an island that writes — as the default of a protected environment logs it', async () => {
     const lenient = createHttpKernel(application, { renderer, islandTimeoutMs: 50, strictReadOnly: false });
+
     await logsMasked(
-      () => text(lenient.request(`/islands/writes/${PATH_SECRET}?token=${QUERY_SECRET}`, { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-region': 'island' } })),
+      () =>
+        text(
+          lenient.request(`/islands/writes/${PATH_SECRET}?token=${QUERY_SECRET}`, {
+            headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-region': 'island' },
+          }),
+        ),
       /^cookies\.set\('tracking'\) in an island request \(GET .*\).* \(dropped\)$/,
     );
   });
 
   it('masks the error of an island whose error response fails to render', async () => {
     const failing = createHttpKernel(await create({ rendering: true }), { renderer, islandTimeoutMs: 50 });
+
     await logsMasked(
       () => text(failing.request('/fails', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-region': 'island' } })),
       /^Rendering the error of an island failed$/,
@@ -177,11 +235,19 @@ describe('createHttpKernel — what its error lines write', async () => {
 
   it('masks the error of an error response that fails to render', async () => {
     const sharing = createHttpKernel(await create({ sharing: true }), { renderer, islandTimeoutMs: 50 });
-    await logsMasked(() => text(sharing.request('/fails', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } })), /^Rendering the error response failed$/);
+
+    await logsMasked(
+      () => text(sharing.request('/fails', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION } })),
+      /^Rendering the error response failed$/,
+    );
   });
 
   it('masks the error of a development error page that fails to render', async () => {
     const developing = createHttpKernel(await create({ solutions: true }), { renderer, debug: true, islandTimeoutMs: 50 });
-    await logsMasked(() => text(developing.request('/fails', { headers: { accept: 'text/html' } })), /^Rendering the development error page failed$/);
+
+    await logsMasked(
+      () => text(developing.request('/fails', { headers: { accept: 'text/html' } })),
+      /^Rendering the development error page failed$/,
+    );
   });
 });

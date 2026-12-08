@@ -1,5 +1,24 @@
-import { Application, defineConfig, env, environment, escapeControls, Logger, Redactor, type ConfigOf, type Container, type LogContext, type ServiceProvider } from '@marmeon/core';
-import { consoleLogsGoToStderr, messageBase, redactedFrameworkFields, redactedLogPart, UNREADABLE_PART, withoutFrameworkFields } from '@marmeon/core/internal';
+import {
+  Application,
+  defineConfig,
+  env,
+  environment,
+  escapeControls,
+  Logger,
+  Redactor,
+  type ConfigOf,
+  type Container,
+  type LogContext,
+  type ServiceProvider,
+} from '@marmeon/core';
+import {
+  consoleLogsGoToStderr,
+  messageBase,
+  redactedFrameworkFields,
+  redactedLogPart,
+  UNREADABLE_PART,
+  withoutFrameworkFields,
+} from '@marmeon/core/internal';
 import { channels } from '@marmeon/core/diagnostics';
 import { createRequire } from 'node:module';
 import { writeSync } from 'node:fs';
@@ -65,22 +84,27 @@ class PinoLogger implements Logger {
     this.#pino.debug(context ?? {}, message);
     if (this.#app && entries.hasSubscribers) this.#publish('debug', message, context);
   }
+
   info(message: string, context?: LogContext): void {
     this.#pino.info(context ?? {}, message);
     if (this.#app && entries.hasSubscribers) this.#publish('info', message, context);
   }
+
   warn(message: string, context?: LogContext): void {
     this.#pino.warn(context ?? {}, message);
     if (this.#app && entries.hasSubscribers) this.#publish('warn', message, context);
   }
+
   error(message: string, context?: LogContext): void {
     this.#pino.error(context ?? {}, message);
     if (this.#app && entries.hasSubscribers) this.#publish('error', message, context);
   }
+
   /** Written at this level (pino's own check) — or listened to on the `log` channel, which sees every level. */
   enabled(level: 'debug' | 'info' | 'warn' | 'error'): boolean {
     return this.#pino.isLevelEnabled(level) || (this.#app !== undefined && entries.hasSubscribers);
   }
+
   child(bindings: LogContext): Logger {
     // pino writes a child's bindings once, at creation, past `formatters.log` and `formatters.bindings` (it resets the latter for
     // a child) — so they are redacted, renamed and, for a terminal, escaped here, in this order: a name the app redacts (`msg`)
@@ -88,8 +112,20 @@ class PinoLogger implements Logger {
     // A binding that names a field pino or this logger writes itself (`time`, `level`, `msg`, `appEnv`) would be written a second
     // time, and parsers take the last one — it becomes `context.<key>`, as in the context of a call.
     // A getter of the app's own that throws: the child is bound with a constant, never with the error.
-    const redacted = Object.fromEntries(Object.entries(redactedLogPart(this.#redactor, bindings) ?? UNREADABLE_PART).map(([key, value]) => [PINO_OWN_FIELDS.has(key) ? `context.${key}` : key, value]));
-    return new PinoLogger(this.#pino.child(this.#terminal ? terminalSafeEntry(redacted) : redacted), this.#app, bindings, this, this.#terminal);
+    const redacted = Object.fromEntries(
+      Object.entries(redactedLogPart(this.#redactor, bindings) ?? UNREADABLE_PART).map(([key, value]) => [
+        PINO_OWN_FIELDS.has(key) ? `context.${key}` : key,
+        value,
+      ]),
+    );
+
+    return new PinoLogger(
+      this.#pino.child(this.#terminal ? terminalSafeEntry(redacted) : redacted),
+      this.#app,
+      bindings,
+      this,
+      this.#terminal,
+    );
   }
 
   #publish(level: 'debug' | 'info' | 'warn' | 'error', message: string, context: LogContext | undefined): void {
@@ -116,9 +152,13 @@ function redactorOf(app: Application | undefined): Redactor {
 /** The log context without the keys `instance` (a child logger) is bound with — each key once in a JSON line. */
 function withoutBound(context: Readonly<Record<string, unknown>>, instance: unknown): Readonly<Record<string, unknown>> {
   const keys = Object.keys(context);
+
   if (keys.length === 0) return context;
   const bound = (instance as { bindings?: () => Record<string, unknown> }).bindings?.() ?? {};
-  return keys.some((key) => key in bound) ? Object.fromEntries(Object.entries(context).filter(([key]) => !(key in bound))) : context;
+
+  return keys.some((key) => key in bound)
+    ? Object.fromEntries(Object.entries(context).filter(([key]) => !(key in bound)))
+    : context;
 }
 
 /**
@@ -136,13 +176,20 @@ function pretty(): typeof pinoPretty {
  */
 function terminalSafe(value: unknown, key?: string): unknown {
   if (typeof value === 'string') {
-    if (key === 'stack') return value.split('\n    at ').map((piece) => escapeControls(piece)).join('\n    at ');
+    if (key === 'stack')
+      return value
+        .split('\n    at ')
+        .map((piece) => escapeControls(piece))
+        .join('\n    at ');
+
     return key === 'message' ? escapeControls(value) : value;
   }
+
   if (Array.isArray(value)) return value.map((item) => terminalSafe(item));
   if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, terminalSafe(entry, name)]));
   }
+
   return value;
 }
 
@@ -152,7 +199,12 @@ function terminalSafe(value: unknown, key?: string): unknown {
  * `terminalSafe`. Two keys that are equal after escaping collapse into the one entered later.
  */
 function terminalSafeEntry(object: Readonly<Record<string, unknown>>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(object).map(([key, value]) => [escapeControls(key), typeof value === 'string' && key !== 'stack' ? escapeControls(value) : terminalSafe(value, key)]));
+  return Object.fromEntries(
+    Object.entries(object).map(([key, value]) => [
+      escapeControls(key),
+      typeof value === 'string' && key !== 'stack' ? escapeControls(value) : terminalSafe(value, key),
+    ]),
+  );
 }
 
 /**
@@ -186,6 +238,7 @@ type Sonic = ReturnType<typeof pinoDestination>;
 
 function hasSonicState(sonic: Sonic): sonic is Sonic & SonicState {
   const state = sonic as unknown as Partial<SonicState>;
+
   return (
     Array.isArray(state._bufs) &&
     state._bufs.every((chunk) => typeof chunk === 'string') &&
@@ -217,22 +270,27 @@ function drainSync(sonic: Sonic, fd: number, retrying: boolean): NodeJS.ErrnoExc
   const inFlight = sonic._writing && !retrying;
   const head = inFlight ? [] : [Buffer.from(sonic._writingBuf)];
   let rest = Buffer.concat([...head, ...sonic._bufs.map((chunk) => Buffer.from(chunk))]);
+
   sonic._bufs = [];
   sonic._writingBuf = inFlight ? sonic._writingBuf : '';
   sonic._len = inFlight ? Buffer.byteLength(sonic._writingBuf) : 0;
   const deadline = performance.now() + MAX_EXIT_MILLISECONDS;
   let waits = 0;
+
   while (rest.length > 0) {
     try {
       rest = rest.subarray(writeSync(fd, rest));
       waits = 0;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if ((code !== 'EAGAIN' && code !== 'EBUSY') || waits === MAX_EXIT_WAITS || performance.now() >= deadline) return error as NodeJS.ErrnoException;
+
+      if ((code !== 'EAGAIN' && code !== 'EBUSY') || waits === MAX_EXIT_WAITS || performance.now() >= deadline)
+        return error as NodeJS.ErrnoException;
       waits += 1;
       sleepSync(100);
     }
   }
+
   return undefined;
 }
 
@@ -265,9 +323,11 @@ function failSafeDestination(fd: number, sync: boolean): DestinationStream {
       setTimeout(() => {
         retrying = false;
       }, 100).unref();
+
       return true;
     },
   });
+
   // The notice goes to fd 2 with a synchronous write. Reading `process.stderr.fd` opens fd 2 as a stream, and libuv sets
   // `O_NONBLOCK` on a pipe: a full one then answers `EAGAIN`, which the catch below drops, instead of blocking the process. A
   // terminal stays blocking (one that stops reading holds the process, the known limit), and Node makes stdio pipes blocking on
@@ -278,33 +338,43 @@ function failSafeDestination(fd: number, sync: boolean): DestinationStream {
     if (dead) return;
     dead = true;
     const state = sonic as unknown as Partial<SonicState>;
+
     state._bufs = [];
     state._writingBuf = '';
     state._len = 0;
     const code = error === FLUSH_FAILED ? undefined : error.code;
     // An error without an OS code (a RangeError from sonic-boom's retry recursion) is named by its own name.
     const named = code ?? (error === FLUSH_FAILED ? undefined : String(error.name || 'unknown error'));
+
     if (fd !== 1 || code === 'EPIPE') return;
     try {
-      writeSync(2, `@marmeon/log: ${error === FLUSH_FAILED ? 'the exit flush to stdout failed' : `writing to stdout failed (${named})`}; log lines are dropped until the process restarts.\n`);
+      writeSync(
+        2,
+        `@marmeon/log: ${error === FLUSH_FAILED ? 'the exit flush to stdout failed' : `writing to stdout failed (${named})`}; log lines are dropped until the process restarts.\n`,
+      );
     } catch {
       // stderr is gone too: nobody is left to tell.
     }
   };
+
   // pino's listener turns the destination off for EPIPE; every error also reaches this one.
   sonic.on('error', fail);
   const write = sonic.write.bind(sonic);
+
   sonic.write = (chunk: string): boolean => (dead ? true : write(chunk));
   sonic.flushSync = (): void => {
     let error: NodeJS.ErrnoException | typeof FLUSH_FAILED | undefined;
+
     try {
       error = drainSync(sonic, fd, retrying);
     } catch {
       // Never a throw inside pino's exit hook, and never sonic-boom's own flush (it retries any error for ever).
       error = FLUSH_FAILED;
     }
+
     if (error) fail(error);
   };
+
   return sonic;
 }
 
@@ -319,9 +389,15 @@ export interface PinoLoggerOptions {
 /** A pino-backed `Logger`: JSON lines, or pretty-printed for `format: 'pretty'`. */
 export function createPinoLogger(config: LogOptions, options: PinoLoggerOptions = {}): Logger {
   // An untyped caller of the positional form (`config, stream, app`) would otherwise get a logger without its stream or app.
-  if (arguments.length > 2 || options === null || typeof options !== 'object' || typeof (options as { write?: unknown }).write === 'function') {
+  if (
+    arguments.length > 2 ||
+    options === null ||
+    typeof options !== 'object' ||
+    typeof (options as { write?: unknown }).write === 'function'
+  ) {
     throw new TypeError('createPinoLogger(config, { destination, app }) takes the stream and the app in its options.');
   }
+
   const { destination, app } = options;
   // A command that prints JSON keeps stdout for its document: its log lines go to stderr (fd 2).
   const fd = consoleLogsGoToStderr() ? 2 : 1;
@@ -364,11 +440,16 @@ export function createPinoLogger(config: LogOptions, options: PinoLoggerOptions 
       // A getter of the app's own that throws in the call's context must not make the log call throw: the entry is written with the
       // mixin's values (redacted part by part in `mixin`) and a constant (never the error, whose message may quote the value).
       mixinMergeStrategy: (mergeObject, mixinObject) =>
-        Object.assign({}, withoutFrameworkFields(redactedLogPart(redactor, mergeObject as LogContext) ?? { ...UNREADABLE_PART }), mixinObject),
+        Object.assign(
+          {},
+          withoutFrameworkFields(redactedLogPart(redactor, mergeObject as LogContext) ?? { ...UNREADABLE_PART }),
+          mixinObject,
+        ),
       mixin: (_merge, _level, instance) => withoutBound(redactedFrameworkFields(redactor, app), instance),
     },
     stream as never,
   );
+
   return new PinoLogger(logger, app, undefined, undefined, config.format === 'pretty');
 }
 

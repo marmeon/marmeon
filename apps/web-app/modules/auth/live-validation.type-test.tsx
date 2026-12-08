@@ -9,7 +9,11 @@ import { expectTypeOf } from 'vitest';
 import type { RegisterRequest } from './controllers/RegisterController.ts';
 
 export function Registration() {
-  const form = useForm('auth.register.store', { name: '', email: '', password: '', password_confirmation: '' }, { validate: { on: 'blur', fields: ['name', 'email'] } });
+  const form = useForm(
+    'auth.register.store',
+    { name: '', email: '', password: '', password_confirmation: '' },
+    { validate: { on: 'blur', fields: ['name', 'email'] } },
+  );
   form.validate('email');
   expectTypeOf(form.validating('name')).toEqualTypeOf<boolean>();
 
@@ -24,18 +28,34 @@ export function Registration() {
   // No overload matches this call. The last overload gave the following error. Type '"password_confirmation"' is not assignable
   // to type '"email" | "name" | "fields that look like a secret (a password, a card detail, a one-time code, a token) are never
   // validated live — they are checked when the form is sent"'.
-  // @ts-expect-error
-  useForm('auth.register.store', { name: '', email: '', password: '', password_confirmation: '' }, { validate: { fields: ['name', 'password_confirmation'] } });
+  useForm(
+    'auth.register.store',
+    { name: '', email: '', password: '', password_confirmation: '' },
+    // @ts-expect-error
+    { validate: { fields: ['name', 'password_confirmation'] } },
+  );
 
   // No overload matches this call. The last overload gave the following error. Type '"keypress"' is not assignable to type
   // '"blur" | "change" | undefined'.
-  // @ts-expect-error
-  useForm('auth.register.store', { name: '', email: '', password: '', password_confirmation: '' }, { validate: { on: 'keypress' } });
+  useForm(
+    'auth.register.store',
+    { name: '', email: '', password: '', password_confirmation: '' },
+    // @ts-expect-error
+    { validate: { on: 'keypress' } },
+  );
 
   // The unit is in the name: Object literal may only specify known properties, and 'debounce' does not exist. Did you mean 'debounceMs'?
-  // @ts-expect-error
-  useForm('auth.register.store', { name: '', email: '', password: '', password_confirmation: '' }, { validate: { on: 'change', debounce: 300 } });
-  useForm('auth.register.store', { name: '', email: '', password: '', password_confirmation: '' }, { validate: { on: 'change', debounceMs: 300 } });
+  useForm(
+    'auth.register.store',
+    { name: '', email: '', password: '', password_confirmation: '' },
+    // @ts-expect-error
+    { validate: { on: 'change', debounce: 300 } },
+  );
+  useForm(
+    'auth.register.store',
+    { name: '', email: '', password: '', password_confirmation: '' },
+    { validate: { on: 'change', debounceMs: 300 } },
+  );
 
   // A route without a request schema has nothing to validate — the form's own message:
   // No overload matches this call. The last overload gave the following error. Argument of type '"auth.logout"' is not assignable

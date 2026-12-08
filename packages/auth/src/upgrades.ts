@@ -18,6 +18,7 @@ export class UserProviderNotBound extends Error {
 export function authenticationIsSetUp(container: Pick<Container, 'make'>): boolean {
   try {
     container.make(UserProvider);
+
     return true;
   } catch (error) {
     return !(error instanceof UserProviderNotBound);
@@ -27,11 +28,13 @@ export function authenticationIsSetUp(container: Pick<Container, 'make'>): boole
 /** Stops the boot of an app whose `UserProvider` still has the old name of `findForSignIn()`, instead of the first sign-in or a queued job. */
 export function requireSignInFinder(container: Container): void {
   let users: UserProvider;
+
   try {
     users = container.make(UserProvider);
   } catch {
     return;
   }
+
   assertSignInFinder(users);
 }
 
@@ -49,10 +52,14 @@ export interface StoreTables {
  * Makes `/up/ready` red until each of these tables has every column its store reads and writes. Package-internal. The passkeys' table is
  * not here: the main entry must not reach the `passkeys` subpath, so its provider names it.
  */
-export function requireStoreTables(requirements: SchemaRequirements, { connection, tables }: { readonly connection: string; readonly tables: StoreTables }): void {
+export function requireStoreTables(
+  requirements: SchemaRequirements,
+  { connection, tables }: { readonly connection: string; readonly tables: StoreTables },
+): void {
   const need = (table: string | undefined, columns: readonly string[], secrets: readonly string[]) => {
     if (table !== undefined) requirements.require({ connection, table, columns, secrets });
   };
+
   need(tables.passwordResets, PASSWORD_RESET_COLUMNS, ['token_hash']);
   need(tables.emailChanges, EMAIL_CHANGE_COLUMNS, ['session_key', 'token_hash']);
   need(tables.accessTokens, ACCESS_TOKEN_COLUMNS, ['token_hash']);
@@ -81,7 +88,10 @@ export async function requireAuthTables(container: Container): Promise<void> {
 
   // The authenticator app is a source of the state the app bound, alone or joined with the passkeys.
   const state = bound(TwoFactorState);
-  const totp = state === undefined ? undefined : factorSources(state).find((source): source is TwoFactorStore => source instanceof TwoFactorStore);
+  const totp =
+    state === undefined
+      ? undefined
+      : factorSources(state).find((source): source is TwoFactorStore => source instanceof TwoFactorStore);
   const passwordResets = bound(PasswordResetTokenStore);
   const signIns = bound(SignInStore);
   // The tables the bound stores were given, not the defaults: a store on other tables is waited for there.
@@ -92,10 +102,15 @@ export async function requireAuthTables(container: Container): Promise<void> {
     signIns: signIns instanceof DatabaseSignIns ? signIns.table : undefined,
     twoFactor: totp?.tables,
   };
+
   // Only where a store of ours keeps rows: an app whose stores are its own may sit on any driver.
   if (Object.values(tables).some((table) => table !== undefined)) {
     const { requireDriver } = await import('@marmeon/database/internal');
-    requireDriver(container.make(Connections).options('default').driver, AUTH_STORE_DRIVERS, { what: 'The database store of authentication' });
+
+    requireDriver(container.make(Connections).options('default').driver, AUTH_STORE_DRIVERS, {
+      what: 'The database store of authentication',
+    });
   }
+
   requireStoreTables(requirements, { connection: 'default', tables });
 }

@@ -59,12 +59,34 @@ async function bootedApp(listeners: ReturnType<typeof listen>[]) {
     {
       root: workspaceTempDir('marmeon-guard-slot-check-'),
       discover: false,
-      providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, PackageProvider, AuthServiceProvider, LateProvider],
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ServerServiceProvider,
+        SessionServiceProvider,
+        DatabaseServiceProvider,
+        CacheServiceProvider,
+        PackageProvider,
+        AuthServiceProvider,
+        LateProvider,
+      ],
       modules: [defineModule({ name: 'guard-slot-check-test', listeners })],
     },
-    { env: { NODE_ENV: 'test', APP_KEY: generateKey(), APP_NAME: 'Acme', SESSION_DRIVER: 'memory', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory', DB_DATABASE: ':memory:' } },
+    {
+      env: {
+        NODE_ENV: 'test',
+        APP_KEY: generateKey(),
+        APP_NAME: 'Acme',
+        SESSION_DRIVER: 'memory',
+        LOG_LEVEL: 'silent',
+        CACHE_DRIVER: 'memory',
+        DB_DATABASE: ':memory:',
+      },
+    },
   );
+
   onTestFinished(() => application.shutdown());
+
   return application;
 }
 
@@ -84,6 +106,7 @@ describe('the guard-slots check', () => {
 
   it('reports one A8 error that names an unbound slot and its listener', async () => {
     const problems = await booted([editorListener()]);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatchObject({ severity: 'error', code: 'A8' });
     expect(problems[0]!.message).toContain("'editor'");
@@ -92,20 +115,30 @@ describe('the guard-slots check', () => {
   });
 
   it('names the listeners of one slot together, an anonymous one as such', async () => {
-    const problems = await booted([editorListener(), listen(Editor.events.SignedOut, RecordEditorSignIn as never), listen(Editor.events.PasswordChanged, (() => {}) as never)]);
+    const problems = await booted([
+      editorListener(),
+      listen(Editor.events.SignedOut, RecordEditorSignIn as never),
+      listen(Editor.events.PasswordChanged, (() => {}) as never),
+    ]);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]!.message).toContain('(RecordEditorSignIn, RecordEditorSignIn, (anonymous))');
   });
 
   it('never puts a listener name that is no string into a message: a static name that is a function or a symbol reads as anonymous', async () => {
     const secret = 'SECRET-SOURCE-TEXT';
+
     class Odd {
       static name = (() => secret) as unknown as string;
     }
     class Symbolic {
       static name = Symbol('hidden') as unknown as string;
     }
-    const problems = await booted([listen(Editor.events.SignedIn, Odd as never), listen(Editor.events.SignedOut, Symbolic as never)]);
+    const problems = await booted([
+      listen(Editor.events.SignedIn, Odd as never),
+      listen(Editor.events.SignedOut, Symbolic as never),
+    ]);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]!.message).toContain('((anonymous), (anonymous))');
     expect(problems[0]!.message).not.toContain(secret);
@@ -113,6 +146,7 @@ describe('the guard-slots check', () => {
 
   it('skips a listener of an ordinary event without throwing, next to the listener of an unbound slot', async () => {
     const problems = await booted([listen(SignedIn, RecordOtherSignIn as never), editorListener()]);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]!.message).toContain('(RecordEditorSignIn)');
     expect(problems[0]!.message).not.toContain('RecordOtherSignIn');
@@ -121,6 +155,7 @@ describe('the guard-slots check', () => {
   it('reports a slot that a provider booting after the auth provider bound to a guard nobody registered', async () => {
     binding = (container, phase) => phase === 'boot' && Editor.bind(container, Ghost);
     const problems = await booted([editorListener()]);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatchObject({ severity: 'error', code: 'A8' });
     expect(problems[0]!.message).toContain("'ghost'");
@@ -149,6 +184,7 @@ describe('the guard-slots check', () => {
   it('reports only the unbound slot of two that have listeners', async () => {
     binding = (container, phase) => phase === 'register' && Editor.bind(container, 'web');
     const problems = await booted([editorListener(), listen(Other.events.SignedIn, RecordOtherSignIn as never)]);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]!.message).toContain("'other'");
     expect(problems[0]!.message).toContain('RecordOtherSignIn');
@@ -156,9 +192,11 @@ describe('the guard-slots check', () => {
 
   it('reports two unbound slots of the same name twice, and a bound twin not at all', async () => {
     const both = [editorListener(), listen(EditorTwin.events.SignedIn, RecordOtherSignIn as never)];
+
     expect(await booted(both)).toHaveLength(2);
     binding = (container, phase) => phase === 'register' && EditorTwin.bind(container, 'web');
     const problems = await booted(both);
+
     expect(problems).toHaveLength(1);
     expect(problems[0]!.message).toContain('RecordEditorSignIn');
   });
@@ -167,29 +205,37 @@ describe('the guard-slots check', () => {
     it('refuses an unbound slot that has a listener, with the same A8 text as the check', async () => {
       const application = await bootedApp([editorListener()]);
       const [problem] = application.container.make(GuardSlotsCheck).handle();
-      expect(() => createHttpKernel(application)).toThrow(/\[marmeon:A8\] The guard slot 'editor' has listeners \(RecordEditorSignIn\) but is not bound/);
+
+      expect(() => createHttpKernel(application)).toThrow(
+        /\[marmeon:A8\] The guard slot 'editor' has listeners \(RecordEditorSignIn\) but is not bound/,
+      );
       expect(problem!.message).toContain("'editor' has listeners (RecordEditorSignIn)");
     });
 
     it('refuses a slot that a provider booting after the auth provider bound to a guard nobody registered', async () => {
       binding = (container, phase) => phase === 'boot' && Editor.bind(container, Ghost);
       const application = await bootedApp([editorListener()]);
+
       expect(() => createHttpKernel(application)).toThrow(/A8.*ghost.*RecordEditorSignIn/s);
     });
 
     it('starts when a provider bound the slot in a boot() after the auth provider, or in register()', async () => {
       binding = (container, phase) => phase === 'boot' && Editor.bind(container, Office);
       const inBoot = await bootedApp([editorListener()]);
+
       expect(() => createHttpKernel(inBoot)).not.toThrow();
       binding = (container, phase) => phase === 'register' && Editor.bind(container, 'web');
       const bound = await bootedApp([editorListener()]);
+
       expect(() => createHttpKernel(bound)).not.toThrow();
     });
 
     it('starts without slot listeners, and with an ordinary listener', async () => {
       const none = await bootedApp([]);
+
       expect(() => createHttpKernel(none)).not.toThrow();
       const ordinary = await bootedApp([listen(SignedIn, RecordOtherSignIn as never)]);
+
       expect(() => createHttpKernel(ordinary)).not.toThrow();
     });
   });

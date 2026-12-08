@@ -39,14 +39,21 @@ const STATICS = new WeakMap<object, unknown>();
 export function policyGuard(policy: object, resolve: ClassResolver): Guard | undefined {
   if (!STATICS.has(policy)) STATICS.set(policy, (policy as { guard?: unknown }).guard);
   const named = STATICS.get(policy);
+
   if (named === undefined) return undefined;
   if (isGuardSlot(named)) {
     const target = slotTarget(named, resolve);
+
     return target === 'web' ? undefined : target;
   }
+
   if (named instanceof Guard && resolve(GuardRegistry).all().includes(named)) return named;
   const name = (policy as { name?: unknown }).name;
+
   throw new TypeError(
-    withCode('A8', `${typeof name === 'string' && name !== '' ? name : 'A policy'} names a guard that is not one registered in this app: static guard is the definition made by defineGuard(), registered by its package, or a slot made by defineGuardSlot().`),
+    withCode(
+      'A8',
+      `${typeof name === 'string' && name !== '' ? name : 'A policy'} names a guard that is not one registered in this app: static guard is the definition made by defineGuard(), registered by its package, or a slot made by defineGuardSlot().`,
+    ),
   );
 }

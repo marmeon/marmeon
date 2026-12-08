@@ -43,7 +43,10 @@ describe('the render-clock island', () => {
   });
 
   it('is a 404 when visited directly, and not cached publicly', async () => {
-    for (const response of [await app.get('/islands/render-clock'), await app.get('/islands/render-clock', { headers: { accept: 'text/html' } })]) {
+    for (const response of [
+      await app.get('/islands/render-clock'),
+      await app.get('/islands/render-clock', { headers: { accept: 'text/html' } }),
+    ]) {
       expect(response.status).toBe(404);
       expect(response.headers.get('cache-control') ?? '').not.toContain('public');
     }

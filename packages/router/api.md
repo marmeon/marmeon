@@ -330,7 +330,11 @@ export declare class Route<TState extends object = EmptyObject, TParams extends 
     }>, TBindings>;
     name(prefix: string): Route<TState, TParams, TBindings>;
     middleware<TAdds extends object & NoReservedKeys = EmptyObject>(middleware: MiddlewareLike<TState, TAdds>): Route<Merge<TState, Omit<TAdds, ReservedContextKey>>, TParams, TBindings>;
-    bind<const TName extends string, B extends RouteBinderClass<unknown>, const TScope extends keyof TBindings & string = keyof TBindings & string, const W extends BindingWith<B> = never>(param: TName, binder: B & ConsistentBinder<B> & CheckBinderState<B, TState>, options?: BindOptions<TScope, [BindingWith<B>] extends [never] ? NoRelations : readonly W[], [B] extends [{
+    bind<const TName extends string, B extends RouteBinderClass<unknown>, const TScope extends keyof TBindings & string = keyof TBindings & string, const W extends BindingWith<B> = never>(param: TName, binder: B & ConsistentBinder<B> & CheckBinderState<B, TState>, options?: BindOptions<TScope, [
+        BindingWith<B>
+    ] extends [never] ? NoRelations : readonly W[], [
+        B
+    ] extends [{
         readonly routeBindingScoped: true;
     }] ? true : false>): Route<TState, TParams, Merge<TBindings, {
         [K in TName]: BoundValue<B, W>;
@@ -587,11 +591,11 @@ export type CheckAttachment<A, TContext> = A extends {
 // ControllerQuery
 type ControllerQuery<C> = C extends {
     readonly request?: infer R;
-} ? ([QuerySchemaOf<R>] extends [never] ? never : InferOutput<QuerySchemaOf<R>>) : never;
+} ? [QuerySchemaOf<R>] extends [never] ? never : InferOutput<QuerySchemaOf<R>> : never;
 // Entry
 type Entry<N> = N extends keyof Routes ? Routes[N] : never;
 // First
-type First<U> = (U extends unknown ? (x: () => U) => void : never) extends (x: infer I) => void ? (I extends () => infer R ? R : never) : never;
+type First<U> = (U extends unknown ? (x: () => U) => void : never) extends (x: infer I) => void ? I extends () => infer R ? R : never : never;
 // GET_HAS_NO_BODY
 export declare const GET_HAS_NO_BODY = "a GET request has no body \u2014 validate its URL with `query` (defineRequest({ query }))";
 // GetRouteAction

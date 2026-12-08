@@ -7,40 +7,41 @@ import { CodeBlock } from '../CodeBlock.tsx';
 import { Tabs } from '../Tabs.tsx';
 
 /** What a step says about itself, and the docs page that shows it. */
-const WHERE: Record<ChainStepId, { readonly text: ReactNode; readonly doc: { readonly href: string; readonly label: string } }> = {
-  migration: {
-    text: 'The source of truth. Table types are generated from the migrations, never from a live database.',
-    doc: { href: '/docs/migrations', label: 'Migrations' },
-  },
-  row: {
-    text: 'Every column of the table, typed. Repositories, controllers and pages all use this one type.',
-    doc: { href: '/docs/queries#table-types', label: 'Table types' },
-  },
-  repository: {
-    text: "Kysely's query builder: every name is checked against the table's type. Rows in, rows out.",
-    doc: { href: '/docs/queries', label: 'Queries' },
-  },
-  controller: {
-    text: (
-      <>
-        The route binds the note before <code>handle()</code> runs. A missing one is a 404.
-      </>
-    ),
-    doc: { href: '/docs/routing#route-model-binding', label: 'Route model binding' },
-  },
-  route: {
-    text: 'Pages link to routes by name. A name that does not exist does not compile.',
-    doc: { href: '/docs/routing', label: 'Routing' },
-  },
-  props: {
-    text: 'The page takes its prop types from the controller that renders it.',
-    doc: { href: '/docs/pages', label: 'Pages' },
-  },
-  form: {
-    text: 'The form knows its method, URL and field types from the route name, so its errors are typed too.',
-    doc: { href: '/docs/forms', label: 'Forms' },
-  },
-};
+const WHERE: Record<ChainStepId, { readonly text: ReactNode; readonly doc: { readonly href: string; readonly label: string } }> =
+  {
+    migration: {
+      text: 'The source of truth. Table types are generated from the migrations, never from a live database.',
+      doc: { href: '/docs/migrations', label: 'Migrations' },
+    },
+    row: {
+      text: 'Every column of the table, typed. Repositories, controllers and pages all use this one type.',
+      doc: { href: '/docs/queries#table-types', label: 'Table types' },
+    },
+    repository: {
+      text: "Kysely's query builder: every name is checked against the table's type. Rows in, rows out.",
+      doc: { href: '/docs/queries', label: 'Queries' },
+    },
+    controller: {
+      text: (
+        <>
+          The route binds the note before <code>handle()</code> runs. A missing one is a 404.
+        </>
+      ),
+      doc: { href: '/docs/routing#route-model-binding', label: 'Route model binding' },
+    },
+    route: {
+      text: 'Pages link to routes by name. A name that does not exist does not compile.',
+      doc: { href: '/docs/routing', label: 'Routing' },
+    },
+    props: {
+      text: 'The page takes its prop types from the controller that renders it.',
+      doc: { href: '/docs/pages', label: 'Pages' },
+    },
+    form: {
+      text: 'The form knows its method, URL and field types from the route name, so its errors are typed too.',
+      doc: { href: '/docs/forms', label: 'Forms' },
+    },
+  };
 
 /**
  * "A typo anywhere is a compile error": one type followed from the migration to the form error. A step bar once hydrated, the steps
@@ -59,7 +60,8 @@ export function ChainSection({ snippets, chain }: Pick<PageProps<ShowLandingCont
               </h2>
             </div>
             <p>
-              The notes table is declared once, in a migration. The same type travels through the repository, the controller, the route name and the page, down to the error under a form field.
+              The notes table is declared once, in a migration. The same type travels through the repository, the controller, the
+              route name and the page, down to the error under a form field.
             </p>
           </div>
           <Tabs

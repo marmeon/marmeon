@@ -6,12 +6,14 @@ import { createHttpKernel } from './kernel.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
 const warnings: { message: string; context: LogContext }[] = [];
+
 class Lines implements Logger {
   debug(): void {}
   info(): void {}
   warn(message: string, context: LogContext = {}): void {
     warnings.push({ message, context });
   }
+
   error(): void {}
   child(): Logger {
     return this;
@@ -25,9 +27,15 @@ async function kernelFor(env: string) {
   vi.stubEnv('NODE_ENV', env);
   warnings.length = 0;
   const application = await createApplication(
-    { root: import.meta.dirname, discover: false, providers: [EncryptionServiceProvider, HttpServiceProvider], modules: [defineModule({ name: 'a', routes: first }), defineModule({ name: 'b', routes: second })] },
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider],
+      modules: [defineModule({ name: 'a', routes: first }), defineModule({ name: 'b', routes: second })],
+    },
     { env: { APP_KEY: generateKey(), NODE_ENV: env }, override: (container) => container.instance(Logger, new Lines()) },
   );
+
   return { application, kernel: createHttpKernel(application) };
 }
 
@@ -37,6 +45,7 @@ describe('createHttpKernel — two routes with the same method and path', () => 
   it('warns once in development, with H15 and both routes, and starts: the first one answers', async () => {
     const { application, kernel } = await kernelFor('development');
     const lines = warnings.filter((line) => line.message.includes('H15'));
+
     expect(lines).toHaveLength(1);
     expect(lines[0]!.message).toContain('GET /notes/:note');
     expect(lines[0]!.message).toContain('GET /notes/:id');
@@ -46,6 +55,7 @@ describe('createHttpKernel — two routes with the same method and path', () => 
 
   it.each(['production', 'test'])('does not warn in %s, and starts the same', async (env) => {
     const { application, kernel } = await kernelFor(env);
+
     expect(warnings.filter((line) => line.message.includes('H15'))).toEqual([]);
     expect(await (await kernel.request('/notes/1')).text()).toBe('first');
     await application.shutdown();

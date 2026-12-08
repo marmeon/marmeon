@@ -13,7 +13,16 @@ export type { IslandOf, IslandProps, IslandResult } from './island.ts';
 export type { LayerResult } from './layer.ts';
 export type { JsonResult } from './json.ts';
 export type { ConflictResult } from './conflict.ts';
-export type { ActionAnswerOf, ActionBodyOf, ActionConflictOf, ActionConflicts, ConflictOf, ActionDataOf, ActionRedirects, CheckActionRouteName } from './action.ts';
+export type {
+  ActionAnswerOf,
+  ActionBodyOf,
+  ActionConflictOf,
+  ActionConflicts,
+  ConflictOf,
+  ActionDataOf,
+  ActionRedirects,
+  CheckActionRouteName,
+} from './action.ts';
 export type {
   AlwaysProp,
   DeferredProp,
@@ -93,7 +102,9 @@ export type CheckViewName<V extends string> = string extends V
       : `'${V}' is not a view — view names are '<module>/<Page>' (modules/<module>/views/<Page>.tsx)`;
 
 /** The routes the browser knows — `routes` of `virtual:marmeon/routes` (the `marmeon()` Vite plugin). */
-export type RouteManifest = Readonly<Record<string, { readonly method: string; readonly path: string; readonly view?: string; readonly localized?: true }>>;
+export type RouteManifest = Readonly<
+  Record<string, { readonly method: string; readonly path: string; readonly view?: string; readonly localized?: true }>
+>;
 
 /**
  * Props every page receives next to its controller's own — the signed-in user, flash messages, validation errors. Declared
@@ -127,7 +138,9 @@ export type CheckFlashKey<K extends string> = string extends K
  * so it fires exactly once: never again for a partial reload, Back/Forward or a page shown from memory, and twice for the
  * same message flashed twice (two saves, two toasts).
  */
-export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown ? { readonly id: string; readonly key: K; readonly data: Serialize<FlashValue<K>> } : never;
+export type FlashMessage<K extends FlashKey = FlashKey> = K extends unknown
+  ? { readonly id: string; readonly key: K; readonly data: Serialize<FlashValue<K>> }
+  : never;
 
 /**
  * What a page knows about itself — the app's view of the page object, as `usePage()` returns it: the protocol fields of the
@@ -196,7 +209,8 @@ export interface Upload {
 }
 
 /** The fields of form data `F` an `upload()` rule takes (their input is an {@link Upload}). */
-export type UploadField<F> = keyof { [K in keyof F & string as [Extract<F[K], Upload>] extends [never] ? never : K]: true } & string;
+export type UploadField<F> = keyof { [K in keyof F & string as [Extract<F[K], Upload>] extends [never] ? never : K]: true } &
+  string;
 
 /** `K` when it is an upload field of form data `F`; otherwise the message the compiler shows as the expected type. */
 export type CheckUploadField<F, K extends string> = string extends K
@@ -204,26 +218,28 @@ export type CheckUploadField<F, K extends string> = string extends K
   : string extends keyof F
     ? K // an untyped form (no generated routes yet): any field
     : K extends UploadField<F>
-    ? K
-    : [UploadField<F>] extends [never]
-      ? `'${K}' is no upload field — this form has none (give a field upload({ maxBytes, mime }) in its request schema)`
-      : `'${K}' is no upload field of this form — its upload fields: ${JoinNames<UploadField<F>>}`;
+      ? K
+      : [UploadField<F>] extends [never]
+        ? `'${K}' is no upload field — this form has none (give a field upload({ maxBytes, mime }) in its request schema)`
+        : `'${K}' is no upload field of this form — its upload fields: ${JoinNames<UploadField<F>>}`;
 
 /** The fields of form data `F` that live validation may check: every top-level field but those named like a secret (`isSensitiveField`). */
 export type LiveField<F> = keyof { [K in keyof F & string as LooksSensitive<K> extends true ? never : K]: true } & string;
 
 /** The explanation when a sensitive field is named for a live validation — shown by the compiler as the expected type. */
-export type SensitiveNeverLive = 'fields that look like a secret (a password, a card detail, a one-time code, a token) are never validated live — they are checked when the form is sent';
+export type SensitiveNeverLive =
+  'fields that look like a secret (a password, a card detail, a one-time code, a token) are never validated live — they are checked when the form is sent';
 
 /**
  * `K` when live validation may check it in form data `F`; otherwise the message the compiler shows: a sensitive field, or a
  * field the form does not have (with the ones it has).
  */
-export type CheckLiveField<F, K extends string> = K extends LiveField<F>
-  ? K
-  : K extends keyof F
-    ? `'${K}' — ${SensitiveNeverLive}`
-    : `'${K}' is not a field of this form — it has ${JoinNames<LiveField<F>>}`;
+export type CheckLiveField<F, K extends string> =
+  K extends LiveField<F>
+    ? K
+    : K extends keyof F
+      ? `'${K}' — ${SensitiveNeverLive}`
+      : `'${K}' is not a field of this form — it has ${JoinNames<LiveField<F>>}`;
 
 /**
  * What the server resolved of an island while rendering the page — streamed into the document inside the island's

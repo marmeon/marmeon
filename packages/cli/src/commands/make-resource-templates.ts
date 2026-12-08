@@ -31,7 +31,10 @@ export function resourceFiles(n: ResourceNames, stamp: string): Map<string, stri
     ['routes.ts', ROUTES(n)],
     [`migrations/${stamp}_create_${n.table}_table.ts`, MIGRATION(n)],
     [`${n.name}Repository.ts`, REPOSITORY(n)],
-    [`policies/${n.name}Policy.ts`, POLICY(`${n.name}Policy`, `Row<'${n.table}'>`, "import type { Row } from '@marmeon/database';")],
+    [
+      `policies/${n.name}Policy.ts`,
+      POLICY(`${n.name}Policy`, `Row<'${n.table}'>`, "import type { Row } from '@marmeon/database';"),
+    ],
     [`controllers/List${n.plural}Controller.ts`, LIST(n)],
     [`controllers/Create${n.name}Controller.ts`, CREATE(n)],
     [`controllers/Store${n.name}Controller.ts`, STORE(n)],

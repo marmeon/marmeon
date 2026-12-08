@@ -71,26 +71,30 @@ const en = {
     back: 'Back to your profile',
     sent: 'A new verification link is on its way.',
     verified: 'Your e-mail address is verified.',
-    needed_for_factors: 'Confirm your e-mail address first: a second factor or a passkey can be added only to a confirmed address.',
+    needed_for_factors:
+      'Confirm your e-mail address first: a second factor or a passkey can be added only to a confirmed address.',
     wrong_account: 'This verification link is not for your account.',
   },
   // Private registration: the link to a new address.
   email_change: {
     wrong_account: 'This link is for another account. Sign in with that one, then open the link again.',
-    invalid: 'This link no longer works — it was used, a newer one replaced it, or it expired. Change your address again on the security page.',
+    invalid:
+      'This link no longer works — it was used, a newer one replaced it, or it expired. Change your address again on the security page.',
     taken: 'Another account uses this address by now. Your address stays as it was.',
     done: 'Your e-mail address is now {email}.',
   },
   two_factor: {
     title: 'Two-factor authentication',
-    intro: 'Besides your password, sign in with a code from an authenticator app on your phone. Recovery codes help when the phone is gone.',
+    intro:
+      'Besides your password, sign in with a code from an authenticator app on your phone. Recovery codes help when the phone is gone.',
     challenge_title: 'Two-factor authentication',
     challenge_intro: 'Enter the code your authenticator app shows.',
     verify_title: 'Verify your second factor',
     verify_passkey_intro: 'Confirm with a passkey to open this page.',
     verify_intro: 'Enter the code your authenticator app shows to open this page.',
     sensitive_title: 'A page behind a second factor',
-    sensitive_intro: 'You proved your second factor recently, so this page is open. Pages like it ask for a code again after 15 minutes.',
+    sensitive_intro:
+      'You proved your second factor recently, so this page is open. Pages like it ask for a code again after 15 minutes.',
     recovery_intro: 'Enter one of your recovery codes. Each works once.',
     code: 'Code',
     recovery_code: 'Recovery code',
@@ -135,7 +139,8 @@ const en = {
   },
   passkeys: {
     title: 'Passkeys',
-    intro: 'A passkey signs you in with your fingerprint, face or device PIN instead of a password. It also works as the second step after your password.',
+    intro:
+      'A passkey signs you in with your fingerprint, face or device PIN instead of a password. It also works as the second step after your password.',
     unsupported: 'This browser cannot use passkeys.',
     sign_in: 'Sign in with a passkey',
     use: 'Use a passkey',
@@ -146,7 +151,8 @@ const en = {
     removed: 'Passkey removed.',
     none: 'You have no passkeys yet.',
     add_heading: 'Add a passkey',
-    add_notice: 'Adding your first passkey turns on two-factor authentication and signs out your other devices. API tokens keep working.',
+    add_notice:
+      'Adding your first passkey turns on two-factor authentication and signs out your other devices. API tokens keep working.',
     name: 'Name (so you can tell them apart)',
     name_default: 'My device',
     password: 'Password',
@@ -165,7 +171,8 @@ const en = {
     rename: 'Rename',
     save: 'Save',
     remove: 'Remove',
-    last_factor_note: 'This is your last second factor. Removing it turns two-factor authentication off and deletes your recovery codes.',
+    last_factor_note:
+      'This is your last second factor. Removing it turns two-factor authentication off and deletes your recovery codes.',
     remove_password: 'Password (needed for your last factor)',
     codes_heading: 'Your recovery codes',
     codes_intro: 'Save these codes somewhere safe now — they will not be shown again. Each works once.',
@@ -190,7 +197,8 @@ const en = {
     // With AUTH_PRIVATE_REGISTRATION=false: the new address is the account's at once.
     email_changed: 'E-mail address changed. Please confirm the new one — we sent you a link.',
     // Private registration: a new address is pending until the link sent to it is clicked.
-    email_change_sent: 'We sent a link to the new address. Your address changes once you click it there — within 60 minutes, signed in.',
+    email_change_sent:
+      'We sent a link to the new address. Your address changes once you click it there — within 60 minutes, signed in.',
     email_pending: 'Waiting for confirmation: {email}. Until the link we sent there is clicked, your address stays {current}.',
     password_heading: 'Change password',
     current_password: 'Current password',
@@ -198,8 +206,9 @@ const en = {
     repeat_password: 'Repeat the new password',
     change_password: 'Change password',
     password_changed: 'Password changed. You were signed out everywhere else.',
-    sign_ins_heading: 'Where you\'re signed in',
-    sign_ins_intro: 'Every browser that is signed in to your account, this one first. Signing one out takes effect on its next request.',
+    sign_ins_heading: "Where you're signed in",
+    sign_ins_intro:
+      'Every browser that is signed in to your account, this one first. Signing one out takes effect on its next request.',
     sign_ins_current: 'This browser',
     sign_ins_unknown_browser: 'Unknown browser',
     sign_ins_unknown_system: 'Unknown system',
@@ -210,7 +219,8 @@ const en = {
     sign_ins_ended: 'Signed out.',
     sign_ins_use_logout: 'Use “Sign out” in the menu for this browser.',
     devices_heading: 'Other devices',
-    devices_intro: 'Signs you out everywhere else — other browsers, and “Keep me signed in” on other devices. This one stays signed in.',
+    devices_intro:
+      'Signs you out everywhere else — other browsers, and “Keep me signed in” on other devices. This one stays signed in.',
     devices_password: 'Password',
     devices_submit: 'Sign out other devices',
     devices_done: 'Signed out on all other devices.',
@@ -265,7 +275,8 @@ const en = {
     token_name: 'Name the token.',
     token_abilities: 'Pick what the token may do.',
     throttled: 'Too many attempts. Please try again in {seconds, plural, one {# second} other {# seconds}}.',
-    throttled_account: 'Too many password checks for this account. Please try again in {seconds, plural, one {# second} other {# seconds}}, or sign in again with your password if you signed in without it.',
+    throttled_account:
+      'Too many password checks for this account. Please try again in {seconds, plural, one {# second} other {# seconds}}, or sign in again with your password if you signed in without it.',
   },
   mail: {
     hello: 'Hello {name},',
@@ -275,7 +286,8 @@ const en = {
       preview: 'A link to choose a new password',
       intro: 'someone — hopefully you — asked to reset the password of your account.',
       button: 'Choose a new password',
-      outro: 'The link works once, for {minutes} minutes. If you did not ask for it, ignore this mail: your password stays as it is.',
+      outro:
+        'The link works once, for {minutes} minutes. If you did not ask for it, ignore this mail: your password stays as it is.',
     },
     verify: {
       subject: 'Confirm your e-mail address',
@@ -311,7 +323,8 @@ const en = {
     email_in_use: {
       subject: 'Someone wanted to use your e-mail address',
       preview: 'Nothing has changed for your account',
-      intro: 'someone signed in to another account asked to change its e-mail address to this one — yours. Your account keeps it; nothing has changed.',
+      intro:
+        'someone signed in to another account asked to change its e-mail address to this one — yours. Your account keeps it; nothing has changed.',
       outro: 'There is nothing to do. If you see this mail again and again, let us know.',
     },
     email_changed: {
@@ -324,24 +337,30 @@ const en = {
     lockout: {
       subject: 'Your account stopped taking passwords',
       preview: 'Too many failed sign-ins in a day',
-      intro: 'there were 100 failed sign-ins to your account within a day, so it takes no more passwords for now. Choose a new password to get in again:',
+      intro:
+        'there were 100 failed sign-ins to your account within a day, so it takes no more passwords for now. Choose a new password to get in again:',
       button: 'Reset your password',
       passkey: 'If you have a passkey, it still works:',
-      outro: 'If the failed sign-ins were not yours, someone is guessing your password: choose a long one nobody can guess. If they were, a password reset ends the pause.',
+      outro:
+        'If the failed sign-ins were not yours, someone is guessing your password: choose a long one nobody can guess. If they were, a password reset ends the pause.',
     },
     sign_in: {
       remember_reused: {
         subject: 'An old or altered “Keep me signed in” cookie of your account was sent',
         preview: 'Your sessions were ended as a precaution',
-        intro: 'an old or altered “Keep me signed in” cookie of your account was sent. A browser that followed every renewal would not send one, so the cookie may have been copied.',
+        intro:
+          'an old or altered “Keep me signed in” cookie of your account was sent. A browser that followed every renewal would not send one, so the cookie may have been copied.',
         ended: 'All your sessions were ended, and “Keep me signed in” was turned off on all your devices.',
-        not_ended: '“Keep me signed in” was turned off on all your devices. Browsers that are signed in right now stay signed in until they sign out or their session runs out.',
+        not_ended:
+          '“Keep me signed in” was turned off on all your devices. Browsers that are signed in right now stay signed in until they sign out or their session runs out.',
         from: ', from {ip}',
         with: ', with {device}',
-        details: 'It was sent on {at}{from}{with}. Usually that means someone holds a copy of the cookie; a browser of yours can also send an old one when a page did not finish loading as it was renewed. We cannot tell which.',
+        details:
+          'It was sent on {at}{from}{with}. Usually that means someone holds a copy of the cookie; a browser of yours can also send an old one when a page did not finish loading as it was renewed. We cannot tell which.',
         device: '{browser} on {system}',
         outro: 'Sign in again. If this was not you, or you share this computer, change your password now.',
-        outro_not_ended: 'If this was not you, or you share this computer, change your password now and sign out of every browser you do not know.',
+        outro_not_ended:
+          'If this was not you, or you share this computer, change your password now and sign out of every browser you do not know.',
       },
     },
     new_sign_in: {

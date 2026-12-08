@@ -13,7 +13,9 @@ export function checkTimeZone(timeZone: string, where: string): string {
   try {
     return Temporal.Now.zonedDateTimeISO(timeZone).timeZoneId;
   } catch {
-    throw new ScheduleError(withCode('Q5', `${where}: "${timeZone}" is not a time zone — use an IANA name like Europe/Berlin or UTC.`));
+    throw new ScheduleError(
+      withCode('Q5', `${where}: "${timeZone}" is not a time zone — use an IANA name like Europe/Berlin or UTC.`),
+    );
   }
 }
 
@@ -22,7 +24,14 @@ function zoned(time: number, timeZone: string): Temporal.ZonedDateTime {
 }
 
 function wall(value: Temporal.ZonedDateTime | Temporal.PlainDateTime): WallTime {
-  return { year: value.year, month: value.month, day: value.day, hour: value.hour, minute: value.minute, weekday: value.dayOfWeek % 7 };
+  return {
+    year: value.year,
+    month: value.month,
+    day: value.day,
+    hour: value.hour,
+    minute: value.minute,
+    weekday: value.dayOfWeek % 7,
+  };
 }
 
 /**
@@ -37,19 +46,28 @@ function wall(value: Temporal.ZonedDateTime | Temporal.PlainDateTime): WallTime 
  */
 export function isDue(expression: CronExpression, minute: number, timeZone: string): boolean {
   const now = zoned(minute, timeZone);
+
   if (expression.hourRestricted) {
     // The second pass of a repeated hour: this local time happened an hour ago already.
     const first = now.toPlainDateTime().toZonedDateTime(timeZone, { disambiguation: 'earlier' });
+
     if (first.epochMilliseconds !== now.epochMilliseconds) return false;
   }
+
   if (expression.matches(wall(now))) return true;
   // Right after the clocks went forward: the local minutes that were skipped count as now.
   const before = zoned(minute - MINUTE, timeZone).toPlainDateTime();
   const current = now.toPlainDateTime();
+
   if (Temporal.PlainDateTime.compare(before.add({ minutes: 1 }), current) >= 0) return false;
-  for (let skipped = before.add({ minutes: 1 }); Temporal.PlainDateTime.compare(skipped, current) < 0; skipped = skipped.add({ minutes: 1 })) {
+  for (
+    let skipped = before.add({ minutes: 1 });
+    Temporal.PlainDateTime.compare(skipped, current) < 0;
+    skipped = skipped.add({ minutes: 1 })
+  ) {
     if (expression.matches(wall(skipped))) return true;
   }
+
   return false;
 }
 
@@ -60,16 +78,20 @@ export function isDue(expression: CronExpression, minute: number, timeZone: stri
  */
 export function* dueMinutes(expression: CronExpression, from: number, to: number, timeZone: string): Generator<number> {
   let minute = minuteOf(from);
+
   while (minute <= to) {
     const now = zoned(minute, timeZone);
+
     // (Never right after a clock change: the minutes it skipped may be due now.)
     if (!expression.matchesHour(wall(now)) && zoned(minute - MINUTE, timeZone).offsetNanoseconds === now.offsetNanoseconds) {
       // Not this local hour: on to the next local hour or quarter hour of UTC, whichever comes first.
       const toNextHour = 60 - now.minute;
       const toNextQuarter = 15 - ((minute / MINUTE) % 15);
+
       minute += Math.min(toNextHour, toNextQuarter) * MINUTE;
       continue;
     }
+
     if (isDue(expression, minute, timeZone)) yield minute;
     minute += MINUTE;
   }
@@ -77,14 +99,18 @@ export function* dueMinutes(expression: CronExpression, from: number, to: number
 
 /** The next minute after `after` in which the task is due — looking ahead at most `days` days. */
 export function nextDue(expression: CronExpression, after: number, timeZone: string, days = 400): number | undefined {
-  for (const minute of dueMinutes(expression, minuteOf(after) + MINUTE, minuteOf(after) + days * 24 * 60 * MINUTE, timeZone)) return minute;
+  for (const minute of dueMinutes(expression, minuteOf(after) + MINUTE, minuteOf(after) + days * 24 * 60 * MINUTE, timeZone))
+    return minute;
+
   return undefined;
 }
 
 /** The last minute from `from` up to and including `to` in which the task was due. */
 export function lastDue(expression: CronExpression, from: number, to: number, timeZone: string): number | undefined {
   let last: number | undefined;
+
   for (const minute of dueMinutes(expression, from, to, timeZone)) last = minute;
+
   return last;
 }
 
@@ -92,6 +118,7 @@ export function lastDue(expression: CronExpression, from: number, to: number, ti
 export function formatMinute(minute: number, timeZone: string): string {
   const time = zoned(minute, timeZone);
   const pad = (n: number) => String(n).padStart(2, '0');
+
   return `${time.year}-${pad(time.month)}-${pad(time.day)} ${pad(time.hour)}:${pad(time.minute)}`;
 }
 

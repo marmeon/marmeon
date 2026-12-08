@@ -25,11 +25,13 @@ const SIGNATURE = /^[A-Za-z0-9_-]*$/;
 function objectOf(part: string): Record<string, unknown> | undefined {
   if (!PART.test(part)) return undefined;
   let value: unknown;
+
   try {
     value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(part, 'base64url')));
   } catch {
     return undefined;
   }
+
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 }
 
@@ -49,30 +51,41 @@ const isNumber = (value: unknown): value is number => typeof value === 'number' 
 export function checkIdToken(token: string, expected: IdTokenExpectations): Result<IdTokenClaims, { readonly kind: string }> {
   const refuse = (reason: string): Result<never, { readonly kind: string }> => err({ kind: reason });
   const parts = token.split('.');
+
   if (parts.length !== 3 || !SIGNATURE.test(parts[2]!)) return refuse('form');
   // The header is parsed to be sure it is a token, and read for nothing.
   if (objectOf(parts[0]!) === undefined) return refuse('header');
   const payload = objectOf(parts[1]!);
+
   if (payload === undefined) return refuse('payload');
   const { iss, sub, aud, azp, exp, iat, nbf, nonce } = payload;
 
   if (typeof iss !== 'string') return refuse('iss');
   let issuers: unknown;
+
   try {
     issuers = expected.issuers(Object.freeze({ ...payload }));
   } catch {
     return refuse('iss');
   }
+
   if (!Array.isArray(issuers) || !issuers.includes(iss)) return refuse('iss');
   if (typeof sub !== 'string' || sub.length < 1 || sub.length > MAX_SUB) return refuse('sub');
 
   const audiences: unknown = Array.isArray(aud) ? aud : [aud];
-  if (!Array.isArray(audiences) || !audiences.every((entry) => typeof entry === 'string') || !audiences.includes(expected.clientId)) return refuse('aud');
+
+  if (
+    !Array.isArray(audiences) ||
+    !audiences.every((entry) => typeof entry === 'string') ||
+    !audiences.includes(expected.clientId)
+  )
+    return refuse('aud');
   // Several audiences: the token is also meant for others, so it must say which party it was issued to.
   if (audiences.length > 1 && azp === undefined) return refuse('azp');
   if (azp !== undefined && azp !== expected.clientId) return refuse('azp');
 
   const now = expected.now / 1000;
+
   if (!isNumber(exp) || exp <= now - TOLERANCE) return refuse('exp');
   if (!isNumber(iat) || iat > now + TOLERANCE) return refuse('iat');
   if (nbf !== undefined && (!isNumber(nbf) || nbf > now + TOLERANCE)) return refuse('nbf');

@@ -16,6 +16,11 @@ export class LabChatNotification implements Notification<'user'> {
 
   /** The text stays as typed: what a provider would read as a mention or a link is the driver's to neutralise. */
   toChat(_user: unknown, data: NotificationData<typeof LabChatNotification>): ChatMessage {
-    return { to: LAB_CHAT_DESTINATION, title: 'A message from the lab', text: data.message, links: [{ label: 'Marmeon', url: 'https://marmeon.com' }] };
+    return {
+      to: LAB_CHAT_DESTINATION,
+      title: 'A message from the lab',
+      text: data.message,
+      links: [{ label: 'Marmeon', url: 'https://marmeon.com' }],
+    };
   }
 }

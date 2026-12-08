@@ -176,7 +176,7 @@ export interface FormField {
     readonly name: string;
 }
 // FormFieldsOf
-export type FormFieldsOf<N extends string> = [MethodOf<N>] extends ['get'] ? QueryFieldsOf<N> : RouteFormFields<N> extends Record<string, unknown> ? (string extends keyof RouteFormFields<N> ? {} : RouteFormFields<N>) : RouteFormFields<N>;
+export type FormFieldsOf<N extends string> = [MethodOf<N>] extends ['get'] ? QueryFieldsOf<N> : RouteFormFields<N> extends Record<string, unknown> ? string extends keyof RouteFormFields<N> ? {} : RouteFormFields<N> : RouteFormFields<N>;
 // FormHandle
 export interface Form<T> extends FormState<FormFields<T>, ControllerConflictOf<T>> {
     submit(method: VisitMethod, url: string, options?: FormSubmitOptions<ControllerConflictOf<T>>): Promise<void>;
@@ -602,7 +602,7 @@ export interface WhenVisibleProps<T = unknown> {
     children?: ReactNode | (() => ReactNode);
 }
 // createMarmeonApp
-export declare function createMarmeonApp({ resolve, rootId, title, routes, layout, messages, progress, layer, confirm, tabSync, viewTransition, onRecoverableError }: CreateMarmeonAppOptions): Promise<void>;
+export declare function createMarmeonApp({ resolve, rootId, title, routes, layout, messages, progress, layer, confirm, tabSync, viewTransition, onRecoverableError, }: CreateMarmeonAppOptions): Promise<void>;
 // progressBar
 export { progressBar } from '@marmeon/http/client';
 // resolveModulePages
@@ -763,7 +763,7 @@ interface ImageBase extends ImageAttributes {
     priority?: boolean;
 }
 // IncludableName
-type IncludableName<F> = Extract<FieldName<F>, string> extends infer N ? (N extends string ? (LooksLikePassword<N> extends true ? never : N) : never) : never;
+type IncludableName<F> = Extract<FieldName<F>, string> extends infer N ? N extends string ? LooksLikePassword<N> extends true ? never : N : never : never;
 // Instance
 type Instance<C> = C extends abstract new (...args: never) => infer I ? I : never;
 // Instance (2)
@@ -852,7 +852,7 @@ type NumberRuleInput = number | `${number}`;
 type PageModules = Record<string, () => Promise<unknown>>;
 // PairedValue
 type PairedValue<V, O, Missing extends boolean = TakesMissing<V>> = unknown extends V ? V : [NonNullable<V>] extends [never] ? V : [NonNullable<V>] extends [BooleanRuleInput | NumberRuleInput] ? FormValue<V, true, Missing> : V extends Primitive | Upload | ((...args: never) => unknown) ? V : V extends readonly unknown[] ? {
-    [P in keyof V]: PairedValue<V[P], NonNullable<O> extends readonly unknown[] ? (P extends keyof NonNullable<O> ? NonNullable<O>[P] : NonNullable<O>[number]) : never>;
+    [P in keyof V]: PairedValue<V[P], NonNullable<O> extends readonly unknown[] ? P extends keyof NonNullable<O> ? NonNullable<O>[P] : NonNullable<O>[number] : never>;
 } : SchemaFields<V, NonNullable<O>>;
 // ParamsMissing
 type ParamsMissing<N extends string> = `'${N}' takes route parameters — pass them as useForm('${N}', initial, { params })`;
@@ -909,7 +909,7 @@ type QueryOption<N extends string> = MethodOf<N> extends 'get' ? {
 // QueryStateOf
 type QueryStateOf<N extends string> = [RouteQueryOf<N>] extends [never] ? Record<string, unknown> : RouteQueryOf<N>;
 // Reenters
-type Reenters<T, Seen> = Seen extends unknown ? ((<G>() => G extends T ? 1 : 2) extends <G>() => (G extends Seen ? 1 : 2) ? true : never) : never;
+type Reenters<T, Seen> = Seen extends unknown ? (<G>() => G extends T ? 1 : 2) extends <G>() => (G extends Seen ? 1 : 2) ? true : never : never;
 // RouteFormOf
 type RouteFormOf<N extends string> = FormOf<Instance<ControllerOf<N>>>;
 // RouteFormOutputOf

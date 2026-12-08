@@ -56,28 +56,48 @@ const ownMails = (user: User, t: Translator): Mailable[] => [
   new LockoutMail(user, LINK, LINK, t),
   new NewSignInMail(user, { at: new Date().toISOString(), ip: null, browser: null }, LINK, t),
   new ResetPasswordMail(user, LINK, 60, t),
-  new SignInMail(user, { kind: 'remember_reused', at: new Date().toISOString(), ip: null, userAgent: null, sessionsEnded: true }, t),
+  new SignInMail(
+    user,
+    { kind: 'remember_reused', at: new Date().toISOString(), ip: null, userAgent: null, sessionsEnded: true },
+    t,
+  ),
   new WelcomeMail(user, LINK, t),
 ];
 
 describe('a sign-up with a stranger’s address', () => {
   it('puts nothing of its name into the mails that address gets — the verification link, a reset link, the note on a second sign-up, the welcome', async () => {
     const register = (name: string) =>
-      app.post('/register', { form: { name, email: 'victim@example.com', password: 'orbital mechanics', password_confirmation: 'orbital mechanics' } }).assertRedirect('/register/sent');
+      app
+        .post('/register', {
+          form: { name, email: 'victim@example.com', password: 'orbital mechanics', password_confirmation: 'orbital mechanics' },
+        })
+        .assertRedirect('/register/sent');
     await register(NAME);
     await app.post('/forgot-password', { form: { email: 'victim@example.com' } });
     await register('Someone Else');
     await app.queue.work();
 
-    const mails = [...app.mail.queued(VerifyEmailMail), ...app.mail.queued(ResetPasswordMail), ...app.mail.queued(AccountExistsMail), ...app.mail.sent(WelcomeMail)];
-    expect(mails.map(({ mail }) => mail.constructor.name)).toEqual(['VerifyEmailMail', 'ResetPasswordMail', 'AccountExistsMail', 'WelcomeMail']);
+    const mails = [
+      ...app.mail.queued(VerifyEmailMail),
+      ...app.mail.queued(ResetPasswordMail),
+      ...app.mail.queued(AccountExistsMail),
+      ...app.mail.sent(WelcomeMail),
+    ];
+    expect(mails.map(({ mail }) => mail.constructor.name)).toEqual([
+      'VerifyEmailMail',
+      'ResetPasswordMail',
+      'AccountExistsMail',
+      'WelcomeMail',
+    ]);
     for (const { message } of mails) expectNameless(message, 'victim@example.com');
   });
 });
 
 describe('the mails to the account’s own address', () => {
   it('name an account whose address is not confirmed nowhere', async () => {
-    const user = await app.factory(UserFactory).create({ name: NAME, email: 'victim@example.com', email_verified_at: null, first_verified_at: null });
+    const user = await app
+      .factory(UserFactory)
+      .create({ name: NAME, email: 'victim@example.com', email_verified_at: null, first_verified_at: null });
     const t = app.make(Translators).for('en');
     for (const mail of ownMails(user, t)) expectNameless(await app.make(Mailer).send(mail), 'victim@example.com');
   });
@@ -92,7 +112,10 @@ describe('the mails to the account’s own address', () => {
     const user = await app.factory(UserFactory).create({ name: NAME, email: 'kj@example.com' });
     const t = app.make(Translators).for('en');
     expectNameless(await app.make(Mailer).send(new VerifyEmailMail(user, LINK, t)), 'kj@example.com');
-    expectNameless(await app.make(Mailer).send(new ConfirmNewEmailMail(user, 'victim@example.com', LINK, t)), 'victim@example.com');
+    expectNameless(
+      await app.make(Mailer).send(new ConfirmNewEmailMail(user, 'victim@example.com', LINK, t)),
+      'victim@example.com',
+    );
   });
 });
 
@@ -101,7 +124,10 @@ describe('the note to the old address after a change', () => {
     const login = await app.post('/login', { form: { email: user.email, password: 'password' } }).assertRedirect('/users/me');
     const changed = await app
       .withCookie(SESSION, login.cookie(SESSION)!)
-      .put('/settings/email', { form: { current_password: 'password', email }, headers: { referer: 'http://localhost/settings/security' } })
+      .put('/settings/email', {
+        form: { current_password: 'password', email },
+        headers: { referer: 'http://localhost/settings/security' },
+      })
       .assertRedirect('/settings/security');
     return changed.cookie(SESSION) ?? login.cookie(SESSION)!;
   };
@@ -113,7 +139,10 @@ describe('the note to the old address after a change', () => {
     const [confirm] = app.mail.queued(ConfirmNewEmailMail);
     expectNameless(confirm!.message, 'new@example.com', 'Ada Lovelace');
     const link = new URL(/https?:\/\/\S+\/email\/change\/\S+(?=\))/.exec(confirm!.message.text)![0]);
-    await app.withCookie(SESSION, cookie).get(link.pathname + link.search).assertRedirect('/users/me');
+    await app
+      .withCookie(SESSION, cookie)
+      .get(link.pathname + link.search)
+      .assertRedirect('/users/me');
     const [note] = app.mail.queued(EmailChangedMail);
     expectNamed(note!.message, 'ada@example.com', 'Ada Lovelace');
   });
@@ -135,7 +164,9 @@ describe('the note to the old address after a change', () => {
     });
 
     it('does not name it at an old address that was never confirmed', async () => {
-      const squatter = await app.factory(UserFactory).create({ name: NAME, email: 'victim@example.com', email_verified_at: null, first_verified_at: null });
+      const squatter = await app
+        .factory(UserFactory)
+        .create({ name: NAME, email: 'victim@example.com', email_verified_at: null, first_verified_at: null });
       await change(squatter, 'elsewhere@example.com');
       const [note] = app.mail.queued(EmailChangedMail);
       expectNameless(note!.message, 'victim@example.com');
@@ -146,7 +177,7 @@ describe('the note to the old address after a change', () => {
 });
 
 describe('a name and a link in the views of the mails', () => {
-  it('arrive escaped in every mail to the account\'s own address: markup in the name is text, a quote cannot leave an attribute', async () => {
+  it("arrive escaped in every mail to the account's own address: markup in the name is text, a quote cannot leave an attribute", async () => {
     const hostile = '<img src=x> "q"';
     const link = 'http://localhost/reset?token=a"onmouseover="x&email=ada%40example.com';
     const user = await app.factory(UserFactory).create({ name: hostile, email: 'ada@example.com' });

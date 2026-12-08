@@ -15,6 +15,7 @@ async function storeOf(app: Application): Promise<DevtoolsStore> {
   if (app.container.has(DevtoolsStore)) return app.container.make(DevtoolsStore);
   const development = app.container.make(DevtoolsConfig).environment === 'development';
   const { storage } = resolveOptions(development ? await loadDevtoolsOptions(app.root) : {}, app.root);
+
   return new FileDevtoolsStore({ directory: storage.path, maxBytes: storage.maxBytes, maxAgeHours: storage.maxAgeHours });
 }
 
@@ -36,8 +37,10 @@ export class DevtoolsClearCommand {
   async handle({ output }: CommandInput): Promise<number> {
     const store = await storeOf(this.#app);
     const { bytes, files } = await store.usage();
+
     await store.clear();
     output.success(`Removed the devtools' entries (${files} ${files === 1 ? 'file' : 'files'}, ${megabytes(bytes)}).`);
+
     return 0;
   }
 }
@@ -57,7 +60,11 @@ export class DevtoolsPruneCommand {
     const store = await storeOf(this.#app);
     const { files, bytes } = await store.prune();
     const usage = await store.usage();
-    output.success(`Pruned ${files} ${files === 1 ? 'file' : 'files'} (${megabytes(bytes)}); ${usage.files} left (${megabytes(usage.bytes)}).`);
+
+    output.success(
+      `Pruned ${files} ${files === 1 ? 'file' : 'files'} (${megabytes(bytes)}); ${usage.files} left (${megabytes(usage.bytes)}).`,
+    );
+
     return 0;
   }
 }
@@ -72,21 +79,27 @@ function typesOf(value: string | undefined): EntryType[] | undefined {
   if (value === undefined) return undefined;
   const types = value.split(',').map((type) => type.trim());
   const unknown = types.filter((type) => !(ENTRY_TYPES as readonly string[]).includes(type));
+
   if (unknown.length > 0 || types.length === 0) {
     throw new CommandArgumentsError(`--type takes a comma-separated list of: ${ENTRY_TYPES.join(', ')}.`);
   }
+
   return types as EntryType[];
 }
 
 function limitOf(value: string | undefined): number {
   if (value === undefined) return DEFAULT_LIST_LIMIT;
   const limit = /^\d{1,4}$/.test(value) ? Number(value) : 0;
-  if (limit < 1 || limit > MAX_LIST_LIMIT) throw new CommandArgumentsError(`--limit takes a whole number from 1 to ${MAX_LIST_LIMIT}.`);
+
+  if (limit < 1 || limit > MAX_LIST_LIMIT)
+    throw new CommandArgumentsError(`--limit takes a whole number from 1 to ${MAX_LIST_LIMIT}.`);
+
   return limit;
 }
 
 function stringOption(options: CommandInput['options'], name: string): string | undefined {
   const value = options[name];
+
   return typeof value === 'string' ? value : undefined;
 }
 
@@ -116,22 +129,36 @@ function plain(value: unknown): Record<string, unknown> {
 function shown(raw: unknown, redactor: Redactor): AnyEntry | undefined {
   const entry = plain(raw);
   const type = entry.type;
-  if (typeof type !== 'string' || !(ENTRY_TYPES as readonly string[]).includes(type) || typeof entry.at !== 'number' || Number.isNaN(new Date(entry.at).getTime())) return undefined;
+
+  if (
+    typeof type !== 'string' ||
+    !(ENTRY_TYPES as readonly string[]).includes(type) ||
+    typeof entry.at !== 'number' ||
+    Number.isNaN(new Date(entry.at).getTime())
+  )
+    return undefined;
   // Without an id that works as `--before`, an entry could not be continued from.
   const id = identifierOf(entry.id);
+
   if (id === null) return undefined;
   let content = plain(entry.content);
+
   if (type === 'mail') {
     const { html, ...rest } = content;
+
     content = content.text === undefined && html !== undefined ? content : rest;
   }
+
   const safe = plain(redactor.value(content));
+
   // The recorder replaces a statement's parameters on secret columns; a store written past it may not have.
-  if (type === 'query' && content.sensitive === true && Array.isArray(safe.parameters)) safe.parameters = safe.parameters.map(() => '[redacted]');
+  if (type === 'query' && content.sensitive === true && Array.isArray(safe.parameters))
+    safe.parameters = safe.parameters.map(() => '[redacted]');
   const tags = (Array.isArray(entry.tags) ? entry.tags : [])
     .filter((tag): tag is string => typeof tag === 'string')
     .slice(0, MAX_TAGS)
     .map((tag) => redactor.text(tag.slice(0, MAX_TAG_CHARS)));
+
   return {
     id,
     type,
@@ -148,6 +175,7 @@ function shown(raw: unknown, redactor: Redactor): AnyEntry | undefined {
 function summaryOf(entry: AnyEntry): string {
   const text = (value: unknown): string => (typeof value === 'string' || typeof value === 'number' ? String(value) : '');
   let line: string;
+
   switch (entry.type) {
     case 'request':
       line = [text(entry.content.method), text(entry.content.path), text(entry.content.status)].join(' ');
@@ -186,7 +214,9 @@ function summaryOf(entry: AnyEntry): string {
       line = `${text(entry.content.level)} ${text(entry.content.message)}`;
       break;
   }
+
   const flat = line.replace(/\s+/g, ' ').trim();
+
   return flat.length > 100 ? `${flat.slice(0, 97)}...` : flat;
 }
 
@@ -229,9 +259,13 @@ export class DevtoolsListCommand {
     // The store pages without them, and the pages are read until `limit` entries match or the store ends.
     const term = search === undefined || search === '' ? undefined : search.toLowerCase();
     const start = before === undefined ? undefined : await store.get(before);
+
     if (before !== undefined && !start) {
-      throw new CommandArgumentsError('--before names no entry in the store (it was pruned, or it is past the age limit). Leave it out to start with the newest.');
+      throw new CommandArgumentsError(
+        '--before names no entry in the store (it was pruned, or it is past the age limit). Leave it out to start with the newest.',
+      );
     }
+
     const filters = { ...(type ? { type } : {}), ...(requestId === undefined ? {} : { requestId }) };
     const entries: AnyEntry[] = [];
     const sources: unknown[] = [];
@@ -244,23 +278,29 @@ export class DevtoolsListCommand {
     let lastId: string | null = null;
     // A page must lie behind the cursor: a store restarts at the newest entry when the cursor was pruned meanwhile.
     const behind = (entry: AnyEntry | undefined) => last === undefined || entry === undefined || newestFirst(entry, last) > 0;
+
     reading: while (true) {
       if (scanned >= MAX_SCANNED) {
         // The store may end exactly here: only an entry beyond the window says the cap stopped the scan.
         const ahead = await store.list({ ...filters, ...(cursor === undefined ? {} : { before: cursor }), limit: 1 });
+
         capped = ahead.length > 0 && behind(ahead[0]);
         break;
       }
+
       const page = await store.list({ ...filters, ...(cursor === undefined ? {} : { before: cursor }), limit: PAGE });
+
       if (!behind(page[0])) {
         warnings.push('An entry was pruned while the list was read; run the command again.');
         break;
       }
+
       for (const raw of page) {
         scanned++;
         last = raw;
         lastId = identifierOf(plain(raw).id) ?? lastId;
         const entry = shown(raw, redactor);
+
         if (!entry) continue;
         if (tag !== undefined && !entry.tags.includes(tag)) continue;
         if (term !== undefined && !JSON.stringify(entry).toLowerCase().includes(term)) continue;
@@ -268,35 +308,55 @@ export class DevtoolsListCommand {
         sources.push(raw);
         if (entries.length > limit) break reading;
       }
+
       if (page.length < PAGE) break;
       cursor = last!.id;
     }
+
     const more = entries.length > limit;
+
     if (more) entries.length = limit;
     const truncated = more || capped;
     // Where to continue: after the last entry shown when `limit` stopped the list, after the last one read with a usable id when the cap did.
     const next = capped ? lastId : more ? identifierOf((sources[limit - 1] as AnyEntry).id) : null;
-    if (capped) warnings.push(`Stopped after reading ${MAX_SCANNED} entries; narrow the list with --type or --request, or continue with --before=<next>.`);
+
+    if (capped)
+      warnings.push(
+        `Stopped after reading ${MAX_SCANNED} entries; narrow the list with --type or --request, or continue with --before=<next>.`,
+      );
     const memory = store instanceof MemoryDevtoolsStore;
-    if (memory) warnings.push('The entries are in the memory of the process that recorded them; another process, such as this command, does not see them.');
+
+    if (memory)
+      warnings.push(
+        'The entries are in the memory of the process that recorded them; another process, such as this command, does not see them.',
+      );
 
     if (options.json === true) {
       output.json({
         format: 1,
-        store: { driver: memory ? 'memory' : 'file', path: store instanceof FileDevtoolsStore ? displayPath(this.#app.root, store.directory) : null },
+        store: {
+          driver: memory ? 'memory' : 'file',
+          path: store instanceof FileDevtoolsStore ? displayPath(this.#app.root, store.directory) : null,
+        },
         entries,
         truncated,
         next,
         warnings,
       });
+
       return;
     }
+
     output.table(
       ['TIME', 'TYPE', 'TAGS', 'SUMMARY'],
-      entries.map((entry) => [new Date(entry.at).toISOString(), entry.type, entry.tags.join(','), summaryOf(entry)].map(escapeControls)),
+      entries.map((entry) =>
+        [new Date(entry.at).toISOString(), entry.type, entry.tags.join(','), summaryOf(entry)].map(escapeControls),
+      ),
     );
     output.line();
-    output.line(`${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${truncated && next !== null ? escapeControls(` (more: --before=${next})`) : ''}`);
+    output.line(
+      `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}${truncated && next !== null ? escapeControls(` (more: --before=${next})`) : ''}`,
+    );
     for (const warning of warnings) output.line(escapeControls(warning));
   }
 }
@@ -304,5 +364,6 @@ export class DevtoolsListCommand {
 /** The directory relative to the app, where it lies inside; else as it is. */
 function displayPath(root: string, directory: string): string {
   const path = relative(root, directory);
+
   return path === '' || path.startsWith('..') ? directory : path;
 }

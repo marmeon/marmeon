@@ -1,5 +1,12 @@
 import { Logger, token } from '@marmeon/core';
-import { editableResponse, RequestNonce, type CookieDefaults as CookieDefaultsOptions, type HttpContext, type MiddlewareClass, type Next } from '@marmeon/router';
+import {
+  editableResponse,
+  RequestNonce,
+  type CookieDefaults as CookieDefaultsOptions,
+  type HttpContext,
+  type MiddlewareClass,
+  type Next,
+} from '@marmeon/router';
 
 /**
  * @internal The session and the kernel's: `SESSION_SECURE_COOKIE` decides `Secure` for every cookie. What every cookie of a request gets unless its `set` says otherwise — `@marmeon/session` binds it from its config
@@ -73,24 +80,34 @@ const SLOT = '\u0000';
 /** The policy as header pieces: joined with the nonce per response — or one fixed string when it names none. */
 export function compilePolicy(directives: CspDirectives): { pieces: readonly string[]; usesNonce: boolean } {
   const out: string[] = [];
+
   for (const [key, value] of Object.entries(directives) as [string, readonly CspSource[] | boolean | undefined][]) {
     if (value === undefined || value === false) continue;
-    if (!/^[a-z][a-zA-Z]*$/.test(key)) throw new TypeError(`contentSecurityPolicy(): "${key}" is not a directive (camel-cased, like scriptSrc).`);
+    if (!/^[a-z][a-zA-Z]*$/.test(key))
+      throw new TypeError(`contentSecurityPolicy(): "${key}" is not a directive (camel-cased, like scriptSrc).`);
     const name = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+
     if (value === true) {
       out.push(name);
       continue;
     }
+
     const sources = value.map((source) => {
       if (source === NONCE) return `'nonce-${SLOT}'`;
       if (typeof source !== 'string' || source === '' || /[;,\r\n]/.test(source) || source.includes(SLOT)) {
-        throw new TypeError(`contentSecurityPolicy(): ${JSON.stringify(source)} in ${key} is not a source (no ";", "," or line breaks).`);
+        throw new TypeError(
+          `contentSecurityPolicy(): ${JSON.stringify(source)} in ${key} is not a source (no ";", "," or line breaks).`,
+        );
       }
+
       return source;
     });
+
     out.push(sources.length > 0 ? `${name} ${sources.join(' ')}` : name);
   }
+
   const pieces = out.join('; ').split(SLOT);
+
   return { pieces, usesNonce: pieces.length > 1 };
 }
 
@@ -120,15 +137,23 @@ export function contentSecurityPolicy(options: ContentSecurityPolicyOptions = {}
       // Documents rendered inside need the nonce; a response that turns out to be JSON never makes one.
       if (usesNonce) this.#nonce.want();
       const response = await next();
-      if (!isDocument(response.headers.get('content-type')) || response.headers.has(HEADER) || response.headers.has(REPORT_ONLY_HEADER)) {
+
+      if (
+        !isDocument(response.headers.get('content-type')) ||
+        response.headers.has(HEADER) ||
+        response.headers.has(REPORT_ONLY_HEADER)
+      ) {
         return response;
       }
+
       if (usesNonce) this.#warnIfShared(ctx, response);
       const value = usesNonce ? pieces.join(this.#nonce.value) : fixed;
       // In place when the framework made the document for this request; a copy otherwise (one an app may hand out twice — the
       // nonce is this response's alone —, or with immutable headers).
       const secured = editableResponse(response);
+
       secured.headers.set(header, value);
+
       return secured;
     }
 
@@ -142,7 +167,9 @@ export function contentSecurityPolicy(options: ContentSecurityPolicyOptions = {}
       );
     }
   };
+
   Object.defineProperty(ContentSecurityPolicy, 'name', { value: 'ContentSecurityPolicy' });
+
   return ContentSecurityPolicy;
 }
 
@@ -154,6 +181,7 @@ const DEFAULT_PIECES = compilePolicy(DEFAULT_CSP).pieces;
  */
 export function warnIfSharedNonce(logger: Logger, warned: Set<string>, path: string, response: Response, remedy: string): void {
   const cache = response.headers.get('cache-control')?.toLowerCase() ?? '';
+
   if (!/\bpublic\b|\bs-maxage\b/.test(cache)) return;
   if (warned.has(path) || warned.size > 100) return;
   warned.add(path);
@@ -173,12 +201,15 @@ export function withDefaultPolicy(response: Response, nonce: string, onNonce?: (
   if (!isDocument(response.headers.get('content-type')) || response.headers.has(HEADER)) return response;
   onNonce?.(response);
   const secured = editableResponse(response);
+
   secured.headers.set(HEADER, DEFAULT_PIECES.join(nonce));
+
   return secured;
 }
 
 /** A document a browser runs scripts in: HTML or XHTML — a media type is case-insensitive (`Text/HTML` is HTML too). */
 function isDocument(contentType: string | null): boolean {
   const type = contentType?.split(';')[0]!.trim().toLowerCase();
+
   return type === 'text/html' || type === 'application/xhtml+xml';
 }

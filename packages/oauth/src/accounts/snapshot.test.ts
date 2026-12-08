@@ -22,6 +22,7 @@ describe.runIf(MYSQL_URL !== undefined)('reads that decide, inside a repeatable-
     connections.transaction(
       async () => {
         await connections.get<any>().selectFrom('social_accounts').select('id').execute(); // fixes the snapshot
+
         return body();
       },
       { isolationLevel: 'repeatable read' },
@@ -51,10 +52,16 @@ describe.runIf(MYSQL_URL !== undefined)('reads that decide, inside a repeatable-
 
   it('create() answers taken for an account that was linked after the snapshot, which find() does not see', async () => {
     await inSnapshot(async () => {
-      await other().insertInto('social_accounts').values({ user_id: 1, provider: 'idp', provider_id: 'idp-2', created_at: new Date(), updated_at: new Date() }).execute();
+      await other()
+        .insertInto('social_accounts')
+        .values({ user_id: 1, provider: 'idp', provider_id: 'idp-2', created_at: new Date(), updated_at: new Date() })
+        .execute();
       // Fails closed: the plain read of the snapshot misses the new row, and the insert then meets it.
       expect(await store.find('idp', 'idp-2')).toBeUndefined();
-      expect(await store.create(1 as AuthUserId, marked('link', { id: 'idp-2', provider: 'idp' }, '1'))).toMatchObject({ ok: false, error: { kind: 'taken' } });
+      expect(await store.create(1 as AuthUserId, marked('link', { id: 'idp-2', provider: 'idp' }, '1'))).toMatchObject({
+        ok: false,
+        error: { kind: 'taken' },
+      });
     });
   });
 
@@ -72,6 +79,7 @@ describe.runIf(MYSQL_URL !== undefined)('reads that decide, inside a repeatable-
       await other().deleteFrom('social_accounts').execute();
       w.clock.travel({ minutes: 1 });
       const result = await w.accounts.confirm(marked('confirm', { id: 'idp-1', provider: 'idp' }, '1', w.clock.now() - 1_000));
+
       expect(result).toEqual({ ok: false, error: { kind: 'not-linked' } });
     });
     expect(w.state.proofs).toEqual([]);

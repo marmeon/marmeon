@@ -4,12 +4,14 @@ import { Html, html, raw } from './html.ts';
 describe('html and raw()', () => {
   it('html escapes what it interpolates and makes an Html', () => {
     const made = html`<p>${'<script>'}</p>`;
+
     expect(made).toBeInstanceOf(Html);
     expect(String(made)).toBe('<p>&lt;script&gt;</p>');
   });
 
   it('raw() keeps the markup as given', () => {
     const made = raw('<b>x</b>');
+
     expect(made).toBeInstanceOf(Html);
     expect(String(made)).toBe('<b>x</b>');
   });
@@ -26,6 +28,7 @@ describe('html and raw()', () => {
 
   it('does not trust an object that only looks like an Html', () => {
     const forged = Object.assign(Object.create(Html.prototype), { toString: () => '<script>' });
+
     expect(() => html`<p>${forged}</p>`).toThrow(TypeError);
   });
 

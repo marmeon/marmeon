@@ -22,7 +22,9 @@ it('lists the modules of the app, each with all seven keys, and the packages and
   };
   expect(document.format).toBe(1);
   expect(document.packages).toContain('@marmeon/http');
-  expect(document.modules.map((module) => module.name)).toEqual(expect.arrayContaining(['auth', 'system', 'notifications', 'webhooks']));
+  expect(document.modules.map((module) => module.name)).toEqual(
+    expect.arrayContaining(['auth', 'system', 'notifications', 'webhooks']),
+  );
   for (const module of document.modules) {
     expect(Object.keys(module)).toEqual(['name', 'providers', 'commands', 'jobs', 'notifications', 'seeders', 'migrations']);
   }

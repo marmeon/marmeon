@@ -27,7 +27,8 @@ const DEFAULTS: Record<string, Record<string, string>> = {
 // Reflect.ownKeys sees symbol-keyed members too. A default can also be an instance field (`readonly x = async () => 0`): the instance of
 // an instance of an empty subclass has no own key at all, since the private mark is invisible to it.
 const methodsOf = (base: abstract new () => object) => Reflect.ownKeys(base.prototype).filter((name) => name !== 'constructor');
-const fieldsOf = (base: abstract new () => object) => Reflect.ownKeys(Reflect.construct(base as new () => object, [], class extends (base as new () => object) {}));
+const fieldsOf = (base: abstract new () => object) =>
+  Reflect.ownKeys(Reflect.construct(base as new () => object, [], class extends (base as new () => object) {}));
 
 describe('the contracts of the auth stores', () => {
   it.each([
@@ -54,20 +55,28 @@ describe('the contracts of the auth stores', () => {
 
   it('say that nothing is bound when the container is asked for an unbound abstract key', async () => {
     const app = await createApplication({ root: import.meta.dirname, discover: false, providers: [] }, { env: {} });
+
     expect(() => app.container.make(AccessTokenStore)).toThrow(/K1.*AccessTokenStore is abstract/);
     let thrown: unknown;
+
     try {
       app.container.make(AccessTokenStore);
     } catch (error) {
       thrown = error;
     }
+
     expect(thrown).toMatchObject({ reason: 'unbound', key: 'AccessTokenStore' });
     const [solution] = await new ErrorSolutions(coreSolutions).find(thrown);
+
     expect(solution).toMatchObject({ title: 'Bind AccessTokenStore in a service provider' });
   });
 
   it('are still the container keys: the class resolves to the database store', async () => {
-    const app = await createApplication({ root: import.meta.dirname, discover: false, providers: [AuthServiceProvider] }, { env: {} });
+    const app = await createApplication(
+      { root: import.meta.dirname, discover: false, providers: [AuthServiceProvider] },
+      { env: {} },
+    );
+
     app.container.instance(Connections, {} as Connections); // the database provider is not part of this app
     expect(app.container.make(AccessTokenStore)).toBeInstanceOf(DatabaseAccessTokens);
     expect(app.container.make(PasswordResetTokenStore)).toBeInstanceOf(DatabasePasswordResetTokens);

@@ -21,12 +21,20 @@ interface Retyped {
 
 type Fields = FormPart<Create, 'title' | 'body'>;
 
-export function parts(create: Form<Create>, edit: Form<Edit>, route: RouteForm<Edit>, retyped: Form<Retyped>, only: Form<{ title: string }>) {
+export function parts(
+  create: Form<Create>,
+  edit: Form<Edit>,
+  route: RouteForm<Edit>,
+  retyped: Form<Retyped>,
+  only: Form<{ title: string }>,
+) {
   const assigned: Fields[] = [create, edit, route];
+
   // @ts-expect-error — a field with another type in this form
   assigned.push(retyped);
   // @ts-expect-error — a form without the part's `body`
   assigned.push(only);
+
   return assigned;
 }
 

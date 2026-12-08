@@ -17,6 +17,7 @@ function stateOf(value: unknown): HistoryState | undefined {
 /** Where an entry is in the tab's history, as this fallback counted it — undefined for an entry it did not write. */
 const indexOf = (state: unknown): number | undefined => {
   const index = isHistoryState(state) ? (state as { index?: unknown }).index : undefined;
+
   return typeof index === 'number' ? index : undefined;
 };
 
@@ -30,9 +31,11 @@ export const historyFallback = /* @__PURE__ */ defineFeature(
     let undoing: string | undefined;
     /** The user chose to leave: the popstate that goes again passes the guards. */
     let redoing = false;
+
     history.field('index', Number.isInteger);
     // The writer's own commit uses the History API without `window.navigation` — with the entry's place added.
     const write = history.commit;
+
     history.commit = (state, url, how) => {
       if (how === 'push') index += 1;
       write({ ...state, index } as HistoryState, url, how);
@@ -41,15 +44,18 @@ export const historyFallback = /* @__PURE__ */ defineFeature(
     const onPopState = (event: Event): void => {
       // Nothing to follow: an entry of a fragment link (`#section`) on the same page (`null`), another script's.
       const state = stateOf((event as PopStateEvent).state);
+
       if (!state) return;
       if (undoing === state.key) return void (undoing = undefined);
       // A popstate a feature caused itself (a layer closing by going back): its close asked already.
       const own = host.own();
       const at = indexOf(state);
+
       if (!own && !redoing && at !== undefined && at !== index) {
         const target = new Set<string>([state.key, ...(state.layer?.below ?? [])]);
         const blocking = host.blocking((level) => !target.has(level === 0 ? host.key! : host.layers[level - 1]!.entry));
         const delta = at - index;
+
         if (blocking.length > 0 && win.history.go) {
           undoing = host.top();
           win.history.go(-delta);
@@ -58,13 +64,16 @@ export const historyFallback = /* @__PURE__ */ defineFeature(
             redoing = true;
             win.history.go!(delta);
           });
+
           return;
         }
       }
+
       redoing = false;
       if (at !== undefined) index = at;
       void host.traverse(state, own);
     };
+
     host.on('started', () => win.addEventListener('popstate', onPopState));
     host.on('stopped', () => win.removeEventListener('popstate', onPopState));
   },

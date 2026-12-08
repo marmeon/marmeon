@@ -14,7 +14,10 @@ export type { InferInput, InferOutput, StandardIssue, StandardOptions, StandardR
  * {@link RequestDefinition.live}. `rules` of @marmeon/validation need no factory for the app: they get `resolve` through
  * {@link ValidationContext}. See docs/validation.md#a-schema-built-per-request.
  */
-export type SchemaFactory<TSchema extends StandardSchemaV1, TCtx = HttpContext> = (resolve: ClassResolver, ctx: TCtx) => TSchema | Promise<TSchema>;
+export type SchemaFactory<TSchema extends StandardSchemaV1, TCtx = HttpContext> = (
+  resolve: ClassResolver,
+  ctx: TCtx,
+) => TSchema | Promise<TSchema>;
 
 /** What an invalid query field does — never a 422: links outlive their pages, and people type URLs. */
 export interface QueryOptions {
@@ -92,13 +95,21 @@ type JoinKeys<K> = [K] extends [never] ? '' : Quoted<K>; // one name is enough t
 
 /** Fields whose input is no string: the URL only ever has strings (`unknown` — a coercing schema — is fine). */
 type NonStringFields<I> = {
-  [K in keyof I]-?: unknown extends I[K] ? never : [Extract<Exclude<I[K], undefined>, string | readonly string[]>] extends [never] ? K : never;
+  [K in keyof I]-?: unknown extends I[K]
+    ? never
+    : [Extract<Exclude<I[K], undefined>, string | readonly string[]>] extends [never]
+      ? K
+      : never;
 }[keyof I];
 
 /** Fields whose output cannot go back into a URL (a Date, an object). */
 type UnserializableFields<O> = { [K in keyof O]-?: O[K] extends QueryFieldValue ? never : K }[keyof O];
 
-type First<U> = (U extends unknown ? (x: () => U) => void : never) extends (x: infer I) => void ? (I extends () => infer R ? R : never) : never;
+type First<U> = (U extends unknown ? (x: () => U) => void : never) extends (x: infer I) => void
+  ? I extends () => infer R
+    ? R
+    : never
+  : never;
 
 /**
  * `TQuery` when it describes a query; otherwise the message the compiler shows as the expected type:
@@ -124,7 +135,11 @@ export type CheckQuery<TQuery extends StandardSchemaV1> =
  * `handle` takes `ContextOf<typeof …>`: `ctx.body` is the schema's output, `ctx.query` the parsed query (an invalid field falls
  * back to its default). See docs/requests.md#validated-input and docs/requests.md#query-schemas.
  */
-export function defineRequest<TSchema extends StandardSchemaV1 = never, TQuery extends StandardSchemaV1 = never, TCtx = HttpContext>(definition: {
+export function defineRequest<
+  TSchema extends StandardSchemaV1 = never,
+  TQuery extends StandardSchemaV1 = never,
+  TCtx = HttpContext,
+>(definition: {
   schema?: TSchema | SchemaFactory<TSchema, TCtx>;
   query?: CheckQuery<TQuery>;
   queryOptions?: QueryOptions;
@@ -169,14 +184,18 @@ export type WithQuery<TCtx, TQuery extends StandardSchemaV1> = [TQuery] extends 
 /** `ctx` with the parameters a registrar binds (`Params`) laid over its own `params` — nothing to lay over: `ctx` as it is. */
 type WithParams<TCtx, Params extends object> = [keyof Params] extends [never]
   ? TCtx
-  : Omit<TCtx, 'params'> & { readonly params: Merge<TCtx extends { readonly params: infer P extends object } ? P : EmptyObject, Params> };
+  : Omit<TCtx, 'params'> & {
+      readonly params: Merge<TCtx extends { readonly params: infer P extends object } ? P : EmptyObject, Params>;
+    };
 
 /**
  * The full context of an endpoint: what its `authorize` needs, plus the validated body and the parsed query. `Params` names
  * the parameters the route's registrar binds, checked where the controller is registered: docs/authorization.md#authorizing-requests.
  */
 export type ContextOf<R extends RequestDefinition, Params extends object = EmptyObject> =
-  R extends RequestDefinition<StandardSchemaV1, infer TCtx> ? WithParams<WithQuery<TCtx, QuerySchemaOf<R>>, Params> & Validated<R> : never;
+  R extends RequestDefinition<StandardSchemaV1, infer TCtx>
+    ? WithParams<WithQuery<TCtx, QuerySchemaOf<R>>, Params> & Validated<R>
+    : never;
 
 /** The request a controller's `handle` accepts (via `ContextOf` / `Validated`), or `never`. */
 export type RequestOf<C> = C extends { handle: (ctx: infer TCtx, ...rest: any[]) => unknown }
@@ -232,13 +251,18 @@ export const NOT_LIVE = Symbol.for('marmeon.validation.notLive');
  * shows it in the request's language; without one, the issue keeps `fallback` (or the key). Apps use the typed `trans()` of
  * @marmeon/i18n. See docs/validation.md#messages.
  */
-export function translatable(key: string, params?: Readonly<Record<string, unknown>>, fallback?: string): (issue: object) => string {
+export function translatable(
+  key: string,
+  params?: Readonly<Record<string, unknown>>,
+  fallback?: string,
+): (issue: object) => string {
   return (issue) => {
     try {
       Object.defineProperty(issue, TRANSLATION, { value: { key, params, fallback } satisfies Translation, configurable: true });
     } catch {
       // A frozen issue keeps the fallback.
     }
+
     return fill(fallback ?? key, params);
   };
 }
@@ -251,8 +275,11 @@ function fill(text: string, params: Readonly<Record<string, unknown>> = {}): str
 function issueParams(issue: StandardIssue): Record<string, unknown> {
   const { requirement, expected } = issue as { requirement?: unknown; expected?: unknown };
   const params: Record<string, unknown> = {};
-  if (typeof requirement === 'number' || typeof requirement === 'string' || typeof requirement === 'bigint') params.requirement = requirement;
+
+  if (typeof requirement === 'number' || typeof requirement === 'string' || typeof requirement === 'bigint')
+    params.requirement = requirement;
   if (typeof expected === 'string') params.expected = expected;
+
   return params;
 }
 
@@ -269,11 +296,14 @@ function labelOf(labels: Readonly<Record<string, string>> | undefined, field: st
   if (!labels) return undefined;
   if (Object.hasOwn(labels, field)) return labels[field];
   const segments = field.split('.');
+
   for (const [pattern, label] of Object.entries(labels)) {
     if (!pattern.includes('*')) continue;
     const parts = pattern.split('.');
+
     if (parts.length === segments.length && parts.every((part, index) => part === '*' || part === segments[index])) return label;
   }
+
   return undefined;
 }
 
@@ -295,16 +325,27 @@ export interface MessageOptions {
  */
 export function messageOf(issue: StandardIssue, { translator, labels }: MessageOptions = {}): string {
   const translation = (issue as { [TRANSLATION]?: Translation })[TRANSLATION];
+
   if (!translation) return translator?.has(issue.message) ? translator.text(issue.message, issueParams(issue)) : issue.message;
   const field = fieldOf(issue);
   const label = labelOf(labels?.attributes, field);
   const attribute =
-    label !== undefined ? (translator?.has(label) ? translator.text(label) : label) : (translation.params?.attribute ?? (field === '_' ? 'value' : attributeName(field)));
+    label !== undefined
+      ? translator?.has(label)
+        ? translator.text(label)
+        : label
+      : (translation.params?.attribute ?? (field === '_' ? 'value' : attributeName(field)));
   const params = { ...issueParams(issue), ...translation.params, attribute };
   const rule = ruleOf(translation.key);
-  const own = rule === undefined ? undefined : (labelOf(labels?.messages, `${field}.${rule}`) ?? (Object.hasOwn(labels?.messages ?? {}, rule) ? labels!.messages![rule] : undefined));
+  const own =
+    rule === undefined
+      ? undefined
+      : (labelOf(labels?.messages, `${field}.${rule}`) ??
+        (Object.hasOwn(labels?.messages ?? {}, rule) ? labels!.messages![rule] : undefined));
+
   if (own !== undefined) return translator?.has(own) ? translator.text(own, params) : fill(own, params);
   if (translator) return translator.text(translation.key, params, translation.fallback ?? issue.message);
+
   return translation.fallback === undefined ? issue.message : fill(translation.fallback, params);
 }
 
@@ -337,10 +378,21 @@ export class ValidationError extends HttpError {
   readonly labels: ValidationLabels | undefined;
 
   /** Messages may be translation keys (`auth.login.failed`): {@link translate} turns known ones into text. */
-  constructor(errors: ValidationErrors, input: Record<string, unknown> = {}, issues?: readonly StandardIssue[], labels?: ValidationLabels) {
+  constructor(
+    errors: ValidationErrors,
+    input: Record<string, unknown> = {},
+    issues?: readonly StandardIssue[],
+    labels?: ValidationLabels,
+  ) {
     const messages = Object.values(errors).flat();
     const more = messages.length - 1;
-    super(422, more > 0 ? `${messages[0]} (and ${more} more error${more === 1 ? '' : 's'})` : (messages[0] ?? 'The given data was invalid.'));
+
+    super(
+      422,
+      more > 0
+        ? `${messages[0]} (and ${more} more error${more === 1 ? '' : 's'})`
+        : (messages[0] ?? 'The given data was invalid.'),
+    );
     this.errors = Object.getPrototypeOf(errors) === null ? errors : Object.assign(errorMap(), errors);
     this.input = input;
     this.issues = issues;
@@ -348,9 +400,15 @@ export class ValidationError extends HttpError {
   }
 
   /** The errors of a schema's issues, by field — in English ({@link translate} for the request's language). */
-  static fromIssues(issues: readonly StandardIssue[], input: Record<string, unknown>, labels?: ValidationLabels): ValidationError {
+  static fromIssues(
+    issues: readonly StandardIssue[],
+    input: Record<string, unknown>,
+    labels?: ValidationLabels,
+  ): ValidationError {
     const errors = errorMap();
+
     for (const issue of issues) addError(errors, fieldOf(issue), messageOf(issue, { labels }));
+
     return new ValidationError(errors, input, issues, labels);
   }
 
@@ -361,6 +419,7 @@ export class ValidationError extends HttpError {
    */
   translate(translator: MessageTranslator): ValidationError {
     const errors = errorMap();
+
     if (this.issues) {
       for (const issue of this.issues) addError(errors, fieldOf(issue), messageOf(issue, { translator, labels: this.labels }));
     } else {
@@ -368,12 +427,16 @@ export class ValidationError extends HttpError {
         errors[field] = messages.map((message) => (translator.has(message) ? translator.text(message) : message));
       }
     }
+
     const translated = new ValidationError(errors, this.input, this.issues, this.labels);
     const messages = Object.values(errors).flat();
+
     if (messages.length > 1) {
       const count = messages.length - 1;
+
       translated.message = `${messages[0]} ${translator.text('marmeon.validation.more', { count }, `(and ${count} more error${count === 1 ? '' : 's'})`)}`;
     }
+
     return translated;
   }
 }
@@ -419,7 +482,11 @@ export function unauthorized(): HttpError {
 }
 
 /** The request's `authorize` — a 403 when it says no. (What {@link validateRequest} runs first.) */
-export async function authorizeRequest(definition: RequestDefinition, ctx: HttpContext, resolve: ClassResolver = buildWithNew): Promise<void> {
+export async function authorizeRequest(
+  definition: RequestDefinition,
+  ctx: HttpContext,
+  resolve: ClassResolver = buildWithNew,
+): Promise<void> {
   // Only `true` lets a request on: a policy response, a Result or any other truthy value is a refusal.
   if (definition.authorize && (await definition.authorize(ctx, resolve)) !== true) {
     throw unauthorized();
@@ -430,8 +497,13 @@ export async function authorizeRequest(definition: RequestDefinition, ctx: HttpC
  * The body schema of a request — built by its factory (awaited) when it has one. Call it only for a request that was let on:
  * the factory may read what the checks and `authorize` protect.
  */
-export async function buildSchema(definition: RequestDefinition, ctx: HttpContext, resolve: ClassResolver): Promise<StandardSchemaV1 | undefined> {
+export async function buildSchema(
+  definition: RequestDefinition,
+  ctx: HttpContext,
+  resolve: ClassResolver,
+): Promise<StandardSchemaV1 | undefined> {
   const schema = definition.schema;
+
   return typeof schema === 'function' ? await schema(resolve, ctx) : schema;
 }
 
@@ -447,27 +519,39 @@ export async function validateRequest(
 ): Promise<ValidatedRequest> {
   if (!authorized) await authorizeRequest(definition, ctx, resolve);
   const query = definition.query ? await parseQuery(definition.query, ctx.query) : undefined;
+
   if (!definition.schema) {
     if (only) throw nothingToValidate();
+
     return query ? { query } : {};
   }
+
   const schema = (await buildSchema(definition, ctx, resolve))!;
+
   // A live validation runs `rules` (which keep their database checks out), another library's schema only when the request
   // opts in. Fail-closed: the router cannot see which of its checks ask the database, so it answers as for a valid field.
   if (only && !definition.live && !runsLive(schema)) return query ? { query } : {};
   const input = await ctx.input();
+
   for (const hook of hooks) await hook(input, { ctx, schema, resolve });
   const context: ValidationContext = { resolve, ctx, live: only !== undefined };
   const result = await schema['~standard'].validate(input, { libraryOptions: { marmeon: context } });
   const labels: ValidationLabels = { messages: definition.messages, attributes: definition.attributes };
+
   if (only) {
     // The named fields' issues only — the others are not filled in yet (or never sent: passwords). No input goes back. And
     // never what a rule that is not live found, should it have run: free and taken values get the same answer.
-    const issues = (result.issues ?? []).filter((issue) => issueOfFields(issue, only) && !(issue as { [NOT_LIVE]?: boolean })[NOT_LIVE]);
+    const issues = (result.issues ?? []).filter(
+      (issue) => issueOfFields(issue, only) && !(issue as { [NOT_LIVE]?: boolean })[NOT_LIVE],
+    );
+
     if (issues.length > 0) throw ValidationError.fromIssues(issues, {}, labels);
+
     return query ? { query } : {};
   }
+
   if (result.issues) throw ValidationError.fromIssues(result.issues, input, labels);
+
   return query ? { body: result.value, query } : { body: result.value };
 }
 
@@ -505,12 +589,15 @@ export interface ParsedQuery {
  */
 export function queryInput(search: URLSearchParams): Record<string, string | string[]> {
   const input: Record<string, string | string[]> = Object.create(null);
+
   for (const [key, value] of search) {
     if (key === '__proto__') continue;
     const seen = input[key];
+
     if (Array.isArray(seen)) seen.push(value);
     else input[key] = seen === undefined ? value : [seen, value];
   }
+
   return input;
 }
 
@@ -523,6 +610,7 @@ export function queryInput(search: URLSearchParams): Record<string, string | str
 export async function parseQuery(schema: StandardSchemaV1, search: URLSearchParams): Promise<ParsedQuery> {
   const validate = async (value: unknown) => schema['~standard'].validate(value);
   const empty = await validate({});
+
   if (empty.issues) throw notTotal(empty.issues);
   const defaults = asRecord(empty.value);
 
@@ -531,13 +619,19 @@ export async function parseQuery(schema: StandardSchemaV1, search: URLSearchPara
   const dropped = new Set<string>();
   const asList = new Set<string>();
   let value = defaults;
+
   for (let attempt = 0; attempt <= keys.length * 2; attempt++) {
     const result = await validate({ ...input });
+
     if (!result.issues) {
       value = asRecord(result.value);
       break;
     }
-    const failing = [...new Set(result.issues.map(topKey))].filter((key): key is string => key !== undefined && Object.hasOwn(input, key));
+
+    const failing = [...new Set(result.issues.map(topKey))].filter(
+      (key): key is string => key !== undefined && Object.hasOwn(input, key),
+    );
+
     // An issue no key of the URL can be blamed for (a check over the whole object): nothing of the URL counts.
     for (const key of failing.length > 0 ? failing : Object.keys(input)) {
       if (typeof input[key] === 'string' && !asList.has(key)) {
@@ -548,19 +642,25 @@ export async function parseQuery(schema: StandardSchemaV1, search: URLSearchPara
         dropped.add(key);
       }
     }
+
     if (Object.keys(input).length === 0) break; // the empty query is valid: `value` stays the defaults
   }
+
   const canonical: Record<string, unknown> = {};
+
   for (const key of Object.keys(input)) {
     if (!Object.hasOwn(value, key)) dropped.add(key); // unknown to the schema
     else if (!sameValue(value[key], defaults[key])) canonical[key] = value[key];
   }
+
   return { value, canonical, defaults, dropped: [...dropped] };
 }
 
 function topKey(issue: StandardIssue): string | undefined {
   const first = issue.path?.[0];
+
   if (first === undefined) return undefined;
+
   return String(typeof first === 'object' ? first.key : first);
 }
 
@@ -575,6 +675,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 
 function notTotal(issues: readonly StandardIssue[]): Error {
   const fields = [...new Set(issues.map(topKey).filter((key) => key !== undefined))];
+
   return new Error(
     `A query schema must accept an empty query — every field needs a default or must be optional${fields.length > 0 ? ` (${fields.map((f) => `'${f}'`).join(', ')} ${fields.length === 1 ? 'is' : 'are'} required)` : ''}: an invalid field falls back to its default, a URL never answers 422.`,
   );

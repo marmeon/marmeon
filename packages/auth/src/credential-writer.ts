@@ -6,7 +6,10 @@ import { assertTableName } from './table-names.ts';
 import type { AuthUser, UserProvider } from './user.ts';
 
 /** The writes of a `UserProvider<U>` that decide whether a session survives; `U` is the app's user unless a guard of a package has its own. */
-export type CredentialWriter<U = AuthUser> = Pick<UserProvider<U>, 'updatePasswordHash' | 'updateSessionKey' | 'updateEverySessionKey'>;
+export type CredentialWriter<U = AuthUser> = Pick<
+  UserProvider<U>,
+  'updatePasswordHash' | 'updateSessionKey' | 'updateEverySessionKey'
+>;
 
 const SHORT_KEY = 'A session key is at least 32 characters: use a random value, as auth.updateSessionKey() does.';
 
@@ -19,9 +22,13 @@ const SHORT_KEY = 'A session key is at least 32 characters: use a random value, 
  * See docs/authentication.md#for-your-own-user-provider.
  */
 export function credentialWriter(db: Connection<any>, options?: { table?: string }): CredentialWriter;
-export function credentialWriter<U extends { readonly id: string | number }>(db: Connection<any>, options: { table: string }): CredentialWriter<U>;
+export function credentialWriter<U extends { readonly id: string | number }>(
+  db: Connection<any>,
+  options: { table: string },
+): CredentialWriter<U>;
 export function credentialWriter(db: Connection<any>, options: { table?: string } = {}): CredentialWriter<any> {
   const table = options.table ?? 'users';
+
   assertTableName('credentialWriter()', table);
   // `Connection<any>` types no table; the name is checked above and reaches the statement as an identifier only.
   const tbl = db as Connection<Record<string, any>>;
@@ -32,16 +39,22 @@ export function credentialWriter(db: Connection<any>, options: { table?: string 
   return {
     async updatePasswordHash(id, hash: PasswordHash, options = {}) {
       const { expected, sessionKey, expectedSessionKey } = options;
+
       // An empty key would give the fingerprint of an account without one (NULL).
       if (sessionKey !== undefined && sessionKey.length < 32) throw new Error(SHORT_KEY);
       const result = await tbl
         .updateTable(table)
-        .set({ password: hash, ...(sessionKey === undefined ? {} : { session_key: sessionKey }), updated_at: new Date(nowOf(db)) })
+        .set({
+          password: hash,
+          ...(sessionKey === undefined ? {} : { session_key: sessionKey }),
+          updated_at: new Date(nowOf(db)),
+        })
         .where('id', '=', id)
         .$if(expected !== undefined, (query) => query.where(sql<boolean>`password = ${expected}`))
         // Only together with a new key: the key is what the check protects.
         .$if(sessionKey !== undefined && expectedSessionKey !== undefined, (query) => query.where(keyIs(expectedSessionKey!)))
         .executeTakeFirst();
+
       return result.numUpdatedRows > 0n;
     },
 
@@ -53,14 +66,17 @@ export function credentialWriter(db: Connection<any>, options: { table?: string 
         .where('id', '=', id)
         .$if(expected !== undefined, (query) => query.where(keyIs(expected!)))
         .executeTakeFirst();
+
       return result.numUpdatedRows > 0n;
     },
 
     async updateEverySessionKey(key) {
-      if (key.length < 32) throw new Error('A session key is at least 32 characters: use a random value, as AccountSessions.endEveryone() does.');
+      if (key.length < 32)
+        throw new Error('A session key is at least 32 characters: use a random value, as AccountSessions.endEveryone() does.');
       // No `updated_at`: the accounts themselves did not change, only the end of their sessions.
       const result = await tbl.updateTable(table).set({ session_key: key }).executeTakeFirst();
       const accounts = Number(result.numUpdatedRows);
+
       if (accounts === 0) return { accounts, sampleId: undefined };
       // Chosen by the new key, so an account created after the UPDATE cannot be the sample (it would not hold the key).
       const sample = await tbl
@@ -69,6 +85,7 @@ export function credentialWriter(db: Connection<any>, options: { table?: string 
         .where(sql<boolean>`session_key = ${key}`)
         .limit(1)
         .executeTakeFirst();
+
       return { accounts, sampleId: sample?.id };
     },
   };

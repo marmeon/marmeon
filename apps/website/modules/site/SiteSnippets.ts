@@ -7,7 +7,9 @@ export function dedent(code: string): string {
   const lines = code.split('\n');
   const indents = lines.filter((line) => line.trim() !== '').map((line) => line.length - line.trimStart().length);
   const shared = indents.length === 0 ? 0 : Math.min(...indents);
-  return shared === 0 ? code : lines.map((line) => line.slice(Math.min(shared, line.length - line.trimStart().length))).join('\n');
+  return shared === 0
+    ? code
+    : lines.map((line) => line.slice(Math.min(shared, line.length - line.trimStart().length))).join('\n');
 }
 
 /** A snippet as the landing shows it: its file name (if it has one) and the markup Shiki made. */

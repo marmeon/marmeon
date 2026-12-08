@@ -3,7 +3,8 @@ import type { OAuthTokens, SocialUser } from './definition.ts';
 const MAX_TEXT = 255;
 const MAX_AVATAR = 2048;
 
-const textOrNull = (value: unknown): string | null => (typeof value === 'string' && value.length <= MAX_TEXT && value.isWellFormed() && !CONTROL.test(value) ? value : null);
+const textOrNull = (value: unknown): string | null =>
+  typeof value === 'string' && value.length <= MAX_TEXT && value.isWellFormed() && !CONTROL.test(value) ? value : null;
 
 // One address in the form the mailer accepts: no white space, no control characters, none of < > ( ) , ; : " [ ] \ and one @.
 const EMAIL = /^[^\s\p{Cc}\p{Cf}@<>()",;:\\[\]]+@[^\s\p{Cc}\p{Cf}@<>()",;:\\[\]]+$/u;
@@ -17,7 +18,9 @@ function emailOf(value: unknown): string | null {
   if (typeof value !== 'string' || !value.isWellFormed()) return null;
   const trimmed = value.trim();
   const email = trimmed.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
   if (email !== trimmed.toLowerCase() || email.length > MAX_TEXT) return null;
+
   return EMAIL.test(email) ? email : null;
 }
 
@@ -26,6 +29,7 @@ function avatarOf(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > MAX_AVATAR) return null;
   try {
     const url = new URL(value);
+
     return url.protocol === 'https:' ? url.href : null;
   } catch {
     return null;
@@ -43,9 +47,11 @@ export function toSocialUser(provider: string, raw: unknown, mapped: unknown, to
   const { id: rawId, email: rawEmail, emailVerified, name, nickname, avatar } = mapped as Record<string, unknown>;
   // Kept exactly as given: an id with white space around it is not the id without, and trimming would make two accounts one.
   const id = typeof rawId === 'string' ? rawId : '';
+
   // A lone surrogate turns into U+FFFD once stored as UTF-8, and would match another account's id.
   if (id === '' || id !== id.trim() || !id.isWellFormed() || id.length > MAX_TEXT || CONTROL.test(id)) return undefined;
   const email = emailOf(rawEmail);
+
   return {
     provider,
     id,

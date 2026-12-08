@@ -7,7 +7,15 @@ import type { ViewResult } from './view.ts';
 const handler = new DefaultExceptionHandler();
 const router = new Router().load(defineRoutes(() => {}));
 const options = { debug: false };
-const flasher = { flashData: () => {}, pull: () => undefined, queueFlash: () => {}, queueSentBack: () => {}, takeFlash: () => [], hasFlash: () => false, flashed: () => undefined };
+const flasher = {
+  flashData: () => {},
+  pull: () => undefined,
+  queueFlash: () => {},
+  queueSentBack: () => {},
+  takeFlash: () => [],
+  hasFlash: () => false,
+  flashed: () => undefined,
+};
 
 function request(headers: Record<string, string> = {}): Request {
   return new Request('http://app.test/users', { method: 'POST', headers });
@@ -15,54 +23,88 @@ function request(headers: Record<string, string> = {}): Request {
 
 /** The `Vary` names an answer lists, lower-cased. */
 function varyOf(headers: Headers | Readonly<Record<string, string>> | undefined): string[] {
-  const value = headers instanceof Headers ? headers.get('vary') : Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'vary')?.[1];
-  return (value ?? '').toLowerCase().split(/\s*,\s*/).filter(Boolean);
+  const value =
+    headers instanceof Headers
+      ? headers.get('vary')
+      : Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'vary')?.[1];
+
+  return (value ?? '')
+    .toLowerCase()
+    .split(/\s*,\s*/)
+    .filter(Boolean);
 }
 
 describe('DefaultExceptionHandler Vary', () => {
   it('names Accept and x-marmeon on the error page', () => {
     const result = handler.render(new HttpError(404), request({ accept: 'text/html' }), options) as ViewResult;
+
     expect(varyOf(result.headers)).toEqual(['accept', 'x-marmeon']);
   });
 
   it('names Accept and x-marmeon on the JSON answer', () => {
     const response = handler.render(new HttpError(404), request({ accept: 'application/json' }), options) as Response;
+
     expect(response.status).toBe(404);
     expect(varyOf(response.headers)).toEqual(['accept', 'x-marmeon']);
   });
 
   it('names what expectsJson reads on the 422', () => {
-    const response = handler.render(new ValidationError({ name: ['Required'] }), request({ accept: 'application/json' }), options) as Response;
+    const response = handler.render(
+      new ValidationError({ name: ['Required'] }),
+      request({ accept: 'application/json' }),
+      options,
+    ) as Response;
+
     expect(response.status).toBe(422);
     expect(varyOf(response.headers)).toEqual(['accept', 'x-requested-with']);
   });
 
   it('names what expectsJson reads on the redirect back', () => {
     const result = handler.render(new ValidationError({ name: ['Required'] }), request({ accept: 'text/html' }), options);
+
     expect(result).toBeInstanceOf(RedirectResult);
-    const response = (result as RedirectResult).toResponse(request({ accept: 'text/html' }), { routes: router, flasher: flasher });
+    const response = (result as RedirectResult).toResponse(request({ accept: 'text/html' }), {
+      routes: router,
+      flasher: flasher,
+    });
+
     expect(varyOf(response.headers)).toEqual(['accept', 'x-requested-with']);
   });
 
-  it('keeps the error\'s own Vary, appends the rest and adds no duplicates', () => {
+  it("keeps the error's own Vary, appends the rest and adds no duplicates", () => {
     const own = handler.render(new HttpError(503, 'Down', { Vary: 'Origin' }), request(), options) as Response;
+
     expect(varyOf(own.headers)).toEqual(['origin', 'accept', 'x-marmeon']);
 
-    const listed = handler.render(new HttpError(503, 'Down', { vary: 'ACCEPT, Origin' }), request({ accept: 'text/html' }), options) as ViewResult;
+    const listed = handler.render(
+      new HttpError(503, 'Down', { vary: 'ACCEPT, Origin' }),
+      request({ accept: 'text/html' }),
+      options,
+    ) as ViewResult;
+
     expect(varyOf(listed.headers)).toEqual(['accept', 'origin', 'x-marmeon']);
   });
 
   it('leaves Vary: * alone', () => {
     const response = handler.render(new HttpError(503, 'Down', { Vary: '*' }), request(), options) as Response;
+
     expect(response.headers.get('vary')).toBe('*');
   });
 });
 
 describe('DefaultExceptionHandler without a body', () => {
   for (const status of [204, 205, 304]) {
-    for (const [kind, accept] of [['page', 'text/html'], ['JSON', 'application/json']] as const) {
+    for (const [kind, accept] of [
+      ['page', 'text/html'],
+      ['JSON', 'application/json'],
+    ] as const) {
       it(`answers abort(${status}) as a ${kind} request with that status, no body and the error's headers`, async () => {
-        const response = handler.render(new HttpError(status, undefined, { etag: '"x"' }), request({ accept }), options) as Response;
+        const response = handler.render(
+          new HttpError(status, undefined, { etag: '"x"' }),
+          request({ accept }),
+          options,
+        ) as Response;
+
         expect(response).toBeInstanceOf(Response);
         expect(response.status).toBe(status);
         expect(await response.text()).toBe('');

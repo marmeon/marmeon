@@ -46,18 +46,29 @@ export class PruneUnverifiedCommand {
     // Accounts a module refused to lose: the next look-up skips them, so they neither stop the run nor come back every batch.
     const refused: { user: User; reasons: readonly string[] }[] = [];
     for (;;) {
-      const ids = await this.#users.unconfirmedSince(since, PruneUnverifiedCommand.batch, refused.map((one) => one.user.id));
-      const outcome = ids.length === 0 ? { deleted: [], refused: [] } : await this.#accounts.delete(ids, { unconfirmedSince: since });
+      const ids = await this.#users.unconfirmedSince(
+        since,
+        PruneUnverifiedCommand.batch,
+        refused.map((one) => one.user.id),
+      );
+      const outcome =
+        ids.length === 0 ? { deleted: [], refused: [] } : await this.#accounts.delete(ids, { unconfirmedSince: since });
       pruned += outcome.deleted.length;
       refused.push(...outcome.refused);
       // A short batch was the last; one that deleted and refused nothing (all confirmed meanwhile) would only find the same ones again.
       if (ids.length < PruneUnverifiedCommand.batch || outcome.deleted.length + outcome.refused.length === 0) break;
     }
     if (pruned > 0) this.#logger.info('Deleted accounts whose address was never confirmed', { pruned, days });
-    output.success(`Deleted ${pruned} ${pruned === 1 ? 'account' : 'accounts'} whose address was not confirmed within ${days} ${days === 1 ? 'day' : 'days'}.`);
+    output.success(
+      `Deleted ${pruned} ${pruned === 1 ? 'account' : 'accounts'} whose address was not confirmed within ${days} ${days === 1 ? 'day' : 'days'}.`,
+    );
     if (refused.length > 0) {
-      this.#logger.warn('Kept accounts whose deletion a module refused', { kept: refused.map((one) => ({ id: one.user.id, reasons: one.reasons })) });
-      output.warn(`Kept ${refused.length} ${refused.length === 1 ? 'account' : 'accounts'}: a module refused to lose ${refused.length === 1 ? 'it' : 'them'} (see the log for the reasons).`);
+      this.#logger.warn('Kept accounts whose deletion a module refused', {
+        kept: refused.map((one) => ({ id: one.user.id, reasons: one.reasons })),
+      });
+      output.warn(
+        `Kept ${refused.length} ${refused.length === 1 ? 'account' : 'accounts'}: a module refused to lose ${refused.length === 1 ? 'it' : 'them'} (see the log for the reasons).`,
+      );
     }
     return 0;
   }

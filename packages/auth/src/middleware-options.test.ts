@@ -13,7 +13,8 @@ describe('confirmedPassword() options', () => {
   });
 
   it('takes only a window above zero', () => {
-    for (const maxAge of [0, -1, { minutes: 0 }]) expect(() => confirmedPassword({ maxAge }), String(maxAge)).toThrow('Duration above zero');
+    for (const maxAge of [0, -1, { minutes: 0 }])
+      expect(() => confirmedPassword({ maxAge }), String(maxAge)).toThrow('Duration above zero');
     expect(() => confirmedPassword({ maxAge: Number.NaN })).toThrow(TypeError);
   });
 });

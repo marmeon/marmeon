@@ -30,6 +30,7 @@ const SYNTAX = /["':()&|!*\\<>^+]/;
 describe('tokens()', () => {
   it.each(HOSTILE)('keeps only letters, marks and numbers from %s', (_, input) => {
     const found = tokens(input);
+
     expect(found.length).toBeLessThanOrEqual(MAX_TOKENS);
     for (const token of found) {
       expect(token).toMatch(/^[\p{L}\p{N}][\p{L}\p{M}\p{N}]*$/u);
@@ -78,6 +79,7 @@ describe('tokens()', () => {
 
   it('keeps a combining mark that NFKC cannot compose inside its token', () => {
     const q = `q${COMBINING_ACUTE}`;
+
     expect(tokens(`${q}x`)).toEqual([`${q}x`]);
   });
 
@@ -89,6 +91,7 @@ describe('tokens()', () => {
 
   it('returns at most 16 tokens, the first ones', () => {
     const found = tokens(Array.from({ length: 40 }, (_, i) => `word${i}`).join(' '));
+
     expect(found).toHaveLength(MAX_TOKENS);
     expect(found[0]).toBe('word0');
     expect(found.at(-1)).toBe('word15');
@@ -97,6 +100,7 @@ describe('tokens()', () => {
   it('cuts a token at 100 characters, counted in code points', () => {
     expect(tokens('x'.repeat(10_000))).toEqual(['x'.repeat(MAX_TOKEN_LENGTH)]);
     const han = '𠀀'.repeat(150); // outside the BMP: two UTF-16 units each
+
     expect(tokens(han)).toEqual(['𠀀'.repeat(MAX_TOKEN_LENGTH)]);
   });
 
@@ -129,14 +133,17 @@ describe('searchText()', () => {
   it('cuts again after NFKC expanded the term', () => {
     // U+FDFA expands to 18 characters under NFKC.
     const expanded = searchText(String.fromCharCode(0xfdfa).repeat(100));
+
     expect(codePoints(expanded)).toBe(MAX_TERM_LENGTH);
   });
 
   it('normalizes no more than the first 256 characters of a long input', () => {
     const spy = vi.spyOn(String.prototype, 'normalize');
+
     try {
       searchText('x'.repeat(10_000));
       const receivers = spy.mock.contexts.map((context) => String(context));
+
       expect(receivers.length).toBeGreaterThan(0);
       for (const receiver of receivers) expect(codePoints(receiver)).toBeLessThanOrEqual(MAX_TERM_LENGTH);
     } finally {
@@ -163,13 +170,17 @@ describe('postgresPrefixQuery()', () => {
 
   it.each(HOSTILE)('holds no operator from the input for %s', (_, input) => {
     const found = tokens(input);
+
     if (found.length === 0) {
       expect(() => postgresPrefixQuery(found)).toThrow(TypeError);
+
       return;
     }
+
     const query = postgresPrefixQuery(found);
     // The only operators are the ones the function writes: ` & ` between tokens and `:*` at the end.
     const body = query.slice(0, -2).split(' & ');
+
     expect(query.endsWith(':*')).toBe(true);
     expect(body).toEqual(found);
     for (const token of body) expect(token).not.toMatch(SYNTAX);
@@ -189,6 +200,7 @@ describe('postgresPrefixQuery()', () => {
   it('builds from the tokens it checked, even when the list reads differently the second time', () => {
     let reads = 0;
     const shifty = Object.defineProperty(['x'], 0, { get: () => (reads++ === 0 ? 'ok' : 'a | b') }) as string[];
+
     expect(postgresPrefixQuery(shifty)).toBe('ok:*');
     reads = 0;
     expect(fts5Match(shifty, false)).toBe('"ok"');
@@ -210,13 +222,17 @@ describe('fts5Match()', () => {
 
   it.each(HOSTILE)('holds only quoted tokens for %s', (_, input) => {
     const found = tokens(input);
+
     if (found.length === 0) {
       expect(() => fts5Match(found, false)).toThrow(TypeError);
+
       return;
     }
+
     for (const prefix of [false, true]) {
       const match = fts5Match(found, prefix);
       const body = prefix ? match.slice(0, -1) : match;
+
       expect(body).toBe(found.map((token) => `"${token}"`).join(' '));
       // Exactly two quotes per token: none can come from the input.
       expect(match.split('"').length - 1).toBe(found.length * 2);
@@ -228,7 +244,12 @@ describe('fts5Match()', () => {
     expect(() => fts5Match([], false)).toThrow(TypeError);
     expect(() => fts5Match(['a" OR "b'], false)).toThrow(TypeError);
     expect(() => fts5Match(['a:b'], true)).toThrow(TypeError);
-    expect(() => fts5Match(Array.from({ length: MAX_TOKENS + 1 }, () => 'x'), true)).toThrow(TypeError);
+    expect(() =>
+      fts5Match(
+        Array.from({ length: MAX_TOKENS + 1 }, () => 'x'),
+        true,
+      ),
+    ).toThrow(TypeError);
     expect(() => fts5Match(['x'.repeat(MAX_TOKEN_LENGTH + 1)], false)).toThrow(TypeError);
     expect(() => fts5Match(holes(1), false)).toThrow(TypeError);
   });
@@ -249,11 +270,13 @@ describe('meilisearchFilterValue()', () => {
 
   it('keeps apart what Meilisearch would fold together: case, spaces, fullwidth and decomposed forms', () => {
     const values = ['alice', 'ALICE', 'Alice', 'alice ', ' alice', 'ａｌｉｃｅ', 'café', `cafe${COMBINING_ACUTE}`];
+
     expect(new Set(values.map(h)).size).toBe(values.length);
   });
 
   it('keeps types apart: a string that reads as a number or a boolean is no number or boolean', () => {
     const values = [h(7), h('7'), h('07'), h('7.0'), h('7e0'), h(true), h('true'), h(false), h('false'), h(0), h('')];
+
     expect(new Set(values).size).toBe(values.length);
   });
 
@@ -273,6 +296,7 @@ describe('meilisearchFilterValue()', () => {
 
   it('refuses what is no string, finite number or boolean, naming the filter when given', () => {
     const unsafe = (value: unknown) => value as string;
+
     expect(() => meilisearchFilterValue(unsafe(undefined))).toThrow(/^A search filter value must be .* not undefined/);
     expect(() => meilisearchFilterValue(unsafe(null), 'tenant')).toThrow(/^The search filter "tenant" must be .* not null/);
     expect(() => meilisearchFilterValue(Number.NaN)).toThrow(/finite/);
@@ -296,6 +320,7 @@ describe('meilisearchFilter()', () => {
   it('holds only hashes as values, whatever the input', () => {
     const filter = meilisearchFilter({ a: 'x" OR f_tenant = "y', b: 'x\\', c: ['ALICE ', 1e21, true], d: `${NUL}${MARK_START}` });
     const values = filterValues(filter);
+
     expect(values).toHaveLength(6);
     for (const value of values) expect(value).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -311,6 +336,7 @@ describe('meilisearchFilter()', () => {
 
   it('escapes the locale: a quote and a backslash stay inside one quoted string', () => {
     const filter = meilisearchFilter({}, 'de" OR locale = "en');
+
     expect(filter).toBe('locale = "de\\" OR locale = \\"en"');
     expect(filter.match(/(?<!\\)"/g)).toHaveLength(2);
     expect(meilisearchFilter({}, 'de\\')).toBe('locale = "de\\\\"');
@@ -329,6 +355,7 @@ describe('meilisearchFilter()', () => {
 
   it('refuses undefined and null instead of dropping the filter', () => {
     const unsafe = (value: unknown) => ({ tenant: value }) as Record<string, string>;
+
     expect(() => meilisearchFilter(unsafe(undefined))).toThrow(/tenant.*not undefined/);
     expect(() => meilisearchFilter(unsafe(null))).toThrow(/tenant.*not null/);
     expect(() => meilisearchFilter(unsafe([1, null]))).toThrow(TypeError);
@@ -341,17 +368,20 @@ describe('meilisearchFilter()', () => {
   it('refuses a list with holes instead of skipping them', () => {
     expect(() => meilisearchFilter({ tenant: holes(2) })).toThrow(/tenant.*not undefined/);
     const list = ['a', 'b', 'c'];
+
     delete list[1];
     expect(() => meilisearchFilter({ tenant: list })).toThrow(/tenant.*not undefined/);
   });
 
   it('refuses filters that are not a plain object instead of reading none of them', () => {
     const unsafe = (value: unknown) => value as Record<string, string>;
+
     expect(() => meilisearchFilter(unsafe(Object.create({ tenant: 'a' })))).toThrow(/plain object/);
     expect(() => meilisearchFilter(unsafe(new Map([['tenant', 'a']])))).toThrow(/plain object/);
     expect(() => meilisearchFilter(unsafe(42))).toThrow(/plain object/);
     expect(() => meilisearchFilter(unsafe(null))).toThrow(/plain object/);
     const hidden = Object.defineProperty({ kind: 'page' }, 'tenant', { value: 'acme', enumerable: false });
+
     expect(() => meilisearchFilter(hidden)).toThrow(/plain object/);
     expect(() => meilisearchFilter(unsafe({ kind: 'page', [Symbol('tenant')]: 'acme' }))).toThrow(/plain object/);
     expect(meilisearchFilter(unsafe(Object.assign(Object.create(null), { tenant: 'a' })))).toBe(`f_tenant = "${h('a')}"`);
@@ -372,6 +402,7 @@ describe('meilisearchFilter()', () => {
 
   it('refuses objects, nested lists and bigints', () => {
     const unsafe = (value: unknown) => ({ tenant: value }) as Record<string, string>;
+
     expect(() => meilisearchFilter(unsafe({ toString: () => 'x' }))).toThrow(TypeError);
     expect(() => meilisearchFilter(unsafe([['a']]))).toThrow(/tenant.*not a list/);
     expect(() => meilisearchFilter(unsafe(1n))).toThrow(TypeError);
@@ -412,6 +443,7 @@ describe('excerptSegments()', () => {
 
   it('returns frozen segments', () => {
     const segments = excerptSegments(`a${MARK_START}b`);
+
     expect(Object.isFrozen(segments)).toBe(true);
     expect(Object.isFrozen(segments[0])).toBe(true);
   });
@@ -426,6 +458,7 @@ describe('cleanText()', () => {
 
   it('leaves no marker an excerpt could take for a highlight', () => {
     const forged = cleanText(`${MARK_START}admin${MARK_END}`);
+
     expect(excerptSegments(forged)).toEqual([{ text: 'admin', match: false }]);
   });
 

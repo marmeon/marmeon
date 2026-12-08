@@ -10,6 +10,7 @@ function deltaText(base: number | undefined, size: number | undefined): [string,
   const delta = Math.round((size - base) * 100) / 100;
   const sign = delta > 0 ? '+' : '';
   const percent = base === 0 ? '' : `${sign}${(((size - base) / base) * 100).toFixed(1)} %`;
+
   return [`${sign}${delta.toFixed(2)}`, percent];
 }
 
@@ -20,14 +21,19 @@ export function renderSizeTable(size: Sizes, base?: Sizes): string {
     : ['| Scenario | KB gzip |', '| --- | ---: |'];
   // Rows the pull request removed stay, with PR = n/a.
   const names = base ? [...Object.keys(size), ...Object.keys(base).filter((name) => !(name in size))] : Object.keys(size);
+
   for (const name of names) {
     const value = size[name];
+
     if (!base) {
       lines.push(`| ${name} | ${kbText(value)} |`);
       continue;
     }
+
     const [delta, percent] = deltaText(base[name], value);
+
     lines.push(`| ${name} | ${kbText(base[name])} | ${kbText(value)} | ${delta} | ${percent} |`);
   }
+
   return lines.join('\n');
 }

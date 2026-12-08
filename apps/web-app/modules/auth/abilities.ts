@@ -7,5 +7,7 @@ export type TokenAbility = (typeof TOKEN_ABILITIES)[number];
 
 /** The abilities with what they allow, in the request's language (`auth.tokens.abilities.*`). */
 export function abilityDescriptions(translator: Translator): Record<TokenAbility, string> {
-  return Object.fromEntries(TOKEN_ABILITIES.map((ability) => [ability, translator.get(`auth.tokens.abilities.${ability}`)])) as Record<TokenAbility, string>;
+  return Object.fromEntries(
+    TOKEN_ABILITIES.map((ability) => [ability, translator.get(`auth.tokens.abilities.${ability}`)]),
+  ) as Record<TokenAbility, string>;
 }

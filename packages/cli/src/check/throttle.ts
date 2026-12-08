@@ -31,16 +31,26 @@ export class ThrottleCheck implements AppCheck {
     const found: CheckProblem[] = [];
     // `HttpServiceProvider.boot()` appends these to the router's groups; this check runs before any boot, so it reads them from the definition.
     const defined = (this.#app.definition as { middleware?: Partial<Record<string, readonly AnyMiddleware[]>> }).middleware ?? {};
+
     for (const route of this.#router.routes) {
       if (this.#router.isFrameworkRoute(route)) continue;
       const checks = routeAccess(route);
+
       // A route that does not say who may call it is `route-types`' finding (`H3`), not this check's.
       if (checks.length === 0 || !checks.every(isEveryone)) continue;
       const changing = route.methods.filter((method) => !READING.has(method));
+
       if (changing.length === 0) continue;
       const inGroup = route.group === 'web' || route.group === 'api' ? (defined[route.group] ?? []) : [];
-      if ([...this.#router.middlewareFor(route), ...(defined.global ?? []), ...inGroup].some((middleware) => ensuresOf(middleware).length > 0)) continue;
+
+      if (
+        [...this.#router.middlewareFor(route), ...(defined.global ?? []), ...inGroup].some(
+          (middleware) => ensuresOf(middleware).length > 0,
+        )
+      )
+        continue;
       const which = `${changing.join('|')} ${redactor.path(route.path, route.path)}${route.routeName ? ` (${route.routeName})` : ''}`;
+
       found.push({
         severity: 'warning',
         message:
@@ -51,6 +61,7 @@ export class ThrottleCheck implements AppCheck {
         docs: 'docs/rate-limiting.md#applying-limits-to-routes',
       });
     }
+
     return silence('throttle', this.#app.root, found);
   }
 }

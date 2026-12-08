@@ -86,12 +86,23 @@ export class CommandRegistry {
     for (const command of commands) {
       if (isReservedCommand(command.command)) {
         const who = LAUNCHED.has(command.command) ? 'is handled by the launcher' : "is marmeon's own command";
-        throw new CommandSetupError(withCode('K8', `"${command.command}" ${who} — ${command.name} (${source}) cannot use it. Rename it.`));
+
+        throw new CommandSetupError(
+          withCode('K8', `"${command.command}" ${who} — ${command.name} (${source}) cannot use it. Rename it.`),
+        );
       }
+
       if (command.options && 'no-interaction' in command.options) {
-        throw new CommandSetupError(withCode('K8', `${command.name} (${source}) declares the option "no-interaction", which every command has: marmeon takes it before the command sees it. Rename the option.`));
+        throw new CommandSetupError(
+          withCode(
+            'K8',
+            `${command.name} (${source}) declares the option "no-interaction", which every command has: marmeon takes it before the command sees it. Rename the option.`,
+          ),
+        );
       }
+
       const taken = this.#commands.get(command.command);
+
       if (!taken) {
         this.#commands.set(command.command, { command, source });
       } else if (taken.command !== command) {
@@ -103,6 +114,7 @@ export class CommandRegistry {
         );
       }
     }
+
     return this;
   }
 
@@ -132,17 +144,24 @@ export function wantsHelp(argv: readonly string[], Command?: CommandClass): bool
   const flags = end === -1 ? argv : argv.slice(0, end);
   const options = Object.entries(Command?.options ?? {});
   const own = (flag: string) => options.some(([name, option]) => (flag === '--help' ? name === 'help' : option.short === 'h'));
+
   return flags.some((flag) => (flag === '--help' || flag === '-h') && !own(flag));
 }
 
 /** Splits `argv` into positionals and the options `Command` declares (unknown options are an error). */
-export function parseCommandArgs(Command: CommandClass, argv: readonly string[], name = Command.command): Pick<CommandInput, 'args' | 'options'> {
+export function parseCommandArgs(
+  Command: CommandClass,
+  argv: readonly string[],
+  name = Command.command,
+): Pick<CommandInput, 'args' | 'options'> {
   try {
     const parsed = parseArgs({ args: [...argv], options: Command.options ?? {}, allowPositionals: true, strict: true });
+
     return { args: parsed.positionals, options: parsed.values };
   } catch (error) {
     // Only the caller's mistakes: a broken option definition is the command's own bug and stays what it is.
     const code = (error as { code?: unknown }).code;
+
     if (typeof code !== 'string' || !code.startsWith('ERR_PARSE_ARGS_')) throw error;
     throw new CommandArgumentsError(`${(error as Error).message}\nUsage: marmeon ${name} ${Command.usage ?? ''}`.trimEnd());
   }
@@ -152,9 +171,15 @@ export function parseCommandArgs(Command: CommandClass, argv: readonly string[],
  * Runs `Command` with `argv` — built through `container` (constructor injection), as `marmeon <command>` does: the
  * scheduler runs `s.command(…)` tasks this way, each in a scope of its own. Without a `prompt` nothing is asked. Resolves with the exit code.
  */
-export async function runCommand(container: Container, Command: CommandClass, argv: readonly string[], context: Pick<CommandInput, 'output' | 'root' | 'spawn'> & { readonly prompt?: Prompt }): Promise<number> {
+export async function runCommand(
+  container: Container,
+  Command: CommandClass,
+  argv: readonly string[],
+  context: Pick<CommandInput, 'output' | 'root' | 'spawn'> & { readonly prompt?: Prompt },
+): Promise<number> {
   const input = parseCommandArgs(Command, argv);
   const command = container.make(Command as never) as Command;
   const code = await command.handle({ prompt: noPrompt, ...input, ...context });
+
   return typeof code === 'number' ? code : 0;
 }

@@ -2,6 +2,7 @@
 export function isTimeZone(value: string): boolean {
   try {
     Temporal.Now.zonedDateTimeISO(value);
+
     return true;
   } catch {
     return false;
@@ -16,5 +17,6 @@ export function canonicalTimeZone(value: string): string | undefined {
   // The shape of an identifier first: Temporal also reads a timestamp (`…T05:00:00+01:00`) as a zone argument, and takes its offset.
   if (!/^[A-Za-z][A-Za-z0-9_+\-/]*$/.test(value) || !isTimeZone(value)) return undefined;
   const id = Temporal.Now.zonedDateTimeISO(value).timeZoneId;
+
   return /^[+-]/.test(id) ? undefined : id;
 }

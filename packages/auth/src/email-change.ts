@@ -27,7 +27,11 @@ export interface PendingEmailChange {
  * Writes `email` as the account's address (`verifiedAt` is when the owner of the address was proven, `null`: not yet) and answers the
  * account as the app keeps it. `duplicate`: another account has the address; `missing`: this account is gone.
  */
-export type ApplyEmail<U> = (userId: AuthUserId, email: string, verifiedAt: Date | null) => Promise<Result<U, { readonly kind: 'duplicate' } | { readonly kind: 'missing' }>>;
+export type ApplyEmail<U> = (
+  userId: AuthUserId,
+  email: string,
+  verifiedAt: Date | null,
+) => Promise<Result<U, { readonly kind: 'duplicate' } | { readonly kind: 'missing' }>>;
 
 /** What the app hands `EmailChange.request()`. */
 export interface EmailChangeHandlers<U> {
@@ -75,7 +79,17 @@ export class EmailChange {
   readonly #events: EventDispatcher;
 
   /** @internal Built by the container. */
-  constructor(auth: Auth, session: Session, state: TwoFactorState, store: EmailChangeStore, config: AuthConfig, clock: Clock, connections: Connections, limiter: RateLimiter, events: EventDispatcher) {
+  constructor(
+    auth: Auth,
+    session: Session,
+    state: TwoFactorState,
+    store: EmailChangeStore,
+    config: AuthConfig,
+    clock: Clock,
+    connections: Connections,
+    limiter: RateLimiter,
+    events: EventDispatcher,
+  ) {
     this.#auth = auth;
     this.#session = session;
     this.#state = state;
@@ -98,28 +112,50 @@ export class EmailChange {
    * Throws when the session ended while the password was checked (a new password, `AccountSessions.end()`): nothing is stored then.
    * On MySQL it throws when called inside a database transaction; see docs/authentication.md#mysql.
    */
-  async request<U>(email: string, currentPassword: string, handlers: EmailChangeHandlers<U>): Promise<Result<EmailChangeRequested<U>, RequestEmailChangeError>> {
+  async request<U>(
+    email: string,
+    currentPassword: string,
+    handlers: EmailChangeHandlers<U>,
+  ): Promise<Result<EmailChangeRequested<U>, RequestEmailChangeError>> {
     refuseInTransaction(this.#connections, 'EmailChange.request()');
     const user = await this.#requireUser('request');
     const userId = idOf(user);
+
     // Also without the route's confirmedSecondFactor(): a route added by hand must not skip the factor. A passkey alone can confirm sudo mode.
-    if ((await this.#state.factors(userId)).length > 0 && !secondFactorProvenWithin(this.#session, FACTOR_CHANGE_MAX_AGE_SECONDS, Math.floor(this.#clock.now() / 1000), APP_GUARD_NAMES)) {
-      throw new Error('emailChange.request() needs a second factor proven within 15 minutes on an account that has one — put the route behind confirmedSecondFactor().');
+    if (
+      (await this.#state.factors(userId)).length > 0 &&
+      !secondFactorProvenWithin(
+        this.#session,
+        FACTOR_CHANGE_MAX_AGE_SECONDS,
+        Math.floor(this.#clock.now() / 1000),
+        APP_GUARD_NAMES,
+      )
+    ) {
+      throw new Error(
+        'emailChange.request() needs a second factor proven within 15 minutes on an account that has one — put the route behind confirmedSecondFactor().',
+      );
     }
+
     // Typed now, whatever confirmed sudo mode: a hijacked session must not take the account over by changing the address and resetting the password.
     const checked = await this.#auth.checkPassword(currentPassword);
+
     if (!checked.ok) return err(checked.error);
 
     if (!this.#config.privateRegistration) {
       // The session must still fit the account when the address is written, as when a link is stored: the lock is held until the commit.
-      const applied = await claimTransaction(this.#connections, async () => ((await this.#auth[CLAIM_ACCOUNT]()) ? handlers.apply(userId, email, null) : undefined));
+      const applied = await claimTransaction(this.#connections, async () =>
+        (await this.#auth[CLAIM_ACCOUNT]()) ? handlers.apply(userId, email, null) : undefined,
+      );
+
       if (applied === undefined) return this.#sessionEnded();
       if (!applied.ok) {
         if (applied.error.kind === 'duplicate') return err({ kind: 'duplicate' });
         throw new Error(`emailChange.request(): the account ${userId} is gone.`);
       }
+
       await this.#store.forget(userId);
       await this.#events.dispatch(new EmailChanged(userId, previousEmail(user), email));
+
       return ok({ pending: false, value: applied.value });
     }
 
@@ -131,30 +167,41 @@ export class EmailChange {
     // One request a pause per account: a right password clears the password throttle, so without this a loop could mail any address.
     // A request inside the pause is answered like the others and does nothing.
     const pause = `email-change:account:${userId}`;
-    if (this.#config.emailChangeThrottleSeconds > 0 && !(await this.#limiter.attempt(pause, { maxAttempts: 1, decay: this.#config.emailChangeThrottleSeconds }))) return ok({ pending: true });
+
+    if (
+      this.#config.emailChangeThrottleSeconds > 0 &&
+      !(await this.#limiter.attempt(pause, { maxAttempts: 1, decay: this.#config.emailChangeThrottleSeconds }))
+    )
+      return ok({ pending: true });
 
     // One transaction: the stored change and the mail, or neither. Nothing here asks whether the address has an account.
     // The pause is for a link that was sent: nothing stored or mailed gives it back, so that the retry is not answered with nothing.
     const stored = await claimTransaction(this.#connections, async () => {
       const expiresAt = new Date(this.#clock.now() + this.#config.emailChangeMinutes * 60_000);
       const token = await this.#store.create(userId, email, expiresAt, this.#auth[VERIFIED_SESSION_KEY]());
+
       if (token === undefined) return false;
       await handlers.deliver({ userId, email, token, expiresAt });
+
       return true;
     }).catch(async (error: unknown) => {
       await this.#limiter.clear(pause);
       throw error;
     });
+
     if (!stored) {
       await this.#limiter.clear(pause);
+
       return this.#sessionEnded();
     }
+
     return ok({ pending: true });
   }
 
   /** Drops the signed-in user's own pending change, if any. Throws without a signed-in user. */
   async cancel(): Promise<void> {
     const user = await this.#requireUser('cancel');
+
     await this.#store.forget(idOf(user));
   }
 
@@ -165,6 +212,7 @@ export class EmailChange {
    */
   async waiting(): Promise<{ readonly email: string; readonly expiresAt: Date } | undefined> {
     const user = await this.#requireUser('waiting');
+
     return this.#store.waiting(idOf(user));
   }
 
@@ -178,24 +226,33 @@ export class EmailChange {
    */
   async confirm<U>(linkUserId: string, token: string, apply: ApplyEmail<U>): Promise<Result<U, ConfirmEmailChangeError>> {
     const user = await this.#requireUser('confirm');
+
     if (!this.#config.privateRegistration) return err({ kind: 'not-found' });
     const userId = idOf(user);
+
     if (linkUserId !== String(userId)) return err({ kind: 'wrong-account' });
     let changed: string | undefined;
     // No claim of the account here (the link is decided by locking reads), so it joins a transaction of the app; outermost on MySQL it runs at READ COMMITTED. No retry: `apply` has effects of its own.
     const confirmed = await readCommittedTransaction(this.#connections, async (): Promise<Result<U, ConfirmEmailChangeError>> => {
       const now = new Date(this.#clock.now());
       const email = await this.#store.claim(userId, token, now);
+
       if (email === undefined) return err({ kind: 'invalid' });
       const applied = await apply(userId, email, now);
+
       if (applied.ok) {
         changed = email;
+
         return ok(applied.value);
       }
+
       // The link is spent whether or not the address was free: the deletion stays when the transaction would roll back an err.
       return applied.error.kind === 'duplicate' ? commitAnyway(err({ kind: 'taken', email })) : err({ kind: 'invalid' });
     });
-    if (confirmed.ok && changed !== undefined) await this.#events.dispatch(new EmailChanged(userId, previousEmail(user), changed));
+
+    if (confirmed.ok && changed !== undefined)
+      await this.#events.dispatch(new EmailChanged(userId, previousEmail(user), changed));
+
     return confirmed;
   }
 
@@ -207,12 +264,15 @@ export class EmailChange {
 
   async #requireUser(method: string) {
     const user = await this.#auth.user();
+
     if (!user) throw new Error(`emailChange.${method}() needs a signed-in user — put the route behind authenticate().`);
+
     return user;
   }
 }
 
 function previousEmail(user: unknown): string | null {
   const email = (user as { email?: unknown }).email;
+
   return typeof email === 'string' ? email : null;
 }

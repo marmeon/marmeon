@@ -6,12 +6,15 @@ describe('Clock', () => {
   it('is the system clock unless something else is bound', async () => {
     const app = await createApplication({ root: import.meta.dirname, discover: false }, { env: {} });
     const clock = app.container.make(Clock);
+
     expect(clock).toBeInstanceOf(SystemClock);
     expect(Math.abs(clock.now() - Date.now())).toBeLessThan(50);
   });
 
   it('reads durations like Temporal.Duration', () => {
-    expect(durationToMilliseconds({ days: 1, hours: 2, minutes: 3, seconds: 4, milliseconds: 5 })).toBe(((26 * 60 + 3) * 60 + 4) * 1000 + 5);
+    expect(durationToMilliseconds({ days: 1, hours: 2, minutes: 3, seconds: 4, milliseconds: 5 })).toBe(
+      ((26 * 60 + 3) * 60 + 4) * 1000 + 5,
+    );
     expect(durationToMilliseconds({ minutes: -1 })).toBe(-60_000);
   });
 
@@ -24,6 +27,7 @@ describe('Clock', () => {
 
   it('refuses what is no span of time, saying what to write', () => {
     const refused = (value: unknown) => () => durationToSeconds(value as never);
+
     expect(refused('15m')).toThrow(TypeError);
     expect(refused('15m')).toThrow('write `{ minutes: 15 }`');
     expect(refused('7d')).toThrow('write `{ days: 7 }`');
@@ -46,6 +50,7 @@ describe('TestClock', () => {
   it('runs with the real time, moved by travel()', () => {
     const clock = new TestClock();
     const before = Date.now();
+
     clock.travel({ hours: 1 });
     expect(clock.now()).toBeGreaterThanOrEqual(before + 3_600_000);
     expect(clock.now()).toBeLessThan(Date.now() + 3_600_000 + 50);
@@ -53,9 +58,11 @@ describe('TestClock', () => {
 
   it('refuses a Temporal.Duration with calendar parts, which keeps its fields on the prototype', () => {
     const refused = (value: unknown) => () => durationToSeconds(value as never);
+
     for (const part of ['years', 'months', 'weeks', 'microseconds', 'nanoseconds']) {
       expect(refused(Temporal.Duration.from({ [part]: 1 })), part).toThrow(`"${part}" is not a part`);
     }
+
     expect(durationToSeconds(Temporal.Duration.from({ hours: 1, minutes: 30 }) as never)).toBe(5400);
     expect(durationToMilliseconds(Temporal.Duration.from({ days: 1, milliseconds: 5 }) as never)).toBe(86_400_005);
   });
@@ -63,6 +70,7 @@ describe('TestClock', () => {
   it('travels by seconds as a number, and back by a negative part', () => {
     const clock = new TestClock();
     const frozen = clock.freeze();
+
     expect(clock.travel(30)).toBe(frozen + 30_000);
     expect(clock.travel({ minutes: -1 })).toBe(frozen - 30_000);
     expect(() => clock.travel('1m' as never)).toThrow(TypeError);
@@ -72,6 +80,7 @@ describe('TestClock', () => {
   it('stands still when frozen, until it travels or runs again', async () => {
     const clock = new TestClock();
     const frozen = clock.freeze();
+
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(clock.now()).toBe(frozen);
     expect(clock.travel({ seconds: 61 })).toBe(frozen + 61_000);
@@ -82,6 +91,7 @@ describe('TestClock', () => {
 
   it('jumps to a point in time', () => {
     const clock = new TestClock();
+
     clock.freeze(new Date('2026-12-24T18:00:00Z'));
     expect(new Date(clock.now()).toISOString()).toBe('2026-12-24T18:00:00.000Z');
     clock.travelTo(Date.UTC(2027, 0, 1));

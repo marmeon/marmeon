@@ -26,6 +26,7 @@ const urlLocales = { unprefixed: 'de', supported: ['en', 'de'] };
 function Reloads() {
   const router = useRouter();
   const [found, setFound] = useState('none');
+
   return (
     <button type="button" data-testid="count" onClick={() => setFound(String(router.reloading({ islands: ['teaser'] }).length))}>
       {found}
@@ -40,12 +41,16 @@ function About() {
   const store = useAction('notes.store');
   const route = useRoute();
   const router = useRouter();
+
   routeFunctions.push(route);
+
   return (
     <main>
       <Island route="teaser" fallback={<p>Loading…</p>} />
       <Reloads />
-      <Link route="find" layer data-testid="open">Find</Link>
+      <Link route="find" layer data-testid="open">
+        Find
+      </Link>
       <button type="button" data-testid="store" onClick={() => void store.submit({ data: {} })} />
       <Form route="search">
         <input name="q" defaultValue="ada" />
@@ -70,7 +75,11 @@ function Find() {
 }
 
 const pages: Record<string, PageComponent> = { About, Teaser, Find };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
+  ),
+);
 const routes: RouteManifest = {
   about: { method: 'get', path: '/:locale/about', localized: true },
   teaser: { method: 'get', path: '/:locale/about/teaser', localized: true },
@@ -78,8 +87,18 @@ const routes: RouteManifest = {
   search: { method: 'get', path: '/:locale/search', localized: true },
   'notes.store': { method: 'post', path: '/:locale/notes', localized: true },
 };
-const view = (name: string, url: string, extra: Partial<PageObject> = {}): PageObject => ({ component: `app/${name}`, props: {}, url, version: null, locale: 'de', ...extra });
-const respond = (body: object, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json', ...headers } });
+const view = (name: string, url: string, extra: Partial<PageObject> = {}): PageObject => ({
+  component: `app/${name}`,
+  props: {},
+  url,
+  version: null,
+  locale: 'de',
+  ...extra,
+});
+const respond = (body: object, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'content-type': 'application/json', ...headers },
+  });
 
 let requests: { url: string; method: string }[];
 let root: Root;
@@ -92,10 +111,14 @@ beforeEach(() => {
   requests = [];
   vi.spyOn(window, 'fetch').mockImplementation(async (input, init = {}) => {
     const url = String(input).replace(window.location.origin, '');
+
     requests.push({ url, method: init.method ?? 'GET' });
     const { pathname } = new URL(url, location.href);
+
     if (pathname.endsWith('/teaser')) return respond(view('Teaser', pathname), { [REGION_HEADER]: 'island' });
-    if (pathname.endsWith('/find')) return respond(view('Find', pathname, { layer: { key: 'app/Find', base: '/about' }, urlLocales }));
+    if (pathname.endsWith('/find'))
+      return respond(view('Find', pathname, { layer: { key: 'app/Find', base: '/about' }, urlLocales }));
+
     return respond(view('About', pathname, { urlLocales }));
   });
 });
@@ -107,14 +130,21 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!;
 const wait = (ms = 20) => act(async () => void (await new Promise((done) => setTimeout(done, ms))));
+
 async function until(assertion: () => void, timeout = 5000) {
   const deadline = Date.now() + timeout;
+
   for (;;) {
     await wait(5);
     try {
@@ -124,6 +154,7 @@ async function until(assertion: () => void, timeout = 5000) {
     }
   }
 }
+
 const click = (testId: string) => act(async () => $(testId).click());
 
 describe('the page with urlLocales', () => {
@@ -136,7 +167,13 @@ describe('the page with urlLocales', () => {
 
   it('submits a GET form to the address without a prefix', async () => {
     await mount(view('About', '/about', { urlLocales }));
-    await act(async () => void $('route').closest('main')!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await act(
+      async () =>
+        void $('route')
+          .closest('main')!
+          .querySelector('form')!
+          .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+    );
     await until(() => expect(requests.some((request) => request.url.startsWith('/search'))).toBe(true));
     expect(requests.find((request) => request.url.includes('search'))!.url).toBe('/search?q=ada');
   });
@@ -179,6 +216,7 @@ describe('useRoute', () => {
     routeFunctions.length = 0;
     await mount(view('About', '/about', { urlLocales }));
     const before = requests.length;
+
     await click('reload');
     await until(() => expect(requests.length).toBeGreaterThan(before));
     await wait();
@@ -190,12 +228,16 @@ describe('useRoute', () => {
 describe('useStableUrlLocales', () => {
   it('gives the same object while a new page object carries the same locales, and a new one when they change', async () => {
     const seen: unknown[] = [];
+
     function Probe({ locales }: { locales: PageObject['urlLocales'] }) {
       seen.push(useStableUrlLocales(locales));
+
       return null;
     }
+
     root = createRoot(container);
     const render = (locales: PageObject['urlLocales']) => act(async () => root.render(<Probe locales={locales} />));
+
     await render({ unprefixed: 'de', supported: ['en', 'de'] });
     await render({ unprefixed: 'de', supported: ['en', 'de'] });
     expect(seen[1]).toBe(seen[0]);

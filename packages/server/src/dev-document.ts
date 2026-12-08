@@ -23,6 +23,7 @@ export class DevDocument {
   /** Adds `markup` to the end of every development document's body — or of its head (`at: 'head'`). */
   add(markup: DevMarkup, { at = 'body' }: { readonly at?: 'head' | 'body' } = {}): this {
     (at === 'head' ? this.#head : this.#body).push(markup);
+
     return this;
   }
 
@@ -39,17 +40,22 @@ export class DevDocument {
 
 function render(markup: readonly DevMarkup[]): string {
   const request: DevRequest = { requestId: currentRequest()?.requestId };
+
   return markup.map((part) => (typeof part === 'string' ? part : part(request))).join('\n');
 }
 
 /** The template with `body` before its `</body>` (or at its end without one) — and `head` before its `</head>` (or at its start). */
 export function withDevBody(template: string, body: string, head = ''): string {
   let html = template;
+
   if (head !== '') {
     const at = html.indexOf('</head>');
+
     html = at === -1 ? `${head}${html}` : `${html.slice(0, at)}${head}\n${html.slice(at)}`;
   }
+
   if (body === '') return html;
   const at = html.lastIndexOf('</body>');
+
   return at === -1 ? `${html}${body}` : `${html.slice(0, at)}${body}\n${html.slice(at)}`;
 }

@@ -13,7 +13,9 @@ export const APP_NAMESPACE = 'app';
  */
 export function langFileOf(path: string): { namespace: string; locale: string } | undefined {
   const match = /(?:^|\/)(?:modules\/([\w-]+)\/)?lang\/([^/]+)\.[jt]s$/.exec(path.replaceAll('\\', '/'));
+
   if (!match || !isLanguageTag(match[2])) return undefined;
+
   return { namespace: match[1] ?? APP_NAMESPACE, locale: match[2] };
 }
 
@@ -37,10 +39,13 @@ export interface MessageLoader {
  */
 export function createMessageLoader(files: LangFiles, { fallback = 'en' }: { fallback?: string } = {}): MessageLoader {
   const byNamespace = new Map<string, Map<string, { tag: string; load: () => Promise<unknown> }>>(); // namespace → locale key → file
+
   for (const [path, load] of Object.entries(files)) {
     const file = langFileOf(path);
+
     if (!file) continue;
     const locales = byNamespace.get(file.namespace) ?? new Map<string, { tag: string; load: () => Promise<unknown> }>();
+
     // Two files of one locale in one namespace: the first wins. The server refuses them for a locale it loads;
     // a locale it skips can still reach the browser.
     if (!locales.has(localeKey(file.locale))) locales.set(localeKey(file.locale), { tag: file.locale, load });
@@ -50,16 +55,24 @@ export function createMessageLoader(files: LangFiles, { fallback = 'en' }: { fal
   const loaded = new Map<string, Promise<Catalog>>();
   const loadLocale = async (locale: string, fallbackLocale: string): Promise<Catalog> => {
     const catalog = new Catalog({ fallback: fallbackLocale });
-    const wanted = new Set([locale, baseLanguage(locale), fallbackLocale, baseLanguage(fallbackLocale)].flatMap((candidate) => (candidate === undefined ? [] : [localeKey(candidate)])));
+    const wanted = new Set(
+      [locale, baseLanguage(locale), fallbackLocale, baseLanguage(fallbackLocale)].flatMap((candidate) =>
+        candidate === undefined ? [] : [localeKey(candidate)],
+      ),
+    );
+
     await Promise.all(
       [...byNamespace].map(async ([namespace, locales]) => {
         const chosen = [...wanted].find((candidate) => locales.has(candidate));
+
         if (chosen === undefined) return;
         const { tag, load } = locales.get(chosen)!;
         const module = await load();
+
         catalog.add(tag, namespace, (module as { default?: unknown } | null)?.default, `${namespace}/lang/${tag}`);
       }),
     );
+
     return catalog;
   };
 
@@ -71,12 +84,14 @@ export function createMessageLoader(files: LangFiles, { fallback = 'en' }: { fal
       const wanted = isLanguageTag(locale) ? locale : fallbackLocale;
       const key = `${wanted} ${fallbackLocale}`;
       let catalog = loaded.get(key);
+
       if (!catalog) {
         catalog = loadLocale(wanted, fallbackLocale);
         loaded.set(key, catalog);
         // A failed load (a chunk the network lost) may be tried again.
         catalog.catch(() => loaded.delete(key));
       }
+
       return catalog;
     },
   };

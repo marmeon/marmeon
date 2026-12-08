@@ -82,7 +82,11 @@ export interface UserProvider<U = AuthUser> {
    * `updateSessionKey(id, k, k)` with `k` the stored key must return `true`: a new factor takes the account's row lock that way, and
    * a provider that skips no-op writes or counts only changed rows would sign the user out of every factor setup.
    */
-  updateSessionKey(id: U extends { readonly id: infer Id } ? Id : never, key: string, expected: string | null | undefined): Promise<boolean>;
+  updateSessionKey(
+    id: U extends { readonly id: infer Id } ? Id : never,
+    key: string,
+    expected: string | null | undefined,
+  ): Promise<boolean>;
   /**
    * Writes `key` into the session key of **every** account in **one** statement (`UPDATE users SET session_key = ?`), whatever the
    * stored keys are, and returns how many rows it wrote. `AccountSessions.endEveryone()` calls it with one fresh key for all
@@ -92,7 +96,9 @@ export interface UserProvider<U = AuthUser> {
    * every session would stay live. The UPDATE must have no `WHERE` clause (no tenant or soft-delete scope) — a sample cannot
    * detect a scoped one.
    */
-  updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: (U extends { readonly id: infer Id } ? Id : never) | undefined }>;
+  updateEverySessionKey(
+    key: string,
+  ): Promise<{ readonly accounts: number; readonly sampleId: (U extends { readonly id: infer Id } ? Id : never) | undefined }>;
 }
 // Annotated: the declaration then names `UserProvider` instead of spelling out the app's user type.
 export const UserProvider: Token<UserProvider> = token<UserProvider>('UserProvider');
@@ -105,7 +111,10 @@ export interface Authenticated {
 /** The id of a user, checked to be a string or a number; its type is the app's, which the package cannot see. */
 export function idOf(user: unknown): AuthUserId {
   const id = (user as { id?: unknown }).id;
-  if (typeof id !== 'string' && typeof id !== 'number') throw new TypeError('A user needs an `id` (string or number) to be signed in.');
+
+  if (typeof id !== 'string' && typeof id !== 'number')
+    throw new TypeError('A user needs an `id` (string or number) to be signed in.');
+
   return id as AuthUserId;
 }
 
@@ -115,6 +124,7 @@ export function idOf(user: unknown): AuthUserId {
  */
 export function assertSignInFinder(users: UserProvider): void {
   const provider = users as unknown as { findForSignIn?: unknown; findForLogin?: unknown };
+
   if (typeof provider.findForSignIn === 'function' || typeof provider.findForLogin !== 'function') return;
   throw new Error(
     withCode(

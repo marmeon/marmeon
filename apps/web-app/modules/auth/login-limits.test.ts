@@ -33,7 +33,11 @@ const LOCKED = 'Too many failed sign-ins for this account. Reset your password o
 async function signInFrom(remote: string, email: string, password = 'wrong') {
   const response = await createHttpKernel(app.application).request(
     '/login',
-    { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) },
+    {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    },
     { remoteAddress: remote },
   );
   const body = response.status === 422 ? ((await response.json()) as { errors: { email: string[] } }) : undefined;
@@ -52,11 +56,15 @@ async function fail(email: string, n: number) {
 describe('the ceiling on the password sign-ins of an account', () => {
   it('refuses the sign-in after the ceiling, from any client, with the right password too', async () => {
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
-    for (let i = 1; i <= CEILING; i++) expect((await signInFrom(nextClient(), ada.email)).message).toBe('These credentials do not match our records.');
+    for (let i = 1; i <= CEILING; i++)
+      expect((await signInFrom(nextClient(), ada.email)).message).toBe('These credentials do not match our records.');
     expect(await signInFrom(nextClient(), ada.email)).toEqual({ status: 422, message: LOCKED });
     // The right password does not get in, from yet another client …
     expect((await signInFrom(nextClient(), ada.email, 'password')).message).toBe(LOCKED);
-    await app.post('/login', { form: { email: ada.email, password: 'password' } }).assertInvalid({ email: LOCKED }).assertGuest();
+    await app
+      .post('/login', { form: { email: ada.email, password: 'password' } })
+      .assertInvalid({ email: LOCKED })
+      .assertGuest();
     // … and the address written another way is the same account.
     expect((await signInFrom(nextClient(), ' ADA@Example.com ')).message).toBe(LOCKED);
   });
@@ -72,11 +80,14 @@ describe('the ceiling on the password sign-ins of an account', () => {
     // Both requests queued the same job; the worker finds one account.
     app.queue.assertDispatchedTimes(SendLockoutMailJob, 2);
     await app.queue.work();
-    app.mail.assertQueuedCount(LockoutMail, 1).assertQueued(LockoutMail, (_mail, message) => message.to[0]!.address === ada.email);
+    app.mail
+      .assertQueuedCount(LockoutMail, 1)
+      .assertQueued(LockoutMail, (_mail, message) => message.to[0]!.address === ada.email);
   });
 
   it('counts the sign-ins of an address without an account, so the ceiling reveals nothing', async () => {
-    for (let i = 1; i <= CEILING; i++) expect((await signInFrom(nextClient(), 'nobody@example.com')).message).toBe('These credentials do not match our records.');
+    for (let i = 1; i <= CEILING; i++)
+      expect((await signInFrom(nextClient(), 'nobody@example.com')).message).toBe('These credentials do not match our records.');
     expect((await signInFrom(nextClient(), 'nobody@example.com')).message).toBe(LOCKED);
   });
 
@@ -128,7 +139,10 @@ describe('the ceiling on the password sign-ins of an account', () => {
     const cookie = (await app.get(url.pathname + url.search).assertRedirect('/reset-password')).cookie('password_reset')!;
     await app
       .withCookie('password_reset', cookie)
-      .post('/reset-password', { form: { password: 'brand new password', password_confirmation: 'brand new password' }, headers: { referer: 'http://localhost/reset-password' } })
+      .post('/reset-password', {
+        form: { password: 'brand new password', password_confirmation: 'brand new password' },
+        headers: { referer: 'http://localhost/reset-password' },
+      })
       .assertRedirect('/login');
 
     await app.post('/login', { form: { email: ada.email, password: 'brand new password' } }).assertAuthenticated(ada);
@@ -141,7 +155,10 @@ describe('the ceiling on the password sign-ins of an account', () => {
     expect(device).toBeTruthy();
     await fail(ada.email, CEILING);
     expect((await signInFrom(nextClient(), ada.email, 'password')).message).toBe(LOCKED);
-    await app.withCookie(DEVICE, device).post('/login', { form: { email: ada.email, password: 'password' } }).assertAuthenticated(ada);
+    await app
+      .withCookie(DEVICE, device)
+      .post('/login', { form: { email: ada.email, password: 'password' } })
+      .assertAuthenticated(ada);
   });
 
   it('gives the browser that completes a password reset a device cookie, so the stranger cannot lock it out again', async () => {
@@ -154,13 +171,19 @@ describe('the ceiling on the password sign-ins of an account', () => {
     const cookie = (await app.get(url.pathname + url.search).assertRedirect('/reset-password')).cookie('password_reset')!;
     const done = await app
       .withCookie('password_reset', cookie)
-      .post('/reset-password', { form: { password: 'brand new password', password_confirmation: 'brand new password' }, headers: { referer: 'http://localhost/reset-password' } })
+      .post('/reset-password', {
+        form: { password: 'brand new password', password_confirmation: 'brand new password' },
+        headers: { referer: 'http://localhost/reset-password' },
+      })
       .assertRedirect('/login');
     const device = done.cookie(DEVICE)!;
     expect(device).toBeTruthy();
     await fail(ada.email, CEILING);
     expect((await signInFrom(nextClient(), ada.email, 'brand new password')).message).toBe(LOCKED);
-    await app.withCookie(DEVICE, device).post('/login', { form: { email: ada.email, password: 'brand new password' } }).assertAuthenticated(ada);
+    await app
+      .withCookie(DEVICE, device)
+      .post('/login', { form: { email: ada.email, password: 'brand new password' } })
+      .assertAuthenticated(ada);
   });
 
   it('gives the browser that finishes the second factor after the password its device cookie', async () => {
@@ -170,11 +193,20 @@ describe('the ceiling on the password sign-ins of an account', () => {
     await app.withCookie(SESSION, session).post('/settings/two-factor/setup').assertRedirect('/settings/two-factor');
     const page = await app.withCookie(SESSION, session).navigating().get('/settings/two-factor').assertPage('auth/TwoFactor');
     const { secret } = page.page()!.props.setup as { secret: string };
-    await app.withCookie(SESSION, session).layering().post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } }).assertLayer('auth/RecoveryCodes');
+    await app
+      .withCookie(SESSION, session)
+      .layering()
+      .post('/settings/two-factor/confirm', { form: { code: twoFactorCode(secret), password: 'password' } })
+      .assertLayer('auth/RecoveryCodes');
 
-    const waiting = await app.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/two-factor-challenge');
+    const waiting = await app
+      .post('/login', { form: { email: ada.email, password: 'password' } })
+      .assertRedirect('/two-factor-challenge');
     expect(waiting.cookie(DEVICE), 'nobody is signed in yet: no cookie').toBeUndefined();
-    const done = await app.withCookie(SESSION, waiting.cookie(SESSION)!).post('/two-factor-challenge', { form: { code: twoFactorCode(secret, new Date(Date.now() + 30_000)) } }).assertAuthenticated(ada);
+    const done = await app
+      .withCookie(SESSION, waiting.cookie(SESSION)!)
+      .post('/two-factor-challenge', { form: { code: twoFactorCode(secret, new Date(Date.now() + 30_000)) } })
+      .assertAuthenticated(ada);
     expect(done.cookie(DEVICE)).toBeTruthy();
   });
 
@@ -184,13 +216,22 @@ describe('the ceiling on the password sign-ins of an account', () => {
     const before = login.cookie(DEVICE)!;
     const changed = await app
       .withCookie(SESSION, login.cookie(SESSION)!)
-      .put('/settings/password', { form: { current_password: 'password', password: 'a new password', password_confirmation: 'a new password' } })
+      .put('/settings/password', {
+        form: { current_password: 'password', password: 'a new password', password_confirmation: 'a new password' },
+      })
       .assertAuthenticated(ada);
     const after = changed.cookie(DEVICE)!;
     expect(after).toBeTruthy();
     await fail(ada.email, CEILING);
-    await app.withCookie(DEVICE, before).post('/login', { form: { email: ada.email, password: 'a new password' } }).assertInvalid({ email: LOCKED }).assertGuest();
-    await app.withCookie(DEVICE, after).post('/login', { form: { email: ada.email, password: 'a new password' } }).assertAuthenticated(ada);
+    await app
+      .withCookie(DEVICE, before)
+      .post('/login', { form: { email: ada.email, password: 'a new password' } })
+      .assertInvalid({ email: LOCKED })
+      .assertGuest();
+    await app
+      .withCookie(DEVICE, after)
+      .post('/login', { form: { email: ada.email, password: 'a new password' } })
+      .assertAuthenticated(ada);
   });
 
   it('stays open for a passkey, and a passkey sign-in starts the count over', async () => {
@@ -199,14 +240,22 @@ describe('the ceiling on the password sign-ins of an account', () => {
     const login = await app.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/users/me');
     const cookie = login.cookie(SESSION)!;
     const registration = await app.withCookie(SESSION, cookie).post('/settings/passkeys/options', { json: {} }).assertOk();
-    await app.withCookie(SESSION, cookie).post('/settings/passkeys', { json: { response: authenticator.register(registration.json() as never), name: 'Laptop', password: 'password' } }).assertOk();
+    await app
+      .withCookie(SESSION, cookie)
+      .post('/settings/passkeys', {
+        json: { response: authenticator.register(registration.json() as never), name: 'Laptop', password: 'password' },
+      })
+      .assertOk();
 
     await fail(ada.email, CEILING + 1);
     expect((await signInFrom(nextClient(), ada.email, 'password')).message).toBe(LOCKED);
 
     const options = await app.post('/passkeys/sign-in/options', { json: {} }).assertOk();
     const guest = options.cookie(SESSION)!;
-    await app.withCookie(SESSION, guest).post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/users/me');
+    await app
+      .withCookie(SESSION, guest)
+      .post('/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect('/users/me');
     expect((await signInFrom(nextClient(), ada.email, 'password')).status).toBe(303);
   });
 
@@ -231,7 +280,10 @@ describe('the ceiling on the password sign-ins of an account', () => {
     const ada = await app.factory(UserFactory).create({ email: 'ada@example.com' });
     withFactor = ada.id;
     await fail(ada.email, CEILING - 1);
-    await app.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/two-factor-challenge').assertGuest();
+    await app
+      .post('/login', { form: { email: ada.email, password: 'password' } })
+      .assertRedirect('/two-factor-challenge')
+      .assertGuest();
     // Had the count not started over, these would take it past the ceiling and lock the right password out.
     await fail(ada.email, CEILING - 1);
     await app.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect('/two-factor-challenge');

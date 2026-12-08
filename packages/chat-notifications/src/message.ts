@@ -39,7 +39,9 @@ export type ChatRaw<Formats = ChatRawFormats> = [keyof Formats] extends [never]
   : {
       readonly [K in keyof Formats]?: Formats[K] extends ChatJson
         ? Formats[K]
-        : { readonly 'A raw format is JSON: declare it as a type alias built from ChatJson (no interface, unknown, Date or Map)': Formats[K] };
+        : {
+            readonly 'A raw format is JSON: declare it as a type alias built from ChatJson (no interface, unknown, Date or Map)': Formats[K];
+          };
     };
 
 /**
@@ -93,9 +95,11 @@ function fail(what: string): never {
 
 function pathOf(issue: v.BaseIssue<unknown>): string {
   let path = '';
+
   for (const item of issue.path ?? []) {
     path += typeof item.key === 'number' ? `[${item.key}]` : `${path === '' ? '' : '.'}${String(item.key)}`;
   }
+
   return path === '' ? 'the message' : path;
 }
 
@@ -108,7 +112,10 @@ const STRIPPED = /[\p{Cc}\p{Bidi_Control}]/gu;
  * @internal
  */
 export function clean(text: string): string {
-  return text.toWellFormed().replace(/\r\n?/g, '\n').replace(STRIPPED, (char) => (char === '\n' || char === '\t' ? char : ''));
+  return text
+    .toWellFormed()
+    .replace(/\r\n?/g, '\n')
+    .replace(STRIPPED, (char) => (char === '\n' || char === '\t' ? char : ''));
 }
 
 function oneLine(text: string): string {
@@ -118,42 +125,68 @@ function oneLine(text: string): string {
 /** At most `cap` code points, ending in `…` when cut; a surrogate pair is never split. */
 function truncate(text: string, cap: number): string {
   const points = Array.from(text);
-  return points.length <= cap ? text : `${points.slice(0, cap - 1).join('').trimEnd()}…`;
+
+  return points.length <= cap
+    ? text
+    : `${points
+        .slice(0, cap - 1)
+        .join('')
+        .trimEnd()}…`;
 }
 
 function isPlain(value: object): boolean {
   const proto = Object.getPrototypeOf(value) as unknown;
+
   return proto === Object.prototype || proto === null;
 }
 
 function destination(to: unknown): { readonly to: ChatMessage['to']; readonly addressError?: ChatAddressError } {
   if (typeof to === 'string') {
-    if (!NAME.test(to)) fail('"to" must be a destination name (lowercase letters, digits and dashes, starting with a letter) or a plain object { url, driver? }.');
+    if (!NAME.test(to))
+      fail(
+        '"to" must be a destination name (lowercase letters, digits and dashes, starting with a letter) or a plain object { url, driver? }.',
+      );
+
     return { to };
   }
-  if (typeof to !== 'object' || to === null || Array.isArray(to) || !isPlain(to)) fail('"to" must be a destination name or a plain object { url, driver? }.');
+
+  if (typeof to !== 'object' || to === null || Array.isArray(to) || !isPlain(to))
+    fail('"to" must be a destination name or a plain object { url, driver? }.');
   const { url, driver } = to as { url?: unknown; driver?: unknown };
+
   if (typeof url !== 'string') fail(`"to.url" must be a string of 1 to ${MAX_URL} characters.`);
-  if (driver !== undefined && (typeof driver !== 'string' || !NAME.test(driver))) fail('"to.driver" must be a driver name (lowercase letters, digits and dashes, starting with a letter).');
+  if (driver !== undefined && (typeof driver !== 'string' || !NAME.test(driver)))
+    fail('"to.driver" must be a driver name (lowercase letters, digits and dashes, starting with a letter).');
   // a string that is empty or too long is data a recipient entered, not a mistake of the code: the notification channel skips it, so it
   // is reported last, after every check of the code
-  const addressError = url === '' || url.length > MAX_URL ? new ChatAddressError(`Chat message: "to.url" must be a string of 1 to ${MAX_URL} characters.`) : undefined;
-  return { to: Object.freeze(driver === undefined ? { url } : { url, driver }), ...(addressError === undefined ? {} : { addressError }) };
+  const addressError =
+    url === '' || url.length > MAX_URL
+      ? new ChatAddressError(`Chat message: "to.url" must be a string of 1 to ${MAX_URL} characters.`)
+      : undefined;
+
+  return {
+    to: Object.freeze(driver === undefined ? { url } : { url, driver }),
+    ...(addressError === undefined ? {} : { addressError }),
+  };
 }
 
 function link(input: { label: string; url: string }, index: number): ChatLink | undefined {
   const label = truncate(oneLine(input.label), CAPS.linkLabel);
+
   if (label === '') fail(`"links[${index}].label" must not be empty.`);
   let parsed: URL;
+
   try {
     parsed = new URL(input.url);
   } catch {
     return fail(`"links[${index}].url" is not an address.`);
   }
+
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') fail(`"links[${index}].url" must use http or https.`);
   if (parsed.username !== '' || parsed.password !== '') fail(`"links[${index}].url" must not carry credentials.`);
   // an address that is too long is data (a link built from a record): the link is left out, the message goes
   if (input.url.length > MAX_URL || parsed.href.length > MAX_URL) return undefined;
+
   return Object.freeze({ label, url: parsed.href });
 }
 
@@ -193,48 +226,68 @@ function json(value: unknown, depth: number, budget: Budget): ChatJson {
   spend(budget, 1, 0);
   if (typeof value === 'string') {
     const text = value.toWellFormed();
+
     spend(budget, 0, jsonBytes(text));
+
     return text;
   }
+
   if (value === null || typeof value === 'boolean') {
     spend(budget, 0, String(value).length);
+
     return value;
   }
+
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) refuse(budget, `${budget.what} holds a number that is not finite.`);
     spend(budget, 0, String(value).length);
+
     return value;
   }
+
   if (typeof value !== 'object') return refuse(budget, `${budget.what} holds a value that is not JSON (${typeof value}).`);
   if (depth >= MAX_RAW_DEPTH) return refuse(budget, `${budget.what} is nested deeper than ${MAX_RAW_DEPTH} levels.`);
   if (Array.isArray(value)) {
-    if (Object.getPrototypeOf(value) !== Array.prototype) return refuse(budget, `${budget.what} holds an array that is not a plain one.`);
+    if (Object.getPrototypeOf(value) !== Array.prototype)
+      return refuse(budget, `${budget.what} holds an array that is not a plain one.`);
     spend(budget, 0, 2);
     const items: ChatJson[] = [];
+
     for (let index = 0; index < value.length; index += 1) {
       if (index > 0) spend(budget, 0, 1);
       const descriptor = Object.getOwnPropertyDescriptor(value, index);
-      items.push(json(descriptor !== undefined && 'value' in descriptor ? (descriptor.value as unknown) : undefined, depth + 1, budget));
+
+      items.push(
+        json(descriptor !== undefined && 'value' in descriptor ? (descriptor.value as unknown) : undefined, depth + 1, budget),
+      );
     }
+
     return Object.freeze(items);
   }
-  if (!isPlain(value) || Object.getOwnPropertySymbols(value).length > 0) return refuse(budget, `${budget.what} holds an object that is not a plain one.`);
+
+  if (!isPlain(value) || Object.getOwnPropertySymbols(value).length > 0)
+    return refuse(budget, `${budget.what} holds an object that is not a plain one.`);
   spend(budget, 0, 2);
   const entries = new Map<string, ChatJson>();
+
   for (const key of Object.keys(value)) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
+
     if (descriptor === undefined || !('value' in descriptor)) return refuse(budget, `${budget.what} holds a getter.`);
     // a property whose value is undefined is left out, as JSON.stringify does
     if (descriptor.value === undefined) {
       spend(budget, 1, 0);
       continue;
     }
+
     const name = key.toWellFormed();
+
     if (entries.has(name)) return refuse(budget, `${budget.what} holds two keys that are the same once normalized.`);
     // the key, its colon, and the comma before it
     spend(budget, 0, jsonBytes(name) + 1 + (entries.size > 0 ? 1 : 0));
     entries.set(name, json(descriptor.value as unknown, depth + 1, budget));
   }
+
   return Object.freeze(Object.fromEntries(entries));
 }
 
@@ -246,7 +299,9 @@ function json(value: unknown, depth: number, budget: Budget): ChatJson {
  */
 export function normalizeMessage(input: unknown): { readonly to: ChatDestination; readonly content: ChatContent } {
   const { to, content, addressError } = normalizeDeferred(input);
+
   if (addressError !== undefined) throw addressError;
+
   return { to, content };
 }
 
@@ -255,40 +310,69 @@ export function normalizeMessage(input: unknown): { readonly to: ChatDestination
  * run its other checks first: a refusal of data (`ChatAddressError`) never hides a mistake of the code.
  * @internal
  */
-export function normalizeDeferred(input: unknown): { readonly to: ChatDestination; readonly content: ChatContent; readonly addressError?: ChatAddressError } {
+export function normalizeDeferred(input: unknown): {
+  readonly to: ChatDestination;
+  readonly content: ChatContent;
+  readonly addressError?: ChatAddressError;
+} {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return fail('the message must be an object.');
   const parsed = v.safeParse(shape, input);
+
   if (!parsed.success) {
     const issue = parsed.issues[0];
+
     return fail(`"${pathOf(issue)}" ${issue.received === 'undefined' ? 'is required' : `must be ${issue.expected ?? 'valid'}`}.`);
   }
+
   const message = parsed.output;
   const { to, addressError } = destination(message.to);
   const text = truncate(clean(message.text).trim(), CAPS.text);
+
   if (text === '') fail('"text" must not be empty.');
   const title = message.title === undefined ? '' : truncate(oneLine(message.title), CAPS.title);
   const fields = message.fields ?? [];
+
   if (fields.length > MAX_FIELDS) fail(`"fields" holds more than ${MAX_FIELDS} entries.`);
   const links = message.links ?? [];
+
   if (links.length > MAX_LINKS) fail(`"links" holds more than ${MAX_LINKS} entries.`);
 
-  const content: { title?: string; text: string; fields: readonly ChatField[]; links: readonly ChatLink[]; raw?: Readonly<Record<string, ChatJson>> } = {
+  const content: {
+    title?: string;
+    text: string;
+    fields: readonly ChatField[];
+    links: readonly ChatLink[];
+    raw?: Readonly<Record<string, ChatJson>>;
+  } = {
     text,
     fields: Object.freeze(
       fields.map((field, index) => {
         const label = truncate(oneLine(field.label), CAPS.label);
+
         if (label === '') fail(`"fields[${index}].label" must not be empty.`);
+
         return Object.freeze({ label, value: truncate(clean(field.value).trim(), CAPS.value) });
       }),
     ),
     links: Object.freeze(links.map(link).filter((item) => item !== undefined)),
   };
+
   if (title !== '') content.title = title;
   if (message.raw !== undefined) {
-    if (typeof message.raw !== 'object' || message.raw === null || Array.isArray(message.raw)) fail('"raw" must be a plain object.');
-    const raw = json(message.raw, 0, { what: '"raw"', prefix: 'Chat message: ', maxNodes: MAX_RAW_NODES, maxBytes: MAX_RAW_BYTES, nodes: 0, bytes: 0 }) as Readonly<Record<string, ChatJson>>;
+    if (typeof message.raw !== 'object' || message.raw === null || Array.isArray(message.raw))
+      fail('"raw" must be a plain object.');
+    const raw = json(message.raw, 0, {
+      what: '"raw"',
+      prefix: 'Chat message: ',
+      maxNodes: MAX_RAW_NODES,
+      maxBytes: MAX_RAW_BYTES,
+      nodes: 0,
+      bytes: 0,
+    }) as Readonly<Record<string, ChatJson>>;
+
     if (Object.keys(raw).length > 0) content.raw = raw;
   }
+
   return Object.freeze({ to, content: Object.freeze(content), ...(addressError === undefined ? {} : { addressError }) });
 }
 
@@ -298,5 +382,12 @@ export function normalizeDeferred(input: unknown): { readonly to: ChatDestinatio
  * @internal
  */
 export function checkedJson(value: unknown, driver: string): ChatJson {
-  return json(value, 0, { what: `The request of the chat driver "${driver}"`, prefix: '', maxNodes: 2 * MAX_RAW_NODES, maxBytes: 2 * MAX_RAW_BYTES, nodes: 0, bytes: 0 });
+  return json(value, 0, {
+    what: `The request of the chat driver "${driver}"`,
+    prefix: '',
+    maxNodes: 2 * MAX_RAW_NODES,
+    maxBytes: 2 * MAX_RAW_BYTES,
+    nodes: 0,
+    bytes: 0,
+  });
 }

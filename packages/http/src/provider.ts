@@ -85,6 +85,7 @@ export class HttpServiceProvider implements ServiceProvider {
     // The routes are loaded here, not in boot(): `marmeon build` writes the route types from an app that registers its providers
     // and boots none — no secret, no connection. Loading a route builds nothing (controllers come per request).
     const router = container.make(Router);
+
     // The tabs' word from the server: the epoch now — in the web group (the session and the locale say it), read-only
     // (the kernel: it starts, writes and extends no session), no name (no route manifest ships it).
     router.load(
@@ -107,16 +108,18 @@ export class HttpServiceProvider implements ServiceProvider {
           '(discovery registers the packages the app lists; with `discover: false`, register EncryptionServiceProvider) and set APP_KEY.',
       );
     }
+
     const router = app.container.make(Router);
+
     router.middleware
       .append('web', EncryptCookies, MiddlewarePriority.encryptCookies)
       .append('web', ClearClientHistory, MiddlewarePriority.clearClientHistory)
       .append('web', CheckAssetVersion, MiddlewarePriority.checkAssetVersion);
 
     const { global = [], web = [], api = [] } = app.definition.middleware ?? {};
+
     for (const middleware of global) router.middleware.append(GLOBAL, middleware);
     for (const middleware of web) router.middleware.append('web', middleware);
     for (const middleware of api) router.middleware.append('api', middleware);
-
   }
 }

@@ -1,17 +1,43 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { afterCommit, afterRollback, Clock, durationToSeconds, err, EventDispatcher, Logger, ok, type Duration, type Result } from '@marmeon/core';
+import {
+  afterCommit,
+  afterRollback,
+  Clock,
+  durationToSeconds,
+  err,
+  EventDispatcher,
+  Logger,
+  ok,
+  type Duration,
+  type Result,
+} from '@marmeon/core';
 import { logQuietly } from './quiet-log.ts';
 import { withCode } from '@marmeon/core/internal';
 import { ClientHistory, ClientInfo } from '@marmeon/http';
 import { CookieJar } from '@marmeon/router';
 import { Session, SessionConfig } from '@marmeon/session';
 import { sessionScope } from '@marmeon/session/internal';
-import { ANNOUNCE_ENDED, missingSessionKeyMethod, notABoolean, passwordHashWritten, rotateSessionKey } from './account-sessions.ts';
+import {
+  ANNOUNCE_ENDED,
+  missingSessionKeyMethod,
+  notABoolean,
+  passwordHashWritten,
+  rotateSessionKey,
+} from './account-sessions.ts';
 import { CLOCK_SKEW_SECONDS } from './clock-skew.ts';
 import { APP_GUARD_NAMES } from './guard-names.ts';
 import { CONFIRM_REAUTHENTICATED, PROOF_MAX_AGE_MS, takeProof, type ReauthenticationProof } from './reauthentication.ts';
-import { SignInFailed, SignInLockedOut, SignedIn, MAX_USER_AGENT, SignedOut, PasswordChanged, RememberTokenReused, type SignInVia } from './events.ts';
+import {
+  SignInFailed,
+  SignInLockedOut,
+  SignedIn,
+  MAX_USER_AGENT,
+  SignedOut,
+  PasswordChanged,
+  RememberTokenReused,
+  type SignInVia,
+} from './events.ts';
 import { Hasher } from './hashing.ts';
 import { RequestGuard } from './guard-stamp.ts';
 import { readAuth, writeAuth, type AuthSessionKeys, type PendingSecondFactor } from './session-keys.ts';
@@ -19,7 +45,12 @@ import { dispatchForGuard, GuardContext } from './guard-context.ts';
 import type { GuardNames } from './guard-names.ts';
 import type { DeviceCookie } from './sign-in-throttle.ts';
 import { AccountClaimLost } from './new-password.ts';
-import { clearGuardPasswordCheck, takeGuardPasswordCheck, type PasswordCheckError, type PasswordCheckScope } from './password-throttle.ts';
+import {
+  clearGuardPasswordCheck,
+  takeGuardPasswordCheck,
+  type PasswordCheckError,
+  type PasswordCheckScope,
+} from './password-throttle.ts';
 import { describeDevice } from './device.ts';
 import type { SignIn } from './sign-ins.ts';
 import type { SecondFactor } from './two-factor/state.ts';
@@ -33,7 +64,6 @@ export const PENDING_SECONDS = 300;
 
 /** Reads the pending state (package-internal, for `TwoFactor`): the account it names, and how often a factor failed. `undefined` when none waits or it ran out. */
 export const READ_PENDING = Symbol('marmeon.auth.readPending');
-
 
 /**
  * Checks this session against the account, in the transaction of the caller. Shared with other packages through `@marmeon/auth/internal`:
@@ -71,9 +101,13 @@ export const SIGN_IN_VERIFIED = Symbol('marmeon.auth.signInVerified');
 const DROP_EXPIRED = Symbol('marmeon.auth.dropExpired');
 
 /** Whether two account ids are the same, compared in constant time. */
-const sameId = (a: string, b: string): boolean => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
+const sameId = (a: string, b: string): boolean =>
+  timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
-const SIGN_IN_VIA: readonly unknown[] = Object.keys({ attempt: true, app: true, remember: true, passkey: true } satisfies Record<SignInVia, true>);
+const SIGN_IN_VIA: readonly unknown[] = Object.keys({ attempt: true, app: true, remember: true, passkey: true } satisfies Record<
+  SignInVia,
+  true
+>);
 
 /** Wrong second factors a pending sign-in survives: the fifth ends it, and the password has to be typed again. */
 export const PENDING_MAX_FAILURES = 5;
@@ -125,8 +159,14 @@ export const MAX_FLOOR_MS = 10_000;
 /** What `Hasher.failureFloorMs()` answered, as the time to pad to: refused unless a finite number of 0 or more, and never above {@link MAX_FLOOR_MS}. */
 export function paddedTo(floor: unknown): number {
   if (typeof floor !== 'number' || !Number.isFinite(floor) || floor < 0) {
-    throw new Error(withCode('A6', `Hasher.failureFloorMs() must answer a finite number of milliseconds, 0 or more; it answered ${String(floor)}.`));
+    throw new Error(
+      withCode(
+        'A6',
+        `Hasher.failureFloorMs() must answer a finite number of milliseconds, 0 or more; it answered ${String(floor)}.`,
+      ),
+    );
   }
+
   // A hasher that counts seconds instead of milliseconds would hold every failed sign-in for minutes: a lever for anyone sending wrong passwords.
   return Math.min(floor, MAX_FLOOR_MS);
 }
@@ -231,16 +271,25 @@ export class Auth {
   async attempt(identifier: string, password: string, options: SignInOptions = {}): Promise<Result<AuthUser, AttemptError>> {
     // A hasher without failureFloorMs() (JavaScript, a cast) would let the response time tell which addresses have an account.
     if (typeof this.#hasher.failureFloorMs !== 'function') {
-      throw new Error(withCode('A6', 'The Hasher needs failureFloorMs(): the time a failed sign-in is padded to, in milliseconds (0 gives up the padding). See docs/hashing.md#making-and-checking-hashes.'));
+      throw new Error(
+        withCode(
+          'A6',
+          'The Hasher needs failureFloorMs(): the time a failed sign-in is padded to, in milliseconds (0 gives up the padding). See docs/hashing.md#making-and-checking-hashes.',
+        ),
+      );
     }
+
     assertSignInFinder(this.#guard.users());
     const ip = options.ip ?? this.#request.ip;
     // Counted BEFORE anything is read or checked (see `SignInThrottle.takeClient()`).
     const wait = await this.#guard.signInThrottle.takeClient(identifier, ip);
+
     if (wait !== undefined) {
       await this.#emit(new SignInLockedOut(identifier, ip, 'client'));
+
       return err({ kind: 'throttled', retryAfterSeconds: wait });
     }
+
     const started = performance.now();
     const found = await this.#guard.users().findForSignIn(identifier);
     // The account's own ceiling, whichever clients the guesses come from, counted before the password is checked. Past it nothing is
@@ -248,34 +297,49 @@ export class Auth {
     // The one exception is the owner's own browser: a valid device cookie for exactly this account counts on a limit of its own instead.
     // A cookie that does not fit (none, forged, expired, of another account, from before a new key, or an unknown account) takes the
     // same path as no cookie, and the answer does not tell which it was.
-    const device = found && this.#guard.signInThrottle.deviceNonce(this.#cookies.get(this.#guard.signInThrottle.deviceCookieName), found);
-    const held = device !== undefined && (await this.#guard.signInThrottle.takeDevice(device)) ? undefined : await this.#guard.signInThrottle.takeAccount(identifier, found === undefined ? undefined : idOf(found.user));
+    const device =
+      found && this.#guard.signInThrottle.deviceNonce(this.#cookies.get(this.#guard.signInThrottle.deviceCookieName), found);
+    const held =
+      device !== undefined && (await this.#guard.signInThrottle.takeDevice(device))
+        ? undefined
+        : await this.#guard.signInThrottle.takeAccount(identifier, found === undefined ? undefined : idOf(found.user));
+
     if (held !== undefined) {
       if (held.first) await this.#emit(new SignInLockedOut(identifier, ip, 'account'));
       // Padded like a wrong password: the refusal is no faster than a check, and an unknown account costs the same.
       await this.#padFailure(started);
+
       return err({ kind: 'throttled', retryAfterSeconds: held.retryAfterSeconds, account: true as const });
     }
+
     const credentials = await this.#check(identifier, password, found, started);
+
     if (!credentials) return err({ kind: 'invalid-credentials' });
     // The fingerprint from the account as findById() sees it — what every later request compares with (the session key included).
     const current = await this.#credentials(credentials.user);
+
     // Only what was verified is bound (see `#verified`). A reset, a password change or an ending (each writes a new key) that committed during the slow
     // check changed the account since; the request cannot tell that from a wrong password, and a new attempt checks the new state.
     if (!(await this.#sameAccount(identifier, credentials, current))) {
       await this.#emit(new SignInFailed(identifier, credentials.user));
+
       return err({ kind: 'invalid-credentials' });
     }
+
     // The password was right: the minute of this client starts over (the account's count is cleared by the sign-in, or below when a factor holds it).
     await this.#guard.signInThrottle.clearClient(identifier, ip);
     // The one fork for every password sign-in: an account with a factor is never signed in here, whatever the caller does with the err.
     const factors = await this.#passwordSignIn(current, options, 'attempt');
+
     if (factors.length > 0) {
       await this.#guard.signInThrottle.clearAccount(idOf(current.user));
+
       return err({ kind: 'two-factor-required', factors });
     }
+
     this.#write('confirmedAt', this.#now()); // the password was just typed
     this.#write('typedPassword', true);
+
     return ok(credentials.user);
   }
 
@@ -286,6 +350,7 @@ export class Auth {
    */
   async deviceCookie(): Promise<DeviceCookie | undefined> {
     const user = await this.user();
+
     return user && this.#guard.signInThrottle.issueDevice(await this.#credentials(user));
   }
 
@@ -296,12 +361,14 @@ export class Auth {
    */
   async signIn(user: AuthUser, options: SignInOptions = {}): Promise<'signed-in' | 'two-factor-required'> {
     const factors = await this.#passwordSignIn(await this.#credentials(user), options, 'app');
+
     return factors.length > 0 ? 'two-factor-required' : 'signed-in';
   }
 
   /** The factors a sign-in waits for, or `undefined` when none waits (or it ran out). The waiting account is not signed in: `user()` is `undefined`. */
   pendingSecondFactor(): { readonly factors: readonly SecondFactor[] } | undefined {
     const pending = this.#pending();
+
     return pending === undefined ? undefined : { factors: pending.factors };
   }
 
@@ -312,25 +379,33 @@ export class Auth {
    */
   async [READ_PENDING](): Promise<PendingView | 'expired' | undefined> {
     const pending = this.#pending();
-    if (pending === undefined) return this.#session.started && this.#session.has(this.#keys.pending) ? this[DROP_EXPIRED]() : undefined;
+
+    if (pending === undefined)
+      return this.#session.started && this.#session.has(this.#keys.pending) ? this[DROP_EXPIRED]() : undefined;
     const found = await this.#guard.users().findById(pending.id as never);
+
     if (!found || !this.#guard.fingerprints.matches(pending.fingerprint, found)) return this[DROP_EXPIRED]();
+
     return { userId: pending.id as AuthUserId, factors: pending.factors, failures: pending.failures, remember: pending.remember };
   }
 
   /** @internal */
   [DROP_EXPIRED](): 'expired' {
     this.#session.forget(this.#keys.pending);
+
     return 'expired';
   }
 
   /** @internal */
   [RECORD_PENDING_FAILURE](): number | undefined {
     const pending = this.#pending();
+
     if (pending === undefined) return undefined;
     const failures = pending.failures + 1;
+
     if (failures >= PENDING_MAX_FAILURES) this.#session.forget(this.#keys.pending);
     else this.#write('pending', { ...pending, failures });
+
     return failures;
   }
 
@@ -341,16 +416,23 @@ export class Auth {
    * factor, or the account is gone or changed its password or session key since the password step (the pending state is dropped then).
    * Invariant: a factor proves the account it was checked for, never the one the session happens to wait for.
    */
-  async [COMPLETE_PENDING](verifiedUserId: AuthUserId | string | number): Promise<Result<AuthUser, { readonly kind: 'no-challenge' } | { readonly kind: 'expired' }>> {
+  async [COMPLETE_PENDING](
+    verifiedUserId: AuthUserId | string | number,
+  ): Promise<Result<AuthUser, { readonly kind: 'no-challenge' } | { readonly kind: 'expired' }>> {
     const pending = this.#pending();
+
     if (pending === undefined) {
       const stale = this.#session.started && this.#session.has(this.#keys.pending);
+
       if (stale) this.#session.forget(this.#keys.pending);
+
       return err({ kind: stale ? 'expired' : 'no-challenge' });
     }
+
     this.#session.forget(this.#keys.pending);
     if (String(pending.id) !== String(verifiedUserId)) return err({ kind: 'expired' });
     const found = await this.#guard.users().findById(pending.id as never);
+
     if (!found || !this.#guard.fingerprints.matches(pending.fingerprint, found)) return err({ kind: 'expired' });
     await (await this.#completeSignIn(found, { remember: pending.remember }, pending.via)).announce();
     // Only a typed password confirms, dated when it was typed. The sign-in starts then too, so the confirmation stays inside it (`passwordRecentlyConfirmed`).
@@ -359,7 +441,9 @@ export class Auth {
       this.#write('confirmedAt', pending.typedAt);
       this.#write('typedPassword', true);
     }
+
     this.#write('twoFactorAt', this.#now());
+
     return ok(found.user);
   }
 
@@ -378,11 +462,14 @@ export class Auth {
     checkedAgainst?: Credentials,
   ): Promise<Result<AuthUser, { readonly kind: 'expired' }>> {
     const found = await this.#guard.users().findById(verifiedUserId as never);
+
     if (!found) return err({ kind: 'expired' });
-    if (checkedAgainst !== undefined && !this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), checkedAgainst)) return err({ kind: 'expired' });
+    if (checkedAgainst !== undefined && !this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), checkedAgainst))
+      return err({ kind: 'expired' });
     await (await this.#completeSignIn(checkedAgainst ?? found, { remember: options.remember === true }, 'passkey')).announce();
     this.#write('confirmedAt', this.#now());
     this.#write('twoFactorAt', this.#now());
+
     return ok(found.user);
   }
 
@@ -395,6 +482,7 @@ export class Auth {
   async signOut(): Promise<void> {
     const user = await this.user();
     const signIn = this.#ownSignIn();
+
     try {
       await this.#forgetDevice();
     } finally {
@@ -407,12 +495,14 @@ export class Auth {
       if (this.#cookies.get(this.#rememberCookie) !== undefined) this.#cookies.delete(this.#rememberCookie);
       await this.#endSignIn(signIn);
     }
+
     if (user) await this.#emit(new SignedOut(user));
   }
 
   /** The signed-in user — looked up once per request; from the session, else from the remember-me cookie. */
   user(): Promise<AuthUser | undefined> {
     this.#user ??= this.#resolve();
+
     return this.#user;
   }
 
@@ -422,6 +512,7 @@ export class Auth {
 
   async id(): Promise<AuthUserId | undefined> {
     const user = await this.user();
+
     return user === undefined ? undefined : (idOf(user) as AuthUserId);
   }
 
@@ -440,17 +531,23 @@ export class Auth {
    */
   async checkPassword(password: string): Promise<Result<void, PasswordCheckError>> {
     const user = await this.#requireUser('checkPassword');
+
     if (password === '') return err({ kind: 'invalid-password' });
     const scope = this.passwordCheckScope();
     const held = await takeGuardPasswordCheck(this.#limiter, scope, idOf(user), this.#guard.names);
+
     if (held !== undefined) return err(held);
     const credentials = await this.#current();
-    const right = credentials?.passwordHash ? await this.#hasher.verify(password, credentials.passwordHash) : await this.#hasher.dummyVerify(password);
+    const right = credentials?.passwordHash
+      ? await this.#hasher.verify(password, credentials.passwordHash)
+      : await this.#hasher.dummyVerify(password);
+
     if (!right) return err({ kind: 'invalid-password' });
     await clearGuardPasswordCheck(this.#limiter, scope, this.#guard.names);
     // A session id leaked before the confirmation must not ride into the window it opens (`throttleKey` stays, so the counts do).
     this.#session.regenerate();
     this.#write('confirmedAt', this.#now());
+
     return ok();
   }
 
@@ -462,26 +559,38 @@ export class Auth {
   async [CONFIRM_REAUTHENTICATED](proof: ReauthenticationProof): Promise<boolean> {
     // The proof is spent first, whatever follows: a refused proof is not kept for another try. Only the record is read from here on.
     const record = takeProof(proof, this.#guard.reauthenticationRoot());
+
     if (record === undefined) return false;
     if (this.#guard.names !== APP_GUARD_NAMES) return false;
     const age = this.#clock.now() - record.issuedAt;
+
     if (!(age >= 0 && age <= PROOF_MAX_AGE_MS)) return false;
     if (!this.#session.started || this.#session.readOnly) return false;
     const user = await this.user();
+
     if (user === undefined || !sameId(String(idOf(user)), record.userId)) return false;
     const at = Math.floor(record.at / 1000);
     const signedInAt = this.#read('signedInAt');
     const confirmedAt = this.#read('confirmedAt');
     const now = this.#now();
+
     // Stricter than `passwordRecentlyConfirmed()`: no skew before the sign-in, a confirmation counts only in the sign-in it happened in.
     // And `true` must mean an open window: an authentication outside the timeout, or not later than the confirmation already held (a
     // proof with an old time would otherwise close a window that is open), opens nothing.
-    if (!Number.isFinite(at) || typeof signedInAt !== 'number' || !Number.isFinite(signedInAt) || at < signedInAt || at > now + CLOCK_SKEW_SECONDS) return false;
+    if (
+      !Number.isFinite(at) ||
+      typeof signedInAt !== 'number' ||
+      !Number.isFinite(signedInAt) ||
+      at < signedInAt ||
+      at > now + CLOCK_SKEW_SECONDS
+    )
+      return false;
     if (!(now - at < this.#guard.settings.passwordTimeoutSeconds)) return false;
     if (typeof confirmedAt === 'number' && Number.isFinite(confirmedAt) && at <= confirmedAt) return false;
     // Invariant, as in `checkPassword()`: the new id comes before the window opens, so an id that leaked earlier does not ride into it.
     this.#session.regenerate();
     this.#write('confirmedAt', at);
+
     return true;
   }
 
@@ -491,15 +600,18 @@ export class Auth {
    * Throws without a started session: a password check needs a signed-in user.
    */
   passwordCheckScope(): PasswordCheckScope {
-    if (!this.#session.started) throw new Error('auth.passwordCheckScope() needs a started session — a password check belongs to a signed-in user.');
+    if (!this.#session.started)
+      throw new Error('auth.passwordCheckScope() needs a started session — a password check belongs to a signed-in user.');
     const stored = this.#read('throttleKey');
     let key: string;
+
     if (typeof stored === 'string') key = stored;
     else {
       if (this.#session.readOnly) return { session: sessionScope(this.#session.id), typed: false };
       key = randomBytes(16).toString('base64url');
       this.#write('throttleKey', key);
     }
+
     return { session: key, typed: this.#read('typedPassword') === true };
   }
 
@@ -510,6 +622,7 @@ export class Auth {
     // A confirmation counts only inside the sign-in it was typed for: one dated before the sign-in began is not its own.
     const signedInAt = this.#session.started ? this.#read('signedInAt') : undefined;
     const current = this.#now();
+
     // A time further in the future than the clock skew is no confirmation (a clock that moved back, a value that did not come from
     // here). An earlier sign-in cannot slip in through the skew before `signedInAt`, because `#completeSignIn` forgets `confirmedAt`.
     return (
@@ -531,7 +644,10 @@ export class Auth {
   async signIns(): Promise<readonly SignIn[]> {
     const user = await this.#requireUser('signIns');
     const current = this.#ownSignIn()?.id;
-    const records = await this.#guard.signIns().list(idOf(user), { idleSeconds: this.#sessionConfig.lifetimeMinutes * 60, maxSeconds: this.#guard.settings.sessionMaxSeconds });
+    const records = await this.#guard.signIns().list(idOf(user), {
+      idleSeconds: this.#sessionConfig.lifetimeMinutes * 60,
+      maxSeconds: this.#guard.settings.sessionMaxSeconds,
+    });
     const list = records.map((record): SignIn => ({
       id: record.id,
       current: record.id === current,
@@ -542,6 +658,7 @@ export class Auth {
       userAgent: record.userAgent,
       device: describeDevice(record.userAgent),
     }));
+
     return [...list.filter((signIn) => signIn.current), ...list.filter((signIn) => !signIn.current)];
   }
 
@@ -554,10 +671,15 @@ export class Auth {
    */
   async endSignIn(id: string): Promise<Result<void, { readonly kind: 'missing' } | { readonly kind: 'current' }>> {
     const user = await this.#requireUser('endSignIn');
-    if (!this.passwordRecentlyConfirmed()) throw new Error('auth.endSignIn() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().');
+
+    if (!this.passwordRecentlyConfirmed())
+      throw new Error(
+        'auth.endSignIn() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().',
+      );
     if (id === this.#ownSignIn()?.id) return err({ kind: 'current' });
     if (!(await this.#guard.signIns().end(idOf(user), id))) return err({ kind: 'missing' });
     await this.#announceEnded(idOf(user));
+
     return ok(undefined);
   }
 
@@ -570,16 +692,26 @@ export class Auth {
    */
   async updatePassword(password: string): Promise<void> {
     const user = await this.#requireUser('updatePassword');
-    if (!this.passwordRecentlyConfirmed()) throw new Error('auth.updatePassword() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().');
+
+    if (!this.passwordRecentlyConfirmed())
+      throw new Error(
+        'auth.updatePassword() needs a recent confirmation (a password or a passkey) — put the route behind confirmedPassword().',
+      );
     const verified = this.#requireVerified();
     const hash = await this.#hasher.make(password);
     // The hash took its time: an `AccountSessions.end()` that landed meanwhile must not be written over — a session it ended stays ended.
-    const stored = await this.#guard.newPassword().store(this.#guard.users(), idOf(user), hash, 'change', undefined, verified.sessionKey ?? null, this.#ownSignIn()?.id).catch(async (error: unknown) => {
-      if (!(error instanceof AccountClaimLost)) throw error;
-      await this.#end();
-      throw new Error('auth.updatePassword() needs a signed-in user — this session was ended while the password was changed.', { cause: error });
-    });
+    const stored = await this.#guard
+      .newPassword()
+      .store(this.#guard.users(), idOf(user), hash, 'change', undefined, verified.sessionKey ?? null, this.#ownSignIn()?.id)
+      .catch(async (error: unknown) => {
+        if (!(error instanceof AccountClaimLost)) throw error;
+        await this.#end();
+        throw new Error('auth.updatePassword() needs a signed-in user — this session was ended while the password was changed.', {
+          cause: error,
+        });
+      });
     const { revoked, sessionKey } = stored;
+
     this.#cookies.delete(this.#rememberCookie);
     this.#anchor({ ...verified, passwordHash: hash, sessionKey });
     this.#write('confirmedAt', this.#now());
@@ -607,24 +739,35 @@ export class Auth {
   async updateSessionKey(): Promise<boolean> {
     const user = await this.#requireUser('updateSessionKey');
     const verified = this.#requireVerified();
+
     // The other sign-ins, tokens with them, before the key, for the same reason as at `AccountSessions.end()`; this device's stays.
     await this.#guard.signIns().endAll(idOf(user), this.#ownSignIn()?.id);
-    const rotated = await rotateSessionKey(this.#guard.users(), idOf(user), verified.sessionKey ?? null, 'auth.updateSessionKey()');
+    const rotated = await rotateSessionKey(
+      this.#guard.users(),
+      idOf(user),
+      verified.sessionKey ?? null,
+      'auth.updateSessionKey()',
+    );
+
     if (rotated.kind === 'conflict') {
       // The key is not the one this request checked: this session is over, and so is this device's token.
       await this.#end();
+
       return false;
     }
+
     this.#anchor({ ...verified, sessionKey: rotated.key });
     if (!(await this.#rebindOwnToken())) return false; // this device's token stays, for the new state — unless it is a copy
     await this.#endOtherSignIns(idOf(user), false); // after the key, see updatePassword()
     await this.#announceEnded(idOf(user));
+
     return true;
   }
 
   /** @internal */
   async [DROP_REMEMBER_TOKEN](): Promise<void> {
     const own = this.#ownSignIn();
+
     if (own !== undefined) await this.#guard.signIns().dropToken(own.userId, own.id);
   }
 
@@ -640,14 +783,19 @@ export class Auth {
    */
   async [CLAIM_ACCOUNT](): Promise<boolean> {
     const verified = this.#requireVerified();
+
     if (typeof verified.sessionKey === 'string') {
       // A provider without the method (JavaScript, a cast) would skip the lock without a word: refuse it.
       if (typeof this.#guard.users().updateSessionKey !== 'function') throw missingSessionKeyMethod('Auth');
       // The same key, compare-and-set: writes nothing new, but takes the row's lock until the commit.
-      const held: unknown = await this.#guard.users().updateSessionKey(idOf(verified.user) as never, verified.sessionKey, verified.sessionKey);
+      const held: unknown = await this.#guard
+        .users()
+        .updateSessionKey(idOf(verified.user) as never, verified.sessionKey, verified.sessionKey);
+
       if (typeof held !== 'boolean') throw notABoolean('Auth');
       if (!held) return false;
     }
+
     return this.#fits(verified);
   }
 
@@ -666,6 +814,7 @@ export class Auth {
   async [ACCOUNT_STILL_CLAIMED](): Promise<boolean> {
     if (await this.#fits(this.#requireVerified())) return true;
     await this.#end();
+
     return false;
   }
 
@@ -682,17 +831,21 @@ export class Auth {
             'Hand the stored key back from both methods (see docs/authentication.md#the-user-type-and-where-users-come-from).',
         ),
       );
+
     if (credentials.sessionKey != null && current.sessionKey === undefined) throw contract('findById', 'findForSignIn');
     if (credentials.sessionKey === undefined && current.sessionKey != null) {
       // A key that appeared during the check is a race (a mismatch); a provider that still omits it on a second read breaks its contract.
       const again = await this.#guard.users().findForSignIn(identifier);
+
       if (again !== undefined && again.sessionKey === undefined) throw contract('findForSignIn', 'findById');
     }
+
     return this.#guard.fingerprints.matches(this.#guard.fingerprints.of(current), credentials);
   }
 
   async #fits(verified: Credentials): Promise<boolean> {
     const found = await this.#guard.users().findById(idOf(verified.user) as never);
+
     return found !== undefined && this.#guard.fingerprints.matches(this.#guard.fingerprints.of(found), verified);
   }
 
@@ -711,6 +864,7 @@ export class Auth {
    */
   async #endOtherSignIns(userId: AuthUserId, ownTokenGone: boolean): Promise<void> {
     const own = this.#ownSignIn();
+
     // Clean-up after the real effect (the new key is stored): a failing store is logged, never turned into a failed password change.
     try {
       await this.#guard.signIns().endAll(userId, own?.id);
@@ -723,6 +877,7 @@ export class Auth {
   /** Ends this session and this device's remember-me token, as `signOut()` does without the event. */
   async #end(): Promise<void> {
     const signIn = this.#ownSignIn();
+
     try {
       await this.#forgetDevice();
     } finally {
@@ -749,24 +904,36 @@ export class Auth {
    */
   async #rebindOwnToken(): Promise<boolean> {
     const cookie = this.#cookies.get(this.#rememberCookie);
+
     if (cookie === undefined) return true;
     const verified = this.#requireVerified();
     const result = await this.#guard.signIns().rebind(idOf(verified.user), cookie, this.#guard.fingerprints.of(verified));
+
     if (result.ok) return true;
     if (result.error.kind === 'invalid') {
       this.#cookies.delete(this.#rememberCookie); // no row to keep: the cookie is of no use
+
       return true;
     }
+
     this.#cookies.delete(this.#rememberCookie);
-    await this.#endSessionsOfThief(result.error.userId, { ip: this.#request.ip, userAgent: this.#request.userAgent?.slice(0, MAX_USER_AGENT) });
+    await this.#endSessionsOfThief(result.error.userId, {
+      ip: this.#request.ip,
+      userAgent: this.#request.userAgent?.slice(0, MAX_USER_AGENT),
+    });
     // A logger that throws never skips an ending or the owner's notice, and never changes how the request ends. Logged before `#end()`, which can throw.
-    this.#logTheft('A rotated remember-me token was presented again while signing out other devices: all remember-me tokens and sessions of the user are being ended', result.error.userId);
+    this.#logTheft(
+      'A rotated remember-me token was presented again while signing out other devices: all remember-me tokens and sessions of the user are being ended',
+      result.error.userId,
+    );
     await this.#end();
+
     return false;
   }
 
   #requireVerified(): Credentials {
     if (this.#verified === undefined) throw new Error('auth: this request has no verified sign-in to change.');
+
     return this.#verified;
   }
 
@@ -776,25 +943,44 @@ export class Auth {
    */
   async #padFailure(started: number): Promise<undefined> {
     const left = paddedTo(await this.#hasher.failureFloorMs()) - (performance.now() - started);
+
     if (left > 0) await sleep(left); // real time, not the app Clock: waiting costs no CPU
+
     return undefined;
   }
 
-  async #check(identifier: string, password: string, found: Credentials | undefined, started: number): Promise<Credentials | undefined> {
+  async #check(
+    identifier: string,
+    password: string,
+    found: Credentials | undefined,
+    started: number,
+  ): Promise<Credentials | undefined> {
     if (!found || found.passwordHash === null) {
       await this.#hasher.dummyVerify(password);
       await this.#emit(new SignInFailed(identifier, found?.user));
+
       return this.#padFailure(started);
     }
+
     if (!(await this.#hasher.verify(password, found.passwordHash))) {
       await this.#emit(new SignInFailed(identifier, found.user));
+
       return this.#padFailure(started);
     }
+
     if (!this.#hasher.needsRehash(found.passwordHash)) return found;
     const passwordHash = await this.#hasher.make(password);
+
     // Only over the hash that was verified: a reset that landed during the slow check stays. The sign-in is then refused like a wrong
     // password (without a `SignInFailed` event); the next attempt checks the new state.
-    if (!passwordHashWritten(await this.#guard.users().updatePasswordHash(idOf(found.user) as never, passwordHash, { expected: found.passwordHash }), 'auth.attempt()')) return undefined;
+    if (
+      !passwordHashWritten(
+        await this.#guard.users().updatePasswordHash(idOf(found.user) as never, passwordHash, { expected: found.passwordHash }),
+        'auth.attempt()',
+      )
+    )
+      return undefined;
+
     return { ...found, passwordHash };
   }
 
@@ -806,31 +992,57 @@ export class Auth {
   async #passwordSignIn(credentials: Credentials, options: SignInOptions, via: SignInVia): Promise<readonly SecondFactor[]> {
     const id = idOf(credentials.user);
     const factors = await this.#guard.factors().factors(id);
+
     if (factors.length > 0) {
       await this.#hold(credentials, factors, options, via);
+
       return factors;
     }
+
     const signedIn = await this.#completeSignIn(credentials, options, via);
+
     try {
       const after = await this.#guard.factors().factors(id);
+
       if (after.length === 0) {
         await signedIn.announce(); // only a sign-in that stays is announced: no listener sees one that is taken back
+
         return [];
       }
+
       // Taken back first, synchronously, then the token is forgotten: whatever fails later, nobody stays signed in.
       await this.#hold(credentials, after, options, via); // also ends the row the sign-in just made
       this.#cookies.delete(this.#rememberCookie);
       if (signedIn.token !== undefined) await this.#guard.signIns().forgetToken(signedIn.token);
+
       return after;
     } catch (error) {
       // Fail closed: an error here (the second read of the factors, the removal of the token) must not leave the sign-in standing.
-      this.#session.forget(this.#keys.id, this.#keys.password, this.#keys.confirmedAt, this.#keys.viaRemember, this.#keys.twoFactorAt, this.#keys.signedInAt, this.#keys.rememberUntil, this.#keys.signIn, this.#keys.throttleKey, this.#keys.typedPassword);
+      this.#session.forget(
+        this.#keys.id,
+        this.#keys.password,
+        this.#keys.confirmedAt,
+        this.#keys.viaRemember,
+        this.#keys.twoFactorAt,
+        this.#keys.signedInAt,
+        this.#keys.rememberUntil,
+        this.#keys.signIn,
+        this.#keys.throttleKey,
+        this.#keys.typedPassword,
+      );
       this.#user = Promise.resolve(undefined);
       this.#verified = undefined;
       this.#cookies.delete(this.#rememberCookie);
-      await this.#guard.signIns().end(idOf(credentials.user), signedIn.signIn).catch(() => undefined);
+      await this.#guard
+        .signIns()
+        .end(idOf(credentials.user), signedIn.signIn)
+        .catch(() => undefined);
       // A token that cannot be removed now is refused later by its date, once the factor is committed (`enabledSince`).
-      if (signedIn.token !== undefined) await this.#guard.signIns().forgetToken(signedIn.token).catch(() => undefined);
+      if (signedIn.token !== undefined)
+        await this.#guard
+          .signIns()
+          .forgetToken(signedIn.token)
+          .catch(() => undefined);
       throw error;
     }
   }
@@ -849,6 +1061,7 @@ export class Auth {
     const { user } = credentials;
     const viaRemember = via === 'remember';
     const previous = this.#ownSignIn(); // the row of the sign-in this one replaces
+
     // The writes that can fail come first, before the session says anything: a store that throws leaves no half sign-in behind
     // (the session is saved even when the request fails, and a signed-in session without a row would be given one lazily).
     // One token per device, and a guest carrying the cookie of another sign-in must not end up with two live rows: the cookie's row
@@ -858,18 +1071,25 @@ export class Auth {
     const signIn = resumed ?? (await this.#guard.signIns().create({ userId: idOf(user), userAgent }));
     let token: string | undefined;
     let expiresAt: Date | undefined;
+
     // The app may have turned remember-me off while a form still sends the value: the sign-in stands, without a token.
     if (remember && !viaRemember && this.#guard.settings.remember) {
       expiresAt = new Date(this.#clock.now() + this.#guard.settings.rememberDays * 86_400_000);
       try {
         // Stamped with the fingerprint that was verified, never a fresh read: if the account changed since, the token no longer fits it
         // and `#fromRememberCookie` refuses it at its first use.
-        token = await this.#guard.signIns().issueToken(idOf(user), signIn, { until: expiresAt, fingerprint: this.#guard.fingerprints.of(credentials) });
+        token = await this.#guard
+          .signIns()
+          .issueToken(idOf(user), signIn, { until: expiresAt, fingerprint: this.#guard.fingerprints.of(credentials) });
       } catch (error) {
-        await this.#guard.signIns().end(idOf(user), signIn).catch(() => undefined);
+        await this.#guard
+          .signIns()
+          .end(idOf(user), signIn)
+          .catch(() => undefined);
         throw error;
       }
     }
+
     // A session id (and CSRF token) handed out before sign-in must not survive it: session fixation.
     this.#session.regenerate();
     this.#session.forget(this.#keys.pending);
@@ -890,9 +1110,11 @@ export class Auth {
       // Bound: a failed save expires it. A sign-in by the remember-me cookie sets its rotated cookie in `#fromRememberCookie`, unbound —
       // it is the only one that keeps working.
       const { secure, sameSite } = this.#sessionConfig;
+
       this.#session.bindCookie(this.#rememberCookie, { secure, sameSite });
       this.#setCookie(token, expiresAt);
     }
+
     this.#write('signIn', signIn);
     this.#user = Promise.resolve(user);
     // Another person may sit at this browser now: pages kept from before the sign-in must not come back.
@@ -902,19 +1124,42 @@ export class Auth {
     // The owner is in (their password, a passkey or a second factor): the account's count and notice start over. A remember-me cookie is not that proof.
     if (!viaRemember) await this.#guard.signInThrottle.clearAccount(idOf(user));
     const at = new Date(this.#clock.now());
-    return { token, signIn, announce: () => this.#emit(new SignedIn(user, { remember: token !== undefined || viaRemember, via, ip, userAgent }, at)) };
+
+    return {
+      token,
+      signIn,
+      announce: () => this.#emit(new SignedIn(user, { remember: token !== undefined || viaRemember, via, ip, userAgent }, at)),
+    };
   }
 
   /**
    * Parks a correct password: a new session id (as at sign-in), every sign-in key gone, only {@link PendingSecondFactor} left.
    * Invariant: no `SignedIn` event, no remember-me token or cookie, no `_auth_id` — the account is not signed in until a factor is proven.
    */
-  async #hold(credentials: Credentials, factors: readonly SecondFactor[], { remember = false }: SignInOptions, via: SignInVia): Promise<void> {
+  async #hold(
+    credentials: Credentials,
+    factors: readonly SecondFactor[],
+    { remember = false }: SignInOptions,
+    via: SignInVia,
+  ): Promise<void> {
     const previous = this.#ownSignIn();
+
     this.#session.regenerate();
-    for (const key of [this.#keys.id, this.#keys.password, this.#keys.confirmedAt, this.#keys.viaRemember, this.#keys.twoFactorAt, this.#keys.signedInAt, this.#keys.rememberUntil, this.#keys.signIn, this.#keys.throttleKey, this.#keys.typedPassword] as const) {
+    for (const key of [
+      this.#keys.id,
+      this.#keys.password,
+      this.#keys.confirmedAt,
+      this.#keys.viaRemember,
+      this.#keys.twoFactorAt,
+      this.#keys.signedInAt,
+      this.#keys.rememberUntil,
+      this.#keys.signIn,
+      this.#keys.throttleKey,
+      this.#keys.typedPassword,
+    ] as const) {
       this.#session.forget(key);
     }
+
     this.#write('pending', {
       id: idOf(credentials.user),
       fingerprint: this.#guard.fingerprints.of(credentials),
@@ -937,60 +1182,85 @@ export class Auth {
   #pending(): PendingSecondFactor | undefined {
     if (!this.#session.started) return undefined;
     const pending = this.#read('pending') as Partial<Record<keyof PendingSecondFactor, unknown>> | null | undefined;
-    if (typeof pending !== 'object' || pending === null || typeof pending.until !== 'number' || pending.until <= this.#now()) return undefined;
+
+    if (typeof pending !== 'object' || pending === null || typeof pending.until !== 'number' || pending.until <= this.#now())
+      return undefined;
     if (!Array.isArray(pending.factors) || typeof pending.fingerprint !== 'string') return undefined;
     // A wait that an earlier release began (`via: 'login'`) is not read: the user signs in again, as for any other unreadable wait.
     if (!SIGN_IN_VIA.includes(pending.via)) return undefined;
+
     return pending as unknown as PendingSecondFactor;
   }
 
   async #resolve(): Promise<AuthUser | undefined> {
     if (!this.#session.started) return undefined; // the stateless `api` group has no session
     const id = this.#read('id');
+
     if (id === undefined) return this.#fromRememberCookie();
     const found = await this.#guard.users().findById(id as never);
     const fingerprint = this.#read('password');
+
     if (!found || !this.#guard.fingerprints.matches(fingerprint, found)) {
       // Deleted, or the session key changed since this session signed in (a new password writes one): this session ends — by the next request that may
       // write it (an island's is read-only: for it, nobody is signed in).
       if (!this.#session.readOnly) this.#session.invalidate();
+
       return undefined;
     }
+
     const signedInAt = this.#read('signedInAt');
+
     // Invariant: a sign-in ends at most `AUTH_SESSION_MAX_HOURS` after it began, however active; after that only a still-valid
     // remember-me cookie signs in again, and `AUTH_REMEMBER_DAYS` bounds that. Unreadable times end it too (fail closed).
     if (this.#lifetimeOver(signedInAt)) {
       if (this.#session.readOnly) return undefined;
       this.#session.invalidate();
+
       return this.#fromRememberCookie();
     }
+
     // A session from before the lifetime was kept: its clock starts now, so a deploy signs nobody out.
     // A confirmation it holds is dated outside that sign-in, so it goes (the clock skew would otherwise let one just before count).
     if (signedInAt === undefined && !this.#session.readOnly) {
       this.#session.forget(this.#keys.confirmedAt, this.#keys.typedPassword);
       this.#write('signedInAt', this.#now());
     }
+
     // Invariant: the row in the store is the authority over a sign-in. A session whose row is gone — ended from another device, by
     // the user's list or by `prune` — is over, whatever the session driver still holds; its remember-me cookie hangs on the same row.
     const signIn = this.#read('signIn');
+
     if (signIn === undefined) {
       // A session made without a row (`actingAs()` in a test, a session that predates the rows): its row is made now. Only a session
       // without a key gets one — a session whose row was ended has the key and takes the branch below.
       if (!this.#session.readOnly) {
-        this.#write('signIn', await this.#guard.signIns().create({ userId: idOf(found.user), userAgent: this.#request.userAgent }));
+        this.#write(
+          'signIn',
+          await this.#guard.signIns().create({ userId: idOf(found.user), userAgent: this.#request.userAgent }),
+        );
       }
-    } else if (typeof signIn !== 'string' || !(await this.#guard.signIns().seen(idOf(found.user), signIn, !this.#session.readOnly))) {
+    } else if (
+      typeof signIn !== 'string' ||
+      !(await this.#guard.signIns().seen(idOf(found.user), signIn, !this.#session.readOnly))
+    ) {
       if (this.#session.readOnly) return undefined;
       this.#session.invalidate();
+
       return this.#fromRememberCookie();
     }
+
     this.#verified = found;
+
     return found.user;
   }
 
   /** The warning of a detected theft; the address and browser are those of the request that presented the cookie. */
   #logTheft(message: string, userId: AuthUserId): void {
-    logQuietly(this.#logger, 'warn', message, { user: userId, ip: this.#request.ip, userAgent: this.#request.userAgent?.slice(0, MAX_USER_AGENT) });
+    logQuietly(this.#logger, 'warn', message, {
+      user: userId,
+      ip: this.#request.ip,
+      userAgent: this.#request.userAgent?.slice(0, MAX_USER_AGENT),
+    });
   }
 
   /**
@@ -1000,38 +1270,63 @@ export class Auth {
    * committed or rolled back: a rollback brings the deleted tokens back, and `end()` deletes them again. Never throws (a provider
    * without a session key, say): this request is a guest anyway, and the error reaches the log.
    */
-  async #endSessionsOfThief(userId: AuthUserId, details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined }): Promise<void> {
+  async #endSessionsOfThief(
+    userId: AuthUserId,
+    details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined },
+  ): Promise<void> {
     const end = async () => {
       let sessionsEnded = false;
+
       try {
         sessionsEnded = (await this.#guard.accountSessions().end(userId as AuthUserId, { accessTokens: false })).ok;
       } catch (error) {
-        logQuietly(this.#logger, 'error', 'A rotated remember-me token was used again, but the sessions of the user could not be ended', { user: userId, error });
+        logQuietly(
+          this.#logger,
+          'error',
+          'A rotated remember-me token was used again, but the sessions of the user could not be ended',
+          { user: userId, error },
+        );
       }
+
       let tokensGone = sessionsEnded;
+
       if (!sessionsEnded) {
         // After a rollback the tokens are back, and `end()` did not take them again: without this every replay would find them.
         try {
           await this.#guard.signIns().endAll(userId as AuthUserId);
           tokensGone = true;
         } catch (error) {
-          logQuietly(this.#logger, 'error', 'A rotated remember-me token was used again, but the remember-me tokens of the user could not be deleted', { user: userId, error });
+          logQuietly(
+            this.#logger,
+            'error',
+            'A rotated remember-me token was used again, but the remember-me tokens of the user could not be deleted',
+            { user: userId, error },
+          );
         }
       }
+
       // Announced only once the tokens are gone: a replay would find them and repeat the event.
       if (tokensGone) await this.#announceReuse(userId, { ...details, sessionsEnded });
     };
+
     await afterRollback(end);
     await afterCommit(end);
   }
 
   /** Dispatches `RememberTokenReused` for an account that still exists; a failing listener is logged, never thrown (the request is a guest anyway). */
-  async #announceReuse(userId: AuthUserId, details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined; readonly sessionsEnded: boolean }): Promise<void> {
+  async #announceReuse(
+    userId: AuthUserId,
+    details: { readonly ip?: string | undefined; readonly userAgent?: string | undefined; readonly sessionsEnded: boolean },
+  ): Promise<void> {
     try {
       const found = await this.#guard.users().findById(userId as never);
+
       if (found) await this.#emit(new RememberTokenReused(found.user, details, new Date()));
     } catch (error) {
-      logQuietly(this.#logger, 'error', 'A rotated remember-me token was used again, but the event could not be dispatched', { user: userId, error });
+      logQuietly(this.#logger, 'error', 'A rotated remember-me token was used again, but the event could not be dispatched', {
+        user: userId,
+        error,
+      });
     }
   }
 
@@ -1041,15 +1336,25 @@ export class Auth {
    */
   #lifetimeOver(signedInAt: unknown): boolean {
     const at = this.#now();
+
     if (signedInAt !== undefined) {
-      if (typeof signedInAt !== 'number' || !Number.isFinite(signedInAt) || signedInAt > at + CLOCK_SKEW_SECONDS || at - signedInAt >= this.#guard.settings.sessionMaxSeconds) return true;
+      if (
+        typeof signedInAt !== 'number' ||
+        !Number.isFinite(signedInAt) ||
+        signedInAt > at + CLOCK_SKEW_SECONDS ||
+        at - signedInAt >= this.#guard.settings.sessionMaxSeconds
+      )
+        return true;
     }
+
     const until = this.#read('rememberUntil');
+
     return until !== undefined && (typeof until !== 'number' || !Number.isFinite(until) || until <= at);
   }
 
   async #fromRememberCookie(): Promise<AuthUser | undefined> {
     const cookie = this.#cookies.get(this.#rememberCookie);
+
     // A read-only request (an island) cannot sign in: consuming the token rotates it, and the new one would never
     // reach the browser (the next request would present the old one — "stolen"). The page's request signs in.
     if (!cookie || this.#session.readOnly) return undefined;
@@ -1057,27 +1362,40 @@ export class Auth {
     if (!this.#guard.settings.remember) {
       await this.#guard.signIns().forgetToken(cookie);
       this.#cookies.delete(this.#rememberCookie);
+
       return undefined;
     }
+
     const result = await this.#guard.signIns().consume(cookie);
+
     if (!result.ok) {
       this.#cookies.delete(this.#rememberCookie);
       if (result.error.kind === 'stolen') {
-        await this.#endSessionsOfThief(result.error.userId, { ip: this.#request.ip, userAgent: this.#request.userAgent?.slice(0, MAX_USER_AGENT) });
+        await this.#endSessionsOfThief(result.error.userId, {
+          ip: this.#request.ip,
+          userAgent: this.#request.userAgent?.slice(0, MAX_USER_AGENT),
+        });
         // A logger that throws never skips an ending or the owner's notice, and never changes how the request ends.
-        this.#logTheft('A rotated remember-me token was used again: all remember-me tokens and sessions of the user are being ended', result.error.userId);
+        this.#logTheft(
+          'A rotated remember-me token was used again: all remember-me tokens and sessions of the user are being ended',
+          result.error.userId,
+        );
       }
+
       return undefined;
     }
+
     const device = result.value;
     const current = device.cookie ?? cookie;
     // The token is refused whole: its sign-in goes with it, so a refused cookie leaves no row that is listed as kept signed in.
     const refuse = async (): Promise<undefined> => {
       await this.#guard.signIns().forgetToken(current);
       this.#cookies.delete(this.#rememberCookie);
+
       return undefined;
     };
     const found = await this.#guard.users().findById(device.userId as never);
+
     if (!found) return refuse();
     // Invariant: a token signs in only the account state it was issued under (the fingerprint sessions are bound to as well). A token
     // made before a reset, a new password or an ending, or one without a fingerprint, is refused whatever the order of those writes was;
@@ -1091,20 +1409,26 @@ export class Auth {
     const cap = Number.isFinite(madeAt) ? madeAt! + this.#guard.settings.rememberDays * 86_400_000 : Number.NaN;
     const expired = !(cap > this.#clock.now()) || !Number.isFinite(device.expiresAt.getTime());
     const refused = expired || (since !== undefined && !(madeAt! > since.getTime()));
+
     if (refused) return refuse();
     // A token that `AccountSessions.end()` deleted meanwhile is gone here (the fingerprint above covers the key it replaced).
     if (!(await this.#guard.signIns().remembered(current))) {
       this.#cookies.delete(this.#rememberCookie);
+
       return undefined;
     }
+
     const until = Math.min(device.expiresAt.getTime(), cap);
+
     if (device.cookie) this.#setCookie(device.cookie, new Date(until));
     // The sign-in continues the row of its token: one browser, one entry.
     await (await this.#completeSignIn(found, {}, 'remember', Math.floor(until / 1000), device.signIn)).announce();
     // Every token of an account with a factor was made on a device that proved it (tokens made before the factor existed are dropped
     // when it is turned on), so this device has proven it too — at the time the token was made, which rotation keeps: a stolen cookie
     // does not turn into a fresh proof for the middleware's `maxAge`.
-    if ((await this.#guard.factors().factors(idOf(found.user))).length > 0) this.#write('twoFactorAt', Math.floor(madeAt! / 1000), false);
+    if ((await this.#guard.factors().factors(idOf(found.user))).length > 0)
+      this.#write('twoFactorAt', Math.floor(madeAt! / 1000), false);
+
     return found.user;
   }
 
@@ -1113,19 +1437,24 @@ export class Auth {
     if (!this.#session.started) return undefined;
     const userId = this.#read('id');
     const id = this.#read('signIn');
+
     return userId === undefined || typeof id !== 'string' ? undefined : { userId: userId as AuthUserId, id };
   }
 
   async #endSignIn(signIn: { readonly userId: AuthUserId; readonly id: string } | undefined): Promise<void> {
     if (signIn === undefined) return;
     // Clean-up only: the sign-in it belonged to is over or replaced already, so a store that fails here leaves a row that `prune` removes.
-    await this.#guard.signIns().end(signIn.userId, signIn.id).catch((error: unknown) => {
-      logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
-    });
+    await this.#guard
+      .signIns()
+      .end(signIn.userId, signIn.id)
+      .catch((error: unknown) => {
+        logQuietly(this.#logger, 'error', 'A sign-in row could not be ended', { error });
+      });
   }
 
   async #forgetDevice(): Promise<void> {
     const cookie = this.#cookies.get(this.#rememberCookie);
+
     if (cookie) await this.#guard.signIns().forgetToken(cookie);
     if (cookie !== undefined) this.#cookies.delete(this.#rememberCookie);
   }
@@ -1134,6 +1463,7 @@ export class Auth {
     const { secure, sameSite } = this.#sessionConfig;
     const left = Math.floor((expiresAt.getTime() - this.#clock.now()) / 1000);
     const maxAge = Number.isFinite(left) ? Math.max(0, left) : 0;
+
     this.#cookies.set(this.#rememberCookie, value, { httpOnly: true, secure, sameSite, maxAge });
   }
 
@@ -1143,18 +1473,23 @@ export class Auth {
 
   async #current(): Promise<Credentials | undefined> {
     const user = await this.user();
+
     return user === undefined ? undefined : this.#guard.users().findById(idOf(user) as never);
   }
 
   async #credentials(user: AuthUser): Promise<Credentials> {
     const credentials = await this.#guard.users().findById(idOf(user) as never);
+
     if (!credentials) throw new Error(`Cannot sign in user ${idOf(user)}: the UserProvider does not find them.`);
+
     return credentials;
   }
 
   async #requireUser(method: string): Promise<AuthUser> {
     const user = await this.user();
+
     if (!user) throw new Error(`auth.${method}() needs a signed-in user — put the route behind authenticate().`);
+
     return user;
   }
 }

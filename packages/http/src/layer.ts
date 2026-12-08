@@ -41,7 +41,10 @@ export interface LayerBaseRoute {
  * declared `base` under it, resolved on the server in-process — or, when the user may not see the base, the layer alone
  * over a neutral surface. Still a view: `PageProps<Controller>` types its props.
  */
-export interface LayerResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> extends ViewResult<TProps, TComponent> {
+export interface LayerResult<TProps extends ViewProps = ViewProps, TComponent extends string = string> extends ViewResult<
+  TProps,
+  TComponent
+> {
   readonly [LAYER_RESULT]: true;
   /** The marker the router's types read (`LayerResultMarker`): `<Link layer>` takes only routes that answer a layer. */
   readonly region: 'layer';
@@ -59,19 +62,34 @@ export function isLayerResult(value: unknown): value is LayerResult {
 /** `view` as a layer over `base` — what `this.view(…).layer({ base, params })` returns. */
 export function toLayer<TProps extends ViewProps, V extends string>(
   view: ViewResult<TProps, V>,
-  { base, params, query, key }: { base: string; params?: Readonly<Record<string, Param>> | undefined; query?: unknown; key?: string | undefined },
+  {
+    base,
+    params,
+    query,
+    key,
+  }: { base: string; params?: Readonly<Record<string, Param>> | undefined; query?: unknown; key?: string | undefined },
 ): LayerResult<TProps, V> {
-  if (typeof base !== 'string') throw new Error(`A layer's base is a route name: got ${JSON.stringify(base)} for [${view.component}].`);
+  if (typeof base !== 'string')
+    throw new Error(`A layer's base is a route name: got ${JSON.stringify(base)} for [${view.component}].`);
   const { layer: _layer, ...data } = view as ViewResult<TProps, V> & { layer?: unknown };
-  const result = { ...data, [LAYER_RESULT]: true, region: 'layer', layer: { base: { name: base, params, query: query as Query | undefined }, key } } as LayerResult<TProps, V>;
+  const result = {
+    ...data,
+    [LAYER_RESULT]: true,
+    region: 'layer',
+    layer: { base: { name: base, params, query: query as Query | undefined }, key },
+  } as LayerResult<TProps, V>;
+
   // What the view was flashed with, and the channels it follows, go with the layer.
   carryFlash(view, result);
   carryLive(view, result);
+
   return withLiveMethod(withFlashMethod(result));
 }
 
 /** The view's `.layer()` — on every result of `view()` (see `PageResult`). */
-export type LayerMethod<TProps extends ViewProps, V extends string> = <const N extends RouteNameInput>(options: LayerOptions<N>) => LayerResult<TProps, V>;
+export type LayerMethod<TProps extends ViewProps, V extends string> = <const N extends RouteNameInput>(
+  options: LayerOptions<N>,
+) => LayerResult<TProps, V>;
 
 /** What `closeLayer()` takes: how many layers close and what is reloaded beneath them. See docs/dialogs.md#forms-that-close-their-layer. */
 export interface CloseLayerOptions {
@@ -98,7 +116,8 @@ export class CloseLayerResult extends RedirectResult {
   /** @internal Made by `closeLayer()`. */
   constructor({ layers = 1, reload }: CloseLayerOptions = {}) {
     super();
-    if (!Number.isInteger(layers) || layers < 1) throw new Error(`closeLayer({ layers }) closes at least one layer, got ${layers}.`);
+    if (!Number.isInteger(layers) || layers < 1)
+      throw new Error(`closeLayer({ layers }) closes at least one layer, got ${layers}.`);
     this.close = { layers, ...(reload === undefined ? {} : { reload }) };
     // Without a layer (no JavaScript), back to where the form was — unless a target is set.
     this.back();
@@ -108,12 +127,19 @@ export class CloseLayerResult extends RedirectResult {
   override toResponse(request: Request, context: RedirectContext): Response {
     // Flash data and the target as for the redirect — `with()` data goes with the request that follows (the reload).
     const redirect = super.toResponse(request, context);
+
     if (regionOf(request) !== 'layer') return redirect;
     // The client is shown the close: it takes the flash messages — they fire with it, not with whatever loads next.
     const flash = serializedFlash(context.flasher?.takeFlash(request.headers.get(DOCUMENT_HEADER) ?? undefined) ?? []);
+
     return new Response(JSON.stringify({ close: this.close, ...(flash.length > 0 ? { flash } : {}) }), {
       status: 200,
-      headers: { 'content-type': 'application/json', 'cache-control': 'no-store', [LAYER_CLOSE_HEADER]: 'true', vary: 'x-marmeon, x-marmeon-region' },
+      headers: {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        [LAYER_CLOSE_HEADER]: 'true',
+        vary: 'x-marmeon, x-marmeon-region',
+      },
     });
   }
 }

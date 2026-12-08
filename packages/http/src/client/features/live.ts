@@ -56,11 +56,15 @@ interface LiveState {
   paused?: boolean | undefined;
 }
 
-const LIVE = slot<LiveState>('live', () => ({}), (state) => {
-  state.source?.close();
-  clearTimeout(state.timer);
-  for (const key of Object.keys(state) as (keyof LiveState)[]) state[key] = undefined;
-});
+const LIVE = slot<LiveState>(
+  'live',
+  () => ({}),
+  (state) => {
+    state.source?.close();
+    clearTimeout(state.timer);
+    for (const key of Object.keys(state) as (keyof LiveState)[]) state[key] = undefined;
+  },
+);
 
 /** Updates that wait because of unsaved changes (React: `useLiveUpdates()`). */
 export interface LiveUpdates {
@@ -86,11 +90,14 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
   const win = host.window;
   const doc = win.document;
   // Not crypto.randomUUID(): that needs a secure context (a page over plain HTTP on another host than localhost has none).
-  const connection = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const connection = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, '0')).join(
+    '',
+  );
   const state = () => host.document(LIVE);
   const listeners = new Set<() => void>();
   // Over HTTP/1.1 (six connections per host) — or an unknown protocol — a stream only while the tab is visible.
-  const protocol = (win.performance?.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.nextHopProtocol ?? '';
+  const protocol =
+    (win.performance?.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.nextHopProtocol ?? '';
   const h1 = !/^h[23]/.test(protocol);
   let syncing: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -100,20 +107,25 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
     // A hint is news: what it reloads replaces what was there, merged props too (`reset`) — a row deleted in another tab is gone.
     const all: Target[] = [{ live: host.page.live, reload: (only) => host.navigator.reload({ only, reset: only, async: true }) }];
     const owners = [host.owner];
+
     for (const layer of host.layers) {
       all.push({ live: layer.page.live, reload: (only) => layer.reload({ only, reset: only, async: true }) });
       owners.push(layer.owner);
     }
+
     for (const owner of owners) {
-      for (const region of owner.live.values()) all.push({ live: region.snapshot.region?.live, reload: (only) => region.reload(only ? { only, reset: only } : {}) });
+      for (const region of owner.live.values())
+        all.push({ live: region.snapshot.region?.live, reload: (only) => region.reload(only ? { only, reset: only } : {}) });
     }
+
     return all;
   };
 
   /** Where a stream that went away stands: its channels are news once it is back. */
   const away = (current: LiveState) => {
     current.away ??= new Set();
-    for (const channel of new URLSearchParams(current.url?.split('?')[1]).getAll('c')) current.away.add(channel.slice(channel.indexOf('.') + 1));
+    for (const channel of new URLSearchParams(current.url?.split('?')[1]).getAll('c'))
+      current.away.add(channel.slice(channel.indexOf('.') + 1));
   };
 
   const close = (current: LiveState) => {
@@ -126,14 +138,18 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
     syncing = undefined;
     if (host.left || !host.started || !win.EventSource) return;
     const current = state();
+
     // Paused (the session changed in another tab): the stream stays closed — what passes meanwhile, `hello` says once it is back.
     if (current.paused) return void (current.source && close(current));
     const channels = new Map<string, string>();
+
     for (const target of targets()) for (const { channel, token } of target.live ?? []) channels.set(channel, token);
     const query = new URLSearchParams({ v: LIVE_VERSION, connection });
+
     for (const channel of [...channels.keys()].sort()) query.append('c', `${channels.get(channel)}.${channel}`);
     const url = channels.size > 0 ? `${LIVE_PATH}?${query}` : undefined;
     const hidden = h1 && doc?.visibilityState === 'hidden';
+
     // The same channels, open (or reconnecting by itself) — or ended by the server: nothing to do.
     if (url === current.url && !hidden && (current.ended || current.source)) return;
     if (url !== current.url) current.ended = undefined;
@@ -144,19 +160,24 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
     current.url = url;
     if (!url || hidden || current.ended) return;
     const source = new win.EventSource(url);
+
     current.source = source;
     const mine = () => !host.left && state().source === source;
+
     source.addEventListener('hello', (event) => {
       if (!mine()) return;
       const { seq, missed = [] } = JSON.parse((event as MessageEvent<string>).data) as Hello;
       const now = state();
       const seen = (now.seen ??= new Map());
       const behind = new Set(missed);
+
       for (const [channel, value] of Object.entries(seq)) {
         const last = seen.get(channel);
+
         if (last === undefined ? now.away?.has(channel) : last !== value) behind.add(channel);
         seen.set(channel, value);
       }
+
       now.away = undefined;
       if (behind.size === 0) return;
       now.missed ??= new Set();
@@ -167,11 +188,13 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
       if (!mine()) return;
       const hint = JSON.parse((event as MessageEvent<string>).data) as LiveHint;
       const now = state();
+
       (now.seen ??= new Map()).set(hint.channel, hint.seq);
       // Caused by this tab: it shows the change already.
       if (hint.only?.length === 0) return;
       const hinted = (now.hinted ??= new Map());
       const props = hinted.get(hint.channel);
+
       if (hint.only === null || props === true) hinted.set(hint.channel, true);
       else hinted.set(hint.channel, new Set([...(props ?? []), ...hint.only]));
       burst();
@@ -180,6 +203,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
     source.addEventListener('end', () => {
       if (!mine()) return;
       const now = state();
+
       now.source?.close();
       now.source = undefined;
       now.ended = true;
@@ -187,6 +211,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
     source.addEventListener('error', () => {
       if (!mine()) return;
       const now = state();
+
       // Broken: hints may pass meanwhile. The browser reconnects (`retry:`) — or, refused (403, 503), it gave up: later again.
       away(now);
       if (source.readyState !== 2) return;
@@ -205,6 +230,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
   const burst = () => {
     const now = state();
     const at = Date.now();
+
     now.first ??= at;
     clearTimeout(now.timer);
     now.timer = setTimeout(() => flush(false), Math.max(0, Math.min(LIVE_QUIET, now.first + LIVE_MAX_WAIT - at)));
@@ -213,6 +239,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
   /** One reload per target: the union of what its subscriptions name of the hinted channels (all they follow when caught up). */
   const flush = (force: boolean) => {
     const now = state();
+
     clearTimeout(now.timer);
     now.timer = now.first = undefined;
     // Paused: what waits stays until a page of the new session lands (which drops it, `page`) — never reloaded under it.
@@ -223,22 +250,35 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
         now.pending = true;
         notify(listeners);
       }
+
       return;
     }
+
     const hinted = now.hinted ?? new Map<string, Set<string> | true>();
     const missed = now.missed ?? new Set<string>();
+
     for (const target of targets()) {
       let only: Set<string> | true | undefined;
+
       for (const subscription of target.live ?? []) {
         const props = hinted.get(subscription.channel);
+
         if (!props && !missed.has(subscription.channel)) continue;
-        const named = !props || props === true || missed.has(subscription.channel) ? (subscription.only ?? true) : subscription.only ? subscription.only.filter((prop) => props.has(prop)) : props;
+        const named =
+          !props || props === true || missed.has(subscription.channel)
+            ? (subscription.only ?? true)
+            : subscription.only
+              ? subscription.only.filter((prop) => props.has(prop))
+              : props;
+
         if (named === true || only === true) only = true;
         else only = new Set([...(only ?? []), ...named]);
       }
+
       if (only === true) target.reload(undefined);
       else if (only?.size) target.reload([...only]);
     }
+
     now.hinted = now.missed = undefined;
     if (now.pending) {
       now.pending = undefined;
@@ -259,6 +299,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
   // Another page took the screen: what waited for the one before is no longer wanted.
   host.on('page', () => {
     const now = state();
+
     clearTimeout(now.timer);
     now.timer = now.first = now.hinted = now.missed = undefined;
     if (now.pending) {
@@ -269,6 +310,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
   // The session changed in another tab, and the page stays for now (tab sync): pause — and go on once it is of the new one.
   host.on('stale', (stale) => {
     const now = state();
+
     now.paused = stale || undefined;
     clearTimeout(now.timer);
     now.timer = now.first = undefined;
@@ -286,6 +328,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
     win.addEventListener('pageshow', back);
     schedule();
   };
+
   host.on('started', listen);
   host.on('stopped', () => {
     doc?.removeEventListener?.('visibilitychange', back);
@@ -294,6 +337,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
     clearTimeout(syncing);
     clearTimeout(retry);
     const now = state();
+
     clearTimeout(now.timer);
     now.timer = now.first = undefined;
     if (now.source) close(now);
@@ -310,6 +354,7 @@ export const live = /* @__PURE__ */ defineFeature('live', (host): LiveFeature =>
       apply: () => flush(true),
       subscribe: (listener) => {
         listeners.add(listener);
+
         return () => void listeners.delete(listener);
       },
     },

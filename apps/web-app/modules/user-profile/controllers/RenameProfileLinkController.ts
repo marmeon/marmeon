@@ -33,7 +33,12 @@ export class RenameProfileLinkController extends Controller {
   }
 
   async handle(ctx: ContextOf<typeof RenameProfileLinkRequest, { user: Row<'users'>; link: Row<'profile_links'> }>) {
-    const saved = await this.#links.renameIfCurrent(ctx.params.link.id, ctx.body.label, new Date(ctx.body.seen), new Date(this.#clock.now()));
+    const saved = await this.#links.renameIfCurrent(
+      ctx.params.link.id,
+      ctx.body.label,
+      new Date(ctx.body.seen),
+      new Date(this.#clock.now()),
+    );
     // Removed between the lookup of the route and the save: nothing is current any more.
     if (saved === undefined) return conflict(undefined);
     if (!saved.ok) return conflict({ label: saved.error.current.label, savedAt: new Date(saved.error.current.updated_at) });

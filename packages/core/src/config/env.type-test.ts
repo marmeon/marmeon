@@ -20,7 +20,19 @@ export const RedisConfig = defineConfig('redis', {
     REDIS_PORT: env.port(),
   }),
   resolve: (e) => {
-    same<typeof e, { REDIS_URL: string; REDIS_PREFIX: string | undefined; REDIS_TIMEOUT: number; REDIS_TLS: boolean; REDIS_ROLE: 'primary' | 'replica'; REDIS_SENTINELS: string[]; REDIS_PORT: number }>(true);
+    same<
+      typeof e,
+      {
+        REDIS_URL: string;
+        REDIS_PREFIX: string | undefined;
+        REDIS_TIMEOUT: number;
+        REDIS_TLS: boolean;
+        REDIS_ROLE: 'primary' | 'replica';
+        REDIS_SENTINELS: string[];
+        REDIS_PORT: number;
+      }
+    >(true);
+
     return { url: e.REDIS_URL, prefix: e.REDIS_PREFIX ?? '', timeout: e.REDIS_TIMEOUT, tls: e.REDIS_TLS };
   },
 });
@@ -29,11 +41,16 @@ same<RedisConfig, { url: string; prefix: string; timeout: number; tls: boolean }
 
 // The input: every variable a string, every one may be missing.
 const schema = env({ A: env.integer(), B: env.string().optional() });
+
 same<InferInput<typeof schema>, { readonly A?: string | undefined; readonly B?: string | undefined }>(true);
 same<InferOutput<typeof schema>, { A: number; B: string | undefined }>(true);
 
 // A rule between variables names one of them.
-env({ APP_LOCALE: env.string(), APP_LOCALES: env.list(env.string()) }).check((e) => e.APP_LOCALES.includes(e.APP_LOCALE), 'APP_LOCALE must be one of APP_LOCALES', 'APP_LOCALE');
+env({ APP_LOCALE: env.string(), APP_LOCALES: env.list(env.string()) }).check(
+  (e) => e.APP_LOCALES.includes(e.APP_LOCALE),
+  'APP_LOCALE must be one of APP_LOCALES',
+  'APP_LOCALE',
+);
 
 // ——— Misuse ———
 
@@ -88,6 +105,7 @@ defineConfig('p', {
     // Type 'number' is not assignable to type 'string'.
     // @ts-expect-error — a port is a number.
     const text: string = e.PORT;
+
     return text;
   },
 });

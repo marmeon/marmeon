@@ -64,12 +64,21 @@ export class JobRegistry {
   #register(jobs: readonly JobClass[], source: string, framework: boolean, provider: boolean): this {
     for (const job of jobs) {
       const name = checkJobClass(job, source, provider);
+
       if (name.startsWith(FRAMEWORK_PREFIX) && !framework) {
-        throw new QueueSetupError(withCode('Q4', `${provider ? nameOf(job) : job.name} (${source}) is named "${name}" — names under "${FRAMEWORK_PREFIX}" belong to the framework. Choose another static job.`));
+        throw new QueueSetupError(
+          withCode(
+            'Q4',
+            `${provider ? nameOf(job) : job.name} (${source}) is named "${name}" — names under "${FRAMEWORK_PREFIX}" belong to the framework. Choose another static job.`,
+          ),
+        );
       }
+
       const existing = this.#jobs.get(name);
+
       if (existing && existing.job !== job) {
         const safe = provider || existing.provider;
+
         throw new QueueSetupError(
           withCode(
             'Q4',
@@ -78,9 +87,11 @@ export class JobRegistry {
           ),
         );
       }
+
       // A class listed again takes the new source (a duplicate names the last list), unless a provider's static is either of the two.
       if (!existing || (!provider && !existing.provider)) this.#jobs.set(name, { job, source, provider });
     }
+
     return this;
   }
 
@@ -104,6 +115,7 @@ export class JobRegistry {
       // An object that is no JobRegistry (an app's own stand-in) has no origins: its messages say what they say for a module's job.
       if (typeof registry !== 'object' || registry === null || !(#jobs in registry)) return undefined;
       const entry = registry.#jobs.get(job.job);
+
       return entry?.job === job && entry.provider ? entry.source : undefined;
     };
   }
@@ -112,6 +124,7 @@ export class JobRegistry {
 /** @internal A class's or provider's name for a message: a non-empty string `name`, else `fallback` — never a symbol, a method or its source. */
 export function nameOf(value: object, fallback = '(unnamed class)'): string {
   const { name } = value as { readonly name?: unknown };
+
   return typeof name === 'string' && name !== '' ? name : fallback;
 }
 
@@ -123,7 +136,9 @@ export function kindOf(value: unknown): string {
 /** What to say of a value that is no span above zero — never the value of an object, which may hold a secret. */
 function notSpan(value: unknown): string {
   if (typeof value === 'number') return String(value);
-  if (typeof value === 'object' && value !== null) return 'a duration with other parts than days, hours, minutes, seconds and milliseconds, or with a part that is no number, or that adds up to 0 or less';
+  if (typeof value === 'object' && value !== null)
+    return 'a duration with other parts than days, hours, minutes, seconds and milliseconds, or with a part that is no number, or that adds up to 0 or less';
+
   return `a value of type ${kindOf(value)}`;
 }
 
@@ -136,11 +151,15 @@ export const MAX_JOB_NAME_LENGTH = 255;
 /** The job's name, after checking the class has what a job needs. */
 export function checkJobClass(job: JobClass, source: string, provider = false): string {
   // Safe names and the source go to a provider's job only: any other job's messages have their own wording.
-  if (provider && typeof job !== 'function') throw new QueueSetupError(withCode('Q4', `${source} lists a value of type ${kindOf(job)} as a job, but it is not a class.`));
+  if (provider && typeof job !== 'function')
+    throw new QueueSetupError(withCode('Q4', `${source} lists a value of type ${kindOf(job)} as a job, but it is not a class.`));
   const label = provider ? nameOf(job) : typeof job === 'function' && job.name ? job.name : String(job);
-  if (typeof job !== 'function') throw new QueueSetupError(withCode('Q4', `${source} lists ${label} as a job, but it is not a class.`));
+
+  if (typeof job !== 'function')
+    throw new QueueSetupError(withCode('Q4', `${source} lists ${label} as a job, but it is not a class.`));
   // Built only after `job.job` is known to be a string.
   const where = () => (provider ? ` (${job.job}, ${source})` : '');
+
   if (typeof job.job !== 'string' || !NAME.test(job.job)) {
     throw new QueueSetupError(
       withCode(
@@ -150,60 +169,161 @@ export function checkJobClass(job: JobClass, source: string, provider = false): 
       ),
     );
   }
+
   if (job.job.length > MAX_JOB_NAME_LENGTH) {
-    throw new QueueSetupError(withCode('Q4', `${label} (${source}) has a name that is too long: static job is at most ${MAX_JOB_NAME_LENGTH} characters, but this one has ${job.job.length} (the failed jobs and the results of a job keep its name in ${MAX_JOB_NAME_LENGTH}). Shorten it.`));
-  }
-  if (typeof job.schema?.['~standard']?.validate !== 'function') {
-    throw new QueueSetupError(withCode('Q4', `${label} (${job.job}, ${source}) needs static schema — a Standard Schema of its payload, e.g. v.object({ userId: v.number() }).`));
-  }
-  if (typeof job.prototype?.handle !== 'function') throw new QueueSetupError(withCode('Q4', `${label} (${job.job}, ${source}) needs a handle(payload, job) method.`));
-  const { queue, connection } = job;
-  if (queue !== undefined && (typeof queue !== 'string' || queue === '')) {
     throw new QueueSetupError(
-      withCode('Q4', `${label}${where()}: static queue of a job is the name of a queue, like 'mail', not ${typeof queue === 'string' ? 'an empty string' : `a value of type ${kindOf(queue)}`}. A queued listener's static queue is an object; a job class sets its retries in static tries and backoff.`),
+      withCode(
+        'Q4',
+        `${label} (${source}) has a name that is too long: static job is at most ${MAX_JOB_NAME_LENGTH} characters, but this one has ${job.job.length} (the failed jobs and the results of a job keep its name in ${MAX_JOB_NAME_LENGTH}). Shorten it.`,
+      ),
     );
   }
-  if (connection !== undefined && (typeof connection !== 'string' || connection === '')) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static connection of a job is the name of a queue connection, like 'redis', not ${typeof connection === 'string' ? 'an empty string' : `a value of type ${kindOf(connection)}`}.`));
+
+  if (typeof job.schema?.['~standard']?.validate !== 'function') {
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label} (${job.job}, ${source}) needs static schema — a Standard Schema of its payload, e.g. v.object({ userId: v.number() }).`,
+      ),
+    );
   }
+
+  if (typeof job.prototype?.handle !== 'function')
+    throw new QueueSetupError(withCode('Q4', `${label} (${job.job}, ${source}) needs a handle(payload, job) method.`));
+  const { queue, connection } = job;
+
+  if (queue !== undefined && (typeof queue !== 'string' || queue === '')) {
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static queue of a job is the name of a queue, like 'mail', not ${typeof queue === 'string' ? 'an empty string' : `a value of type ${kindOf(queue)}`}. A queued listener's static queue is an object; a job class sets its retries in static tries and backoff.`,
+      ),
+    );
+  }
+
+  if (connection !== undefined && (typeof connection !== 'string' || connection === '')) {
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static connection of a job is the name of a queue connection, like 'redis', not ${typeof connection === 'string' ? 'an empty string' : `a value of type ${kindOf(connection)}`}.`,
+      ),
+    );
+  }
+
   const { tries, timeout, backoff } = job;
   const timeoutValue = timeout === undefined ? undefined : spanSeconds(timeout);
-  if (tries !== undefined && (!Number.isInteger(tries) || tries < 1)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static tries must be a whole number ≥ 1, not ${String(tries)}.`));
-  if (timeout !== undefined && !(timeoutValue !== undefined && timeoutValue > 0)) throw new QueueSetupError(withCode('Q4', `${label}${where()}: static timeout must be seconds > 0 or a duration like { minutes: 2 }, not ${notSpan(timeout)}.`));
+
+  if (tries !== undefined && (!Number.isInteger(tries) || tries < 1))
+    throw new QueueSetupError(
+      withCode('Q4', `${label}${where()}: static tries must be a whole number ≥ 1, not ${String(tries)}.`),
+    );
+  if (timeout !== undefined && !(timeoutValue !== undefined && timeoutValue > 0))
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static timeout must be seconds > 0 or a duration like { minutes: 2 }, not ${notSpan(timeout)}.`,
+      ),
+    );
   if (backoff !== undefined && backoffSeconds(backoff) === undefined) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static backoff must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`));
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static backoff must be seconds ≥ 0 and at most ${MAX_DELAY_SECONDS} — a number, a duration like { minutes: 1 }, or a list like [10, { minutes: 1 }, 300].`,
+      ),
+    );
   }
+
   const { jitter, retryDelay } = job;
+
   if (jitter !== undefined && !(typeof jitter === 'number' && Number.isFinite(jitter) && jitter > 0 && jitter <= 1)) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static jitter must be a number above 0 and at most 1, not ${kindOf(jitter) === 'number' ? String(jitter) : `a value of type ${kindOf(jitter)}`}.`));
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static jitter must be a number above 0 and at most 1, not ${kindOf(jitter) === 'number' ? String(jitter) : `a value of type ${kindOf(jitter)}`}.`,
+      ),
+    );
   }
+
   if (retryDelay !== undefined && typeof retryDelay !== 'function') {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static retryDelay must be a function (attempt, error) returning seconds or a duration, not a value of type ${kindOf(retryDelay)}.`));
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static retryDelay must be a function (attempt, error) returning seconds or a duration, not a value of type ${kindOf(retryDelay)}.`,
+      ),
+    );
   }
+
   const { retryFor, maxExceptions } = job;
+
   if (retryFor !== undefined && !((spanSeconds(retryFor) ?? 0) > 0)) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static retryFor must be seconds > 0 or a duration like { minutes: 10 }, not ${notSpan(retryFor)}.`));
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static retryFor must be seconds > 0 or a duration like { minutes: 10 }, not ${notSpan(retryFor)}.`,
+      ),
+    );
   }
+
   if (maxExceptions !== undefined && (!Number.isInteger(maxExceptions) || (maxExceptions as number) < 1)) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static maxExceptions must be a whole number ≥ 1, not ${typeof maxExceptions === 'number' ? String(maxExceptions) : `a value of type ${kindOf(maxExceptions)}`}.`));
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static maxExceptions must be a whole number ≥ 1, not ${typeof maxExceptions === 'number' ? String(maxExceptions) : `a value of type ${kindOf(maxExceptions)}`}.`,
+      ),
+    );
   }
+
   const { result, resultFor } = job;
-  if (result !== undefined && typeof (result as { '~standard'?: { validate?: unknown } } | null)?.['~standard']?.validate !== 'function') {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static result must be a Standard Schema of what handle() returns, e.g. v.object({ url: v.string() }), not a value of type ${kindOf(result)}.`));
+
+  if (
+    result !== undefined &&
+    typeof (result as { '~standard'?: { validate?: unknown } } | null)?.['~standard']?.validate !== 'function'
+  ) {
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static result must be a Standard Schema of what handle() returns, e.g. v.object({ url: v.string() }), not a value of type ${kindOf(result)}.`,
+      ),
+    );
   }
+
   if (resultFor !== undefined && result === undefined) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static resultFor sets how long a result is kept, but the class has no static result — add one or remove resultFor.`));
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static resultFor sets how long a result is kept, but the class has no static result — add one or remove resultFor.`,
+      ),
+    );
   }
+
   if (resultFor !== undefined) {
     const seconds = spanSeconds(resultFor);
+
     if (!(seconds !== undefined && seconds > 0 && seconds <= MAX_DELAY_SECONDS)) {
-      throw new QueueSetupError(withCode('Q4', `${label}${where()}: static resultFor must be seconds > 0 and at most ${MAX_DELAY_SECONDS} or a duration like { hours: 6 }, not ${notSpan(resultFor)}.`));
+      throw new QueueSetupError(
+        withCode(
+          'Q4',
+          `${label}${where()}: static resultFor must be seconds > 0 and at most ${MAX_DELAY_SECONDS} or a duration like { hours: 6 }, not ${notSpan(resultFor)}.`,
+        ),
+      );
     }
   }
+
   const { middleware } = job;
-  if (middleware !== undefined && (!Array.isArray(middleware) || middleware.some((layer) => typeof (layer as { handle?: unknown } | null)?.handle !== 'function'))) {
-    throw new QueueSetupError(withCode('Q4', `${label}${where()}: static middleware must be a list of job middleware — objects with handle(context, next), like withoutOverlapping(…).`));
+
+  if (
+    middleware !== undefined &&
+    (!Array.isArray(middleware) ||
+      middleware.some((layer) => typeof (layer as { handle?: unknown } | null)?.handle !== 'function'))
+  ) {
+    throw new QueueSetupError(
+      withCode(
+        'Q4',
+        `${label}${where()}: static middleware must be a list of job middleware — objects with handle(context, next), like withoutOverlapping(…).`,
+      ),
+    );
   }
+
   return job.job;
 }
 
@@ -238,6 +358,7 @@ export const MAX_DELAY_SECONDS = 2_147_483_647;
 export function spanSeconds(value: unknown): number | undefined {
   try {
     const seconds = durationToSeconds(value as Duration);
+
     return Number.isFinite(seconds) ? seconds : undefined;
   } catch {
     return undefined;
@@ -248,5 +369,8 @@ export function spanSeconds(value: unknown): number | undefined {
 export function backoffSeconds(backoff: unknown): number[] | undefined {
   const list: unknown[] = Array.isArray(backoff) ? backoff : [backoff];
   const seconds = list.map(spanSeconds);
-  return seconds.every((value) => value !== undefined && value >= 0 && value <= MAX_DELAY_SECONDS) ? (seconds as number[]) : undefined;
+
+  return seconds.every((value) => value !== undefined && value >= 0 && value <= MAX_DELAY_SECONDS)
+    ? (seconds as number[])
+    : undefined;
 }

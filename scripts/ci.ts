@@ -35,6 +35,8 @@ export const parts: readonly Part[] = [
   { name: 'typecheck', command: pnpm('typecheck'), after: ['build'] },
   // oxlint over the repository; the apps' own .oxlintrc.json (marmeon make:lint-config) for their files.
   { name: 'lint', command: pnpm('lint') },
+  // oxfmt over the code (.oxfmtrc.json); `pnpm format` writes it, and the blank lines come from lint.
+  { name: 'format', command: pnpm('format:check') },
   // Rules over the repository's own files (scripts/check-source.ts).
   { name: 'check:source', command: pnpm('check:source') },
   // The bundle-size test measures the packages' dist/ — after the build.
@@ -69,6 +71,7 @@ export const parts: readonly Part[] = [
 /** `i/n` of `--shard`: both whole numbers from 1, `i` not above `n`; undefined for anything else. */
 export function parseShard(value: string): string | undefined {
   const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value);
+
   return match && Number(match[1]) <= Number(match[2]) ? value : undefined;
 }
 
@@ -92,11 +95,11 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const github = process.env.GITHUB_ACTIONS === 'true';
 let current: ChildProcess | undefined;
 
-
 function run(command: readonly string[]): Promise<number> {
   return new Promise((resolve) => {
     const [file, ...args] = command as [string, ...string[]];
     const child = spawn(file, args, { cwd: root, stdio: 'inherit' });
+
     current = child;
     child.on('error', (error) => {
       console.error(`ci: ${file} could not start: ${error.message}`);
@@ -114,27 +117,38 @@ const started = new Set<Service>();
 /** Starts (or finds healthy) the containers a part needs — `compose.yaml`'s own, nothing else. */
 async function ensureServices(services: readonly Service[], compose: boolean): Promise<string | undefined> {
   const missing = services.filter((service) => !started.has(service));
+
   if (!compose || missing.length === 0) return undefined;
   const code = await run(['docker', 'compose', 'up', '-d', '--wait', ...missing]);
+
   if (code !== 0) return `docker compose up -d --wait ${missing.join(' ')} failed (exit ${code})`;
   for (const service of missing) started.add(service);
+
   return undefined;
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
 function select(only: string | undefined, skip: string | undefined): Part[] | string {
-  const names = (list: string | undefined) => (list ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+  const names = (list: string | undefined) =>
+    (list ?? '')
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean);
   const known = new Set(parts.map((part) => part.name));
   const unknown = [...names(only), ...names(skip)].filter((name) => !known.has(name));
-  if (unknown.length > 0) return `Unknown part${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. Known: ${[...known].join(', ')}.`;
+
+  if (unknown.length > 0)
+    return `Unknown part${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. Known: ${[...known].join(', ')}.`;
   const wanted = only === undefined ? known : new Set(names(only));
   const skipped = new Set(names(skip));
+
   return parts.filter((part) => wanted.has(part.name) && !skipped.has(part.name));
 }
 
 async function main(): Promise<number> {
   let values;
+
   try {
     ({ values } = parseArgs({
       options: {
@@ -150,67 +164,110 @@ async function main(): Promise<number> {
     }));
   } catch (error) {
     console.error(`ci: ${(error as Error).message}`);
+
     return 2;
   }
+
   if (values.help || values.list) {
     if (values.help) console.log('Usage: pnpm run ci [--only a,b] [--skip a,b] [--bail] [--no-compose] [--list] [--shard i/n]\n');
-    for (const part of parts) console.log(`  ${part.name.padEnd(17)} ${part.command.join(' ')}${part.services ? `  (needs ${part.services.join(', ')})` : ''}${part.shardable ? '  (--shard)' : ''}`);
+    for (const part of parts)
+      console.log(
+        `  ${part.name.padEnd(17)} ${part.command.join(' ')}${part.services ? `  (needs ${part.services.join(', ')})` : ''}${part.shardable ? '  (--shard)' : ''}`,
+      );
+
     return 0;
   }
+
   const selected = select(values.only, values.skip);
+
   if (typeof selected === 'string') {
     console.error(`ci: ${selected}`);
+
     return 2;
   }
+
   if (selected.length === 0) {
     console.error('ci: nothing selected.');
+
     return 2;
   }
+
   if (values.shard !== undefined) {
     if (parseShard(values.shard) === undefined) {
       console.error(`ci: --shard ${values.shard} — expected i/n with 1 ≤ i ≤ n, e.g. 2/3.`);
+
       return 2;
     }
+
     if (!selected.some((part) => part.shardable)) {
-      console.error(`ci: --shard splits a test run, and none is selected (${parts.filter((part) => part.shardable).map((part) => part.name).join(', ')}).`);
+      console.error(
+        `ci: --shard splits a test run, and none is selected (${parts
+          .filter((part) => part.shardable)
+          .map((part) => part.name)
+          .join(', ')}).`,
+      );
+
       return 2;
     }
   }
+
   const compose = !values['no-compose'];
 
   const results: Result[] = [];
   const red = new Set<string>();
+
   for (const part of selected) {
     const blocker = part.after?.find((name) => red.has(name));
+
     if (blocker || (values.bail && red.size > 0)) {
       results.push({ part, status: 'skipped', ms: 0, note: blocker ? `${blocker} is red` : '--bail' });
       red.add(part.name);
       continue;
     }
+
     const command = commandFor(part, values.shard);
+
     console.log(github ? `::group::ci: ${part.name}` : `\n▶ ci: ${part.name} — ${command.join(' ')}`);
     const begin = performance.now();
     const problem = await ensureServices(part.services ?? [], compose);
     const code = problem ? 1 : await run(command);
     const ms = performance.now() - begin;
+
     if (github) console.log('::endgroup::');
     if (problem) console.error(`ci: ${problem}`);
     const status: Status = code === 0 ? 'passed' : !problem && code === SKIPPED_EXIT ? 'skipped' : 'failed';
+
     if (status !== 'passed') red.add(part.name);
-    const note = problem ?? (status === 'skipped' ? 'could not run here (no network, store, Docker or zizmor)' : code === 0 ? undefined : `exit ${code}`);
+    const note =
+      problem ??
+      (status === 'skipped'
+        ? 'could not run here (no network, store, Docker or zizmor)'
+        : code === 0
+          ? undefined
+          : `exit ${code}`);
+
     results.push({ part, status, ms, note });
-    console.log(`${{ passed: '✓', failed: '✗', skipped: '–' }[status]} ci: ${part.name} ${seconds(ms)}${note ? ` (${note})` : ''}`);
-    if (github && status === 'failed') console.log(`::error title=ci: ${part.name}::${command.join(' ')} — ${problem ?? `exit ${code}`}`);
+    console.log(
+      `${{ passed: '✓', failed: '✗', skipped: '–' }[status]} ci: ${part.name} ${seconds(ms)}${note ? ` (${note})` : ''}`,
+    );
+    if (github && status === 'failed')
+      console.log(`::error title=ci: ${part.name}::${command.join(' ')} — ${problem ?? `exit ${code}`}`);
   }
 
   const total = results.reduce((sum, result) => sum + result.ms, 0);
   const mark = { passed: '✓', failed: '✗', skipped: '–' } as const;
+
   console.log('\nci summary');
   for (const result of results) {
-    console.log(`  ${mark[result.status]} ${result.part.name.padEnd(17)} ${result.status.padEnd(8)} ${seconds(result.ms).padStart(7)}${result.note ? `  ${result.note}` : ''}`);
+    console.log(
+      `  ${mark[result.status]} ${result.part.name.padEnd(17)} ${result.status.padEnd(8)} ${seconds(result.ms).padStart(7)}${result.note ? `  ${result.note}` : ''}`,
+    );
   }
+
   const failed = results.filter((result) => result.status !== 'passed');
+
   console.log(`  ${failed.length === 0 ? 'all green' : `${failed.length} of ${results.length} not green`} in ${seconds(total)}`);
+
   return failed.length === 0 ? 0 : 1;
 }
 
@@ -221,5 +278,6 @@ if (import.meta.main) {
       process.exit(130);
     });
   }
+
   process.exitCode = await main();
 }

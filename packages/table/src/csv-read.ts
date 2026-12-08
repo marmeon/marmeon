@@ -49,7 +49,13 @@ export type CsvReadError =
   | { readonly kind: 'cell-too-long'; readonly limit: number; readonly line: number; readonly message: string }
   | { readonly kind: 'too-many-rows'; readonly limit: number; readonly line: number; readonly message: string }
   | { readonly kind: 'too-many-columns'; readonly limit: number; readonly line: number; readonly message: string }
-  | { readonly kind: 'row-length'; readonly expected: number; readonly actual: number; readonly line: number; readonly message: string }
+  | {
+      readonly kind: 'row-length';
+      readonly expected: number;
+      readonly actual: number;
+      readonly line: number;
+      readonly message: string;
+    }
   | { readonly kind: 'unclosed-quote'; readonly line: number; readonly message: string }
   | { readonly kind: 'not-text'; readonly message: string };
 
@@ -75,9 +81,11 @@ export function readCsv(bytes: Uint8Array, options: ReadCsvOptions = {}): Result
   const maxColumns = limitOf('maxColumns', options.maxColumns, 100);
   const maxCellLength = limitOf('maxCellLength', options.maxCellLength, 10_000);
 
-  if (bytes.length > maxBytes) return err({ kind: 'too-large', limit: maxBytes, message: `The file is larger than ${maxBytes} bytes.` });
+  if (bytes.length > maxBytes)
+    return err({ kind: 'too-large', limit: maxBytes, message: `The file is larger than ${maxBytes} bytes.` });
 
   const decoded = decode(bytes, options.encoding);
+
   if (!decoded.ok) return decoded;
   const { text, encoding } = decoded.value;
 
@@ -90,22 +98,33 @@ export function readCsv(bytes: Uint8Array, options: ReadCsvOptions = {}): Result
 
   let i = 0;
   let line = 1;
+
   while (i < length) {
     const recordLine = line;
     const record: string[] = [];
+
     // Cells are cut out of the text with slice(), never built character by character: a long file stays one text plus small
     // slices, not a rope of one-character strings.
     for (;;) {
       const cellLine = line;
       let cell: string;
+
       if (text.charCodeAt(i) === QUOTE) {
         const parts: string[] = [];
         let size = 0;
+
         i++;
         let from = i;
+
         for (;;) {
-          if (i >= length) return err({ kind: 'unclosed-quote', line: cellLine, message: `The quote opened in line ${cellLine} is never closed.` });
+          if (i >= length)
+            return err({
+              kind: 'unclosed-quote',
+              line: cellLine,
+              message: `The quote opened in line ${cellLine} is never closed.`,
+            });
           const code = text.charCodeAt(i);
+
           if (code === QUOTE) {
             if (text.charCodeAt(i + 1) === QUOTE) {
               parts.push(text.slice(from, i + 1));
@@ -122,37 +141,53 @@ export function readCsv(bytes: Uint8Array, options: ReadCsvOptions = {}): Result
             if (code === LF || (code === CR && text.charCodeAt(i + 1) !== LF)) line++;
             i++;
           }
+
           if (size + i - from > maxCellLength) return tooLong(maxCellLength, cellLine);
         }
+
         // Text after the closing quote belongs to the cell, as lenient readers have it.
         from = i;
         while (i < length) {
           const code = text.charCodeAt(i);
+
           if (code === separator || code === LF || code === CR) break;
           i++;
         }
+
         parts.push(text.slice(from, i));
         size += i - from;
         if (size > maxCellLength) return tooLong(maxCellLength, cellLine);
         cell = parts.length === 1 ? parts[0]! : parts.join('');
       } else {
         const from = i;
+
         while (i < length) {
           const code = text.charCodeAt(i);
+
           if (code === separator || code === LF || code === CR) break;
           i++;
           if (i - from > maxCellLength) return tooLong(maxCellLength, cellLine);
         }
+
         cell = text.slice(from, i);
       }
+
       record.push(cell);
-      if (record.length > maxColumns) return err({ kind: 'too-many-columns', limit: maxColumns, line: recordLine, message: `Line ${recordLine} has more than ${maxColumns} columns.` });
+      if (record.length > maxColumns)
+        return err({
+          kind: 'too-many-columns',
+          limit: maxColumns,
+          line: recordLine,
+          message: `Line ${recordLine} has more than ${maxColumns} columns.`,
+        });
       if (i < length && text.charCodeAt(i) === separator) {
         i++;
         continue;
       }
+
       break;
     }
+
     if (i < length) {
       if (text.charCodeAt(i) === CR && text.charCodeAt(i + 1) === LF) i++;
       i++;
@@ -161,39 +196,65 @@ export function readCsv(bytes: Uint8Array, options: ReadCsvOptions = {}): Result
 
     if (record.every((cell) => cell === '')) continue; // a blank line, or Excel's row of bare separators
     const first = records[0];
+
     if (first !== undefined) {
-      if (records.length > maxRows) return err({ kind: 'too-many-rows', limit: maxRows, line: recordLine, message: `The file has more than ${maxRows} rows.` });
+      if (records.length > maxRows)
+        return err({
+          kind: 'too-many-rows',
+          limit: maxRows,
+          line: recordLine,
+          message: `The file has more than ${maxRows} rows.`,
+        });
       if (record.length !== first.length) {
-        return err({ kind: 'row-length', expected: first.length, actual: record.length, line: recordLine, message: `Line ${recordLine} has ${record.length} columns, the header has ${first.length}.` });
+        return err({
+          kind: 'row-length',
+          expected: first.length,
+          actual: record.length,
+          line: recordLine,
+          message: `Line ${recordLine} has ${record.length} columns, the header has ${first.length}.`,
+        });
       }
     }
+
     records.push(record);
     starts.push(recordLine);
   }
 
   const [first = [], ...rest] = records;
   const clean = (row: string[]): string[] => (unescape ? row.map(unescapeCsvCell) : row);
+
   return ok({ headers: clean(first), rows: rest.map(clean), lines: starts.slice(1), delimiter, encoding });
 }
 
 function tooLong(limit: number, line: number) {
-  return err({ kind: 'cell-too-long' as const, limit, line, message: `A cell in line ${line} is longer than ${limit} characters.` });
+  return err({
+    kind: 'cell-too-long' as const,
+    limit,
+    line,
+    message: `A cell in line ${line} is longer than ${limit} characters.`,
+  });
 }
 
 function limitOf(name: string, value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   if (!Number.isInteger(value) || value < 1) throw new TypeError(`readCsv(): ${name} must be a positive whole number.`);
+
   return value;
 }
 
-function decode(bytes: Uint8Array, wanted: CsvEncoding | undefined): Result<{ text: string; encoding: CsvEncoding }, CsvReadError> {
+function decode(
+  bytes: Uint8Array,
+  wanted: CsvEncoding | undefined,
+): Result<{ text: string; encoding: CsvEncoding }, CsvReadError> {
   // A byte order mark decides; one that contradicts the encoding the app named means the app's guess about the file is wrong.
   let marked: CsvEncoding | undefined;
   let skip = 0;
+
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) [marked, skip] = ['utf-8', 3];
   else if (bytes[0] === 0xff && bytes[1] === 0xfe) [marked, skip] = ['utf-16le', 2];
   else if (bytes[0] === 0xfe && bytes[1] === 0xff) [marked, skip] = ['utf-16be', 2];
   const notText = err({ kind: 'not-text' as const, message: 'The file is not a text file in a known encoding.' });
+
   if (marked !== undefined && wanted !== undefined && marked !== wanted) return notText;
 
   let encoding: CsvEncoding | undefined = marked ?? wanted;
@@ -207,6 +268,7 @@ function decode(bytes: Uint8Array, wanted: CsvEncoding | undefined): Result<{ te
   };
 
   let text: string | null;
+
   if (encoding === undefined) {
     // Without a byte order mark, bytes that are valid UTF-8 are UTF-8; a spreadsheet's legacy export is not.
     text = strict('utf-8');
@@ -220,6 +282,7 @@ function decode(bytes: Uint8Array, wanted: CsvEncoding | undefined): Result<{ te
 
   // A NUL is binary (an image, an archive), and in UTF-16 a stray byte pair decodes to one only by accident.
   if (text === null || text.includes('\0')) return notText;
+
   return ok({ text, encoding });
 }
 
@@ -232,12 +295,15 @@ function widths(text: string, delimiter: CsvDelimiter): number[] {
   const found: number[] = [];
   const length = text.length;
   let i = 0;
+
   while (i < length && found.length < EARLY_RECORDS) {
     let columns = 0;
     let blank = true;
+
     for (;;) {
       columns++;
       let empty = true; // the cell's content, as the parser sees it: `""` is empty too
+
       if (text.charCodeAt(i) === QUOTE) {
         empty = text.charCodeAt(i + 1) === QUOTE && text.charCodeAt(i + 2) !== QUOTE;
         i++;
@@ -252,26 +318,34 @@ function widths(text: string, delimiter: CsvDelimiter): number[] {
           } else i++;
         }
       }
+
       const tail = i;
+
       while (i < length) {
         const code = text.charCodeAt(i);
+
         if (code === separator || code === LF || code === CR) break;
         i++;
       }
+
       if (i > tail) empty = false;
       if (!empty) blank = false;
       if (i < length && text.charCodeAt(i) === separator) {
         i++;
         continue;
       }
+
       break;
     }
+
     if (i < length) {
       if (text.charCodeAt(i) === CR && text.charCodeAt(i + 1) === LF) i++;
       i++;
     }
+
     if (!blank) found.push(columns);
   }
+
   return found;
 }
 
@@ -283,15 +357,18 @@ function detectDelimiter(text: string): CsvDelimiter {
   let best: CsvDelimiter = ',';
   let bestSeparators = 0;
   let bestSteady = false;
+
   for (const candidate of CANDIDATES) {
     const found = widths(text, candidate);
     const separators = (found[0] ?? 1) - 1;
     const steady = found.every((width) => width === found[0]);
+
     if (separators > bestSeparators || (separators > 0 && separators === bestSeparators && steady && !bestSteady)) {
       best = candidate;
       bestSeparators = separators;
       bestSteady = steady;
     }
   }
+
   return best;
 }

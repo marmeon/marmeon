@@ -12,8 +12,20 @@ import { UnsupportedDriverError, unknownDriver } from './supported-driver.ts';
  */
 export type ConnectionOptions =
   | { readonly driver: 'sqlite'; readonly database: string; readonly managed?: boolean }
-  | { readonly driver: 'pgsql'; readonly url: string; readonly poolMax?: number; readonly infrastructurePoolMax?: number; readonly managed?: boolean }
-  | { readonly driver: 'mysql'; readonly url: string; readonly poolMax?: number; readonly infrastructurePoolMax?: number; readonly managed?: boolean };
+  | {
+      readonly driver: 'pgsql';
+      readonly url: string;
+      readonly poolMax?: number;
+      readonly infrastructurePoolMax?: number;
+      readonly managed?: boolean;
+    }
+  | {
+      readonly driver: 'mysql';
+      readonly url: string;
+      readonly poolMax?: number;
+      readonly infrastructurePoolMax?: number;
+      readonly managed?: boolean;
+    };
 
 /**
  * A Postgres connection as a definition's `resolve` returns it: the server and the account in parts, or the whole address in
@@ -72,7 +84,10 @@ export interface MysqlConnectionOptions {
  * soft deletes, no timestamps), `marmeon migrate` does not touch it, and its queries are not refused for pending migrations. The default is
  * `true`. See `docs/database.md#a-database-another-tool-manages`.
  */
-export type ConnectionDefinitionOptions = { readonly driver: 'sqlite'; readonly database: string; readonly managed?: boolean | undefined } | PostgresConnectionOptions | MysqlConnectionOptions;
+export type ConnectionDefinitionOptions =
+  | { readonly driver: 'sqlite'; readonly database: string; readonly managed?: boolean | undefined }
+  | PostgresConnectionOptions
+  | MysqlConnectionOptions;
 
 /** Whether a server URL names a database: without one `pg` reads `PGDATABASE`, then the user name — a default shared between apps; MySQL would connect to none. */
 function hasDatabaseName(url: string): boolean {
@@ -86,6 +101,7 @@ function hasDatabaseName(url: string): boolean {
 /** Whether the `connect_timeout` of a server URL, if it has one, is whole seconds that a timer can wait: 0 (no limit) to 2147483. */
 function hasValidConnectTimeout(url: string): boolean {
   const value = URL.parse(url)?.searchParams.get('connect_timeout');
+
   return value == null || (/^\d+$/.test(value) && Number(value) <= 2_147_483);
 }
 
@@ -95,6 +111,7 @@ const URL_PROTOCOLS: Record<'pgsql' | 'mysql', readonly string[]> = { pgsql: ['p
 /** Whether `url` has the scheme of `driver`'s servers and nothing else: a MySQL URL under `DB_DRIVER=pgsql` (or the reverse) would reach the other driver. */
 function hasProtocolOf(driver: 'pgsql' | 'mysql', url: string): boolean {
   const protocol = URL.parse(url)?.protocol;
+
   return protocol !== undefined && URL_PROTOCOLS[driver].includes(protocol);
 }
 
@@ -106,26 +123,33 @@ function hasProtocolOf(driver: 'pgsql' | 'mysql', url: string): boolean {
  * the port).
  */
 function hostForUrl(host: string): string | undefined {
-  if (host.startsWith('/')) return [...host].every((character) => character.charCodeAt(0) > 0x1f && character.charCodeAt(0) !== 0x7f) ? host : undefined;
+  if (host.startsWith('/'))
+    return [...host].every((character) => character.charCodeAt(0) > 0x1f && character.charCodeAt(0) !== 0x7f) ? host : undefined;
   const bracketed = host.startsWith('[') && host.endsWith(']');
   const bare = bracketed ? host.slice(1, -1) : host;
+
   if (isIPv6(bare)) return bare.includes('%') ? undefined : bare;
   if (bracketed) return undefined;
   if (isIPv4(host)) return host;
   // Only a name outside ASCII is converted: `domainToASCII` also lowers the case of the others, and they stay as written.
   // The ASCII characters of it are checked as written first: `domainToASCII` reads a `#` or `?` as the end of the name and drops the rest.
   const outside = [...host].some((character) => character.charCodeAt(0) > 0x7f);
+
   if (outside && !/^[A-Za-z0-9_.\-\u0080-\u{10ffff}]+$/u.test(host)) return undefined;
   const ascii = outside ? domainToASCII(host) : host;
+
   return ascii !== '' && HOST_NAME.test(ascii) ? ascii : undefined;
 }
+
 const isHost = (host: string): boolean => hostForUrl(host) !== undefined;
-const HOST_NAME = /^(?=.{1,254}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\.?$/;
+const HOST_NAME =
+  /^(?=.{1,254}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\.?$/;
 
 /** What is wrong with a MySQL URL that opening a connection would refuse (the same parser), or `undefined`. */
 function mysqlUrlProblem(url: string): string | undefined {
   try {
     parseMysqlUrl(url);
+
     return undefined;
   } catch (error) {
     return error instanceof TypeError ? error.message : 'it is not a URL';
@@ -139,21 +163,42 @@ const SERVERS = {
 } as const;
 
 /** What a MySQL definition's `resolve` may return, and what to do instead for the keys people reach for. */
-const MYSQL_KEYS: ReadonlySet<string> = new Set(['driver', 'url', 'host', 'port', 'database', 'username', 'password', 'poolMax', 'infrastructurePoolMax', 'managed']);
+const MYSQL_KEYS: ReadonlySet<string> = new Set([
+  'driver',
+  'url',
+  'host',
+  'port',
+  'database',
+  'username',
+  'password',
+  'poolMax',
+  'infrastructurePoolMax',
+  'managed',
+]);
 const MYSQL_KEY_HINTS: Readonly<Record<string, string>> = {
   user: 'use username',
   ssl: "TLS is asked for in the url's ssl-mode",
-  socketPath: "use a host that is an absolute path, or socket in the url",
+  socketPath: 'use a host that is an absolute path, or socket in the url',
 };
 
 /** The URL a server's parts make, checked to say what the parts say and nothing more: a part never reaches into another. */
-function urlOfParts(name: string, driver: 'pgsql' | 'mysql', options: PostgresConnectionOptions | MysqlConnectionOptions): string {
+function urlOfParts(
+  name: string,
+  driver: 'pgsql' | 'mysql',
+  options: PostgresConnectionOptions | MysqlConnectionOptions,
+): string {
   const server = SERVERS[driver];
   const host = options.host ?? '127.0.0.1';
   const wire = hostForUrl(host);
-  if (wire === undefined) throw new TypeError(`The ${server.label} connection "${name}" has a host that is no host name, IP address or absolute socket path.`);
+
+  if (wire === undefined)
+    throw new TypeError(
+      `The ${server.label} connection "${name}" has a host that is no host name, IP address or absolute socket path.`,
+    );
   const port = options.port ?? server.port;
-  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new TypeError(`The ${server.label} connection "${name}" has a port that is not a whole number from 1 to 65535.`);
+
+  if (!Number.isInteger(port) || port < 1 || port > 65_535)
+    throw new TypeError(`The ${server.label} connection "${name}" has a port that is not a whole number from 1 to 65535.`);
   const username = options.username ?? server.username;
   const password = options.password ?? '';
   const database = options.database!;
@@ -162,6 +207,7 @@ function urlOfParts(name: string, driver: 'pgsql' | 'mysql', options: PostgresCo
   const authority = socket ? 'localhost' : wire.includes(':') ? `[${wire}]` : wire;
   const url = new URL(`${server.scheme}://${authority}:${port}`);
   const parameter = driver === 'mysql' ? 'socket' : 'host';
+
   if (socket) url.searchParams.set(parameter, host);
   // Encoded here: the setters leave a `%` alone, and the drivers decode what they read, so `100%` or `%41` would arrive as another text.
   url.username = encodeURIComponent(username);
@@ -183,8 +229,13 @@ function urlOfParts(name: string, driver: 'pgsql' | 'mysql', options: PostgresCo
     safeDecode(read.username) === username &&
     safeDecode(read.password) === password &&
     (driver === 'mysql' ? safeDecode(read.pathname) : safeDecodeUri(read.pathname)) === `/${database}`;
-  if (!same) throw new TypeError(`The ${server.label} connection "${name}" has parts (host, port, username, password or database) that do not make one url.`);
+
+  if (!same)
+    throw new TypeError(
+      `The ${server.label} connection "${name}" has parts (host, port, username, password or database) that do not make one url.`,
+    );
   if (driver === 'mysql') parseMysqlUrl(url.href);
+
   return url.href;
 }
 
@@ -209,34 +260,57 @@ function safeDecode(text: string): string | undefined {
 function connectionOptions(name: string, options: ConnectionDefinitionOptions): ConnectionOptions {
   // A JavaScript caller (or a cast) with another driver gets this refusal, not a Postgres connection.
   if (options.driver !== 'sqlite' && options.driver !== 'pgsql' && options.driver !== 'mysql') {
-    throw new UnsupportedDriverError(withCode('D29', `The connection "${name}" names the driver ${JSON.stringify((options as { driver: unknown }).driver)}; use sqlite, pgsql or mysql.`));
+    throw new UnsupportedDriverError(
+      withCode(
+        'D29',
+        `The connection "${name}" names the driver ${JSON.stringify((options as { driver: unknown }).driver)}; use sqlite, pgsql or mysql.`,
+      ),
+    );
   }
+
   const managed = options.managed === false ? { managed: false } : {};
+
   if (options.driver === 'sqlite') return { driver: 'sqlite', database: options.database, ...managed };
   const { driver } = options;
   const server = SERVERS[driver];
+
   if (driver === 'mysql') {
     // A key Marmeon does not read is a setting that would silently not apply: `user`, `ssl`, `socketPath` are what `mysql2` calls them.
     for (const key of Object.keys(options)) {
-      if (!MYSQL_KEYS.has(key)) throw new TypeError(`The MySQL connection "${name}" has an option ${JSON.stringify(key)} that Marmeon does not read${Object.hasOwn(MYSQL_KEY_HINTS, key) ? `; ${MYSQL_KEY_HINTS[key]}` : ''}.`);
+      if (!MYSQL_KEYS.has(key))
+        throw new TypeError(
+          `The MySQL connection "${name}" has an option ${JSON.stringify(key)} that Marmeon does not read${Object.hasOwn(MYSQL_KEY_HINTS, key) ? `; ${MYSQL_KEY_HINTS[key]}` : ''}.`,
+        );
     }
   }
+
   const pools = {
     ...managed,
     ...(options.poolMax === undefined ? {} : { poolMax: options.poolMax }),
     ...(options.infrastructurePoolMax === undefined ? {} : { infrastructurePoolMax: options.infrastructurePoolMax }),
   };
+
   if (options.url !== undefined) {
     // Postgres keeps what it took before MySQL: any URL its client reads (libpq's `socket:/dir?db=x` form too), but the mix-up with a MySQL one.
     if (driver === 'mysql' ? !hasProtocolOf('mysql', options.url) : URL.parse(options.url)?.protocol === 'mysql:') {
-      throw new TypeError(`The ${server.label} connection "${name}" needs a ${URL_PROTOCOLS[driver].map((protocol) => `${protocol}//`).join(' or ')} url.`);
+      throw new TypeError(
+        `The ${server.label} connection "${name}" needs a ${URL_PROTOCOLS[driver].map((protocol) => `${protocol}//`).join(' or ')} url.`,
+      );
     }
-    if (!hasDatabaseName(options.url)) throw new TypeError(`The ${server.label} connection "${name}" needs a database: the name in its url's path, or database.`);
-    if (driver === 'pgsql' && !hasValidConnectTimeout(options.url)) throw new TypeError(`The Postgres connection "${name}" has a connect_timeout in its url that is not whole seconds from 0 to 2147483.`);
+
+    if (!hasDatabaseName(options.url))
+      throw new TypeError(`The ${server.label} connection "${name}" needs a database: the name in its url's path, or database.`);
+    if (driver === 'pgsql' && !hasValidConnectTimeout(options.url))
+      throw new TypeError(
+        `The Postgres connection "${name}" has a connect_timeout in its url that is not whole seconds from 0 to 2147483.`,
+      );
     if (driver === 'mysql') parseMysqlUrl(options.url);
+
     return { driver, url: new URL(options.url).href, ...pools };
   }
+
   if (!options.database) throw new TypeError(`The ${server.label} connection "${name}" needs a url or a database.`);
+
   return { driver, url: urlOfParts(name, driver, options), ...pools };
 }
 
@@ -252,7 +326,9 @@ export const DatabaseConfig = defineConfig('database', {
   env: env({
     DB_DRIVER: env.in(['sqlite', 'pgsql', 'mysql']).default('sqlite'),
     DB_DATABASE: env.string().optional(),
-    DB_URL: env.url({ protocols: ['postgres', 'postgresql', 'mysql'], message: 'Expected a postgres:// or mysql:// URL' }).optional(),
+    DB_URL: env
+      .url({ protocols: ['postgres', 'postgresql', 'mysql'], message: 'Expected a postgres:// or mysql:// URL' })
+      .optional(),
     DB_HOST: env.string().default('127.0.0.1'),
     /** Default 5432 for `pgsql`, 3306 for `mysql`. */
     DB_PORT: env.port().optional(),
@@ -269,7 +345,7 @@ export const DatabaseConfig = defineConfig('database', {
     .renamed('DB_CONNECTION', 'DB_DRIVER')
     .check(
       (e) => e.DB_DRIVER !== 'pgsql' || (e.DB_URL !== undefined ? hasDatabaseName(e.DB_URL) : e.DB_DATABASE !== undefined),
-      'set DB_DATABASE, or DB_URL with the database\'s name in its path — apps on one Postgres server share their tables otherwise (docs/database.md#configuration)',
+      "set DB_DATABASE, or DB_URL with the database's name in its path — apps on one Postgres server share their tables otherwise (docs/database.md#configuration)",
       'DB_DATABASE',
     )
     .check(
@@ -283,7 +359,8 @@ export const DatabaseConfig = defineConfig('database', {
       'DB_DATABASE',
     )
     .check(
-      (e) => (e.DB_DRIVER !== 'pgsql' && e.DB_DRIVER !== 'mysql') || e.DB_URL === undefined || hasProtocolOf(e.DB_DRIVER, e.DB_URL),
+      (e) =>
+        (e.DB_DRIVER !== 'pgsql' && e.DB_DRIVER !== 'mysql') || e.DB_URL === undefined || hasProtocolOf(e.DB_DRIVER, e.DB_URL),
       'DB_URL has the scheme of the other driver: DB_DRIVER=pgsql takes a postgres:// URL, DB_DRIVER=mysql a mysql:// URL (docs/database.md#configuration)',
       'DB_URL',
     )
@@ -299,11 +376,19 @@ export const DatabaseConfig = defineConfig('database', {
     )
     .check(
       (e) => (e.DB_DRIVER !== 'pgsql' && e.DB_DRIVER !== 'mysql') || e.DB_URL !== undefined || isHost(e.DB_HOST),
-      'DB_HOST must be a host name, an IPv4 or IPv6 address, or an absolute socket path — nothing else goes into the connection\'s URL (docs/database.md#configuration)',
+      "DB_HOST must be a host name, an IPv4 or IPv6 address, or an absolute socket path — nothing else goes into the connection's URL (docs/database.md#configuration)",
       'DB_HOST',
     ),
   resolve: (e): { default: ConnectionOptions } => {
-    if (e.DB_DRIVER === 'sqlite') return { default: connectionOptions('default', { driver: 'sqlite', database: e.DB_DATABASE ?? 'storage/database.sqlite', managed: e.DB_MANAGED }) };
+    if (e.DB_DRIVER === 'sqlite')
+      return {
+        default: connectionOptions('default', {
+          driver: 'sqlite',
+          database: e.DB_DATABASE ?? 'storage/database.sqlite',
+          managed: e.DB_MANAGED,
+        }),
+      };
+
     return {
       default: connectionOptions('default', {
         driver: e.DB_DRIVER,
@@ -337,7 +422,14 @@ export function defineConnection<const Schema extends StandardSchemaV1>(
   definition: { env: Schema; resolve: (env: InferOutput<Schema>) => ConnectionDefinitionOptions },
 ): ConnectionDefinition {
   if (name === 'default') throw new TypeError('"default" is the connection from DB_DRIVER; give this one another name.');
-  return Object.freeze({ ...defineConfig(`database.${name}`, { env: definition.env, resolve: (e: InferOutput<Schema>) => connectionOptions(name, definition.resolve(e)) }), connection: name });
+
+  return Object.freeze({
+    ...defineConfig(`database.${name}`, {
+      env: definition.env,
+      resolve: (e: InferOutput<Schema>) => connectionOptions(name, definition.resolve(e)),
+    }),
+    connection: name,
+  });
 }
 
 export function isConnectionDefinition(value: unknown): value is ConnectionDefinition {
@@ -384,6 +476,7 @@ export function describeConnection(options: ConnectionOptions): string {
 function describeUrl(driver: 'pgsql' | 'mysql', address: string): string {
   // A password with a raw `/` can leave no URL at all; the text is not quoted then (the parser's error carries it).
   const url = URL.parse(address);
+
   // Only a URL with an authority and the driver's own scheme is taken apart: `postgres:app:pw@h/db` is an opaque path with no host that
   // masking would not see into, and a DSN such as `user:pw@tcp(h)/db` parses as a scheme of its own.
   if (url === null || !hasServer(url) || !URL_PROTOCOLS[driver].includes(url.protocol)) return `${driver} (invalid URL)`;
@@ -391,6 +484,7 @@ function describeUrl(driver: 'pgsql' | 'mysql', address: string): string {
   // the rest of the password is a query string whose kept parameters would show it. The userinfo may have an `@` of its own (`app:foo@bar:12?socket=secret@db/app`
   // is the password `foo@bar:12?socket=secret`), so any raw `@` after the first `?` or `#` makes the URL only describable as invalid.
   const cut = address.search(/[?#]/);
+
   if (cut !== -1 && address.slice(cut).includes('@')) return `${driver} (invalid URL)`;
   if (url.password) url.password = '***';
   // The query string may carry the password again (`?password=…`) or a key path: only the parameters that say where the
@@ -401,6 +495,8 @@ function describeUrl(driver: 'pgsql' | 'mysql', address: string): string {
   const masked = maskUrlPasswords(url.href);
   // What is left after masking must be a path with no userinfo in it: a password hidden in the path (`/x%3Apw%40h`) is not masked.
   const again = URL.parse(masked);
+
   if (again === null || !cleanPath(again)) return `${driver} (invalid URL)`;
+
   return `${driver} ${masked}`;
 }

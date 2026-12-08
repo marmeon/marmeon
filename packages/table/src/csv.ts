@@ -31,12 +31,14 @@ const FORMULA_SIGNS = new Set(['=', '+', '-', '@', '\u2212']);
 function formulaLike(text: string): boolean {
   const rest = text.slice(IGNORABLE.exec(text)?.[0].length ?? 0);
   const first = String.fromCodePoint(rest.codePointAt(0) ?? 0x20);
+
   return first === '\t' || first === '\r' || first === '\n' || FORMULA_SIGNS.has(first.normalize('NFKC'));
 }
 
 /** Quotes in front of a formula: an exported text that began like this gets one more `'`, so the escape stays undoable. */
 function quotedFormula(text: string): boolean {
   const quotes = /^'+/.exec(text);
+
   return quotes !== null && formulaLike(text.slice(quotes[0].length));
 }
 
@@ -46,12 +48,15 @@ const PLAIN_DECIMAL = /^-?\d+(\.\d+)?$/;
 /** One cell as CSV text — quoted, escaped. */
 export function csvCell(value: unknown): string {
   let text: string;
+
   if (value === null || value === undefined) text = '';
-  else if (typeof value === 'number' || typeof value === 'bigint') text = Number.isFinite(Number(value)) || typeof value === 'bigint' ? String(value) : '';
+  else if (typeof value === 'number' || typeof value === 'bigint')
+    text = Number.isFinite(Number(value)) || typeof value === 'bigint' ? String(value) : '';
   else if (typeof value === 'boolean') text = value ? 'true' : 'false';
   else if (value instanceof Date) text = value.toISOString();
   else if (typeof value === 'string') text = escapeText(value);
   else text = escapeText(JSON.stringify(value));
+
   return `"${text.replaceAll('"', '""')}"`;
 }
 
@@ -80,7 +85,9 @@ export function isCsvDelimiter(value: unknown): value is CsvDelimiter {
 
 /** A line of cells, ended by CRLF. Every cell is quoted, so a separator inside a cell is no separator. */
 export function csvLine(values: readonly unknown[], delimiter: CsvDelimiter = ','): string {
-  if (!isCsvDelimiter(delimiter)) throw new TypeError(`csvLine(): the delimiter is "," ";" or a tab, not ${JSON.stringify(delimiter)}.`);
+  if (!isCsvDelimiter(delimiter))
+    throw new TypeError(`csvLine(): the delimiter is "," ";" or a tab, not ${JSON.stringify(delimiter)}.`);
+
   return `${values.map(csvCell).join(delimiter)}\r\n`;
 }
 
@@ -94,8 +101,12 @@ export function csvLine(values: readonly unknown[], delimiter: CsvDelimiter = ',
  */
 export function writeCsv(rows: Iterable<readonly unknown[]>, options: { delimiter?: CsvDelimiter; bom?: boolean } = {}): string {
   const { delimiter = ',', bom = true } = options;
-  if (!isCsvDelimiter(delimiter)) throw new TypeError(`writeCsv(): the delimiter is "," ";" or a tab, not ${JSON.stringify(delimiter)}.`);
+
+  if (!isCsvDelimiter(delimiter))
+    throw new TypeError(`writeCsv(): the delimiter is "," ";" or a tab, not ${JSON.stringify(delimiter)}.`);
   let text = bom ? CSV_BOM : '';
+
   for (const row of rows) text += csvLine(row, delimiter);
+
   return text;
 }

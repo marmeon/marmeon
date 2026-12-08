@@ -31,6 +31,7 @@ export class UserSessions {
   /** Ends every session of the user `id` the store can find — how many (0 when it cannot: file, Redis, memory). */
   async end(id: string | number): Promise<number> {
     const store = this.#store();
+
     try {
       return store.destroyUser ? await store.destroyUser(String(id)) : 0;
     } finally {

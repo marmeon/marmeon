@@ -1,4 +1,11 @@
-import { defineGuard, defineGuardSlot, type GuardAccountSessions, type GuardAuth, type GuardPasskeys, type GuardTwoFactor } from '@marmeon/auth';
+import {
+  defineGuard,
+  defineGuardSlot,
+  type GuardAccountSessions,
+  type GuardAuth,
+  type GuardPasskeys,
+  type GuardTwoFactor,
+} from '@marmeon/auth';
 import { Passkeys } from '@marmeon/auth/passkeys';
 import { TwoFactor } from '@marmeon/auth/two-factor';
 import { OfficeUserRepository } from './OfficeUserRepository.ts';

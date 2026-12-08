@@ -33,11 +33,17 @@ function setup(message: string): SearchSetupError {
  * import, replaceable by a test.
  * @internal
  */
-export async function importFetch(load: () => Promise<FetchModule> = () => import('@marmeon/fetch')): Promise<FetchModule | undefined> {
+export async function importFetch(
+  load: () => Promise<FetchModule> = () => import('@marmeon/fetch'),
+): Promise<FetchModule | undefined> {
   try {
     return await load();
   } catch (error) {
-    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && /Cannot find (?:package|module) '@marmeon\/fetch'/.test(String((error as Error).message))) return undefined;
+    if (
+      (error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' &&
+      /Cannot find (?:package|module) '@marmeon\/fetch'/.test(String((error as Error).message))
+    )
+      return undefined;
     throw error;
   }
 }
@@ -48,19 +54,29 @@ export async function importFetch(load: () => Promise<FetchModule> = () => impor
  * @internal
  */
 export function meilisearchUrl(text: string): URL {
-  if (text.trim() === '') throw setup('SEARCH_DRIVER=meilisearch needs SEARCH_MEILISEARCH_URL, the address of your Meilisearch server, such as http://127.0.0.1:7700.');
+  if (text.trim() === '')
+    throw setup(
+      'SEARCH_DRIVER=meilisearch needs SEARCH_MEILISEARCH_URL, the address of your Meilisearch server, such as http://127.0.0.1:7700.',
+    );
   let url: URL;
+
   try {
     url = new URL(text.trim());
   } catch {
     throw setup('SEARCH_MEILISEARCH_URL is not an address. Write it as http://host:port or https://host.');
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw setup('SEARCH_MEILISEARCH_URL must start with http:// or https://.');
-  if (url.username !== '' || url.password !== '') throw setup('SEARCH_MEILISEARCH_URL carries a user name or a password. Put the key into SEARCH_MEILISEARCH_API_KEY instead.');
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:')
+    throw setup('SEARCH_MEILISEARCH_URL must start with http:// or https://.');
+  if (url.username !== '' || url.password !== '')
+    throw setup('SEARCH_MEILISEARCH_URL carries a user name or a password. Put the key into SEARCH_MEILISEARCH_API_KEY instead.');
   // `?` and `#` alone leave `search` and `hash` empty, so the text is checked as well.
-  if (url.search !== '' || url.hash !== '' || /[?#]/.test(text)) throw setup('SEARCH_MEILISEARCH_URL must not carry a query or a fragment.');
-  if (url.pathname !== '/') throw setup('SEARCH_MEILISEARCH_URL must not carry a path: Meilisearch answers at the root of its address.');
+  if (url.search !== '' || url.hash !== '' || /[?#]/.test(text))
+    throw setup('SEARCH_MEILISEARCH_URL must not carry a query or a fragment.');
+  if (url.pathname !== '/')
+    throw setup('SEARCH_MEILISEARCH_URL must not carry a path: Meilisearch answers at the root of its address.');
   if (url.hostname === '') throw setup('SEARCH_MEILISEARCH_URL names no host.');
+
   return url;
 }
 
@@ -71,8 +87,14 @@ export function meilisearchUrl(text: string): URL {
  */
 export function meilisearchApiKey(text: string): string {
   const value = text.trim();
-  if (value === '') throw setup('SEARCH_DRIVER=meilisearch needs SEARCH_MEILISEARCH_API_KEY, the API key the app sends to Meilisearch.');
-  if (!/^[\x20-\x7e]+$/.test(value)) throw setup('SEARCH_MEILISEARCH_API_KEY must be printable ASCII, without line breaks or other control characters. Check the value you set.');
+
+  if (value === '')
+    throw setup('SEARCH_DRIVER=meilisearch needs SEARCH_MEILISEARCH_API_KEY, the API key the app sends to Meilisearch.');
+  if (!/^[\x20-\x7e]+$/.test(value))
+    throw setup(
+      'SEARCH_MEILISEARCH_API_KEY must be printable ASCII, without line breaks or other control characters. Check the value you set.',
+    );
+
   return value;
 }
 
@@ -109,10 +131,12 @@ export class SearchSyncError extends Error {
   }
 }
 
-const defaultLookup: Lookup = async (host) => (await dnsLookup(host, { all: true, verbatim: true })).map((entry) => entry.address);
+const defaultLookup: Lookup = async (host) =>
+  (await dnsLookup(host, { all: true, verbatim: true })).map((entry) => entry.address);
 const defaultSleep: Sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export interface MeilisearchClientOptions {
   /** The checked `SEARCH_MEILISEARCH_URL`. */
@@ -161,11 +185,18 @@ export class MeilisearchClient {
   /** The address of a path of segments, each encoded, with the query; anything but the base's origin is refused. */
   url(segments: readonly string[], query: Readonly<Record<string, string>> = {}): URL {
     // encodeURIComponent keeps `.` and `..`, which the URL parser would resolve into another path.
-    if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) throw new MeilisearchError('rejected', 'A Meilisearch request path had an empty, `.` or `..` segment and was not sent.');
+    if (segments.some((segment) => segment === '' || segment === '.' || segment === '..'))
+      throw new MeilisearchError('rejected', 'A Meilisearch request path had an empty, `.` or `..` segment and was not sent.');
     const url = new URL(`/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`, this.#base);
+
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     // The exception for private addresses holds for the configured server only, so no request leaves for another origin.
-    if (url.origin !== this.#base.origin) throw new MeilisearchError('rejected', 'A Meilisearch request was built for another origin than SEARCH_MEILISEARCH_URL and was not sent.');
+    if (url.origin !== this.#base.origin)
+      throw new MeilisearchError(
+        'rejected',
+        'A Meilisearch request was built for another origin than SEARCH_MEILISEARCH_URL and was not sent.',
+      );
+
     return url;
   }
 
@@ -173,6 +204,7 @@ export class MeilisearchClient {
   async #ranges(url: URL): Promise<string[]> {
     const host = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
     let addresses: readonly string[];
+
     if (isIP(host) !== 0) addresses = [host];
     else {
       try {
@@ -181,11 +213,19 @@ export class MeilisearchClient {
         throw new MeilisearchError('unavailable', 'The host of SEARCH_MEILISEARCH_URL did not resolve.');
       }
     }
+
     if (addresses.length === 0) throw new MeilisearchError('unavailable', 'The host of SEARCH_MEILISEARCH_URL did not resolve.');
+
     return addresses.map((address) => {
       // A zone index (`fe80::1%en0`) or anything that is no address cannot be a range: the request fails rather than allow more.
       const family = typeof address === 'string' && !address.includes('%') ? isIP(address) : 0;
-      if (family === 0) throw new MeilisearchError('unavailable', 'The host of SEARCH_MEILISEARCH_URL resolved to an entry that is no plain IP address.');
+
+      if (family === 0)
+        throw new MeilisearchError(
+          'unavailable',
+          'The host of SEARCH_MEILISEARCH_URL resolved to an entry that is no plain IP address.',
+        );
+
       return family === 6 ? `${address}/128` : `${address}/32`;
     });
   }
@@ -194,11 +234,20 @@ export class MeilisearchClient {
    * Sends one request and returns the answer's parsed JSON (`undefined` for a body that is no JSON). Throws a `MeilisearchError` when
    * the request fails, is redirected or is answered with an error status. `signal` aborts the request.
    */
-  async request(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', segments: readonly string[], options: { readonly query?: Readonly<Record<string, string>>; readonly json?: unknown; readonly signal?: AbortSignal | undefined } = {}): Promise<unknown> {
+  async request(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    segments: readonly string[],
+    options: {
+      readonly query?: Readonly<Record<string, string>>;
+      readonly json?: unknown;
+      readonly signal?: AbortSignal | undefined;
+    } = {},
+  ): Promise<unknown> {
     const url = this.url(segments, options.query);
     const module = this.#fetch();
     const client = this.#http().allowing(await this.#ranges(url));
     let response: Response;
+
     try {
       response = await client.fetch(url, {
         method,
@@ -212,24 +261,37 @@ export class MeilisearchClient {
       // An address the transport resolves anew that is not among those allowed here is judged by the normal policy and refused.
       if (error instanceof module.FetchError) {
         const reason =
-          error.reason === 'redirects' ? 'was answered with a redirect, which is not followed' : error.reason === 'refused' ? 'was refused by the HTTP client' : error.reason === 'timeout' ? 'timed out' : 'failed';
+          error.reason === 'redirects'
+            ? 'was answered with a redirect, which is not followed'
+            : error.reason === 'refused'
+              ? 'was refused by the HTTP client'
+              : error.reason === 'timeout'
+                ? 'timed out'
+                : 'failed';
+
         throw new MeilisearchError('unavailable', `The request to Meilisearch ${reason}.`);
       }
+
       throw error;
     }
+
     let body: unknown;
+
     try {
       body = JSON.parse(await response.text());
     } catch {
       body = undefined;
     }
+
     if (response.status >= 200 && response.status < 300) return body;
     const given = isRecord(body) ? body['code'] : undefined;
     const code = typeof given === 'string' && ERROR_CODE.test(given) ? given : undefined;
     const message = `Meilisearch answered ${response.status}${code === undefined ? '' : ` (${code})`}.`;
+
     if (code === 'index_not_found') throw new MeilisearchError('missing-index', message, code);
     if (response.status === 401 || response.status === 403) throw new MeilisearchError('unauthorized', message, code);
-    if (response.status === 408 || response.status === 429 || response.status >= 500) throw new MeilisearchError('unavailable', message, code);
+    if (response.status === 408 || response.status === 429 || response.status >= 500)
+      throw new MeilisearchError('unavailable', message, code);
     throw new MeilisearchError('rejected', message, code);
   }
 
@@ -239,19 +301,30 @@ export class MeilisearchClient {
    */
   async waitForTask(answer: unknown): Promise<void> {
     const uid = isRecord(answer) ? answer['taskUid'] : undefined;
-    if (typeof uid !== 'number' || !Number.isSafeInteger(uid) || uid < 0) throw new SearchSyncError('Meilisearch accepted a write but named no task to wait for.');
+
+    if (typeof uid !== 'number' || !Number.isSafeInteger(uid) || uid < 0)
+      throw new SearchSyncError('Meilisearch accepted a write but named no task to wait for.');
     const end = this.#now() + TASK_DEADLINE_MS;
+
     for (let delay = FIRST_POLL_MS; ; delay = Math.min(delay * 2, MAX_POLL_MS)) {
       const task = await this.request('GET', ['tasks', String(uid)]);
       const status = isRecord(task) ? task['status'] : undefined;
+
       if (status === 'succeeded') return;
       if (status === 'failed' || status === 'canceled') {
         const error = isRecord(task) && isRecord(task['error']) ? task['error']['code'] : undefined;
         const code = typeof error === 'string' && ERROR_CODE.test(error) ? error : undefined;
-        throw new SearchSyncError(`The Meilisearch task ${uid} ${status === 'failed' ? 'failed' : 'was canceled'}${code === undefined ? '' : ` (${code})`}.`, code);
+
+        throw new SearchSyncError(
+          `The Meilisearch task ${uid} ${status === 'failed' ? 'failed' : 'was canceled'}${code === undefined ? '' : ` (${code})`}.`,
+          code,
+        );
       }
-      if (status !== 'enqueued' && status !== 'processing') throw new SearchSyncError(`The Meilisearch task ${uid} has a status this driver does not know.`);
-      if (this.#now() >= end) throw new SearchSyncError(`The Meilisearch task ${uid} did not finish within ${TASK_DEADLINE_MS / 1000} seconds.`);
+
+      if (status !== 'enqueued' && status !== 'processing')
+        throw new SearchSyncError(`The Meilisearch task ${uid} has a status this driver does not know.`);
+      if (this.#now() >= end)
+        throw new SearchSyncError(`The Meilisearch task ${uid} did not finish within ${TASK_DEADLINE_MS / 1000} seconds.`);
       await this.#sleep(delay);
     }
   }

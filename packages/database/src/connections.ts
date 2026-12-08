@@ -1,15 +1,41 @@
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { Redactor, TransactionError, token, type Application, type Logger } from '@marmeon/core';
-import { bindTransaction, messageBase, publishEnded, rollBackOnErr, runTransaction, transactionOf, withCode, type TransactionFrame } from '@marmeon/core/internal';
+import {
+  bindTransaction,
+  messageBase,
+  publishEnded,
+  rollBackOnErr,
+  runTransaction,
+  transactionOf,
+  withCode,
+  type TransactionFrame,
+} from '@marmeon/core/internal';
 import { channels, type DbQueryMessage } from '@marmeon/core/diagnostics';
-import { Kysely, sql, TableNode, type CompiledQuery, type Dialect, type KyselyPlugin, type LogEvent, type OperationNode } from 'kysely';
+import {
+  Kysely,
+  sql,
+  TableNode,
+  type CompiledQuery,
+  type Dialect,
+  type KyselyPlugin,
+  type LogEvent,
+  type OperationNode,
+} from 'kysely';
 import type { Connection, Transaction } from './builder.ts';
 import type { ExposedTables, ModuleDatabase, Modules, TableOwners, Tables } from './types.ts';
 import { DEFAULT_INFRASTRUCTURE_POOL_MAX, describeConnection, type ConnectionOptions } from './config.ts';
 // Puts the relation methods on Kysely's select builder when it loads — every connection made here offers them.
 import './chain.ts';
-import { MarmeonDriver, DatabaseConnectionError, shielded, unshielded, multipleConnections, UncheckedDriver, withMarmeonDriver } from './driver.ts';
+import {
+  MarmeonDriver,
+  DatabaseConnectionError,
+  shielded,
+  unshielded,
+  multipleConnections,
+  UncheckedDriver,
+  withMarmeonDriver,
+} from './driver.ts';
 import { InfrastructureDriver, type InfrastructureUsage } from './infrastructure.ts';
 import { onlyMigratorTables, registerInspection, registerMigrator } from './migrator-connection.ts';
 import { SchemaMetadata, type SchemaSource } from './metadata.ts';
@@ -99,7 +125,13 @@ export class Connections {
   #destroyed = false;
 
   /** @internal — the service provider builds it; an app gets it from the container. */
-  constructor(options: { connections: Readonly<Record<string, ConnectionOptions>>; root: string; logger: Logger; app?: Application; now?: () => number }) {
+  constructor(options: {
+    connections: Readonly<Record<string, ConnectionOptions>>;
+    root: string;
+    logger: Logger;
+    app?: Application;
+    now?: () => number;
+  }) {
     // At boot, not at the first query: a definition made by hand can carry a driver the types do not name.
     for (const connection of Object.values(options.connections)) openable(connection);
     this.#options = new Map(Object.entries(options.connections));
@@ -124,28 +156,37 @@ export class Connections {
    */
   async transaction<R>(callback: (trx: Transaction<Tables>) => R | PromiseLike<R>, options: TransactionOptions = {}): Promise<R> {
     const name = options.connection ?? 'default';
+
     if (options.isolationLevel !== undefined && !ISOLATION_LEVELS.includes(options.isolationLevel)) {
-      throw new TypeError(`transaction({ isolationLevel: '${String(options.isolationLevel)}' }): the level is one of ${ISOLATION_LEVELS.map((level) => `'${level}'`).join(', ')}.`);
+      throw new TypeError(
+        `transaction({ isolationLevel: '${String(options.isolationLevel)}' }): the level is one of ${ISOLATION_LEVELS.map((level) => `'${level}'`).join(', ')}.`,
+      );
     }
+
     const { db, driver } = this.#instance(name);
+
     if (options.isolationLevel && transactionOf(driver)) {
       throw new TransactionError(
         `transaction({ isolationLevel: '${options.isolationLevel}' }) inside another transaction of "${name}" becomes a savepoint, which has no isolation level of its own — set it on the outermost transaction.`,
       );
     }
+
     return runTransaction(
       driver,
       name,
       (frame) => {
         const builder = options.isolationLevel ? db.transaction().setIsolationLevel(options.isolationLevel) : db.transaction();
+
         return builder
           .execute(async (trx) => {
             bindTransaction(trx, frame);
+
             return rollBackOnErr(await shielded(async () => callback(trx as Transaction<Tables>)));
           })
           .then(
             async (result) => {
               await driver.closed(frame, true);
+
               return result;
             },
             async (error: unknown) => {
@@ -168,6 +209,7 @@ export class Connections {
   infrastructure<DB = any>(name = 'default', usage?: InfrastructureUsage): Connection<DB> {
     const key = `${name}\0${usage?.system ?? ''}`;
     let db = this.#infrastructure.get(key);
+
     if (!db) {
       const main = this.#instance(name);
       const options = this.options(name);
@@ -175,11 +217,15 @@ export class Connections {
       const driver = new InfrastructureDriver({
         main: main.driver,
         // Every connection of this app on the same SQLite file: a transaction of any of them holds the file.
-        peers: () => [...this.#instances.values()].filter((other) => other === main || (main.file !== undefined && other.file === main.file)).map((other) => other.driver),
+        peers: () =>
+          [...this.#instances.values()]
+            .filter((other) => other === main || (main.file !== undefined && other.file === main.file))
+            .map((other) => other.driver),
         ...(options.driver === 'pgsql' || options.driver === 'mysql' ? { pool: () => this.#pool(name, options) } : {}),
         ...(usage ? { usage } : {}),
       });
       const adapter = dialect.createAdapter();
+
       db = new Kysely<any>({
         dialect: {
           createAdapter: () => multipleConnections(adapter),
@@ -191,6 +237,7 @@ export class Connections {
       });
       this.#infrastructure.set(key, db);
     }
+
     return db as Connection<DB>;
   }
 
@@ -230,12 +277,14 @@ export class Connections {
   /** Whether the current call chain runs inside a `transaction()` of this connection. */
   inTransaction(name = 'default'): boolean {
     const instance = this.#instances.get(name);
+
     return instance !== undefined && transactionOf(instance.driver) !== undefined;
   }
 
   /** @internal The innermost open transaction of this connection in the current call chain, or `undefined`: where work for its commit attaches. */
   transactionFrame(name = 'default'): TransactionFrame | undefined {
     const instance = this.#instances.get(name);
+
     return instance === undefined ? undefined : transactionOf(instance.driver);
   }
 
@@ -258,12 +307,18 @@ export class Connections {
   /** The options of a connection as its definition resolved them. Throws for a name that is not configured. */
   options(name = 'default'): ConnectionOptions {
     const options = this.#options.get(name);
+
     if (!options) {
       throw new DatabaseConnectionError(
-        withCode('D11', `Database connection "${name}" is not configured. Known: ${this.names().join(', ')}. Add one with defineConnection('${name}', …) in the app's config.`),
+        withCode(
+          'D11',
+          `Database connection "${name}" is not configured. Known: ${this.names().join(', ')}. Add one with defineConnection('${name}', …) in the app's config.`,
+        ),
       );
     }
+
     this.#used.add(name);
+
     return options;
   }
 
@@ -281,6 +336,7 @@ export class Connections {
   /** Listens to every query on every connection. Returns a function that stops listening. */
   onQuery(listener: (query: QueryEvent) => void): () => void {
     this.#listeners.add(listener);
+
     return () => this.#listeners.delete(listener);
   }
 
@@ -293,9 +349,13 @@ export class Connections {
     for (const [name, options] of this.#options) {
       if (options.driver !== 'sqlite' || options.database === ':memory:') continue;
       const directory = dirname(this.#sqlitePath(options.database));
+
       if (!existsSync(directory)) {
         throw new DatabaseConnectionError(
-          withCode('D11', `The directory of the SQLite database for connection "${name}" does not exist: ${directory} (${describeConnection(options)}).`),
+          withCode(
+            'D11',
+            `The directory of the SQLite database for connection "${name}" does not exist: ${directory} (${describeConnection(options)}).`,
+          ),
         );
       }
     }
@@ -306,6 +366,7 @@ export class Connections {
     this.#destroyed = true;
     const instances = [...this.#instances.values()];
     const pools = [...this.#pools.values()];
+
     this.#instances.clear();
     this.#infrastructure.clear();
     this.#pools.clear();
@@ -320,16 +381,26 @@ export class Connections {
   }
 
   #instance(name: string): Instance {
-    if (this.#destroyed) throw new Error(`The database connections are closed (the application shut down); cannot use "${name}".`);
+    if (this.#destroyed)
+      throw new Error(`The database connections are closed (the application shut down); cannot use "${name}".`);
     let instance: Instance | undefined = this.#instances.get(name);
+
     if (!instance) {
       const options = this.options(name);
       const metadata = new SchemaMetadata(options.driver, name, options.managed !== false, this.#schemaSource(name));
+
       if (this.#published) metadata.publish(this.#published);
       const base = this.#dialect(options, name);
       const relations = new RelationsPlugin(options.driver, metadata);
       const resolver = new SchemaResolver(metadata, base.createQueryCompiler(), relations, this.#now);
-      const { dialect, driver } = withMarmeonDriver(base, { name, driver: options.driver, target: describeConnection(options), metadata, deferred: resolver, results: relations });
+      const { dialect, driver } = withMarmeonDriver(base, {
+        name,
+        driver: options.driver,
+        target: describeConnection(options),
+        metadata,
+        deferred: resolver,
+        results: relations,
+      });
       // In this order: placeholders resolved, then the relations' JSON built and the query checked for secret columns.
       const plugins = [resolver, relations];
       const db = new Kysely<any>({ dialect, plugins, log: (event) => this.#log(name, event) });
@@ -342,16 +413,27 @@ export class Connections {
             ...dialect,
             createDriver: () =>
               new UncheckedDriver(driver, ({ query, durationMs, error }) =>
-                this.#log(name, { query, queryDurationMillis: durationMs, ...(error === undefined ? { level: 'query' as const } : { level: 'error' as const, error }) } as LogEvent),
+                this.#log(name, {
+                  query,
+                  queryDurationMillis: durationMs,
+                  ...(error === undefined ? { level: 'query' as const } : { level: 'error' as const, error }),
+                } as LogEvent),
               ),
           },
           plugins,
         });
+
       registerMigrator(this, name, unchecked([onlyMigratorTables(options.driver)]));
       registerInspection(this, name, unchecked([]));
-      instance = { db, driver, metadata, ...(options.driver === 'sqlite' && options.database !== ':memory:' ? { file: this.#sqlitePath(options.database) } : {}) };
+      instance = {
+        db,
+        driver,
+        metadata,
+        ...(options.driver === 'sqlite' && options.database !== ':memory:' ? { file: this.#sqlitePath(options.database) } : {}),
+      };
       this.#instances.set(name, instance);
     }
+
     return instance;
   }
 
@@ -362,6 +444,7 @@ export class Connections {
    */
   #schemaSource(name: string): SchemaSource {
     const app = this.#app;
+
     return {
       projection: async () => (app ? loadProjection(app.root, migrationFiles(app)) : emptyProjection),
       ...(name === 'default'
@@ -379,6 +462,7 @@ export class Connections {
                   ),
                 );
               }
+
               // No query once `default` has been checked: it may be the connection a transaction of this very call chain holds (SQLite has one
               // physical connection per file), and a query on it would wait for that transaction while this connection's lock is held.
               if (this.metadata('default').ready) return;
@@ -386,22 +470,36 @@ export class Connections {
             },
           }),
       ahead: (migrations) =>
-        this.#logger.info('The database has migrations this version of the code does not know (a deploy in progress, or a newer release elsewhere); it keeps running with the schema it knows', {
-          connection: name,
-          migrations: migrations.join(', '),
-        }),
+        this.#logger.info(
+          'The database has migrations this version of the code does not know (a deploy in progress, or a newer release elsewhere); it keeps running with the schema it knows',
+          {
+            connection: name,
+            migrations: migrations.join(', '),
+          },
+        ),
     };
   }
 
   /** Postgres and MySQL: the infrastructure's own pool of a connection, created on first use (it connects on its first query). */
   #pool(name: string, options: Extract<ConnectionOptions, { driver: 'pgsql' | 'mysql' }>): MarmeonDriver {
-    if (this.#destroyed) throw new Error(`The database connections are closed (the application shut down); cannot use "${name}".`);
+    if (this.#destroyed)
+      throw new Error(`The database connections are closed (the application shut down); cannot use "${name}".`);
     let pool = this.#pools.get(name);
+
     if (!pool) {
-      const dialect = this.#dialect({ ...options, poolMax: options.infrastructurePoolMax ?? DEFAULT_INFRASTRUCTURE_POOL_MAX }, name);
-      pool = new MarmeonDriver(dialect.createDriver(), { name, driver: options.driver, target: `${describeConnection(options)} (infrastructure pool)` }, { detached: true });
+      const dialect = this.#dialect(
+        { ...options, poolMax: options.infrastructurePoolMax ?? DEFAULT_INFRASTRUCTURE_POOL_MAX },
+        name,
+      );
+
+      pool = new MarmeonDriver(
+        dialect.createDriver(),
+        { name, driver: options.driver, target: `${describeConnection(options)} (infrastructure pool)` },
+        { detached: true },
+      );
       this.#pools.set(name, pool);
     }
+
     return pool;
   }
 
@@ -415,14 +513,20 @@ export class Connections {
           url: options.url,
           name,
           poolMax: options.poolMax,
-          onIdleError: (error) => this.#logger.warn('An idle database connection failed; the pool replaces it', { error: this.#redactor.text(error.message) }),
+          onIdleError: (error) =>
+            this.#logger.warn('An idle database connection failed; the pool replaces it', {
+              error: this.#redactor.text(error.message),
+            }),
         });
       case 'mysql':
         return createMysqlDialect({
           url: options.url,
           name,
           poolMax: options.poolMax,
-          onIdleError: (error) => this.#logger.warn('An idle database connection failed; the pool replaces it', { error: this.#redactor.text(error.message) }),
+          onIdleError: (error) =>
+            this.#logger.warn('An idle database connection failed; the pool replaces it', {
+              error: this.#redactor.text(error.message),
+            }),
         });
       default:
         return unknownDriver(options);
@@ -432,6 +536,7 @@ export class Connections {
   /** @internal — the file of a SQLite connection as the app opens it; `undefined` for an in-memory database and for Postgres. */
   sqliteFile(name = 'default'): string | undefined {
     const options = this.options(name);
+
     return options.driver === 'sqlite' && options.database !== ':memory:' ? this.#sqlitePath(options.database) : undefined;
   }
 
@@ -447,8 +552,13 @@ export class Connections {
       durationMs: event.queryDurationMillis,
       ...(event.level === 'error' ? { error: event.error } : {}),
     };
+
     // Parameters stay out of the log line — they may hold password hashes or tokens.
-    this.#logger.debug(query.error ? 'Query failed' : 'Query', { connection, sql: query.sql, durationMs: Math.round(query.durationMs * 100) / 100 });
+    this.#logger.debug(query.error ? 'Query failed' : 'Query', {
+      connection,
+      sql: query.sql,
+      durationMs: Math.round(query.durationMs * 100) / 100,
+    });
     for (const listener of this.#listeners) listener(query);
     // Called where the query was awaited: the request's or job's context is the current one.
     if (this.#app && queries.hasSubscribers) {
@@ -464,6 +574,7 @@ export class Connections {
         durationMs: query.durationMs,
         ...(query.error === undefined ? {} : { error: query.error }),
       };
+
       publishEnded(queries, message);
     }
   }
@@ -485,6 +596,7 @@ interface Instance {
  */
 function marksSecret(query: CompiledQuery, metadata: SchemaMetadata | undefined): boolean {
   if (!metadata || (metadata.managed && !metadata.fresh)) return true;
+
   return touchesSecrets(query, metadata.secrets);
 }
 
@@ -499,6 +611,7 @@ export function touchesSecrets(query: CompiledQuery, secrets: ReadonlyMap<string
   let touches = false;
   // SQLite reads `Users` as `users`; a name in another case counts, since the flag errs towards hiding the parameters.
   const folded = new Set([...secrets.keys()].map(fold));
+
   visit(query.query, (node) => {
     if (node.kind === 'RawNode') raw = true;
     else if (TableNode.is(node) && folded.has(fold(node.table.identifier.name))) touches = true;
@@ -506,12 +619,15 @@ export function touchesSecrets(query: CompiledQuery, secrets: ReadonlyMap<string
   if (touches) return true;
   if (!raw) return false;
   const sql = query.sql.toLowerCase();
+
   for (const table of secrets.keys()) {
     const name = table.toLowerCase();
+
     for (let at = sql.indexOf(name); at !== -1; at = sql.indexOf(name, at + 1)) {
       if (!/[\w$]/.test(sql[at - 1] ?? ' ') && !/[\w$]/.test(sql[at + name.length] ?? ' ')) return true;
     }
   }
+
   return false;
 }
 

@@ -14,6 +14,7 @@ export function onMysql(connections: Connections): boolean {
  */
 export function mysqlTransaction<R>(connections: Connections, work: () => Promise<R>): Promise<R> {
   if (connections.inTransaction()) return connections.transaction(work);
+
   return retryDeadlock(() => connections.transaction(work, { isolationLevel: 'read committed' }));
 }
 
@@ -26,12 +27,20 @@ export function mysqlTransaction<R>(connections: Connections, work: () => Promis
  * reaches the caller after one attempt: `work` that calls code of the app (a handler) must not run twice. On the other drivers, inside an open transaction the work joins it as a savepoint at that transaction's level (so a claim inside a
  * repeatable-read or serializable transaction of the app reads that snapshot); only `SocialAccounts.link()` refuses there too.
  */
-export async function claimTransaction<R>(connections: Connections, work: () => Promise<R>, options: { readonly rerun?: boolean } = {}): Promise<R> {
+export async function claimTransaction<R>(
+  connections: Connections,
+  work: () => Promise<R>,
+  options: { readonly rerun?: boolean } = {},
+): Promise<R> {
   if (!onMysql(connections)) {
-    return connections.inTransaction() ? connections.transaction(work) : connections.transaction(work, { isolationLevel: 'read committed' });
+    return connections.inTransaction()
+      ? connections.transaction(work)
+      : connections.transaction(work, { isolationLevel: 'read committed' });
   }
+
   refuseInTransaction(connections, 'Storing something for the signed-in account');
   const run = () => connections.transaction(work, { isolationLevel: 'read committed' });
+
   return options.rerun === true ? retryDeadlock(run) : run();
 }
 
@@ -41,7 +50,9 @@ export async function claimTransaction<R>(connections: Connections, work: () => 
  */
 export function refuseInTransaction(connections: Connections, method: string): void {
   if (onMysql(connections) && connections.inTransaction()) {
-    throw new Error(`${method} must run outside a database transaction on MySQL: its check of the account would read the snapshot of the transaction that is open, where a session that ended since is still valid.`);
+    throw new Error(
+      `${method} must run outside a database transaction on MySQL: its check of the account would read the snapshot of the transaction that is open, where a session that ended since is still valid.`,
+    );
   }
 }
 
@@ -50,11 +61,16 @@ export function refuseInTransaction(connections: Connections, method: string): v
  * transaction of the app it joins it as a savepoint. On the other drivers it is `Connections.transaction()`.
  */
 export function readCommittedTransaction<R>(connections: Connections, work: () => Promise<R>): Promise<R> {
-  if (onMysql(connections) && !connections.inTransaction()) return connections.transaction(work, { isolationLevel: 'read committed' });
+  if (onMysql(connections) && !connections.inTransaction())
+    return connections.transaction(work, { isolationLevel: 'read committed' });
+
   return connections.transaction(work);
 }
 
 /** MySQL compares a number with text as numbers (`'05'` equals `5`): a value that names a row by text is refused unless it is text. The other drivers compare by type. */
 export function textKey(connections: Connections, value: unknown, what: string): void {
-  if (onMysql(connections) && typeof value !== 'string') throw new TypeError(`${what} must be a string, not ${value === null ? 'null' : typeof value}: MySQL compares a number with text as a number, and would match other rows.`);
+  if (onMysql(connections) && typeof value !== 'string')
+    throw new TypeError(
+      `${what} must be a string, not ${value === null ? 'null' : typeof value}: MySQL compares a number with text as a number, and would match other rows.`,
+    );
 }

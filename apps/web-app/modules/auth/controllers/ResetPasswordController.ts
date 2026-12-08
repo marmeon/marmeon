@@ -7,7 +7,10 @@ import { RESET_COOKIE, resetFromCookie } from '../reset-cookie.ts';
 
 export const ResetPasswordRequest = defineRequest({
   schema: r.object({ password: password(), password_confirmation: r.string() }).confirmed('password'),
-  messages: { 'password_confirmation.required': 'auth.validation.new_password_repeat', 'password_confirmation.confirmed': 'auth.validation.passwords_differ' },
+  messages: {
+    'password_confirmation.required': 'auth.validation.new_password_repeat',
+    'password_confirmation.confirmed': 'auth.validation.passwords_differ',
+  },
 });
 
 export class ResetPasswordController extends Controller {
@@ -33,6 +36,8 @@ export class ResetPasswordController extends Controller {
     const device = await this.#broker.deviceCookie(done.value);
     if (device) ctx.cookies.set(device.name, device.value, device.options);
     ctx.cookies.delete(RESET_COOKIE, { path: this.#router.url('auth.password.reset') });
-    return this.redirect().route('auth.login').flash('toast', { kind: 'success', message: this.#translator.get('auth.reset.done') });
+    return this.redirect()
+      .route('auth.login')
+      .flash('toast', { kind: 'success', message: this.#translator.get('auth.reset.done') });
   }
 }

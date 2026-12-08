@@ -9,10 +9,12 @@ export function isProxyEntry(entry: string): boolean {
   if (entry === '*') return true;
   const [address, prefix, extra] = entry.split('/');
   const family = isIP(address ?? '');
+
   if (family === 0 || extra !== undefined) return false;
   if (prefix === undefined) return true;
   if (!/^\d{1,3}$/.test(prefix)) return false;
   if (Number(prefix) > (family === 4 ? 32 : 128)) return false;
+
   return !coversEveryPeer(address!, Number(prefix), family);
 }
 
@@ -21,7 +23,9 @@ function coversEveryPeer(address: string, prefix: number, family: number): boole
   if (prefix === 0) return true;
   if (family === 4) return false;
   const list = new BlockList();
+
   list.addSubnet(address, prefix, 'ipv6');
+
   return list.check('::ffff:0.0.0.0', 'ipv6') && list.check('::ffff:255.255.255.255', 'ipv6');
 }
 
@@ -35,26 +39,32 @@ export function proxyMatcher(entries: readonly string[]): (address: string) => b
   if (entries.includes('*')) return () => true;
   if (entries.length === 0) return () => false;
   const list = new BlockList();
+
   for (const entry of entries) {
     const [address, prefix] = entry.split('/') as [string, string | undefined];
     const family = isIP(address) === 4 ? 'ipv4' : 'ipv6';
+
     if (prefix === undefined) list.addAddress(address, family);
     else list.addSubnet(address, Number(prefix), family);
   }
+
   return (address) => {
     const plain = address.startsWith('::ffff:') && isIP(address.slice(7)) === 4 ? address.slice(7) : address;
     const family = isIP(plain);
+
     return family !== 0 && list.check(plain, family === 4 ? 'ipv4' : 'ipv6');
   };
 }
 
 /** A host as `X-Forwarded-Host` may name it: a name or an address, with an optional port — nothing else reaches the URL. */
-const HOST = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
+const HOST =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
 
 /** The value the nearest proxy added to a `X-Forwarded-*` list (the right-most one), trimmed — or none. */
 function nearest(value: string | null): string | undefined {
   if (value === null) return undefined;
   const at = value.lastIndexOf(',');
+
   return (at === -1 ? value : value.slice(at + 1)).trim() || undefined;
 }
 
@@ -73,19 +83,24 @@ export function forwardedRequest(request: Request, remote: string | undefined, t
   const host = nearest(request.headers.get('x-forwarded-host'));
   const url = new URL(request.url);
   let changed = false;
+
   if ((proto === 'http' || proto === 'https') && url.protocol !== `${proto}:`) {
     url.protocol = proto;
     changed = true;
   }
+
   if (host !== undefined && HOST.test(host) && url.host !== host.toLowerCase()) {
     // Name and port together: the `host` setter alone would keep the proxy-side port (`:3000`) when the value names none.
     const named = new URL(`http://${host}`);
+
     url.hostname = named.hostname;
     url.port = named.port;
     changed = true;
   }
+
   if (!changed) return request;
   const hasBody = request.body !== null && request.method !== 'GET' && request.method !== 'HEAD';
+
   return new Request(url, {
     method: request.method,
     headers: request.headers,

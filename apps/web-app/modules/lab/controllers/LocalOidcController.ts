@@ -31,8 +31,18 @@ const base64url = (value: unknown): string => Buffer.from(JSON.stringify(value))
 const text = r.value<unknown>(() => undefined).optional();
 /** The longest value of a protocol field: a longer one, or one that is not text, is as good as none. */
 const MAX_TEXT = 2048;
-const textOf = (value: unknown): string | undefined => (typeof value === 'string' && value.length <= MAX_TEXT ? value : undefined);
-const protocolFields = { client_id: text, redirect_uri: text, response_type: text, code_challenge: text, code_challenge_method: text, nonce: text, state: text, prompt: text };
+const textOf = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.length <= MAX_TEXT ? value : undefined;
+const protocolFields = {
+  client_id: text,
+  redirect_uri: text,
+  response_type: text,
+  code_challenge: text,
+  code_challenge_method: text,
+  nonce: text,
+  state: text,
+  prompt: text,
+};
 
 /** `authorize` of the provider's routes: a 404 before the body is looked at. */
 class LocalOidcGate {
@@ -170,10 +180,18 @@ export class StoreLocalOidcAuthorizeController extends LocalOidcAuthorizeControl
       return this.redirect(back.href);
     }
     // An approval needs a name and an address: the page shows what is missing.
-    const missing = { ...(ctx.body.name ? {} : { name: ['Give a name.'] }), ...(ctx.body.email ? {} : { email: ['Give an e-mail address.'] }) };
+    const missing = {
+      ...(ctx.body.name ? {} : { name: ['Give a name.'] }),
+      ...(ctx.body.email ? {} : { email: ['Give an e-mail address.'] }),
+    };
     if (Object.keys(missing).length > 0) throw new ValidationError(missing, ctx.body);
     // The moment of the answer, not of an earlier one: `auth_time` is what a confirmation checks.
-    const identity: Identity = { name: ctx.body.name!, email: ctx.body.email!, emailVerified: ctx.body.verified === 'true', authTime: Math.floor(this.clock.now() / 1000) };
+    const identity: Identity = {
+      name: ctx.body.name!,
+      email: ctx.body.email!,
+      emailVerified: ctx.body.verified === 'true',
+      authTime: Math.floor(this.clock.now() / 1000),
+    };
     this.session.put(IDENTITY, identity);
     return this.grant(params, identity, provider.credentials.issuer);
   }
@@ -214,18 +232,25 @@ export class LocalOidcTokenController extends Controller {
     const provider = this.#oidc.provider();
     const raw = ctx.body;
     // A field that is not text, or too long, is a request that is not one: the same answer for every field, whatever the schema says.
-    if (Object.values(raw).some((value) => value !== undefined && textOf(value) === undefined)) return this.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
+    if (Object.values(raw).some((value) => value !== undefined && textOf(value) === undefined))
+      return this.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
     const body = raw as { readonly [K in keyof typeof raw]: string | undefined };
     const fail = (error: string, status: number) => this.json({ error }, { status, headers: NO_STORE });
     if (body.grant_type !== 'authorization_code') return fail('unsupported_grant_type', 400);
     // The secret first, in constant time: nothing about a code is told to a caller that is not this app.
-    if (body.client_id !== provider.credentials.clientId || !sameText(body.client_secret ?? '', provider.credentials.clientSecret)) return fail('invalid_client', 401);
+    if (
+      body.client_id !== provider.credentials.clientId ||
+      !sameText(body.client_secret ?? '', provider.credentials.clientSecret)
+    )
+      return fail('invalid_client', 401);
     // Spent before the grant is looked at: a wrong verifier or address burns the code too.
     const grant = this.#codes.spend(body.code ?? '');
     if (grant === undefined) return fail('invalid_grant', 400);
     // The client id was compared with the configured one above, and the code was issued for that client alone: only the address is left.
     if (grant.redirectUri !== body.redirect_uri) return fail('invalid_grant', 400);
-    const challenge = createHash('sha256').update(body.code_verifier ?? '').digest('base64url');
+    const challenge = createHash('sha256')
+      .update(body.code_verifier ?? '')
+      .digest('base64url');
     if (!sameText(challenge, grant.challenge)) return fail('invalid_grant', 400);
 
     const now = Math.floor(this.#clock.now() / 1000);

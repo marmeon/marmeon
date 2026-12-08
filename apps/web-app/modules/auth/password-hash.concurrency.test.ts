@@ -22,7 +22,9 @@ describe('writing a password hash only over the hash that was read', () => {
     const users = app.make(UserRepository);
     const read = (await users.findForSignIn(ada.email))!.passwordHash!;
 
-    const wrote = await Promise.all(['from the phone', 'from the laptop'].map((name) => users.updatePasswordHash(ada.id, name as never, { expected: read })));
+    const wrote = await Promise.all(
+      ['from the phone', 'from the laptop'].map((name) => users.updatePasswordHash(ada.id, name as never, { expected: read })),
+    );
 
     expect(wrote.filter(Boolean)).toHaveLength(1);
     expect((await users.findForSignIn(ada.email))!.passwordHash).toBe(wrote[0] ? 'from the phone' : 'from the laptop');

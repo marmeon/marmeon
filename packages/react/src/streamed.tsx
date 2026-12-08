@@ -22,9 +22,11 @@ export function ssrResolvers(
 ): SsrResolvers {
   const islands = new Map<string, Promise<RegionResult>>();
   const groups = new Map<string, Promise<DeferredResult | null>>();
+
   return {
     island(url) {
       let result = islands.get(url);
+
       if (!result) {
         // Without a resolver (an SSR entry used without the server's), the browser loads the island.
         result = resolveIsland
@@ -32,14 +34,17 @@ export function ssrResolvers(
           : Promise.resolve<RegionResult>({ status: 'browser' });
         islands.set(url, result);
       }
+
       return result;
     },
     deferred(group) {
       let result = groups.get(group);
+
       if (!result) {
         result = resolveDeferred ? resolveDeferred(group).catch(() => null) : Promise.resolve(null);
         groups.set(group, result);
       }
+
       return result;
     },
   };
@@ -53,8 +58,10 @@ const ScriptElement = globalThis.HTMLScriptElement;
 function getterOf(target: object | undefined, name: string): (() => unknown) | undefined {
   for (let object = target && Object.getPrototypeOf(target); object; object = Object.getPrototypeOf(object)) {
     const getter = Object.getOwnPropertyDescriptor(object, name)?.get;
+
     if (getter) return getter;
   }
+
   return undefined;
 }
 
@@ -64,14 +71,19 @@ function getterOf(target: object | undefined, name: string): (() => unknown) | u
  */
 export function streamedText(id: string): string | undefined {
   const document = globalThis.document;
+
   if (!document || !scriptsOf || !ScriptElement) return undefined;
   // Only HTML script elements count: markup in the page can carry an SVG or MathML `<script>` with the same id, and a
   // lookup by id or `name` would hand the page that text as the server's.
   const scripts = scriptsOf.call(document) as HTMLCollectionOf<HTMLScriptElement>;
+
   for (let index = 0; index < scripts.length; index++) {
     const element = scripts[index];
-    if (element instanceof ScriptElement && element.type === 'application/json' && element.id === id) return element.textContent || undefined;
+
+    if (element instanceof ScriptElement && element.type === 'application/json' && element.id === id)
+      return element.textContent || undefined;
   }
+
   return undefined;
 }
 
@@ -99,8 +111,15 @@ export function DataScript({ id, json }: { id: string; json: string }) {
  * data block; in the browser it hands them to the navigator as the boundary hydrates — no request. A group that did not
  * come (it failed, or its part was rendered in the browser) is asked for as without streaming.
  */
-export function StreamedDeferred({ groups, navigator }: { groups: readonly string[] | undefined; navigator: () => Navigator | null }) {
+export function StreamedDeferred({
+  groups,
+  navigator,
+}: {
+  groups: readonly string[] | undefined;
+  navigator: () => Navigator | null;
+}) {
   if (!groups || groups.length === 0) return null;
+
   // Inside an element on purpose: a Suspense boundary at the top of the tree could still bring `<html>`/`<head>` (React's
   // preamble) — React would hold the whole shell back until it is done.
   return (
@@ -117,7 +136,9 @@ export function StreamedDeferred({ groups, navigator }: { groups: readonly strin
 function StreamedGroup({ group, navigator }: { group: string; navigator: () => Navigator | null }) {
   const ssr = useContext(SsrContext);
   const id = `marmeon-deferred-${useId()}`;
+
   if (ssr) return <ServerGroup id={id} result={ssr.deferred(group)} />;
+
   return <BrowserGroup id={id} group={group} navigator={navigator} />;
 }
 
@@ -127,8 +148,10 @@ function ServerGroup({ id, result }: { id: string; result: Promise<DeferredResul
 
 function BrowserGroup({ id, group, navigator }: { id: string; group: string; navigator: () => Navigator | null }) {
   const [text] = useState(() => streamedText(id));
+
   useEffect(() => {
     void navigator()?.receiveStreamed(group, streamedJson<DeferredResult>(text));
   }, [group, navigator, text]);
+
   return <DataScript id={id} json={text ?? 'null'} />;
 }

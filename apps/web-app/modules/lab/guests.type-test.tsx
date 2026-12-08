@@ -5,7 +5,12 @@ import type { StoreGuestLabController, UpdateGuestLabController } from './contro
 import type { StoreValidationLabController } from './controllers/ValidationLabController.ts';
 import type { StoreInvitationLabController } from './controllers/InvitationLabController.ts';
 
-export function shared(create: FormHandle<StoreGuestLabController>, edit: FormHandle<UpdateGuestLabController>, invitation: FormHandle<StoreInvitationLabController>, validation: FormHandle<StoreValidationLabController>) {
+export function shared(
+  create: FormHandle<StoreGuestLabController>,
+  edit: FormHandle<UpdateGuestLabController>,
+  invitation: FormHandle<StoreInvitationLabController>,
+  validation: FormHandle<StoreValidationLabController>,
+) {
   void GuestFields({ form: create });
   void GuestFields({ form: edit });
   // @ts-expect-error — a controller whose schema has no `email`

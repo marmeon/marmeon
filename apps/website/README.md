@@ -1,14 +1,16 @@
 # Marmeon website
 
-The website of Marmeon: the landing page (`modules/site`) at `/` and the documentation (`modules/docs`) under `/docs` — the
-pages in `docs/` in ten sections and the policies at the root (`UPGRADING.md`, `CONTRIBUTING.md`, `SECURITY.md`). It is a
+The website of Marmeon: the landing page (`modules/site`) at `/`, the comparison pages at `/compare` and the documentation
+(`modules/docs`) under `/docs` — the pages in `docs/` in ten sections and the policies at the root (`UPGRADING.md`, `CONTRIBUTING.md`, `SECURITY.md`). It is a
 normal Marmeon app, not a static export: server-rendered React pages in a layout, `<Link prefetch>` between them, a search
 route on the server. The start page is `/docs`, every page `/docs/<slug>` and the search `/docs/search` — so `search` is a
 reserved slug. Deployed as an image behind Caddy ([below](#deployment)).
 
 The imprint (`/imprint`) and the privacy policy (`/privacy`) are Markdown files in `content/legal/`: edit the text there, no code
 change needed. They are read at boot (a missing file stops the start), are no pages of the docs (not in its navigation or
-search) and ship in the image through `files` in `package.json`.
+search) and ship in the image through `files` in `package.json`. The comparison pages (`/compare` and `/compare/<slug>`) are
+Markdown files in `content/compare/`, listed in `modules/site/comparisons.ts`; they are read at boot the same way
+([below](#comparison-pages)).
 
 ```sh
 pnpm website:dev      # from the repository root: http://localhost:3970 (writes .env with a fresh APP_KEY the first time)
@@ -23,7 +25,7 @@ pnpm website:image    # the image: built from this checkout, checked, run read-o
   docs", GitHub and Get started. Below 900 px it folds into one `<details>` menu with an icon-only toggle: open, it is a full-screen sheet under the header that scrolls on its own and locks the page scroll (and, with JavaScript, makes the rest of the page `inert`). Each panel is a group row; opening it replaces the list with that group's links until its back row is pressed, and below the rows come Docs, GitHub and Get started. Escape closes the innermost open level first. The panels list only targets that exist and
   are made at boot from `docs.config.ts`, `packages.ts` and `links.ts` (`modules/site/menu.ts`, shared once as `site.menu`; a docs
   page, a package's page or a feature link that `docs.config.ts` does not list, or a package `packages.ts` does not list, stops the
-  start; the off-site links (GitHub, Discord, YouTube) are constants and not checked); a 404 has no shared props and gets flat links. The docs' top bar is sticky and
+  start; the off-site links (GitHub, Discord, YouTube) and the `/compare` link are constants and not checked at boot — `menu.test.ts` checks `/compare`); a 404 has no shared props and gets flat links. The docs' top bar is sticky and
   64 px on a desktop: brand, version badge, the search box, Framework and GitHub; at 760 px and below it scrolls away and shows the
   magnifier instead of the box and the links. The landing's "Search docs" shows icon and shortcut only below 1150 px, and below 900 px (the menu is closed) a magnifier link beside the menu button, so ⌘K still has a visible trigger to click. The footer is full (about, three link columns, the legal
   line) on the landing and compact (one row) in the docs. The shared pieces — mark, wordmark, version badge, copy button,
@@ -50,9 +52,10 @@ pnpm website:image    # the image: built from this checkout, checked, run read-o
   "Searching…". The route stays throttled (`DOCS_SEARCH_PER_MINUTE`); each scope has its own URL and cache entry.
 - **Every page is written.** A page still to be written would carry the line `<!-- docs:pending -->`, which the app strips and
   marks "draft" in the navigation; `pnpm check:source` refuses it in `docs/`.
-- **The text speaks to app developers.** `pnpm check:source` rule 5 refuses comparisons with another framework in the pages,
-  the package READMEs, the root's README, the three policies, the starter's template, the packages' stubs and the apps' READMEs
-  and `.env` files; rule 7 refuses decision numbers, wave references, personal dates and paths into the maintainers' notes in
+- **The text speaks to app developers.** `pnpm check:source` rule 5 refuses comparisons with another framework in the docs pages,
+  the package READMEs, the root's README, the three policies, the starter's template, the packages' stubs, the apps' READMEs
+  and `.env` files, the examples and the skills the CLI ships. Rule 5 does not read the website's own pages (`modules/site`).
+  Rule 7 refuses decision numbers, wave references, personal dates and paths into the maintainers' notes in
   every tracked file. Rule 6 reads the strings of the packages' code and launchers — messages, solutions, command output — for a
   decision number, a wave or another framework.
 - **The landing** (`/`, `modules/site`) is the app's own: `views/Landing.tsx` lists its sections (`components/landing/*Section.tsx`),
@@ -115,11 +118,23 @@ pnpm website:image    # the image: built from this checkout, checked, run read-o
 - **Head tags** (`modules/site/components/SiteHead.tsx`): every HTML page has `<meta name="description">`, `<link rel="canonical">` and
   Open Graph (`og:title`, `og:description`, `og:url`, `og:type`, `og:site_name`; no image). A docs page describes itself with whole
   sentences of its first paragraph, up to 160 characters (`modules/docs/description.ts`; when that gives under 110 characters and more
-  follows, the paragraph is cut at a word and ends in `…`); the other pages use the fixed texts in `modules/site/descriptions.ts`. The
+  follows, the paragraph is cut at a word and ends in `…`); a comparison page takes its description from the registry (`modules/site/comparisons.ts`), and the other pages use the fixed texts in `modules/site/descriptions.ts`. The
   canonical URL is the page's path from its data, which the framework makes absolute against `APP_URL` — never the request's URL, which
   may carry a query or a forged host into a cached page. The search has a description only, and an error page names no canonical URL.
+- **Comparison pages** (`modules/site/ComparePages.ts`, `modules/site/comparisons.ts`): `/compare` opens with a matrix of every tool's statuses (a shape and a hidden word per cell, a legend under it; the data is `features`, and no note or source reaches the page), then lists the comparisons as cards under a heading per group, in the order of
+  `GROUPS` and the registry; `/compare/<slug>` shows one. The text of each is `content/compare/<slug>.md`; the registry holds what code and tests
+  need — slug, name, kind, summary, the meta description (50 to 160 characters), the "as of" month and version that the page shows
+  under its heading, a `group` (one of `GROUPS`, entries stand in that order) and a `features` claim per key of `FEATURES` (`label` and `plural` are optional). `ComparePages` reads and renders every file once at boot with the docs' Markdown renderer (raw HTML stays text)
+  and stops the start with one error that lists every refusal: an invalid or duplicate slug, a description outside 50 to 160
+  characters, a listed file that is missing, a `.md` the registry does not list (names with a leading dot are ignored), a first
+  heading other than `# Marmeon vs <name>`, a code block, a link to a file that is no page, and a link to a path that is neither a
+  page of the docs nor a comparison. `modules/site/compare-content.test.ts` also enforces the H2 template, a table whose first column holds the row labels and whose second is headed Marmeon, the shapes the layout reads (exactly two paragraphs under "What each is", at least one H3 and no text before it under "How they differ", one list of five to eight items under `When Marmeon is the better choice`, each with a link to the docs, one list of two to five items under `When <Name> is the better choice`, and, when the optional `Using Marmeon with <Name>` is there, a link to the docs in it, placed before `Moving from <Name>`), https sources that are not on marmeon.com, the claims of `features` (each source listed under `## Sources`; a note of 1 to 120 characters, without a trailing period or a marketing word, for every status but built in; the scope rule with `scope: true` for bring-your-own only, whose note starts "Not covered by"), the order of the groups, the shapes of the "as of" month and version, and a list of marketing words. The page is a product comparison that argues for Marmeon's combined set, with every fact about the other tool from its official documentation, and its `When <Name> is the better choice` section lists only what Marmeon does not cover. It shows the lead, two cards for what each is, the status checklist (a badge per feature for Marmeon and for the other tool, with a legend; Marmeon's side comes from `MARMEON_FEATURES`, and a claim's source stays in the registry and never reaches the page), then the table under "In detail" at the full width with the Marmeon column highlighted, one card per H3, two columns for when Marmeon is the better choice (first, with the accent border) and when the other tool is (they stack below 760 px), the optional `Using Marmeon with <Name>` at the reading width, and the way over, whose list runs in two columns where there is room. `## Sources` stays in the file for the content test, but is listed there and not shown on the page: `ComparePages` cuts the page into sections (`compare-sections.ts`) and the view never gets it. Images render as their alt text, so no logo can show. Links are written as on GitHub, relative to the file's path (`../../../../docs/routing.md#route-model-binding`,
+  a sibling as `other.md`); `modules/docs/links.test.ts` follows each one to its anchor. The pages sit in the `public` group like the
+  legal pages, are no pages of the docs (not in its search, `llms.txt` or `.md` variant; `/compare/<slug>.md` is a 404) and are in
+  the sitemap. They ship in the image through `files` in `package.json`, and the image check allows exactly the files the registry
+  lists. The menu's Framework › Overview and the full footer link `/compare`.
 - **Sitemap and robots.txt** (`modules/site/seo.ts`): `/sitemap.xml` is the framework's: the routes marked `.sitemap()` (the landing, `/docs`,
-  the legal pages and `/docs/:page`, whose controller's `sitemap()` lists every written page of the docs) as absolute URLs from `APP_URL` —
+  the legal pages, `/compare`, `/compare/:comparison`, whose controller's `sitemap()` lists every registered comparison, and `/docs/:page`, whose controller's `sitemap()` lists every written page of the docs) as absolute URLs from `APP_URL` —
   drafts left out, no `lastmod` (the image has no history; a wrong date does more harm than none). The framework's endpoint runs
   without the `public` group (no `CachePublicly`, so no ETag) and says `Cache-Control: public, max-age=300`. `/robots.txt` is the site's own
   route, which wins over the framework's, and the same in every environment: everything may be crawled but `/docs/search` (an endless URL space behind
@@ -211,7 +226,7 @@ tests, no `.env`), its production dependencies, the framework's packages with th
 workspace's `exports` with the source condition — `marmeon` sets it only inside the workspace, so the copies run `dist/`) — and
 the discovery manifest is written for exactly these packages. `marmeon build` runs without a key or any other secret; PID 1 of
 the image is `tini` (signals, orphans). The pages are copied into `/app/content`: a new version of the docs is
-a new image; `/app/content` also holds `content/legal` (from `pnpm deploy`). `node:26-slim`, `USER node`, `NODE_ENV=production`, the root file system may be read-only (only `storage/` — the
+a new image; `/app/content` also holds `content/legal` and `content/compare` (from `pnpm deploy`). `node:26-slim`, `USER node`, `NODE_ENV=production`, the root file system may be read-only (only `storage/` — the
 rate limit's cache and the compile cache — is written). `apps/website/Dockerfile.dockerignore` keeps every `.env`, `node_modules`,
 the builds and the other apps' code out of the build context.
 

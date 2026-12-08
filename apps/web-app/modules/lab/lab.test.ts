@@ -11,15 +11,29 @@ import { limitOf } from './limit-of.ts';
 
 /** Keeps what the app logs, to look for the SSR errors. */
 function recordingLogger(entries: { level: string; message: string; context: LogContext }[], bindings: LogContext = {}): Logger {
-  const log = (level: string) => (message: string, context: LogContext = {}) => void entries.push({ level, message, context: { ...bindings, ...context } });
-  return { debug: log('debug'), info: log('info'), warn: log('warn'), error: log('error'), child: (more) => recordingLogger(entries, { ...bindings, ...more }) };
+  const log =
+    (level: string) =>
+    (message: string, context: LogContext = {}) =>
+      void entries.push({ level, message, context: { ...bindings, ...context } });
+  return {
+    debug: log('debug'),
+    info: log('info'),
+    warn: log('warn'),
+    error: log('error'),
+    child: (more) => recordingLogger(entries, { ...bindings, ...more }),
+  };
 }
 
 let server: SsrServer;
 
 async function lab() {
   const entries: { level: string; message: string; context: LogContext }[] = [];
-  const app = await createTestApp(application, { ssr: true, ssrServer: server, env: { LAB_PAGES: 'true' }, override: (container) => container.instance(Logger, recordingLogger(entries)) });
+  const app = await createTestApp(application, {
+    ssr: true,
+    ssrServer: server,
+    env: { LAB_PAGES: 'true' },
+    override: (container) => container.instance(Logger, recordingLogger(entries)),
+  });
   return { app, entries };
 }
 
@@ -53,8 +67,13 @@ describe('the SSR lab', () => {
       }),
     );
     // The stack points into the view's source (Vite's ssrFixStacktrace), not into the transformed module.
-    const line = readFileSync(new URL('./views/ClientOnly.tsx', import.meta.url), 'utf8').split('\n').findIndex((text) => text.includes('window.innerWidth')) + 1;
-    expect(entries.find((entry) => entry.context.exception === 'ReferenceError')?.context.stack).toContain(`modules/lab/views/ClientOnly.tsx:${line}:`);
+    const line =
+      readFileSync(new URL('./views/ClientOnly.tsx', import.meta.url), 'utf8')
+        .split('\n')
+        .findIndex((text) => text.includes('window.innerWidth')) + 1;
+    expect(entries.find((entry) => entry.context.exception === 'ReferenceError')?.context.stack).toContain(
+      `modules/lab/views/ClientOnly.tsx:${line}:`,
+    );
   });
 
   it('a page with ssr = false is sent without markup — and nothing is logged', async () => {
@@ -76,14 +95,22 @@ describe('the SSR lab', () => {
     expect(await props()).toMatchObject({ broken: true });
     expect(await props()).toMatchObject({ broken: false });
     expect(await props()).toMatchObject({ broken: false });
-    const again = await app.withCookie('marmeon_session', document.cookie('marmeon_session')!).get('/lab/render-error', page).assertOk();
+    const again = await app
+      .withCookie('marmeon_session', document.cookie('marmeon_session')!)
+      .get('/lab/render-error', page)
+      .assertOk();
     expect(again.page()!.props).toMatchObject({ broken: true });
     expect((await app.get('/lab/render-error?fixed=1', page).assertOk()).page()!.props).toMatchObject({ broken: false });
   });
 
   it('a slow Suspense boundary is in the HTML when the page renders completely (tests and bots)', async () => {
     const { app } = await lab();
-    await app.get('/lab/streaming', page).assertOk().assertServerRendered().assertSee('<p data-slow-part="true">Rendered 1000 ms after the shell.</p>').assertDontSee('Loading the slow part');
+    await app
+      .get('/lab/streaming', page)
+      .assertOk()
+      .assertServerRendered()
+      .assertSee('<p data-slow-part="true">Rendered 1000 ms after the shell.</p>')
+      .assertDontSee('Loading the slow part');
   });
 
   it('renders a Date prop as the browser gets it — an ISO string — so the page renders on the server and hydrates', async () => {
@@ -100,11 +127,22 @@ describe('the SSR lab', () => {
     expect(response.body).toContain('<h1>Late error</h1>');
     expect(response.body).toContain('Loading the late part…'); // the boundary's fallback, until the browser renders it
     expect(response.body).toContain('data-dgst="marmeon:ssr"');
-    expect(entries).toContainEqual(expect.objectContaining({ level: 'error', message: 'Server rendering of [lab/LateError] failed in a Suspense boundary — the browser renders that part' }));
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: 'error',
+        message: 'Server rendering of [lab/LateError] failed in a Suspense boundary — the browser renders that part',
+      }),
+    );
   });
 
   it('a missing view (R2) shows its solution in Vite’s overlay', async () => {
-    const app = await createTestApp(application, { env: { LAB_PAGES: 'true' }, database: 'refresh', debug: true, ssr: true, ssrServer: server });
+    const app = await createTestApp(application, {
+      env: { LAB_PAGES: 'true' },
+      database: 'refresh',
+      debug: true,
+      ssr: true,
+      ssrServer: server,
+    });
     const response = await app.get('/lab/errors/view', page);
     expect(response.body).toContain('Create modules/lab/views/Missing.tsx');
     expect(response.body).toContain('marmeon route:types');
@@ -130,7 +168,11 @@ describe('the lab gate', () => {
     for (const route of routes) {
       const at = route.middleware.indexOf(LabOnly);
       const before = route.middleware.slice(0, Math.max(at, 0)).map((middleware) => (middleware as { name: string }).name);
-      expect({ route: `${route.methods.join('|')} ${route.path}`, gated: at >= 0, before: before.filter((name) => name !== 'credentialPage') }).toEqual({ route: `${route.methods.join('|')} ${route.path}`, gated: true, before: [] });
+      expect({
+        route: `${route.methods.join('|')} ${route.path}`,
+        gated: at >= 0,
+        before: before.filter((name) => name !== 'credentialPage'),
+      }).toEqual({ route: `${route.methods.join('|')} ${route.path}`, gated: true, before: [] });
     }
   });
 });
@@ -138,25 +180,40 @@ describe('the lab gate', () => {
 describe('the devtools lab', () => {
   it('a hydration mismatch on purpose (?mismatch=1): the server renders its own text — the browser renders another (React recovers)', async () => {
     const { app } = await lab();
-    await app.get('/lab/devtools?mismatch=1', page).assertOk().assertPage('lab/Devtools').assertSee('Rendered by <!-- -->the server<!-- -->.');
+    await app
+      .get('/lab/devtools?mismatch=1', page)
+      .assertOk()
+      .assertPage('lab/Devtools')
+      .assertSee('Rendered by <!-- -->the server<!-- -->.');
     await app.get('/lab/devtools', page).assertOk().assertDontSee('Rendered by');
   });
 
   it('three buttons report an error from the page, for the devtools’ Browser tab', async () => {
     const { app } = await lab();
-    await app.get('/lab/devtools', page).assertOk().assertSee('>console.error</button>').assertSee('>Throw</button>').assertSee('>Reject</button>');
+    await app
+      .get('/lab/devtools', page)
+      .assertOk()
+      .assertSee('>console.error</button>')
+      .assertSee('>Throw</button>')
+      .assertSee('>Reject</button>');
   });
 
   it('the client hooks part renders in the browser (a feature: no navigator on the server) — its form is sent back with errors', async () => {
     const { app } = await lab();
     await app.get('/lab/devtools', page).assertOk().assertServerRendered().assertDontSee('Client hooks');
-    await app.post('/lab/devtools', { form: { name: 'x' }, headers: { referer: 'http://localhost/lab/devtools' } }).assertRedirect('/lab/devtools').assertInvalid<SendDevtoolsLabController>({ name: 'At least two characters.' });
+    await app
+      .post('/lab/devtools', { form: { name: 'x' }, headers: { referer: 'http://localhost/lab/devtools' } })
+      .assertRedirect('/lab/devtools')
+      .assertInvalid<SendDevtoolsLabController>({ name: 'At least two characters.' });
   });
 
   it('is a 404 unless the lab is on, past the limit too: the route’s limit never counts a request the lab refuses', async () => {
     await using off = await createTestApp(application, { env: { LAB_PAGES: 'false' } });
     await off.get('/lab/devtools', page).assertNotFound();
     const limit = await limitOf(off, 'lab.devtools');
-    for (let i = 0; i < limit + 3; i++) await off.post('/lab/devtools', { form: { name: 'x' }, headers: { referer: 'http://localhost/lab/devtools' } }).assertNotFound();
+    for (let i = 0; i < limit + 3; i++)
+      await off
+        .post('/lab/devtools', { form: { name: 'x' }, headers: { referer: 'http://localhost/lab/devtools' } })
+        .assertNotFound();
   });
 });

@@ -23,6 +23,10 @@ export class NotifyAboutNewSignIn {
   async handle(payload: EventPayload<typeof SignedIn>): Promise<void> {
     if (payload.via !== 'attempt' && payload.via !== 'passkey') return;
     // Already in a worker: delivered here (a row, and a queued mail) — no second job.
-    await this.#notifications.sendNow({ type: 'user', id: payload.userId as number }, NewSignInNotification, { at: payload.at, ip: payload.ip, agent: payload.userAgent });
+    await this.#notifications.sendNow({ type: 'user', id: payload.userId as number }, NewSignInNotification, {
+      at: payload.at,
+      ip: payload.ip,
+      agent: payload.userAgent,
+    });
   }
 }

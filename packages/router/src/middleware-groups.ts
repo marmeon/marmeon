@@ -49,27 +49,40 @@ export class MiddlewareGroups {
     assertMiddleware(middleware, `MiddlewareGroups.append('${group}')`);
     // Untyped code gets past the signature: append('web', a, b) would make `b` the priority.
     if (typeof priority !== 'number' || !Number.isFinite(priority)) {
-      throw new TypeError(`MiddlewareGroups.append('${group}') takes a finite number as priority — got ${String(priority)}. One middleware per call.`);
+      throw new TypeError(
+        `MiddlewareGroups.append('${group}') takes a finite number as priority — got ${String(priority)}. One middleware per call.`,
+      );
     }
+
     const entries = this.#groups.get(group) ?? [];
+
     this.#groups.set(group, [...entries.filter((entry) => entry.middleware !== middleware), { middleware, priority }]);
     this.#changed();
+
     return this;
   }
 
   remove(group: string, middleware: AnyMiddleware): this {
-    this.#groups.set(group, (this.#groups.get(group) ?? []).filter((entry) => entry.middleware !== middleware));
+    this.#groups.set(
+      group,
+      (this.#groups.get(group) ?? []).filter((entry) => entry.middleware !== middleware),
+    );
     this.#changed();
+
     return this;
   }
 
   get(group: string): readonly AnyMiddleware[] {
     let sorted = this.#sorted.get(group);
+
     if (!sorted) {
       // Array#sort is stable, so insertion order breaks ties.
-      sorted = Object.freeze([...(this.#groups.get(group) ?? [])].sort((a, b) => a.priority - b.priority).map((entry) => entry.middleware));
+      sorted = Object.freeze(
+        [...(this.#groups.get(group) ?? [])].sort((a, b) => a.priority - b.priority).map((entry) => entry.middleware),
+      );
       this.#sorted.set(group, sorted);
     }
+
     return sorted;
   }
 

@@ -22,6 +22,7 @@ const calls = { success: 0, conflict: 0, errors: 0, seen: [] as unknown[] };
 
 function Edit({ name }: { name: string }) {
   const form = useForm('profile.update', { name });
+
   return (
     <form
       data-testid="form"
@@ -44,18 +45,30 @@ function Edit({ name }: { name: string }) {
       <p data-testid="recent">{String(form.recentlySuccessful)}</p>
       <button type="button" data-testid="reset" onClick={() => form.reset()} />
       <button type="submit" data-testid="save" />
-      <button type="button" data-testid="save-only" onClick={() => void form.submit({ only: ['name'], onSuccess: () => calls.success++, onConflict: () => calls.conflict++ })} />
+      <button
+        type="button"
+        data-testid="save-only"
+        onClick={() => void form.submit({ only: ['name'], onSuccess: () => calls.success++, onConflict: () => calls.conflict++ })}
+      />
     </form>
   );
 }
 
 function Plain({ name }: { name: string }) {
   return (
-    <Form route="profile.update" onSuccess={() => calls.success++} onConflict={(conflict) => (calls.conflict++, calls.seen.push(conflict))} onError={() => calls.errors++} data-testid="plain">
+    <Form
+      route="profile.update"
+      onSuccess={() => calls.success++}
+      onConflict={(conflict) => (calls.conflict++, calls.seen.push(conflict))}
+      onError={() => calls.errors++}
+      data-testid="plain"
+    >
       {(form) => (
         <>
           <input name="name" defaultValue={name} data-testid="plain-name" />
-          <p data-testid="plain-conflict">{form.conflict ? `${form.conflict.message}|${JSON.stringify(form.conflict.current)}` : 'none'}</p>
+          <p data-testid="plain-conflict">
+            {form.conflict ? `${form.conflict.message}|${JSON.stringify(form.conflict.current)}` : 'none'}
+          </p>
           <p data-testid="plain-successful">{String(form.wasSuccessful)}</p>
           <p data-testid="plain-recent">{String(form.recentlySuccessful)}</p>
           <p data-testid="plain-dirty">{String(form.isDirty())}</p>
@@ -68,10 +81,20 @@ function Plain({ name }: { name: string }) {
 }
 
 const pages: Record<string, PageComponent> = { Edit, Plain };
-const resolve = resolveModulePages(Object.fromEntries(Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })])));
+const resolve = resolveModulePages(
+  Object.fromEntries(
+    Object.entries(pages).map(([name, view]) => [`/modules/app/views/${name}.tsx`, async () => ({ default: view })]),
+  ),
+);
 const routes: RouteManifest = { 'profile.update': { method: 'put', path: '/users/1' } };
-const page = (name: string, props: Record<string, unknown> = {}): PageObject => ({ component: `app/${name}`, props, url: '/users/1/edit', version: null });
-const json = (body: object) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } });
+const page = (name: string, props: Record<string, unknown> = {}): PageObject => ({
+  component: `app/${name}`,
+  props,
+  url: '/users/1/edit',
+  version: null,
+});
+const json = (body: object) =>
+  new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', [PAGE_HEADER]: PROTOCOL_VERSION } });
 const CONFLICT = { message: 'Edited by Ada.', current: { updatedAt: 'T2' } };
 
 const submits: (string | undefined)[] = [];
@@ -90,6 +113,7 @@ beforeEach(() => {
   submits.length = 0;
   vi.spyOn(window, 'fetch').mockImplementation(async (_input, init) => {
     submits.push((init?.headers as Record<string, string> | undefined)?.['x-marmeon-submit']);
+
     return server();
   });
 });
@@ -101,8 +125,13 @@ afterEach(async () => {
 
 async function mount(initial: PageObject) {
   const Component = await resolve(initial.component);
+
   root = createRoot(container);
-  await act(async () => root.render(<MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />));
+  await act(async () =>
+    root.render(
+      <MarmeonApp features={HISTORY} initialPage={initial} initialComponent={Component} resolve={resolve} routes={routes} />,
+    ),
+  );
 }
 
 const $ = (id: string) => container.querySelector(`[data-testid="${id}"]`)! as HTMLElement;
@@ -110,6 +139,7 @@ const click = (id: string) => act(async () => $(id).click());
 const type = (id: string, value: string) =>
   act(async () => {
     const element = $(id) as HTMLInputElement;
+
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value);
     element.dispatchEvent(new Event('input', { bubbles: true }));
   });

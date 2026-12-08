@@ -33,6 +33,7 @@ declare class NoteIndex extends SearchIndex<NoteRow> {
 describe('search fake types', () => {
   it('takes a key with the type of the key column, or a function of the stored document', () => {
     const search = {} as SearchFake;
+
     search.assertIndexed(PageIndex, 1).assertRemoved(NoteIndex, 'n-1');
     // @ts-expect-error — the key column of PageIndex holds numbers.
     search.assertIndexed(PageIndex, '1');
@@ -42,6 +43,7 @@ describe('search fake types', () => {
     search.assertIndexed({}, 1);
     search.assertIndexed(PageIndex, (document) => {
       expectTypeOf(document).toEqualTypeOf<StoredDocument>();
+
       return true;
     });
     // @ts-expect-error — the function answers with a boolean.
@@ -51,6 +53,7 @@ describe('search fake types', () => {
 
   it('fails a search only with a kind a search failure has', () => {
     const search = {} as SearchFake;
+
     search.failNext('missing-index', 2);
     // @ts-expect-error — no failure of this kind exists.
     search.failNext('down');

@@ -17,7 +17,8 @@ export default {
     demo: 'Demo: ada@example.com, alan@example.com oder grace@example.com — Passwort',
     failed: 'Diese Zugangsdaten passen zu keinem Konto.',
     throttled: 'Zu viele Anmeldeversuche. Bitte in {seconds, plural, one {# Sekunde} other {# Sekunden}} noch einmal versuchen.',
-    locked: 'Zu viele fehlgeschlagene Anmeldungen für dieses Konto. Setze dein Passwort zurück oder melde dich mit einem Passkey an.',
+    locked:
+      'Zu viele fehlgeschlagene Anmeldungen für dieses Konto. Setze dein Passwort zurück oder melde dich mit einem Passkey an.',
   },
   register: {
     title: 'Konto anlegen',
@@ -33,12 +34,14 @@ export default {
     // Private Registrierung: eine Antwort für neue und bekannte Adressen.
     confirm_hint: 'Wir schicken dir einen Link, mit dem du deine Adresse bestätigst.',
     sent_title: 'Schau in dein Postfach',
-    sent_intro: 'Wir haben eine Nachricht an die eingegebene Adresse geschickt. Klicke auf den Link darin, um die Adresse zu bestätigen — dann melde dich an.',
+    sent_intro:
+      'Wir haben eine Nachricht an die eingegebene Adresse geschickt. Klicke auf den Link darin, um die Adresse zu bestätigen — dann melde dich an.',
     sent_missing: 'Nach ein paar Minuten nichts da? Schau im Spam-Ordner nach oder registriere dich noch einmal.',
   },
   forgot: {
     title: 'Passwort vergessen?',
-    intro: 'Gib deine E-Mail-Adresse ein. Gehört sie zu einem Konto, schicken wir dir einen Link, mit dem du ein neues Passwort wählst.',
+    intro:
+      'Gib deine E-Mail-Adresse ein. Gehört sie zu einem Konto, schicken wir dir einen Link, mit dem du ein neues Passwort wählst.',
     email: 'E-Mail',
     submit: 'Link schicken',
     back: 'Zurück zur Anmeldung',
@@ -66,31 +69,36 @@ export default {
   },
   verify: {
     title: 'E-Mail-Adresse bestätigen',
-    intro: 'Wir haben einen Link an {email} geschickt. Klicke ihn an, um die Adresse zu bestätigen — dann steht dir die App offen.',
+    intro:
+      'Wir haben einen Link an {email} geschickt. Klicke ihn an, um die Adresse zu bestätigen — dann steht dir die App offen.',
     resend: 'Link noch einmal schicken',
     back: 'Zurück zu deinem Profil',
     sent: 'Ein neuer Bestätigungslink ist unterwegs.',
     verified: 'Deine E-Mail-Adresse ist bestätigt.',
-    needed_for_factors: 'Bestätige zuerst deine E-Mail-Adresse: Ein zweiter Faktor oder ein Passkey lässt sich nur zu einer bestätigten Adresse hinzufügen.',
+    needed_for_factors:
+      'Bestätige zuerst deine E-Mail-Adresse: Ein zweiter Faktor oder ein Passkey lässt sich nur zu einer bestätigten Adresse hinzufügen.',
     wrong_account: 'Dieser Bestätigungslink gehört nicht zu deinem Konto.',
   },
   // Private Registrierung: der Link an eine neue Adresse.
   email_change: {
     wrong_account: 'Dieser Link gehört zu einem anderen Konto. Melde dich mit diesem an und öffne den Link noch einmal.',
-    invalid: 'Dieser Link funktioniert nicht mehr — er wurde schon benutzt, ein neuerer hat ihn ersetzt, oder er ist abgelaufen. Ändere deine Adresse noch einmal auf der Sicherheitsseite.',
+    invalid:
+      'Dieser Link funktioniert nicht mehr — er wurde schon benutzt, ein neuerer hat ihn ersetzt, oder er ist abgelaufen. Ändere deine Adresse noch einmal auf der Sicherheitsseite.',
     taken: 'Diese Adresse gehört inzwischen einem anderen Konto. Deine Adresse bleibt, wie sie war.',
     done: 'Deine E-Mail-Adresse ist jetzt {email}.',
   },
   two_factor: {
     title: 'Zwei-Faktor-Anmeldung',
-    intro: 'Melde dich zusätzlich zum Passwort mit einem Code aus einer Authenticator-App auf deinem Handy an. Wiederherstellungscodes helfen, wenn das Handy weg ist.',
+    intro:
+      'Melde dich zusätzlich zum Passwort mit einem Code aus einer Authenticator-App auf deinem Handy an. Wiederherstellungscodes helfen, wenn das Handy weg ist.',
     challenge_title: 'Zwei-Faktor-Anmeldung',
     challenge_intro: 'Gib den Code ein, den deine Authenticator-App anzeigt.',
     verify_title: 'Zweiten Faktor bestätigen',
     verify_passkey_intro: 'Bestätige mit einem Passkey, um diese Seite zu öffnen.',
     verify_intro: 'Gib den Code deiner Authenticator-App ein, um diese Seite zu öffnen.',
     sensitive_title: 'Eine Seite hinter dem zweiten Faktor',
-    sensitive_intro: 'Du hast deinen zweiten Faktor vor Kurzem bestätigt, deshalb ist diese Seite offen. Solche Seiten fragen nach 15 Minuten wieder nach einem Code.',
+    sensitive_intro:
+      'Du hast deinen zweiten Faktor vor Kurzem bestätigt, deshalb ist diese Seite offen. Solche Seiten fragen nach 15 Minuten wieder nach einem Code.',
     recovery_intro: 'Gib einen deiner Wiederherstellungscodes ein. Jeder gilt nur einmal.',
     code: 'Code',
     recovery_code: 'Wiederherstellungscode',
@@ -117,7 +125,8 @@ export default {
     confirm_code: 'Der Code, den die App jetzt anzeigt',
     confirm_submit: 'Einschalten',
     codes_heading: 'Deine Wiederherstellungscodes',
-    codes_intro: 'Speichere diese Codes jetzt an einem sicheren Ort — sie werden nicht noch einmal angezeigt. Jeder gilt nur einmal.',
+    codes_intro:
+      'Speichere diese Codes jetzt an einem sicheren Ort — sie werden nicht noch einmal angezeigt. Jeder gilt nur einmal.',
     passkeys_heading: 'Durch Passkeys geschützt',
     on_heading: 'Die Zwei-Faktor-Anmeldung ist eingeschaltet',
     recovery_left: '{count, plural, one {Noch # Wiederherstellungscode.} other {Noch # Wiederherstellungscodes.}}',
@@ -126,7 +135,8 @@ export default {
     remove_app_heading: 'Authenticator-App entfernen',
     remove_app_submit: 'Authenticator-App entfernen',
     authenticator_removed: 'Die Authenticator-App wurde entfernt. Deine Passkeys schützen das Konto weiter.',
-    passkeys_note: 'Deine Passkeys sind der zweite Faktor. Entfernst du den letzten, wird die Zwei-Faktor-Anmeldung ausgeschaltet.',
+    passkeys_note:
+      'Deine Passkeys sind der zweite Faktor. Entfernst du den letzten, wird die Zwei-Faktor-Anmeldung ausgeschaltet.',
     passkeys_link: 'Passkeys verwalten',
     disable_heading: 'Ausschalten',
     disable_password: 'Passwort',
@@ -135,7 +145,8 @@ export default {
   },
   passkeys: {
     title: 'Passkeys',
-    intro: 'Ein Passkey meldet dich mit Fingerabdruck, Gesicht oder Geräte-PIN an, ohne Passwort. Er funktioniert auch als zweiter Schritt nach dem Passwort.',
+    intro:
+      'Ein Passkey meldet dich mit Fingerabdruck, Gesicht oder Geräte-PIN an, ohne Passwort. Er funktioniert auch als zweiter Schritt nach dem Passwort.',
     unsupported: 'Dieser Browser kann keine Passkeys verwenden.',
     sign_in: 'Mit Passkey anmelden',
     use: 'Passkey verwenden',
@@ -146,7 +157,8 @@ export default {
     removed: 'Passkey entfernt.',
     none: 'Du hast noch keine Passkeys.',
     add_heading: 'Passkey hinzufügen',
-    add_notice: 'Mit deinem ersten Passkey wird die Zwei-Faktor-Anmeldung eingeschaltet, und deine anderen Geräte werden abgemeldet. API-Tokens funktionieren weiter.',
+    add_notice:
+      'Mit deinem ersten Passkey wird die Zwei-Faktor-Anmeldung eingeschaltet, und deine anderen Geräte werden abgemeldet. API-Tokens funktionieren weiter.',
     name: 'Name (zum Unterscheiden)',
     name_default: 'Mein Gerät',
     password: 'Passwort',
@@ -155,7 +167,8 @@ export default {
     last_used: 'Zuletzt benutzt {at}',
     never_used: 'Nie benutzt',
     synced: 'synchronisiert',
-    suspended: 'Gesperrt: Der Zähler ging rückwärts, der Passkey wurde womöglich kopiert. Er kann sich erst wieder anmelden, wenn du ihn freigibst.',
+    suspended:
+      'Gesperrt: Der Zähler ging rückwärts, der Passkey wurde womöglich kopiert. Er kann sich erst wieder anmelden, wenn du ihn freigibst.',
     release: 'Freigeben',
     suspended_remove_note: 'Ein gesperrter Passkey wird nur mit deinem Passwort entfernt.',
     suspended_remove_password: 'Passwort (zum Entfernen des Passkeys)',
@@ -165,7 +178,8 @@ export default {
     rename: 'Umbenennen',
     save: 'Speichern',
     remove: 'Entfernen',
-    last_factor_note: 'Das ist dein letzter zweiter Faktor. Entfernst du ihn, wird die Zwei-Faktor-Anmeldung ausgeschaltet und deine Wiederherstellungscodes werden gelöscht.',
+    last_factor_note:
+      'Das ist dein letzter zweiter Faktor. Entfernst du ihn, wird die Zwei-Faktor-Anmeldung ausgeschaltet und deine Wiederherstellungscodes werden gelöscht.',
     remove_password: 'Passwort (nötig für deinen letzten Faktor)',
     codes_heading: 'Deine Wiederherstellungscodes',
     codes_intro: 'Bewahre diese Codes jetzt sicher auf — sie werden nicht noch einmal angezeigt. Jeder gilt einmal.',
@@ -190,7 +204,8 @@ export default {
     // Mit AUTH_PRIVATE_REGISTRATION=false: die neue Adresse gilt sofort.
     email_changed: 'E-Mail-Adresse geändert. Bitte bestätige die neue — wir haben dir einen Link geschickt.',
     // Private Registrierung: eine neue Adresse wartet, bis der Link an sie angeklickt ist.
-    email_change_sent: 'Wir haben dir einen Link an die neue Adresse geschickt. Deine Adresse ändert sich, sobald du ihn dort anklickst — innerhalb von 60 Minuten, angemeldet.',
+    email_change_sent:
+      'Wir haben dir einen Link an die neue Adresse geschickt. Deine Adresse ändert sich, sobald du ihn dort anklickst — innerhalb von 60 Minuten, angemeldet.',
     email_pending: 'Wartet auf Bestätigung: {email}. Bis der Link dorthin angeklickt ist, bleibt deine Adresse {current}.',
     password_heading: 'Passwort ändern',
     current_password: 'Aktuelles Passwort',
@@ -199,7 +214,8 @@ export default {
     change_password: 'Passwort ändern',
     password_changed: 'Passwort geändert. Überall sonst wurdest du abgemeldet.',
     sign_ins_heading: 'Wo du angemeldet bist',
-    sign_ins_intro: 'Jeder Browser, in dem dein Konto angemeldet ist, dieser zuerst. Eine Abmeldung gilt ab der nächsten Anfrage dieses Browsers.',
+    sign_ins_intro:
+      'Jeder Browser, in dem dein Konto angemeldet ist, dieser zuerst. Eine Abmeldung gilt ab der nächsten Anfrage dieses Browsers.',
     sign_ins_current: 'Dieser Browser',
     sign_ins_unknown_browser: 'Unbekannter Browser',
     sign_ins_unknown_system: 'Unbekanntes System',
@@ -210,11 +226,13 @@ export default {
     sign_ins_ended: 'Abgemeldet.',
     sign_ins_use_logout: 'Nutze für diesen Browser „Abmelden“ im Menü.',
     devices_heading: 'Andere Geräte',
-    devices_intro: 'Meldet dich überall sonst ab — in anderen Browsern und bei „Angemeldet bleiben“ auf anderen Geräten. Dieses Gerät bleibt angemeldet.',
+    devices_intro:
+      'Meldet dich überall sonst ab — in anderen Browsern und bei „Angemeldet bleiben“ auf anderen Geräten. Dieses Gerät bleibt angemeldet.',
     devices_password: 'Passwort',
     devices_submit: 'Andere Geräte abmelden',
     devices_done: 'Auf allen anderen Geräten abgemeldet.',
-    tokens_note: 'Deine API-Tokens werden dabei nicht widerrufen — Skripte, die sie nutzen, laufen weiter. Widerrufen kannst du sie unter',
+    tokens_note:
+      'Deine API-Tokens werden dabei nicht widerrufen — Skripte, die sie nutzen, laufen weiter. Widerrufen kannst du sie unter',
     export_heading: 'Deine Daten',
     export_intro: 'Alles, was wir zu deinem Konto und Profil speichern, als JSON-Datei. Der Download-Link gilt fünf Minuten.',
     export_submit: 'Meine Daten herunterladen',
@@ -265,7 +283,8 @@ export default {
     token_name: 'Gib dem Token einen Namen.',
     token_abilities: 'Wähle, was das Token darf.',
     throttled: 'Zu viele Versuche. Bitte in {seconds, plural, one {# Sekunde} other {# Sekunden}} noch einmal versuchen.',
-    throttled_account: 'Zu viele Passwortprüfungen für dieses Konto. Bitte in {seconds, plural, one {# Sekunde} other {# Sekunden}} noch einmal versuchen, oder melde dich noch einmal mit deinem Passwort an, falls du dich ohne es angemeldet hast.',
+    throttled_account:
+      'Zu viele Passwortprüfungen für dieses Konto. Bitte in {seconds, plural, one {# Sekunde} other {# Sekunden}} noch einmal versuchen, oder melde dich noch einmal mit deinem Passwort an, falls du dich ohne es angemeldet hast.',
   },
   mail: {
     hello: 'Hallo {name},',
@@ -275,7 +294,8 @@ export default {
       preview: 'Ein Link, um ein neues Passwort zu wählen',
       intro: 'jemand — hoffentlich du — möchte das Passwort deines Kontos zurücksetzen.',
       button: 'Neues Passwort wählen',
-      outro: 'Der Link funktioniert einmal, {minutes} Minuten lang. Wenn du ihn nicht angefordert hast, ignoriere diese Mail: Dein Passwort bleibt, wie es ist.',
+      outro:
+        'Der Link funktioniert einmal, {minutes} Minuten lang. Wenn du ihn nicht angefordert hast, ignoriere diese Mail: Dein Passwort bleibt, wie es ist.',
     },
     verify: {
       subject: 'Bestätige deine E-Mail-Adresse',
@@ -311,7 +331,8 @@ export default {
     email_in_use: {
       subject: 'Jemand wollte deine E-Mail-Adresse verwenden',
       preview: 'An deinem Konto hat sich nichts geändert',
-      intro: 'jemand, der bei einem anderen Konto angemeldet ist, wollte dessen E-Mail-Adresse in diese ändern — deine. Dein Konto behält sie; es hat sich nichts geändert.',
+      intro:
+        'jemand, der bei einem anderen Konto angemeldet ist, wollte dessen E-Mail-Adresse in diese ändern — deine. Dein Konto behält sie; es hat sich nichts geändert.',
       outro: 'Es ist nichts zu tun. Wenn du diese Mail immer wieder bekommst, melde dich bei uns.',
     },
     email_changed: {
@@ -324,24 +345,30 @@ export default {
     lockout: {
       subject: 'Dein Konto nimmt keine Passwörter mehr an',
       preview: 'Zu viele fehlgeschlagene Anmeldungen an einem Tag',
-      intro: 'bei deinem Konto sind innerhalb eines Tages 100 Anmeldungen fehlgeschlagen, deshalb nimmt es vorerst keine Passwörter mehr an. Wähle ein neues Passwort, um wieder hineinzukommen:',
+      intro:
+        'bei deinem Konto sind innerhalb eines Tages 100 Anmeldungen fehlgeschlagen, deshalb nimmt es vorerst keine Passwörter mehr an. Wähle ein neues Passwort, um wieder hineinzukommen:',
       button: 'Passwort zurücksetzen',
       passkey: 'Hast du einen Passkey, funktioniert er weiterhin:',
-      outro: 'Waren die Versuche nicht deine, rät jemand dein Passwort: Wähle ein langes, das niemand erraten kann. Waren sie deine, beendet ein Zurücksetzen die Pause.',
+      outro:
+        'Waren die Versuche nicht deine, rät jemand dein Passwort: Wähle ein langes, das niemand erraten kann. Waren sie deine, beendet ein Zurücksetzen die Pause.',
     },
     sign_in: {
       remember_reused: {
         subject: 'Ein altes oder verändertes „Angemeldet bleiben“-Cookie deines Kontos wurde gesendet',
         preview: 'Deine Sitzungen wurden vorsorglich beendet',
-        intro: 'ein altes oder verändertes „Angemeldet bleiben“-Cookie deines Kontos wurde gesendet. Ein Browser, der jede Erneuerung des Cookies übernommen hat, sendet so eines nicht; das Cookie wurde also womöglich kopiert.',
+        intro:
+          'ein altes oder verändertes „Angemeldet bleiben“-Cookie deines Kontos wurde gesendet. Ein Browser, der jede Erneuerung des Cookies übernommen hat, sendet so eines nicht; das Cookie wurde also womöglich kopiert.',
         ended: 'Alle deine Sitzungen wurden beendet, und „Angemeldet bleiben“ wurde auf allen deinen Geräten aufgehoben.',
-        not_ended: '„Angemeldet bleiben“ wurde auf allen deinen Geräten aufgehoben. Browser, die gerade angemeldet sind, bleiben es, bis sie sich abmelden oder ihre Sitzung abläuft.',
+        not_ended:
+          '„Angemeldet bleiben“ wurde auf allen deinen Geräten aufgehoben. Browser, die gerade angemeldet sind, bleiben es, bis sie sich abmelden oder ihre Sitzung abläuft.',
         from: ', von {ip}',
         with: ', mit {device}',
-        details: 'Das war am {at}{from}{with}. Meist heißt das, dass jemand eine Kopie des Cookies hat; auch ein Browser von dir kann ein altes senden, wenn eine Seite beim Erneuern nicht fertig geladen hat. Wir können es nicht unterscheiden.',
+        details:
+          'Das war am {at}{from}{with}. Meist heißt das, dass jemand eine Kopie des Cookies hat; auch ein Browser von dir kann ein altes senden, wenn eine Seite beim Erneuern nicht fertig geladen hat. Wir können es nicht unterscheiden.',
         device: '{browser} auf {system}',
         outro: 'Melde dich neu an. Warst du das nicht, oder teilst du diesen Computer, ändere jetzt dein Passwort.',
-        outro_not_ended: 'Warst du das nicht, oder teilst du diesen Computer, ändere jetzt dein Passwort und melde dich in jedem Browser ab, den du nicht kennst.',
+        outro_not_ended:
+          'Warst du das nicht, oder teilst du diesen Computer, ändere jetzt dein Passwort und melde dich in jedem Browser ab, den du nicht kennst.',
       },
     },
     new_sign_in: {
@@ -349,7 +376,8 @@ export default {
       preview: 'Warst du das?',
       intro: 'gerade hat sich jemand mit deinem Passwort bei deinem {app}-Konto angemeldet.',
       details: 'Wann: {at} · Adresse: {ip} · Browser: {browser}',
-      outro: 'Wenn du das warst, ist nichts zu tun. Wenn nicht, ändere jetzt dein Passwort — damit werden alle anderen Geräte abgemeldet.',
+      outro:
+        'Wenn du das warst, ist nichts zu tun. Wenn nicht, ändere jetzt dein Passwort — damit werden alle anderen Geräte abgemeldet.',
       button: 'Sicherheitseinstellungen ansehen',
     },
   },

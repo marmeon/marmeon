@@ -9,28 +9,35 @@ import { tokenizePattern } from '@marmeon/router/internal';
  */
 export function honoPath(path: string): string {
   let out = '';
+
   for (const token of tokenizePattern(path)) {
     if ('text' in token) {
       out += token.text;
       continue;
     }
+
     if (token.rest) {
       out += '/*';
       continue;
     }
+
     const { constraint } = token;
+
     out += `/:${token.name}`;
     if (constraint !== undefined) out += `{${hasTopLevelAlternative(constraint) ? `(?:${constraint})` : constraint}}`;
     if (token.optional) out += '?';
   }
+
   return out;
 }
 
 function hasTopLevelAlternative(pattern: string): boolean {
   let groups = 0;
   let inClass = false;
+
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i];
+
     if (char === '\\') i++;
     else if (inClass) inClass = char !== ']';
     else if (char === '[') inClass = true;
@@ -38,5 +45,6 @@ function hasTopLevelAlternative(pattern: string): boolean {
     else if (char === ')') groups--;
     else if (char === '|' && groups === 0) return true;
   }
+
   return false;
 }

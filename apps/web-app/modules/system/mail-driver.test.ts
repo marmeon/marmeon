@@ -12,7 +12,7 @@ class PingMail implements Mailable {
   }
 }
 
-describe('the app\'s own mail transport', () => {
+describe("the app's own mail transport", () => {
   it('MAIL_DRIVER=scratch selects it; mailer.send() returns its message id', async () => {
     const app = await createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'scratch' } });
     const sent = await app.make(Mailer).send(new PingMail());
@@ -22,6 +22,8 @@ describe('the app\'s own mail transport', () => {
   });
 
   it('stops the start for a MAIL_DRIVER nobody brought, naming the ones there are', async () => {
-    await expect(createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'scrach' } })).rejects.toThrow(/Known: log, array, smtp, postmark, resend, scratch\./);
+    await expect(createTestApp(application, { mail: 'real', env: { MAIL_DRIVER: 'scrach' } })).rejects.toThrow(
+      /Known: log, array, smtp, postmark, resend, scratch\./,
+    );
   });
 });

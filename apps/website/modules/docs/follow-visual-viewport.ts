@@ -3,7 +3,10 @@
  * a phone shrinks and shifts when its keyboard opens (a fixed element would otherwise slide out of view). Set through the CSSOM —
  * no `style` attribute in the markup. Returns the cleanup.
  */
-export function followVisualViewport(element: HTMLElement, viewport: Pick<VisualViewport, 'offsetTop' | 'height' | 'addEventListener' | 'removeEventListener'> | null | undefined): () => void {
+export function followVisualViewport(
+  element: HTMLElement,
+  viewport: Pick<VisualViewport, 'offsetTop' | 'height' | 'addEventListener' | 'removeEventListener'> | null | undefined,
+): () => void {
   if (!viewport) return () => undefined;
   const update = () => {
     element.style.setProperty('--vv-top', `${viewport.offsetTop}px`);

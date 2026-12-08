@@ -58,7 +58,9 @@ describe('escapeDiscordMarkdown', () => {
   });
 
   it('leaves plain text alone', () => {
-    expect(escapeDiscordMarkdown('Disk of db-1 is 93% full: see #ops at 10:30.')).toBe('Disk of db-1 is 93% full: see #ops at 10:30.');
+    expect(escapeDiscordMarkdown('Disk of db-1 is 93% full: see #ops at 10:30.')).toBe(
+      'Disk of db-1 is 93% full: see #ops at 10:30.',
+    );
   });
 
   it('escapes twice when it is applied twice', () => {

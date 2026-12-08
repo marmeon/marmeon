@@ -24,12 +24,16 @@ const STORED: Readonly<Record<string, string>> = { '.gitignore': '_gitignore', '
 /** Parses JSON with comments and trailing commas (tsconfig files). */
 export function parseJsonc(text: string): any {
   let out = '';
+
   for (let i = 0; i < text.length; i++) {
     const char = text[i]!;
+
     if (char === '"') {
       const end = /"(?:[^"\\]|\\.)*"/y;
+
       end.lastIndex = i;
       const string = end.exec(text)![0];
+
       out += string;
       i += string.length - 1;
     } else if (char === '/' && text[i + 1] === '/') {
@@ -39,37 +43,57 @@ export function parseJsonc(text: string): any {
       i = text.indexOf('*/', i + 2) + 1;
     } else out += char;
   }
+
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
 /** The blank app's tsconfig without the monorepo: the shared settings (minus the source condition and declarations) and its own. */
 export function standaloneTsconfig(repository: string = root): string {
-  const base = parseJsonc(readFileSync(join(repository, 'tsconfig.base.json'), 'utf8')) as { compilerOptions: Record<string, unknown> };
-  const app = parseJsonc(readFileSync(join(repository, BLANK_APP, 'tsconfig.json'), 'utf8')) as { compilerOptions?: Record<string, unknown>; include?: string[] };
+  const base = parseJsonc(readFileSync(join(repository, 'tsconfig.base.json'), 'utf8')) as {
+    compilerOptions: Record<string, unknown>;
+  };
+  const app = parseJsonc(readFileSync(join(repository, BLANK_APP, 'tsconfig.json'), 'utf8')) as {
+    compilerOptions?: Record<string, unknown>;
+    include?: string[];
+  };
   const { customConditions: _conditions, declaration: _d, declarationMap: _dm, sourceMap: _sm, ...shared } = base.compilerOptions;
+
   return `${JSON.stringify({ compilerOptions: { ...shared, ...app.compilerOptions }, include: app.include }, null, 2)}\n`;
 }
 
 /** The template's files as they should be: path inside `template/base` → contents. */
 export function expectedTemplate(repository: string = root): Map<string, Buffer> {
-  const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', BLANK_APP], { cwd: repository, encoding: 'utf8' });
+  const listed = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', BLANK_APP], {
+    cwd: repository,
+    encoding: 'utf8',
+  });
+
   if (listed.status !== 0) throw new Error(`git ls-files failed: ${listed.stderr}`);
   const files = new Map<string, Buffer>();
+
   for (const file of listed.stdout.split('\0').filter(Boolean)) {
     const source = join(repository, file);
     const path = relative(join(repository, BLANK_APP), source).split(sep).join('/');
+
     if (!existsSync(source) || OWN.has(path)) continue;
     const stored = STORED[basename(path)];
     const name = stored ? `${path.slice(0, -basename(path).length)}${stored}` : path;
     const contents = readFileSync(source);
-    files.set(name, basename(path).startsWith('.env') ? Buffer.from(contents.toString('utf8').replace(/^APP_KEY=.*$/gm, 'APP_KEY=')) : contents);
+
+    files.set(
+      name,
+      basename(path).startsWith('.env') ? Buffer.from(contents.toString('utf8').replace(/^APP_KEY=.*$/gm, 'APP_KEY=')) : contents,
+    );
   }
+
   files.set('tsconfig.json', Buffer.from(standaloneTsconfig(repository)));
+
   return new Map([...files].sort(([a], [b]) => a.localeCompare(b)));
 }
 
 function filesUnder(dir: string): string[] {
   if (!existsSync(dir)) return [];
+
   return (readdirSync(dir, { recursive: true, withFileTypes: true }) as Dirent[])
     .filter((entry) => entry.isFile() && entry.name !== '.DS_Store')
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'));
@@ -81,16 +105,20 @@ export function templateDrift(repository: string = root): string[] {
   const dir = join(repository, TEMPLATE);
   const actual = new Set(filesUnder(dir));
   const drift: string[] = [];
+
   for (const [file, contents] of expected) {
     if (!actual.has(file)) drift.push(`missing ${file}`);
     else if (!readFileSync(join(dir, file)).equals(contents)) drift.push(`differs ${file}`);
   }
+
   for (const file of actual) if (!expected.has(file)) drift.push(`extra ${file}`);
+
   return drift.sort();
 }
 
 if (import.meta.main) {
   const drift = templateDrift();
+
   if (process.argv.includes('--check')) {
     if (drift.length > 0) {
       console.error(`template: ${TEMPLATE} is not the blank app — run pnpm template:sync:\n  ${drift.join('\n  ')}`);
@@ -99,11 +127,17 @@ if (import.meta.main) {
   } else {
     const dir = join(root, TEMPLATE);
     const expected = expectedTemplate();
+
     for (const file of filesUnder(dir)) if (!expected.has(file)) rmSync(join(dir, file));
     for (const [file, contents] of expected) {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       writeFileSync(join(dir, file), contents);
     }
-    console.log(drift.length > 0 ? `template: wrote ${TEMPLATE} (${drift.length} change${drift.length === 1 ? '' : 's'}: ${drift.join(', ')})` : `template: ${TEMPLATE} is the blank app.`);
+
+    console.log(
+      drift.length > 0
+        ? `template: wrote ${TEMPLATE} (${drift.length} change${drift.length === 1 ? '' : 's'}: ${drift.join(', ')})`
+        : `template: ${TEMPLATE} is the blank app.`,
+    );
   }
 }

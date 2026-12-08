@@ -11,5 +11,6 @@ let oxc: typeof Oxc | undefined;
  */
 export function parseSync(...args: Parameters<typeof Oxc.parseSync>): ReturnType<typeof Oxc.parseSync> {
   oxc ??= createRequire(import.meta.url)('oxc-parser') as typeof Oxc;
+
   return oxc.parseSync(...args);
 }

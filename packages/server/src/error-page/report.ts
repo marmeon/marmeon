@@ -39,25 +39,33 @@ const MAX_FRAMES = 50;
 export function parseStack(stack: string, root: string): StackFrame[] {
   const frames: StackFrame[] = [];
   const resolvedRoot = resolvedPath(root);
+
   for (const line of stack.split('\n')) {
     if (frames.length >= MAX_FRAMES) break;
     const match = /^\s*at (?:(.+?) \((.+?):(\d+):(\d+)\)|(.+?):(\d+):(\d+))$/.exec(line);
+
     if (!match) continue;
     const fn = match[1]?.replace(/^async /, '');
     const location = match[2] ?? match[5]!;
     const file = location.startsWith('file://') ? safePath(location) : location;
     const internal = !isAbsolute(file);
     const inside = !internal && (file === root || isUnder(file, root) || (resolvedRoot !== root && isUnder(file, resolvedRoot)));
+
     frames.push({
       fn,
       file,
-      display: internal ? file : inside ? relative(file === root || isUnder(file, root) ? root : resolvedRoot, file) : shorten(file, root),
+      display: internal
+        ? file
+        : inside
+          ? relative(file === root || isUnder(file, root) ? root : resolvedRoot, file)
+          : shorten(file, root),
       line: Number(match[3] ?? match[6]),
       column: Number(match[4] ?? match[7]),
       app: inside && !file.includes(`${sep}node_modules${sep}`),
       internal,
     });
   }
+
   return frames;
 }
 
@@ -78,24 +86,32 @@ export function withSnippets(frames: readonly StackFrame[], context: number, roo
     if (!sources.has(file)) {
       try {
         const readable = readableSource(file, root);
+
         sources.set(file, readable === undefined ? undefined : readFileSync(readable, 'utf8').split(/\r?\n/));
       } catch {
         sources.set(file, undefined);
       }
     }
+
     return sources.get(file);
   };
   const wanted = new Set(frames.filter((frame) => frame.app).slice(0, MAX_SNIPPETS));
   const first = frames.find((frame) => !frame.internal);
+
   if (wanted.size === 0 && first) wanted.add(first);
+
   return frames.map((frame) => {
     if (!wanted.has(frame)) return frame;
     const source = lines(frame.file);
+
     if (!source || frame.line < 1 || frame.line > source.length) return frame;
     const from = Math.max(1, frame.line - context);
     const to = Math.min(source.length, frame.line + context);
     const snippet: SnippetLine[] = [];
-    for (let number = from; number <= to; number++) snippet.push({ number, text: source[number - 1]!, current: number === frame.line });
+
+    for (let number = from; number <= to; number++)
+      snippet.push({ number, text: source[number - 1]!, current: number === frame.line });
+
     return { ...frame, snippet };
   });
 }
@@ -113,15 +129,20 @@ function readableSource(file: string, root: string): string | undefined {
   // Judged by the text first: resolving a path touches the disk, and a UNC path (`\\host\share`) would open a network connection.
   if (!isAbsolute(file) || /^[\\/]{2}/.test(file) || file.includes('\0')) return undefined;
   const base = (path: string) => basename(path).toLowerCase();
+
   if (base(file).startsWith('.env')) return undefined;
   const realRoot = realpathSync.native(root);
+
   if (!underRoot(file, root) && !underRoot(file, realRoot) && !inNodeModules(file)) return undefined;
   // `native` returns the case on disk, so `.ENV` on a case-insensitive disk is `.env` here.
   const real = realpathSync.native(file);
+
   if (base(real).startsWith('.env') || !statSync(real).isFile()) return undefined;
   const inside = underRoot(real, realRoot);
   const path = inside ? relative(realRoot, real) : real;
+
   if (inside && !inNodeModules(path)) return real;
+
   return inNodeModules(path) && DEPENDENCY_SOURCES.has(extname(real).toLowerCase()) ? real : undefined;
 }
 
@@ -132,6 +153,7 @@ function inNodeModules(path: string): boolean {
 
 function underRoot(file: string, root: string): boolean {
   const path = relative(root, file);
+
   return path !== '' && !path.startsWith('..') && !isAbsolute(path);
 }
 
@@ -168,7 +190,13 @@ export interface ErrorReport {
         readonly params: unknown;
       }
     | undefined;
-  readonly queries: readonly { readonly connection: string; readonly sql: string; readonly parameters: readonly unknown[]; readonly durationMs: number; readonly secret: boolean }[];
+  readonly queries: readonly {
+    readonly connection: string;
+    readonly sql: string;
+    readonly parameters: readonly unknown[];
+    readonly durationMs: number;
+    readonly secret: boolean;
+  }[];
   readonly droppedQueries: number;
   readonly logs: readonly { readonly level: string; readonly message: string; readonly context: unknown }[];
   readonly droppedLogs: number;
@@ -211,26 +239,51 @@ export interface ReportInput {
 }
 
 /** Builds the report of an error — every value that leaves the server passes the app's {@link Redactor}. */
-export async function buildReport({ error, status, request, requestId, app, redactor, solutions, route, routePath, refererRoutePath, body, recording, snippets = true }: ReportInput): Promise<ErrorReport> {
+export async function buildReport({
+  error,
+  status,
+  request,
+  requestId,
+  app,
+  redactor,
+  solutions,
+  route,
+  routePath,
+  refererRoutePath,
+  body,
+  recording,
+  snippets = true,
+}: ReportInput): Promise<ErrorReport> {
   const { root } = app;
   const failure = error instanceof Error ? error : new Error(String(error));
   const causes: { name: string; message: string }[] = [];
+
   for (let cause = failure.cause, depth = 0; cause !== undefined && depth < 5; depth++) {
-    causes.push(cause instanceof Error ? { name: cause.name, message: redactor.text(cause.message) } : { name: typeof cause, message: redactor.text(String(cause)) });
+    causes.push(
+      cause instanceof Error
+        ? { name: cause.name, message: redactor.text(cause.message) }
+        : { name: typeof cause, message: redactor.text(String(cause)) },
+    );
     cause = cause instanceof Error ? cause.cause : undefined;
   }
+
   let parsedBody: unknown = {};
+
   try {
     parsedBody = body ? await body() : {};
   } catch {
     parsedBody = '[the body could not be read]';
   }
+
   const url = new URL(request.url);
   const query: Record<string, string | string[]> = {};
+
   for (const key of new Set(url.searchParams.keys())) {
     const values = url.searchParams.getAll(key);
+
     query[key] = values.length === 1 ? values[0]! : values;
   }
+
   // Looked up before anything else happens on this request's behalf (a solution may query the database).
   const queries = (recording?.queries ?? []).map((message) => ({
     connection: message.connection,
@@ -238,15 +291,23 @@ export async function buildReport({ error, status, request, requestId, app, reda
     durationMs: message.durationMs,
     secret: message.secret,
   }));
-  const logs = (recording?.logs ?? []).map((entry) => ({ level: entry.level, message: redactor.text(entry.message), context: redactor.value(entry.context) }));
+  const logs = (recording?.logs ?? []).map((entry) => ({
+    level: entry.level,
+    message: redactor.text(entry.message),
+    context: redactor.value(entry.context),
+  }));
   const found = (await solutions?.find(error, { app })) ?? [];
+
   return {
     status,
     requestId,
     code: errorCodeOf(failure),
     error: { name: failure.name, message: redactor.text(failure.message) },
     causes,
-    frames: framesOf(failure, root, snippets).map((frame) => ({ ...frame, ...(frame.fn ? { fn: redactor.text(frame.fn) } : {}) })),
+    frames: framesOf(failure, root, snippets).map((frame) => ({
+      ...frame,
+      ...(frame.fn ? { fn: redactor.text(frame.fn) } : {}),
+    })),
     solutions: found.map((solution) => ({
       ...(solution.code ? { code: solution.code } : {}),
       title: redactor.text(solution.title),
@@ -258,7 +319,12 @@ export async function buildReport({ error, status, request, requestId, app, reda
       method: request.method,
       url: redactor.url(url.href, routePath ?? route?.path),
       headers: redactor.headers(request.headers, { referer: refererRoutePath }),
-      query: Object.fromEntries(Object.entries(query).map(([key, value]) => [key, redactor.isSensitiveQueryName(key) ? '[redacted]' : redactor.value(value)])),
+      query: Object.fromEntries(
+        Object.entries(query).map(([key, value]) => [
+          key,
+          redactor.isSensitiveQueryName(key) ? '[redacted]' : redactor.value(value),
+        ]),
+      ),
       body: redactor.value(parsedBody),
     },
     route: route && { ...route, params: redactor.value(route.params) },
@@ -286,8 +352,14 @@ export function framesOf(failure: Error, root: string, snippets: boolean): Stack
   // The stack was captured with the message as it was then; the end of that text, found by the message, is where the frames begin.
   const at = failure.message === '' ? -1 : stack.indexOf(failure.message);
   const header = failure.message === '' ? failure.name : undefined;
-  const body = at !== -1 ? stack.slice(at + failure.message.length) : header !== undefined && stack.startsWith(header) ? stack.slice(header.length) : stack;
+  const body =
+    at !== -1
+      ? stack.slice(at + failure.message.length)
+      : header !== undefined && stack.startsWith(header)
+        ? stack.slice(header.length)
+        : stack;
   const frames = parseStack(body, root);
+
   return snippets ? withSnippets(frames, SNIPPET_CONTEXT, root) : frames;
 }
 
@@ -310,5 +382,6 @@ function safePath(url: string): string {
 /** A path outside the app: from `node_modules/…` on, or relative to the app (a workspace package: `../../packages/…`). */
 function shorten(file: string, root: string): string {
   const at = file.lastIndexOf(`${sep}node_modules${sep}`);
+
   return at === -1 ? relative(root, file) : file.slice(at + 1);
 }

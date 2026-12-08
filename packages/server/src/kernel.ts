@@ -7,7 +7,20 @@ import { createSitemapEndpoints, sitemapRoutes } from './sitemap.ts';
 import { honoPath } from './route-pattern.ts';
 import { getRequestListener } from '@hono/node-server';
 import { randomUUID } from 'node:crypto';
-import { currentRequest, environment, EnvironmentConfig, ErrorReports, ErrorSolutions, Logger, outsideTransaction, Redactor, Translator, type Application, type Container, type CurrentRequest } from '@marmeon/core';
+import {
+  currentRequest,
+  environment,
+  EnvironmentConfig,
+  ErrorReports,
+  ErrorSolutions,
+  Logger,
+  outsideTransaction,
+  Redactor,
+  Translator,
+  type Application,
+  type Container,
+  type CurrentRequest,
+} from '@marmeon/core';
 import { environmentChecks, messageBase, runWithRequest, trace, withCode } from '@marmeon/core/internal';
 import { channels, type HttpRequestMessage, type PageSummary } from '@marmeon/core/diagnostics';
 import {
@@ -92,7 +105,15 @@ import { islandOpenedByItself, islandRefusalMessage, refuseIslandRequest } from 
 import { protocolGate } from './protocol-gate.ts';
 import { createProductionRenderer } from './production.ts';
 import { showedPackageDocument, unmarkPackageDocument } from './documents.ts';
-import { createResponseFactory, leaveForeignRedirect, toActionResponse, toLiveValidationResponse, toRegionResponse, type LayerBaseResult, type PageRenderer } from './render.ts';
+import {
+  createResponseFactory,
+  leaveForeignRedirect,
+  toActionResponse,
+  toLiveValidationResponse,
+  toRegionResponse,
+  type LayerBaseResult,
+  type PageRenderer,
+} from './render.ts';
 import { DevDocument } from './dev-document.ts';
 import { DevRequestRecorder } from './error-page/recorder-token.ts';
 import { devHosts, hostAllowed } from '@marmeon/core/dev';
@@ -150,13 +171,19 @@ const exceptions = channels.event('exception');
 
 const fetchSite = (request: Request) => {
   const site = request.headers.get('sec-fetch-site');
+
   return site === null ? {} : { fetchSite: site };
 };
 
 /** The class name of a route's action (`ShowUserController`) — none for a closure. */
 function controllerOf(route: RouteDefinition): string | undefined {
   const action = route.action as unknown;
-  return typeof action === 'function' && action.name !== '' && typeof (action as { prototype?: { handle?: unknown } }).prototype?.handle === 'function' ? action.name : undefined;
+
+  return typeof action === 'function' &&
+    action.name !== '' &&
+    typeof (action as { prototype?: { handle?: unknown } }).prototype?.handle === 'function'
+    ? action.name
+    : undefined;
 }
 
 /** The page request an island resolved in-process belongs to — what `handle` gives the island's request. */
@@ -174,7 +201,17 @@ interface IslandParent {
  * (the session's id, a remember-me token — only when the page's answer is private, that is, a kept session), the languages, the client and proxy headers.
  * Nothing that is about the page's own request (its body, `Purpose`, partial reloads).
  */
-const ISLAND_HEADERS = ['host', 'cookie', 'accept-language', 'user-agent', 'forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port'];
+const ISLAND_HEADERS = [
+  'host',
+  'cookie',
+  'accept-language',
+  'user-agent',
+  'forwarded',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-forwarded-port',
+];
 
 type OnTerminable = NonNullable<DispatchOptions['onTerminable']>;
 
@@ -200,14 +237,17 @@ export interface KernelConnection {
 }
 
 /** The bindings @hono/node-server hands the kernel for a connection; `remoteAddress()` reads them back. */
-const bindingsOf = (connection: KernelConnection | undefined) => (connection ? { incoming: { socket: { remoteAddress: connection.remoteAddress } } } : undefined);
+const bindingsOf = (connection: KernelConnection | undefined) =>
+  connection ? { incoming: { socket: { remoteAddress: connection.remoteAddress } } } : undefined;
 
 /** The Hono app behind each kernel: the server entry hands it the connection's bindings, which `fetch` does not take. */
 const engines = new WeakMap<HttpKernel, Hono>();
 
 function engineOf(kernel: HttpKernel): Hono {
   const engine = engines.get(kernel);
+
   if (!engine) throw new Error('Not a kernel created by createHttpKernel()');
+
   return engine;
 }
 
@@ -229,19 +269,28 @@ export function refuseUndecidedRoutes(application: Application): void {
   const duplicates = router.middlewareProblems();
   const pipelines = router.pipelineProblems();
   const started = router.startProblems();
+
   if (problems.length === 0 && duplicates.length === 0 && pipelines.length === 0 && started.length === 0) return;
   const redactor = application.container.has(Redactor) ? application.container.make(Redactor) : new Redactor();
   const path = (route: { path: string }) => redactor.path(route.path, route.path);
   const parts = [
     ...(problems.length > 0 ? [formatAccessProblems(problems, { path })] : []),
     ...(duplicates.length > 0
-      ? [withCode('H8', `Two middleware add the same key to the context:\n${duplicates.map((problem) => `  ${describeMiddlewareProblem(problem, path)}`).join('\n')}`)]
+      ? [
+          withCode(
+            'H8',
+            `Two middleware add the same key to the context:\n${duplicates.map((problem) => `  ${describeMiddlewareProblem(problem, path)}`).join('\n')}`,
+          ),
+        ]
       : []),
     // What a package refuses in a route's middleware list (a route that two guards claim): the finding names its own code, in the form `withCode` writes.
-    ...pipelines.map((problem) => `[marmeon:${problem.code}] ${problem.route.methods.join('|')} ${path(problem.route)}: ${problem.message}`),
+    ...pipelines.map(
+      (problem) => `[marmeon:${problem.code}] ${problem.route.methods.join('|')} ${path(problem.route)}: ${problem.message}`,
+    ),
     // What a package refuses that no route carries (a listener of a guard slot nobody bound).
     ...started.map((problem) => `[marmeon:${problem.code}] ${problem.message}`),
   ];
+
   throw new RouteAccessError(parts.join('\n\n'));
 }
 
@@ -256,28 +305,30 @@ export function refuseUndecidedRoutes(application: Application): void {
  *
  * A test builds one of its own from a test app's `application`: docs/testing.md#your-own-kernel.
  */
-export function createHttpKernel(
-  application: Application,
-  kernelOptions: KernelOptions = {},
-): HttpKernel {
+export function createHttpKernel(application: Application, kernelOptions: KernelOptions = {}): HttpKernel {
   if (Object.hasOwn(kernelOptions, 'islandTimeout')) {
     throw new TypeError('createHttpKernel(): `islandTimeout` was renamed `islandTimeoutMs` — the value stays milliseconds.');
   }
+
   if (Object.hasOwn(kernelOptions, 'version')) {
     throw new TypeError('createHttpKernel(): `version` was renamed `assetVersion` — it is still the asset version of the build.');
   }
+
   const {
     container = application.container,
     renderer,
     clientDir,
     debug = container.has(ServerConfig) ? container.make(ServerConfig).debug : false,
     maxBodyBytes = container.has(ServerConfig) ? container.make(ServerConfig).maxBodyBytes : undefined,
-    assetVersion = (container.has(ServerConfig) ? container.make(ServerConfig).assetVersion : undefined) ?? renderer?.version ?? null,
+    assetVersion = (container.has(ServerConfig) ? container.make(ServerConfig).assetVersion : undefined) ??
+      renderer?.version ??
+      null,
     ssr = container.has(ServerConfig) ? container.make(ServerConfig).ssr : true,
     strictReadOnly = !environment.isProtected(),
     islandTimeoutMs = 10_000,
     health = container.has(ServerConfig) ? container.make(ServerConfig).health : '/up',
   } = kernelOptions;
+
   // Before anything else is set up, so a refused start leaves nothing behind.
   refuseUndecidedRoutes(application);
   const router = application.container.make(Router);
@@ -287,6 +338,7 @@ export function createHttpKernel(
   const redactor = application.container.has(Redactor) ? application.container.make(Redactor) : new Redactor();
   // The locales a localized route can name (`@marmeon/i18n`); the start stops without them, and on a route they would shadow.
   const urlLocales = container.has(UrlLocales) ? container.make(UrlLocales) : undefined;
+
   // What the server answers besides routes, for `claimedBy`. The providers bound both at boot; bound again because the `health` option
   // may override the configuration, and an app may supply `UrlLocales` without `@marmeon/i18n`.
   if (urlLocales) router.bindUrlLocales(urlLocales);
@@ -295,10 +347,17 @@ export function createHttpKernel(
   // A route no request reaches, because an earlier one has its method and path: a warning in development, the start goes on.
   if (environment.isDevelopment()) {
     const conflicts = router.routeConflicts();
+
     if (conflicts.length > 0) {
-      logger.warn(withCode('H15', `${conflicts.length === 1 ? 'A route' : `${conflicts.length} routes`} never answer${conflicts.length === 1 ? 's' : ''}:\n${conflicts.map((conflict) => `  ${describeRouteConflict(conflict, (route) => redactor.path(route.path, route.path))}`).join('\n')}`));
+      logger.warn(
+        withCode(
+          'H15',
+          `${conflicts.length === 1 ? 'A route' : `${conflicts.length} routes`} never answer${conflicts.length === 1 ? 's' : ''}:\n${conflicts.map((conflict) => `  ${describeRouteConflict(conflict, (route) => redactor.path(route.path, route.path))}`).join('\n')}`,
+        ),
+      );
     }
   }
+
   // The routes marked with `.sitemap()`: the start stops here when their sitemap could not be written.
   const appUrl = container.has(ServerConfig) ? container.make(ServerConfig).appUrl : undefined;
   const listed = sitemapRoutes(router, appUrl, (route) => redactor.path(route.path, route.path));
@@ -306,7 +365,13 @@ export function createHttpKernel(
   const entryVersions =
     assetVersion === null || !renderer?.entryVersions
       ? undefined
-      : new Map([...renderer.entryVersions].map(([namespace, own]) => [namespace, assetVersion === (renderer.version ?? null) ? own : `${assetVersion}+${namespace}`]));
+      : new Map(
+          [...renderer.entryVersions].map(([namespace, own]) => [
+            namespace,
+            assetVersion === (renderer.version ?? null) ? own : `${assetVersion}+${namespace}`,
+          ]),
+        );
+
   container.instance(AssetVersion, { value: assetVersion, ...(entryVersions ? { others: [...entryVersions.values()] } : {}) });
   // SERVER_TRUSTED_PROXIES: only from these peers `X-Forwarded-For` sets the client's address and `X-Forwarded-Proto`/`-Host` the URL.
   const proxies = container.has(ServerConfig) ? container.make(ServerConfig).trustedProxies : [];
@@ -337,10 +402,14 @@ export function createHttpKernel(
    * gate, the session, the name in the log) must see the page, never the address, or the address would be a way round the route's own
    * rules. Read at every call, like the router reads the mode.
    */
-  const stands = (route: RouteDefinition): RouteDefinition => (route.generatedFrom !== undefined && router.unprefixedLocale !== undefined ? route.generatedFrom : route);
+  const stands = (route: RouteDefinition): RouteDefinition =>
+    route.generatedFrom !== undefined && router.unprefixedLocale !== undefined ? route.generatedFrom : route;
   /** Whether the route is an address without a prefix the path is not for: a path that starts with a locale belongs to that locale's own address. */
   const forLocale = (route: RouteDefinition, pathname: string): boolean =>
-    route.generatedFrom !== undefined && urlLocales !== undefined && router.unprefixedLocale !== undefined && namesLocaleSegment(pathname, urlLocales.supported);
+    route.generatedFrom !== undefined &&
+    urlLocales !== undefined &&
+    router.unprefixedLocale !== undefined &&
+    namesLocaleSegment(pathname, urlLocales.supported);
 
   /**
    * The route a URL of this app points to. Asks Hono's router what a GET for the path would reach: nothing runs, no
@@ -349,12 +418,15 @@ export function createHttpKernel(
   const routeAt = (target: URL): RouteDefinition | undefined => {
     const seen = getPath({ url: target.origin + target.pathname } as Request);
     const [handlers] = app.router.match('GET', seen);
+
     for (const [[handler]] of handlers) {
       const route = routeHandlers.get(handler);
+
       // The handler of an address hands such a path on (`next()`): the route behind it is not the one that answers. It decides by the
       // path Hono matched (`c.req.path`, decoded), the sitemap's by the same one.
       if (route && !forLocale(route, target.pathname) && !forFramework(route, seen)) return route;
     }
+
     return undefined;
   };
   /** {@link routeAt} for a URL given as the browser wrote it: one of another host, or an unparsable one, has no route. */
@@ -362,7 +434,9 @@ export function createHttpKernel(
     try {
       const own = new URL(request.url);
       const target = new URL(value, own);
+
       if (target.host !== (request.headers.get('host') ?? own.host)) return undefined;
+
       return routeAt(target);
     } catch {
       return undefined;
@@ -373,17 +447,24 @@ export function createHttpKernel(
    * asks for them. The address hands it on, as `claimedBy()` does for such a path.
    */
   const forFramework = (route: RouteDefinition, pathname: string): boolean =>
-    route.generatedFrom !== undefined && listed.length > 0 && router.unprefixedLocale !== undefined && (pathname === '/sitemap.xml' || pathname === '/robots.txt');
+    route.generatedFrom !== undefined &&
+    listed.length > 0 &&
+    router.unprefixedLocale !== undefined &&
+    (pathname === '/sitemap.xml' || pathname === '/robots.txt');
   /** The pattern of the route a URL points to — for masking a `Location` or `Referer` by it (`/invite/:code`). */
   const routePatternOf = (value: string, request: Request): string | undefined => routeFor(value, request)?.path;
   const startsSessions = new WeakMap<RouteDefinition, boolean>();
   /** Whether the route's chain — global and group middleware included — starts a session. */
   const startsSession = (route: RouteDefinition): boolean => {
     let starts = startsSessions.get(route);
+
     if (starts === undefined) {
-      starts = router.middlewareFor(route).some((middleware) => (middleware as { [SESSION_MIDDLEWARE]?: unknown })[SESSION_MIDDLEWARE] === true);
+      starts = router
+        .middlewareFor(route)
+        .some((middleware) => (middleware as { [SESSION_MIDDLEWARE]?: unknown })[SESSION_MIDDLEWARE] === true);
       startsSessions.set(route, starts);
     }
+
     return starts;
   };
   /** The client address of each request in flight — what an island resolved for it is from, too. */
@@ -408,53 +489,71 @@ export function createHttpKernel(
   const dispatchIsland = async (url: string, parent: IslandParent): Promise<RegionResult> => {
     const base = new URL(parent.request.url);
     const target = new URL(url, base);
+
     if (target.origin !== base.origin) {
       logger.error(`An island comes from this site, not from ${target.origin} (${redactor.text(url)})`);
+
       return { status: 'exception', failure: {} };
     }
+
     // A path, as the page names it (`router.url()`): not a full URL, and not a path the parser folds into another host.
     if (sitePath(url) === undefined) {
       logger.error(`An island is the path of a route of this site (${redactor.text(url)})`);
+
       return { status: 'exception', failure: {} };
     }
+
     // Only a route whose controller answers with `island()` is an island. Decided here too — before the session decision below,
     // which would hand any route to the browser — and before the request is made; the kernel's route handler refuses it as well.
     // The target was checked against the page's own URL above; the page's `Host` header may differ from it behind a proxy.
     const found = routeAt(target);
     // The address of an island's route without a prefix is the island's route: its action and its middleware are the page's.
     const route = found && stands(found);
+
     if (route === undefined || !isIslandAction(route.action)) {
       // This adds no line outside debugging (whoever steers the `href` could fill the log); the page's renderer logs the
       // failed island as for any other, and the answer is the unknown path's.
       if (!showsDebug(parent.request)) return { status: 'exception', failure: { status: 404 } };
       const message = redactor.text(islandRefusalMessage('GET', target.pathname, route));
+
       logger.error(message);
+
       return { status: 'exception', failure: { status: 404, message } };
     }
+
     // A page without a session may be kept by a shared cache and handed to every visitor: an island whose route starts the
     // session then loads in the browser (decided before anything runs, so nothing runs twice). A page with a session, even a
     // guest's, lets such an island adopt it: it needs no cookie.
     const pageHasSession = parent.scope.has(PageSession) && parent.scope.make(PageSession).started();
+
     if (!pageHasSession) {
       if (startsSession(route)) {
         const pageRoute = matched.get(parent.request);
+
         if (debug && pageRoute && sharedCacheWarnings.first(`island ${pageRoute.path} ${route.path}`)) {
-          logger.warn(`The island ${route.path} on ${pageRoute.path} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`);
+          logger.warn(
+            `The island ${route.path} on ${pageRoute.path} loads in the browser: its route starts the session and the page does not. A page without the session may be kept by a shared cache (docs/deferred-props.md#how-islands-load).`,
+          );
         }
+
         return { status: 'browser' };
       }
     }
+
     // The cookies go to an island only when the page's answer is already private (a kept session marked it before the route
     // ran): the island's output lands in a document a shared cache may store for everyone, and a guest's page is not private.
     // Every other island runs without them — also when the mark is missing (an app's own cookie auth, a wrapper around
     // StartSession), where it renders as for a guest.
     const sharesCookies = parent.scope.make(CookieJar).markedPrivate;
     const headers = new Headers(protocolHeaders());
+
     for (const name of ISLAND_HEADERS) {
       if (name === 'cookie' && !sharesCookies) continue;
       const value = parent.request.headers.get(name);
+
       if (value !== null) headers.set(name, value);
     }
+
     headers.set(REGION_HEADER, 'island');
     if (assetVersion) headers.set(VERSION_HEADER, assetVersion);
     if (parent.entry) headers.set(ENTRY_HEADER, parent.entry);
@@ -462,16 +561,33 @@ export function createHttpKernel(
     const timeout = AbortSignal.timeout(islandTimeoutMs);
     const signal = AbortSignal.any([parent.request.signal, timeout]);
     const request = new Request(target, { method: 'GET', headers, signal });
-    const timedOut = new Promise<'timeout'>((resolve) => timeout.addEventListener('abort', () => resolve('timeout'), { once: true }));
+    const timedOut = new Promise<'timeout'>((resolve) =>
+      timeout.addEventListener('abort', () => resolve('timeout'), { once: true }),
+    );
+
     try {
       const response = await Promise.race([app.fetch(request, { parent }), timedOut]);
+
       if (response === 'timeout') {
-        logger.error(`The island ${redactor.text(`${target.pathname}${target.search}`)} took longer than ${islandTimeoutMs} ms — it shows its error`);
-        return { status: 'exception', failure: { status: 504, ...(showsDebug(parent.request) ? { message: `The island took longer than ${islandTimeoutMs} ms.` } : {}) } };
+        logger.error(
+          `The island ${redactor.text(`${target.pathname}${target.search}`)} took longer than ${islandTimeoutMs} ms — it shows its error`,
+        );
+
+        return {
+          status: 'exception',
+          failure: {
+            status: 504,
+            ...(showsDebug(parent.request) ? { message: `The island took longer than ${islandTimeoutMs} ms.` } : {}),
+          },
+        };
       }
+
       return await regionResultOf(response);
     } catch (error) {
-      logger.error(`Resolving the island ${redactor.text(`${target.pathname}${target.search}`)} failed`, { exception: redactor.text(String(error)) });
+      logger.error(`Resolving the island ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+        exception: redactor.text(String(error)),
+      });
+
       return { status: 'exception', failure: {} };
     }
   };
@@ -485,21 +601,28 @@ export function createHttpKernel(
   const dispatchLayerBase = async (url: string, parent: IslandParent): Promise<LayerBaseResult> => {
     const origin = new URL(parent.request.url);
     const target = new URL(url, origin);
+
     if (target.origin !== origin.origin) return { status: 'unavailable', httpStatus: 400 };
     const headers = new Headers(protocolHeaders());
+
     for (const name of ISLAND_HEADERS) {
       const value = parent.request.headers.get(name);
+
       if (value !== null) headers.set(name, value);
     }
+
     headers.set(REGION_HEADER, 'layer');
     if (assetVersion) headers.set(VERSION_HEADER, assetVersion);
     if (parent.entry) headers.set(ENTRY_HEADER, parent.entry);
     if (parent.requestId) headers.set('x-request-id', parent.requestId);
     const request = new Request(target, { method: 'GET', headers, signal: parent.request.signal });
+
     try {
       const response = await app.fetch(request, { parent });
+
       if (response.status === 200 && speaksProtocol(response.headers)) {
         const page: unknown = await response.json();
+
         if (!isPageObject(page)) return { status: 'unavailable', httpStatus: 500 };
         // `deepLink` waits for the base before the page's response exists, so this mark still reaches the headers: the
         // page's document then carries what the base rendered for this visitor and must not be kept by a shared cache.
@@ -507,12 +630,18 @@ export function createHttpKernel(
           parent.scope.make(CookieJar).markPrivate();
           privateByBase.add(parent.request);
         }
+
         return { status: 'page', page: page as PageObject };
       }
+
       await response.body?.cancel();
+
       return { status: 'unavailable', httpStatus: response.status };
     } catch (error) {
-      logger.error(`Resolving the layer base ${redactor.text(`${target.pathname}${target.search}`)} failed`, { exception: redactor.text(String(error)) });
+      logger.error(`Resolving the layer base ${redactor.text(`${target.pathname}${target.search}`)} failed`, {
+        exception: redactor.text(String(error)),
+      });
+
       return { status: 'unavailable', httpStatus: 500 };
     }
   };
@@ -543,10 +672,16 @@ export function createHttpKernel(
     if (typeof error === 'object' && error !== null && reported.get(failed)?.has(error)) return;
     const route = matched.get(failed);
     const { pathname } = new URL(failed.url);
+
     if (typeof error === 'object' && error !== null) reported.set(failed, (reported.get(failed) ?? new WeakSet()).add(error));
     container.make(ErrorReports).report(error, {
       source: 'request',
-      context: { method: failed.method, route: (route && stands(route).routeName) ?? '', path: redactor.url(pathname, route?.path ?? refusedBy.get(failed)), ...(phase ? { phase } : {}) },
+      context: {
+        method: failed.method,
+        route: (route && stands(route).routeName) ?? '',
+        path: redactor.url(pathname, route?.path ?? refusedBy.get(failed)),
+        ...(phase ? { phase } : {}),
+      },
       // Late work logs its own line (the caller's); a request error logs here.
       ...(phase ? { log: false as const } : {}),
     });
@@ -561,11 +696,16 @@ export function createHttpKernel(
       // An exception handler from before reporters: its `report()` is not called any more, which TypeScript does not say.
       if (!warnedAboutReport && typeof (handler as { report?: unknown }).report === 'function') {
         warnedAboutReport = true;
-        logger.warn('The ExceptionHandler has a report() method, which is not called any more: move it into an error reporter (static errorReporters of a service provider, docs/errors.md#reporting).');
+        logger.warn(
+          'The ExceptionHandler has a report() method, which is not called any more: move it into an error reporter (static errorReporters of a service provider, docs/errors.md#reporting).',
+        );
       }
+
       giveToReporters(error, failed);
     } catch (failure) {
-      logger.warn('Reporting an error failed', { exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error') });
+      logger.warn('Reporting an error failed', {
+        exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
+      });
     }
   };
 
@@ -577,33 +717,61 @@ export function createHttpKernel(
     try {
       giveToReporters(error, request, phase);
     } catch (failure) {
-      logger.warn('Reporting an error failed', { exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error') });
+      logger.warn('Reporting an error failed', {
+        exception: redactor.text(failure instanceof Error ? failure.message : 'Unprintable error'),
+      });
     }
   };
 
   const renderError = async (error: unknown, failed: Request, scope?: Container): Promise<Response> => {
     if (exceptions.hasSubscribers) {
-      const status = error instanceof HttpError && isResponseStatus(error.status) ? error.status : error instanceof ValidationError ? 422 : 500;
+      const status =
+        error instanceof HttpError && isResponseStatus(error.status)
+          ? error.status
+          : error instanceof ValidationError
+            ? 422
+            : 500;
       const routePath = matched.get(failed)?.path;
-      exceptions.publish({ ...messageBase(application), error, status, method: failed.method, path: new URL(failed.url).pathname, host: failed.headers.get('host') ?? new URL(failed.url).host, ...(routePath === undefined ? {} : { routePath }), ...fetchSite(failed) });
+
+      exceptions.publish({
+        ...messageBase(application),
+        error,
+        status,
+        method: failed.method,
+        path: new URL(failed.url).pathname,
+        host: failed.headers.get('host') ?? new URL(failed.url).host,
+        ...(routePath === undefined ? {} : { routePath }),
+        ...fetchSite(failed),
+      });
     }
+
     const handler = container.make(ExceptionHandler);
+
     // The handler's answer replaces whatever was rendered before the failure: a package document made earlier is not it. An error page that
     // is one marks the request again while it renders.
     if (scope?.has(RequestNonce)) unmarkPackageDocument(scope.make(RequestNonce));
     if (isLiveValidation(failed)) return renderLiveValidationError(handler, error, failed, scope);
     // An upload is answered as JSON whatever it accepts — never back to a form with flashed errors (it is read-only).
-    const request = failed.headers.has(UPLOAD_HEADER) ? new Request(failed.url, { method: failed.method, headers: { ...Object.fromEntries(failed.headers), accept: 'application/json' } }) : failed;
+    const request = failed.headers.has(UPLOAD_HEADER)
+      ? new Request(failed.url, {
+          method: failed.method,
+          headers: { ...Object.fromEntries(failed.headers), accept: 'application/json' },
+        })
+      : failed;
+
     reportError(error, failed, handler);
     if (regionOf(request) === 'island') return renderRegionError(handler, error, request, scope);
     try {
       // In the request's language, when a translator is bound (@marmeon/i18n) — the error page, its title, validation messages.
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
       const result = handler.render(error, request, { debug: showsDebug(failed), translator });
+
       if (showsDebug(failed)) {
         const developed = await developmentError(error, result, failed, request);
+
         if (developed) return developed;
       }
+
       return await toResponse(result, { request }, scope);
     } catch (failure) {
       // Building the error page failed too — most likely a shared prop (the database is down). Once more without
@@ -626,26 +794,49 @@ export function createHttpKernel(
    * what broke); for a JSON error with exception details, the same JSON plus the first `solution`. Undefined otherwise —
    * an app's own handler answer, a 4xx, an action or an upload keep theirs. The page's code is loaded here, never in production.
    */
-  const developmentError = async (error: unknown, result: unknown, failed: Request, request: Request): Promise<Response | undefined> => {
+  const developmentError = async (
+    error: unknown,
+    result: unknown,
+    failed: Request,
+    request: Request,
+  ): Promise<Response | undefined> => {
     try {
       const solutions = application.container.has(ErrorSolutions) ? application.container.make(ErrorSolutions) : undefined;
+
       if (isResponse(result)) {
         if (result.status < 500 || !result.headers.get('content-type')?.includes('json')) return undefined;
         const [solution] = (await solutions?.find(error, { app: application })) ?? [];
+
         if (!solution) return undefined;
         const body = (await result.clone().json()) as Record<string, unknown>;
-        const shown = { title: redactor.text(solution.title), text: redactor.text(solution.text), ...(solution.command ? { command: redactor.text(solution.command) } : {}), ...(solution.docs ? { docs: solution.docs } : {}) };
+        const shown = {
+          title: redactor.text(solution.title),
+          text: redactor.text(solution.text),
+          ...(solution.command ? { command: redactor.text(solution.command) } : {}),
+          ...(solution.docs ? { docs: solution.docs } : {}),
+        };
         // The body is serialised again: the length and the encoding of the one rendered no longer describe it.
         const headers = new Headers(result.headers);
+
         for (const name of ['content-length', 'content-encoding', 'transfer-encoding']) headers.delete(name);
+
         return Response.json({ ...body, solution: shown }, { status: result.status, headers });
       }
-      if (!isViewResult(result) || result.component !== ERROR_PAGE || result.status < 500 || isActionRequest(request) || request.headers.has(UPLOAD_HEADER)) return undefined;
+
+      if (
+        !isViewResult(result) ||
+        result.component !== ERROR_PAGE ||
+        result.status < 500 ||
+        isActionRequest(request) ||
+        request.headers.has(UPLOAD_HEADER)
+      )
+        return undefined;
       const info = currentRequest();
       const shown = matched.get(failed);
       const route = shown && stands(shown);
       const state = states.get(failed);
       const { errorPageResponse } = await import('./error-page/index.ts');
+
       return await errorPageResponse(
         {
           error,
@@ -676,7 +867,10 @@ export function createHttpKernel(
         result.headers,
       );
     } catch (failure) {
-      logger.error('Rendering the development error page failed', { exception: redactor.text(failure instanceof Error ? (failure.stack ?? failure.message) : String(failure)) });
+      logger.error('Rendering the development error page failed', {
+        exception: redactor.text(failure instanceof Error ? (failure.stack ?? failure.message) : String(failure)),
+      });
+
       return undefined;
     }
   };
@@ -689,44 +883,75 @@ export function createHttpKernel(
     try {
       const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
       // Never back to a form with the errors flashed (that would write the session): the island has no form.
-      const result = error instanceof ValidationError ? Response.json({ message: error.message }, { status: 422 }) : handler.render(error, request, { debug: showsDebug(request), translator });
+      const result =
+        error instanceof ValidationError
+          ? Response.json({ message: error.message }, { status: 422 })
+          : handler.render(error, request, { debug: showsDebug(request), translator });
+
       if (isResponse(result)) return result;
-      if (isViewResult(result)) return Response.json(result.props, { status: isResponseStatus(result.status) ? result.status : 500, headers: result.headers });
+      if (isViewResult(result))
+        return Response.json(result.props, {
+          status: isResponseStatus(result.status) ? result.status : 500,
+          headers: result.headers,
+        });
     } catch (failure) {
       logger.error('Rendering the error of an island failed', { exception: redactor.text(String(failure)) });
     }
-    return Response.json({ message: 'Server Error' }, { status: error instanceof HttpError && isResponseStatus(error.status) ? error.status : 500 });
+
+    return Response.json(
+      { message: 'Server Error' },
+      { status: error instanceof HttpError && isResponseStatus(error.status) ? error.status : 500 },
+    );
   };
 
   /**
    * What a live validation answers when it does not pass: `422` with the named fields' errors in the request's language —
    * JSON, never a page and never back to the form (that would write the session) — or the failure (403, 419, 429, …) as JSON.
    */
-  const renderLiveValidationError = (handler: ExceptionHandler, error: unknown, request: Request, scope?: Container): Response => {
+  const renderLiveValidationError = (
+    handler: ExceptionHandler,
+    error: unknown,
+    request: Request,
+    scope?: Container,
+  ): Response => {
     const translator = scope?.has(Translator) ? scope.make(Translator) : undefined;
+
     if (error instanceof ValidationError) {
       const { message, errors } = translator ? error.translate(translator) : error;
-      return Response.json({ message, errors }, { status: 422, headers: { [VALIDATED_HEADER]: (liveValidationFields(request) ?? []).join(',') } });
+
+      return Response.json(
+        { message, errors },
+        { status: 422, headers: { [VALIDATED_HEADER]: (liveValidationFields(request) ?? []).join(',') } },
+      );
     }
+
     reportError(error, request, handler);
+
     return renderRegionError(handler, error, request, scope);
   };
 
   // Middleware that needs what the app defines while it boots (a named rate limiter) says so now, not at its first request:
   // a class's method under the internal start-check symbol runs once, for the first route that uses it.
   const verified = new Set<unknown>();
+
   for (const route of router.routes) {
     for (const middleware of router.middlewareFor(route)) {
       const verify = typeof middleware === 'function' ? (middleware as { [START_CHECK]?: unknown })[START_CHECK] : undefined;
+
       if (typeof verify !== 'function' || verified.has(middleware)) continue;
       verified.add(middleware);
-      (verify as (container: Container, route: string) => void).call(middleware, container, `${route.methods.join('|')} ${route.path}`);
+      (verify as (container: Container, route: string) => void).call(
+        middleware,
+        container,
+        `${route.methods.join('|')} ${route.path}`,
+      );
     }
   }
 
   // Health: answered first — before the request id, the log line, the request channel and every middleware group.
   if (health !== false) {
     const endpoints = createHealthEndpoints(application, container, { path: health, debug, hosts });
+
     checkHealthPaths(endpoints, router.routes);
     app.get(endpoints.path, () => endpoints.live());
     app.get(endpoints.readyPath, (c) => endpoints.ready(c.req.raw));
@@ -737,6 +962,7 @@ export function createHttpKernel(
     const requestId = header && REQUEST_ID.test(header) ? header : randomUUID();
     const started = performance.now();
     const info: CurrentRequest = { requestId };
+
     timing?.begin(info);
     recorder?.begin(info);
 
@@ -748,8 +974,15 @@ export function createHttpKernel(
         if (logger.enabled?.('info') === false) return;
         const definition = matched.get(c.req.raw);
         const route = definition && stands(definition).routeName;
-        logger.info(`${c.req.method} ${redactor.path(c.req.path, definition?.path ?? refusedBy.get(c.req.raw))} ${c.res.status}`, route === undefined ? { ms: Math.round(performance.now() - started) } : { route, ms: Math.round(performance.now() - started) });
+
+        logger.info(
+          `${c.req.method} ${redactor.path(c.req.path, definition?.path ?? refusedBy.get(c.req.raw))} ${c.res.status}`,
+          route === undefined
+            ? { ms: Math.round(performance.now() - started) }
+            : { route, ms: Math.round(performance.now() - started) },
+        );
       };
+
       // Traced only while something listens: otherwise no message is built at all.
       if (requests.hasSubscribers) await traceRequest(c.req.raw, requestId, c.env, run, () => c.res);
       else await run();
@@ -762,18 +995,27 @@ export function createHttpKernel(
     // copy below, which takes the body over.
     const dropped = c.req.raw.method === 'HEAD' ? (c.res.body as (ReadableStream & { [RELEASABLE]?: boolean }) | null) : null;
     const response = editableResponse(c.res);
+
     if (response !== c.res) {
       c.res = undefined;
       c.res = response;
     }
+
     if (dropped?.[RELEASABLE]) void dropped.cancel().catch(() => {});
     response.headers.set('x-request-id', requestId);
     const serverTiming = timing?.header(info, performance.now() - started);
+
     if (serverTiming) response.headers.set('server-timing', serverTiming);
   });
 
   /** One request on the `http.request` channel — with the route and controller it matched, and its status. */
-  const traceRequest = (request: Request, requestId: string, env: unknown, next: () => Promise<void>, response: () => Response): Promise<void> => {
+  const traceRequest = (
+    request: Request,
+    requestId: string,
+    env: unknown,
+    next: () => Promise<void>,
+    response: () => Response,
+  ): Promise<void> => {
     const region = regionOf(request);
     const message: HttpRequestMessage = {
       ...messageBase(application),
@@ -787,31 +1029,48 @@ export function createHttpKernel(
     };
     const referer = request.headers.get('referer');
     const refererRoutePath = referer ? routePatternOf(referer, request) : undefined;
+
     if (refererRoutePath !== undefined) message.refererRoutePath = refererRoutePath;
+
     return trace(requests, message, next, (ended) => {
       const address = matched.get(request);
+
       if (address) {
         const route = stands(address);
         const name = route.routeName;
         const controller = controllerOf(route);
+
         if (name !== undefined) ended.route = name;
         ended.routePath = address.path;
         if (controller !== undefined) ended.controller = controller;
       }
+
       const answer = response();
+
       ended.status = answer.status;
       // Where it sends the browser: a redirect, or the protocol's full reload (409 + x-marmeon-location) — not a failure.
-      const location = answer.status === 409 ? answer.headers.get(LOCATION_HEADER) : answer.status >= 300 && answer.status < 400 ? answer.headers.get('location') : null;
+      const location =
+        answer.status === 409
+          ? answer.headers.get(LOCATION_HEADER)
+          : answer.status >= 300 && answer.status < 400
+            ? answer.headers.get('location')
+            : null;
+
       if (location) {
         ended.location = location;
         const locationRoutePath = routePatternOf(location, request);
+
         if (locationRoutePath !== undefined) ended.locationRoutePath = locationRoutePath;
       }
+
       const reload = answer.status === 409 && location ? answer.headers.get(RELOAD_HEADER) : null;
+
       if (reload) ended.reload = reload;
       const page = pages.get(request);
+
       if (page) ended.page = page;
       const input = states.get(request)?.inputRead?.();
+
       if (input) ended.input = input;
     });
   };
@@ -834,11 +1093,19 @@ export function createHttpKernel(
     const scope = container.createScope();
     // An island resolved in-process is from where its page's request is from.
     const ip = parent ? addresses.get(parent.request) : clientIp(remote, request.headers.get('x-forwarded-for'), forwardedTrust);
+
     addresses.set(request, ip);
     // The response's CSP nonce: made only when a document needs it — the same for the header, React and the template.
     const nonce = new RequestNonce();
+
     scope.instance(RequestNonce, nonce);
-    const state = createRequestState(request, { maxBodyBytes, ip, nonce, ...(cookieDefaults ? { cookies: cookieDefaults } : {}) });
+    const state = createRequestState(request, {
+      maxBodyBytes,
+      ip,
+      nonce,
+      ...(cookieDefaults ? { cookies: cookieDefaults } : {}),
+    });
+
     if (debug || requests.hasSubscribers) states.set(request, state);
     scope.instance(CookieJar, state.cookies); // injectable per request
     scope.instance(IncomingRequest, request); // which tab sent it (`x-marmeon-connection`), for the live Broadcaster
@@ -872,42 +1139,47 @@ export function createHttpKernel(
     const epoch = routePath === SESSION_PATH;
     const readOnly = scope.has(ReadOnly) ? scope.make(ReadOnly) : undefined;
     const shownPath = redactor.text(new URL(request.url).pathname);
+
     if ((island || parent || live || upload || stream || epoch) && readOnly) {
       const reason = live
         ? `a live validation (${request.method} ${shownPath})`
         : epoch
           ? `the session's epoch (${request.method} ${shownPath})`
           : upload
-          ? `an upload (${request.method} ${shownPath})`
-          : stream
-            ? `an event stream (${request.method} ${shownPath})`
-            : island
-              ? `an island request (${request.method} ${shownPath})`
-              : `a layer's base, resolved for its deep link (${request.method} ${shownPath})`;
+            ? `an upload (${request.method} ${shownPath})`
+            : stream
+              ? `an event stream (${request.method} ${shownPath})`
+              : island
+                ? `an island request (${request.method} ${shownPath})`
+                : `a layer's base, resolved for its deep link (${request.method} ${shownPath})`;
       const rule = live
         ? 'a live validation is read-only — it checks the input and changes nothing: no session, cookies or flash data, no work after the response. Middleware with side effects skips them for it.'
         : epoch
           ? "the session's epoch is read-only — a tab asks it when it becomes visible: no session, cookies or flash data, no work after the response."
           : upload
-          ? 'an upload is read-only — it stores a file beside the page: no session, cookies or flash data, no work after the response.'
-          : stream
-            ? 'an event stream is read-only — it stays open beside the page and only listens: no session, cookies or flash data, no work after the response.'
-            : island
-              ? undefined
-              : "a layer's base is read-only — it renders under the layer for its deep link, beside the layer's own request: it cannot change the session, cookies or flash data, nor defer work after the response. Do that in the layer's own route or an action.";
+            ? 'an upload is read-only — it stores a file beside the page: no session, cookies or flash data, no work after the response.'
+            : stream
+              ? 'an event stream is read-only — it stays open beside the page and only listens: no session, cookies or flash data, no work after the response.'
+              : island
+                ? undefined
+                : "a layer's base is read-only — it renders under the layer for its deep link, beside the layer's own request: it cannot change the session, cookies or flash data, nor defer work after the response. Do that in the layer's own route or an action.";
+
       readOnly.engage({ reason, strict: strictReadOnly, report: (message) => logger.error(message), ...(rule ? { rule } : {}) });
       state.cookies.lock((what) => readOnly.permit(what));
       if (scope.has(AfterResponse)) scope.make(AfterResponse).lock((what) => readOnly.permit(what));
     }
+
     // Resolved while its page renders: its session is a copy of the page request's (`StartSession`).
     if (parent && scope.has(ParentRequest)) scope.make(ParentRequest).adopt(parent.request, parent.scope);
 
     let response: Response;
+
     try {
       response = await run(scope, state, (handler, ctx) => terminable.push([handler, ctx]));
     } catch (error) {
       response = await renderError(error, request, scope);
     }
+
     // Redirects, 401 and 403 of an island become its fallback — never a navigation of the page.
     if (island) response = await toRegionResponse(response);
     // A live validation's answer is never cached, and a redirect of its route (a guest-only page) is reported, not followed.
@@ -918,28 +1190,40 @@ export function createHttpKernel(
     else if (isVisit(request.headers) || upload) response = await leaveForeignRedirect(response, request);
     // A package's document without a policy of its own — after every middleware, so a route group's or the app's policy came first and stays.
     let defaulted = false;
+
     if (showedPackageDocument(nonce)) response = withDefaultPolicy(response, nonce.value, () => void (defaulted = true));
     // Cookies queued during the request reach the client whatever the outcome.
     let final = await withQueuedCookies(response, state.cookies);
     // An answer that sets a cookie is one person's: a shared cache that stored it would hand the cookie to the next visitor.
     // The same for the answer of a session, which carries its data (CSRF token, flash data, who is signed in) with or without a cookie.
     const session = state.cookies.markedPrivate;
+
     if (parent) privateAnswers.set(request, session);
     if (session || final.headers.has('set-cookie')) {
       const kept = keepFromSharedCaches(final);
+
       final = kept.response;
       const route = matched.get(request);
       const label = route && (route.routeName ?? `${request.method} ${route.path}`);
+
       if (kept.outcome === 'downgraded' && route && label && sharedCacheWarnings.first(label)) {
-        logger.warn(privateByBase.has(request)
-          ? `${request.method} ${route.path} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
-          : `${request.method} ${route.path} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`);
+        logger.warn(
+          privateByBase.has(request)
+            ? `${request.method} ${route.path} asks shared caches to keep its answer, but its layer's base belongs to a session or is private, so the deep link is sent as private. Drop public, or make the base's answer shareable.`
+            : `${request.method} ${route.path} asks shared caches to keep its answer, but the answer ${session ? 'belongs to a session' : 'sets a cookie'}, so it is sent as private. Serve the route without the session (a group without StartSession), or drop public.`,
+        );
       }
     }
 
     // Against the answer as it leaves: one made private above is no risk for a nonce.
     if (defaulted) {
-      warnIfSharedNonce(logger, packageCacheWarned, matched.get(request)?.path ?? new URL(request.url).pathname, final, "Keep the document private (no cacheControl('public …')), or give its route group a contentSecurityPolicy() without NONCE.");
+      warnIfSharedNonce(
+        logger,
+        packageCacheWarned,
+        matched.get(request)?.path ?? new URL(request.url).pathname,
+        final,
+        "Keep the document private (no cacheControl('public …')), or give its route group a contentSecurityPolicy() without NONCE.",
+      );
     }
 
     if (terminable.length > 0) {
@@ -955,11 +1239,14 @@ export function createHttpKernel(
             reportLate(error, request, 'terminate');
           },
         );
+
       pending.add(task);
       void task.finally(() => pending.delete(task));
     }
+
     // `afterResponse.defer(…)` work: also after the response, one task after the other.
     const deferred = scope.has(AfterResponse) ? scope.make(AfterResponse).take() : [];
+
     // The headers are out (the session saved, its cookie set): what still runs in this request — a server-rendered page
     // streams on, computing its deferred props — cannot change the session, cookies or work after the response.
     if (!island && !parent && readOnly) {
@@ -972,6 +1259,7 @@ export function createHttpKernel(
       state.cookies.lock((what) => readOnly.permit(what));
       if (scope.has(AfterResponse)) scope.make(AfterResponse).lock((what) => readOnly.permit(what));
     }
+
     if (scope.has(ResponseLifecycle)) scope.make(ResponseLifecycle).markHeadersSent();
     if (deferred.length > 0) {
       const task = new Promise<void>((resolve) => setImmediate(resolve)).then(async () => {
@@ -980,14 +1268,18 @@ export function createHttpKernel(
             // A boundary: deferred work runs outside of any transaction, also one still open around this request.
             await outsideTransaction(work);
           } catch (error) {
-            logger.error('Deferred work failed', { exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)) });
+            logger.error('Deferred work failed', {
+              exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+            });
             reportLate(error, request, 'after-response');
           }
         }
       });
+
       pending.add(task);
       void task.finally(() => pending.delete(task));
     }
+
     return final;
   };
 
@@ -998,13 +1290,16 @@ export function createHttpKernel(
   // Unknown paths still pass the global middleware, then end in the exception handler's 404 — an island's request excepted, see refuseIslandRequest.
   const notFound = async (c: Context) =>
     (await refuseIslandRequest(c.req.raw, undefined, showsDebug(c.req.raw), refuseWith(c.req.raw))) ??
-    handle(c.req.raw, remoteAddress(c.env), (scope, state, onTerminable) =>
-      router.dispatchNotFound(c.req.raw, {
-        resolve: (Class) => scope.make(Class),
-        state,
-        onTerminable,
-        onError: (error) => renderError(error, c.req.raw, scope),
-      }),
+    handle(
+      c.req.raw,
+      remoteAddress(c.env),
+      (scope, state, onTerminable) =>
+        router.dispatchNotFound(c.req.raw, {
+          resolve: (Class) => scope.make(Class),
+          state,
+          onTerminable,
+          onError: (error) => renderError(error, c.req.raw, scope),
+        }),
       islandParent(c.env),
     );
 
@@ -1016,42 +1311,63 @@ export function createHttpKernel(
       // Before the route's middleware, the global ones included: see refuseIslandRequest. What the request is called is the route's
       // (the page behind an address), what it is matched by is the address's own pattern (`refusedBy`, `matched`).
       const page = stands(route);
+
       refusedBy.set(c.req.raw, route.path);
       const refused = await refuseIslandRequest(c.req.raw, page, showsDebug(c.req.raw), refuseWith(c.req.raw));
+
       if (refused) return refused;
       // An island's route opened by itself: the global middleware, then a 404 like an unknown path — see islandOpenedByItself.
       const byItself = islandOpenedByItself(c.req.raw, page, showsDebug(c.req.raw));
+
       if (byItself) {
-        return handle(c.req.raw, remoteAddress(c.env), (scope, state, onTerminable) =>
-          router.dispatchGlobal(c.req.raw, () => Promise.reject(new HttpError(404, byItself.message === undefined ? undefined : redactor.text(byItself.message))), {
-            resolve: (Class) => scope.make(Class),
-            state,
-            onTerminable,
-            onError: (error) => renderError(error, c.req.raw, scope),
-          }),
+        return handle(
+          c.req.raw,
+          remoteAddress(c.env),
+          (scope, state, onTerminable) =>
+            router.dispatchGlobal(
+              c.req.raw,
+              () =>
+                Promise.reject(new HttpError(404, byItself.message === undefined ? undefined : redactor.text(byItself.message))),
+              {
+                resolve: (Class) => scope.make(Class),
+                state,
+                onTerminable,
+                onError: (error) => renderError(error, c.req.raw, scope),
+              },
+            ),
           islandParent(c.env),
         );
       }
+
       matched.set(c.req.raw, route);
       if (debug) parameters.set(c.req.raw, c.req.param());
-      return handle(c.req.raw, remoteAddress(c.env), (scope, state, onTerminable) =>
-        router.dispatch(
-          route,
-          { request: c.req.raw, params: c.req.param() },
-          {
-            toResponse: (result, ctx) => toResponse(result, ctx, scope),
-            resolve: (Class) => scope.make(Class),
-            state,
-            onTerminable,
-            onError: (error) => renderError(error, c.req.raw, scope),
-            urlLocales,
-          },
-        ),
+
+      return handle(
+        c.req.raw,
+        remoteAddress(c.env),
+        (scope, state, onTerminable) =>
+          router.dispatch(
+            route,
+            { request: c.req.raw, params: c.req.param() },
+            {
+              toResponse: (result, ctx) => toResponse(result, ctx, scope),
+              resolve: (Class) => scope.make(Class),
+              state,
+              onTerminable,
+              onError: (error) => renderError(error, c.req.raw, scope),
+              urlLocales,
+            },
+          ),
         islandParent(c.env),
       );
     };
+
     routeHandlers.set(handler, route);
-    app.on([...route.methods], honoPath(route.localized && urlLocales ? localizedPath(route.path, urlLocales.supported) : route.path), handler);
+    app.on(
+      [...route.methods],
+      honoPath(route.localized && urlLocales ? localizedPath(route.path, urlLocales.supported) : route.path),
+      handler,
+    );
   };
 
   // The framework's routes first, then a guard, then the app's: a path under `/_marmeon/` that no framework route answered
@@ -1060,6 +1376,7 @@ export function createHttpKernel(
   // With a locale without a prefix its address is a page like the others: it stands in `registrationOrder` behind its route and is registered there.
   const withAddresses = router.unprefixedLocale !== undefined;
   const ordered = router.registrationOrder;
+
   for (const route of ordered) if (router.isFrameworkRoute(route)) register(route);
   app.all('*', (c, next) => (router.isReservedPath(c.req.path) ? notFound(c) : next()));
   for (const route of ordered) if (!router.isFrameworkRoute(route) && (withAddresses || !route.generatedFrom)) register(route);
@@ -1074,6 +1391,7 @@ export function createHttpKernel(
       if (router.claimedBy(path) !== undefined) return true;
       // The address without a locale of a localized fallback answers that path: still the route's own.
       const answering = router.fallbackFor(path);
+
       return answering !== route && answering?.generatedFrom !== route;
     };
     // The address without a prefix of any localized route: taken when something other than the route itself answers it (an earlier route, the
@@ -1081,30 +1399,57 @@ export function createHttpKernel(
     const claimedAddress = (route: RouteDefinition, path: string): boolean => {
       if (router.isFallback(route)) return claimed(route, path);
       const claim = router.claimedBy(path);
+
       return claim !== undefined && !(claim.by === 'route' && claim.route === route);
     };
-    const endpoints = createSitemapEndpoints(listed, container, { appUrl: appUrl!, locales: urlLocales?.supported, unprefixed: () => router.unprefixedLocale, claimed, claimedAddress, logger, report: (error) => container.make(ErrorReports).report(error, { source: 'request', context: { method: 'GET', route: '', path: '/sitemap.xml' } }) });
+    const endpoints = createSitemapEndpoints(listed, container, {
+      appUrl: appUrl!,
+      locales: urlLocales?.supported,
+      unprefixed: () => router.unprefixedLocale,
+      claimed,
+      claimedAddress,
+      logger,
+      report: (error) =>
+        container
+          .make(ErrorReports)
+          .report(error, { source: 'request', context: { method: 'GET', route: '', path: '/sitemap.xml' } }),
+    });
     const answer = (answerWith: () => Response | Promise<Response>) => async (c: Context) =>
       (await refuseIslandRequest(c.req.raw, undefined, showsDebug(c.req.raw), refuseWith(c.req.raw))) ??
-      handle(c.req.raw, remoteAddress(c.env), (scope, state, onTerminable) => {
-        // A public answer carries no cookie, whatever a global middleware queued: a shared cache would hand it to everyone.
-        state.cookies.lock(() => false);
-        return router.dispatchGlobal(c.req.raw, answerWith, {
-          resolve: (Class) => scope.make(Class),
-          state,
-          onTerminable,
-          onError: (error) => renderError(error, c.req.raw, scope),
-        });
-      }, islandParent(c.env));
-    app.get('/sitemap.xml', answer(() => endpoints.sitemap()));
-    app.get('/robots.txt', answer(() => endpoints.robots()));
+      handle(
+        c.req.raw,
+        remoteAddress(c.env),
+        (scope, state, onTerminable) => {
+          // A public answer carries no cookie, whatever a global middleware queued: a shared cache would hand it to everyone.
+          state.cookies.lock(() => false);
+
+          return router.dispatchGlobal(c.req.raw, answerWith, {
+            resolve: (Class) => scope.make(Class),
+            state,
+            onTerminable,
+            onError: (error) => renderError(error, c.req.raw, scope),
+          });
+        },
+        islandParent(c.env),
+      );
+
+    app.get(
+      '/sitemap.xml',
+      answer(() => endpoints.sitemap()),
+    );
+    app.get(
+      '/robots.txt',
+      answer(() => endpoints.robots()),
+    );
   }
+
   if (!withAddresses) for (const route of ordered) if (route.generatedFrom) register(route);
 
   // The fallbacks answer what nothing above took, whatever order the modules loaded in. The build's `/assets` is no page: a missing
   // file is a 404 here, not a page of the fallback a cache would keep. Only with a fallback, so a wildcard of an app sees `/assets`
   // as before.
   const fallbacks = router.fallbacks;
+
   if (fallbacks.length > 0) {
     app.get('/assets', notFound);
     app.get('/assets/*', notFound);
@@ -1117,17 +1462,27 @@ export function createHttpKernel(
   // Behind a trusted proxy, the URL the client asked for (`X-Forwarded-Proto`/`-Host`). A plain HTML form's PUT, PATCH or
   // DELETE (`_method` in its POST body) is routed as that method.
   const dispatch = app.fetch;
+
   // The protocol's version is checked first of all — before the body is read for `_method`, before the router: a request of another
   // version reaches no middleware and no controller.
   app.fetch = async (request, env, executionContext) => {
     const forwarded = forwardedRequest(request, remoteAddress(env), trusts);
     const refused = protocolGate(forwarded);
+
     if (refused) {
       // The header is the client's: its text is cut and quoted, never trusted.
       const named = JSON.stringify((forwarded.headers.get(PAGE_HEADER) ?? '').slice(0, 32));
-      logger.info(withCode('H1', `${forwarded.method} request of the page protocol names version ${named}, this server speaks ${[...SUPPORTED_PROTOCOLS].join(', ')} — answered 409 before any route ran`));
+
+      logger.info(
+        withCode(
+          'H1',
+          `${forwarded.method} request of the page protocol names version ${named}, this server speaks ${[...SUPPORTED_PROTOCOLS].join(', ')} — answered 409 before any route ran`,
+        ),
+      );
+
       return refused;
     }
+
     return dispatch(await overrideMethod(forwarded), env, executionContext);
   };
 
@@ -1138,16 +1493,24 @@ export function createHttpKernel(
       while (pending.size > 0) await Promise.all(pending);
     },
   };
+
   engines.set(kernel, app);
+
   return kernel;
 }
 
-
 /** A page object's view, the bytes of each prop's JSON, and what a partial reload asked for — for the `http.request` message. */
-function pageSummary(request: Request, page: PageObject | RegionObject, kind: PageSummary['kind'], { shared, optional }: PropOrigins): PageSummary {
+function pageSummary(
+  request: Request,
+  page: PageObject | RegionObject,
+  kind: PageSummary['kind'],
+  { shared, optional }: PropOrigins,
+): PageSummary {
   const props: Record<string, number> = {};
+
   for (const [key, value] of Object.entries(page.props ?? {})) props[key] = Buffer.byteLength(JSON.stringify(value) ?? '');
   const partial = partialReloadOf(request, page.component);
+
   return {
     component: page.component,
     props,
@@ -1167,30 +1530,41 @@ function islandParent(env: unknown): IslandParent | undefined {
 
 /** What an island's request answered (after `toRegionResponse`), as the outcome streamed with the page. */
 async function regionResultOf(response: Response): Promise<RegionResult> {
-  if (response.ok && response.headers.get(REGION_HEADER) === 'island') return { status: 'ready', region: (await response.json()) as RegionObject };
+  if (response.ok && response.headers.get(REGION_HEADER) === 'island')
+    return { status: 'ready', region: (await response.json()) as RegionObject };
   // A new build or a document change: the browser's request of the island reloads the page (as on a client-side visit).
   if (response.status === 409 && response.headers.has(LOCATION_HEADER)) {
     await response.body?.cancel();
+
     return { status: 'browser' };
   }
+
   const outcome = response.headers.get(REGION_STATUS_HEADER);
+
   if (outcome === 'unauthorized' || outcome === 'forbidden') {
     await response.body?.cancel();
+
     return { status: outcome };
   }
+
   // A success that is no island: only a marked controller with a 200 or JSON answer of its own gets here (a page it returns throws
   // in render.ts first). It is no island, and nothing of its body is relayed.
   if (response.ok) {
     await response.body?.cancel();
+
     return { status: 'exception', failure: { status: 404 } };
   }
+
   let message: string | undefined;
+
   try {
     const body = (await response.json()) as { message?: unknown };
+
     if (typeof body.message === 'string') message = body.message;
   } catch {
     // No JSON: the status says enough.
   }
+
   return { status: 'exception', failure: { status: response.status, ...(message === undefined ? {} : { message }) } };
 }
 
@@ -1201,6 +1575,7 @@ async function regionResultOf(response: Response): Promise<RegionResult> {
  */
 function shownHost(host: string | undefined, shadowed: boolean): string {
   if (host === undefined || (host === '127.0.0.1' && !shadowed) || host === '0.0.0.0' || host === '::') return 'localhost';
+
   return host.includes(':') ? `[${host}]` : host;
 }
 
@@ -1287,8 +1662,12 @@ export async function startServer({
   // 60 s) would send a request on one the app is closing — a 502 now and then — so the app waits longer than the proxy.
   // `headersTimeout` is a second above it, within 60 s and the 300 s of `requestTimeout` (kept: a slow client must not hold a
   // connection longer).
-  const server = createServer({ keepAliveTimeout: keepAliveTimeoutMs, headersTimeout: Math.min(300_000, Math.max(60_000, keepAliveTimeoutMs + 1000)) });
+  const server = createServer({
+    keepAliveTimeout: keepAliveTimeoutMs,
+    headersTimeout: Math.min(300_000, Math.max(60_000, keepAliveTimeoutMs + 1000)),
+  });
   const closing = app.container.has(ServerClosing) ? app.container.make(ServerClosing) : undefined;
+
   // While the server drains (SERVER_SHUTDOWN_DELAY_SECONDS) a keep-alive connection ends after its response: the client's next
   // request opens a new one — which the load balancer, told by the failing readiness, gives to another instance.
   server.prependListener('request', (_req, res) => {
@@ -1297,7 +1676,13 @@ export async function startServer({
   const { root } = app;
   const reportUnanswered = (error: unknown) => {
     const redactor = app.container.has(Redactor) ? app.container.make(Redactor) : new Redactor();
-    app.container.make(Logger).child({ channel: 'http' }).error('The server could not answer a request', { exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)) });
+
+    app.container
+      .make(Logger)
+      .child({ channel: 'http' })
+      .error('The server could not answer a request', {
+        exception: redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+      });
   };
   let closeVite: (() => Promise<void>) | undefined;
   let kernel: HttpKernel;
@@ -1313,6 +1698,7 @@ export async function startServer({
       devBody: () => (app.container.has(DevDocument) ? app.container.make(DevDocument).body : ''),
       devHead: () => (app.container.has(DevDocument) ? app.container.make(DevDocument).head : ''),
     });
+
     // Debug mode follows `ServerConfig.debug` — `NODE_ENV=development`, not this mode: Vite asked for elsewhere shows no stack.
     try {
       kernel = createHttpKernel(app, { renderer });
@@ -1320,12 +1706,15 @@ export async function startServer({
       await vite.close();
       throw error;
     }
+
     const handle = guarded(getRequestListener(engineOf(kernel).fetch), reportUnanswered);
+
     // Vite answers module, asset and HMR requests; everything else falls through to Hono.
     server.on('request', (req, res) => vite.middlewares(req, res, () => handle(req, res)));
     closeVite = () => vite.close();
   } else {
     const renderer = await createProductionRenderer({ root });
+
     kernel = createHttpKernel(app, { renderer, clientDir: join(root, 'dist/client') });
     server.on('request', guarded(getRequestListener(engineOf(kernel).fetch), reportUnanswered));
   }
@@ -1340,9 +1729,11 @@ export async function startServer({
     // closes its stream by itself — it connects to the next server instead.
     closing?.close();
     const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
+
     server.closeIdleConnections();
     // A connection whose response is ending now (a live stream just closed) turns idle only afterwards — sweep those up too.
     const sweep = setInterval(() => server.closeIdleConnections(), 50);
+
     // Vite's HMR WebSocket is an upgraded socket: neither `close()` nor `closeAllConnections()` ends it,
     // so the server would wait forever for an open browser tab. Closing Vite closes its clients.
     await closeVite?.();
@@ -1355,20 +1746,33 @@ export async function startServer({
       kernel.settle().then(() => true),
       new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), drainTimeoutMs))),
     ]);
+
     clearTimeout(timer);
-    if (!settled) app.container.make(Logger).warn(`Work after responses still ran ${drainTimeoutMs} ms after the server closed; shutting down anyway`);
+    if (!settled)
+      app.container
+        .make(Logger)
+        .warn(`Work after responses still ran ${drainTimeoutMs} ms after the server closed; shutting down anyway`);
   };
 
   // Every interface beside a program on 127.0.0.1 (macOS): said before listening — a cluster's primary said it for its workers.
   const beside = cluster.isWorker ? undefined : await heldOnLoopback(port, host);
+
   if (beside) app.container.make(Logger).warn(beside);
   // 127.0.0.1 beside a program on `::`/`::1`: `localhost` may reach that program — said before listening (a worker only names 127.0.0.1).
   const shadow = await shadowedLocalhost(port, host);
+
   if (shadow && !cluster.isWorker) app.container.make(Logger).warn(shadow);
 
   // Before the port accepts connections: what the app needs ready for its first request (the live backend's subscription).
   try {
-    if (app.container.has(ServerServing)) await app.container.make(ServerServing).begin((deadlineMs) => app.container.make(Logger).warn(`A start-up task did not finish within ${deadlineMs} ms; the server starts without waiting for it`));
+    if (app.container.has(ServerServing))
+      await app.container
+        .make(ServerServing)
+        .begin((deadlineMs) =>
+          app.container
+            .make(Logger)
+            .warn(`A start-up task did not finish within ${deadlineMs} ms; the server starts without waiting for it`),
+        );
   } catch (error) {
     await closeVite?.();
     throw error;
@@ -1378,6 +1782,7 @@ export async function startServer({
     // A port that is taken (EADDRINUSE) or not allowed (EACCES): the start fails with Node's error — not an uncaught exception,
     // and without a Vite left running.
     const failed = (error: Error) => void (closeVite?.() ?? Promise.resolve()).finally(() => reject(error));
+
     server.once('error', failed);
     server.listen(port, host, () => {
       server.off('error', failed);
@@ -1388,9 +1793,12 @@ export async function startServer({
       // The environment as the framework reads it: `in production (APP_ENV=staging)` — APP_ENV as the configuration read it.
       const serving = mode === 'development' ? "Vite's dev server" : 'the build';
       const named = app.container.has(EnvironmentConfig) ? app.container.make(EnvironmentConfig).app : undefined;
+
       app.container
         .make(Logger)
-        .info(`Marmeon in ${environment.describe(process.env, named)} on http://${shownHost(host, shadow !== undefined)}:${listening} (${serving}; ${routes} routes, ${app.modules.length} modules${packages})`);
+        .info(
+          `Marmeon in ${environment.describe(process.env, named)} on http://${shownHost(host, shadow !== undefined)}:${listening} (${serving}; ${routes} routes, ${app.modules.length} modules${packages})`,
+        );
       resolve({ server, port: listening, close });
     });
   });

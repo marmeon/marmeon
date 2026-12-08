@@ -82,15 +82,24 @@ interface Choices {
 }
 
 function processIo(): Io {
-  return { argv: process.argv.slice(2), env: process.env, cwd: process.cwd(), stdin: process.stdin, stdout: process.stdout, stderr: process.stderr };
+  return {
+    argv: process.argv.slice(2),
+    env: process.env,
+    cwd: process.cwd(),
+    stdin: process.stdin,
+    stdout: process.stdout,
+    stderr: process.stderr,
+  };
 }
 
 export async function main(io: Io = processIo()): Promise<number> {
   const out = (text = '') => io.stdout.write(`${text}\n`);
   const err = (text: string) => io.stderr.write(`${text}\n`);
-  const paint = (format: Parameters<typeof styleText>[0], text: string) => (io.stdout.isTTY ? styleText(format, text, { validateStream: false }) : text);
+  const paint = (format: Parameters<typeof styleText>[0], text: string) =>
+    io.stdout.isTTY ? styleText(format, text, { validateStream: false }) : text;
 
   let parsed;
+
   try {
     parsed = parseArgs({
       args: [...io.argv],
@@ -112,48 +121,66 @@ export async function main(io: Io = processIo()): Promise<number> {
     });
   } catch (error) {
     err(`create-marmeon: ${(error as Error).message}\n\n${USAGE_TEXT}`);
+
     return USAGE;
   }
+
   const { values, positionals } = parsed;
+
   if (values.help) {
     out(USAGE_TEXT);
+
     return 0;
   }
+
   if (values.version) {
     out(ownVersion());
+
     return 0;
   }
+
   if (positionals.length > 1) {
     err(`create-marmeon takes one directory, not ${positionals.length}: ${positionals.join(' ')}\n\n${USAGE_TEXT}`);
+
     return USAGE;
   }
+
   if (values.npm && values.pnpm) {
     err('create-marmeon: choose one package manager — --npm or --pnpm.');
+
     return USAGE;
   }
 
   // Asked only on a terminal, and never with --yes: without one a run never waits for an answer.
   const interactive = io.stdin.isTTY === true && io.stdout.isTTY === true;
   let choices: Choices | undefined;
+
   try {
     choices = await choose(values, positionals[0], interactive && values.yes !== true, interactive, io);
   } catch (error) {
     if ((error as { code?: string }).code === 'ABORT_ERR') {
       err('\ncreate-marmeon: cancelled.');
+
       return 130;
     }
+
     throw error;
   }
+
   if (!choices) {
     err(NO_DIRECTORY);
+
     return USAGE;
   }
 
   const target = resolve(io.cwd, choices.directory);
+
   if (existsSync(target) && readdirSync(target).length > 0) {
     err(`create-marmeon: ${choices.directory} is not empty — choose a new directory.`);
+
     return 1;
   }
+
   const name = packageName(basename(target));
   const title = titleOf(name);
   const pm = choices.packageManager;
@@ -161,17 +188,26 @@ export async function main(io: Io = processIo()): Promise<number> {
   const env = commandEnvironment(io.env);
 
   if (choices.install && !available(pm, env)) {
-    err(`create-marmeon: ${pm} is not installed${pm === 'pnpm' ? ` — install it (npm install --global pnpm@12) or pass --npm` : ''}.`);
+    err(
+      `create-marmeon: ${pm} is not installed${pm === 'pnpm' ? ` — install it (npm install --global pnpm@12) or pass --npm` : ''}.`,
+    );
+
     return 1;
   }
 
   const shown = relative(io.cwd, target) || '.';
-  out(`Creating ${paint('bold', name)} in ${shown} — ${choices.kit ? 'the starter kit' : 'a blank app'}${choices.docker ? ', Docker files' : ''}${choices.agents ? ', agent skills' : ''}, ${pm}`);
+
+  out(
+    `Creating ${paint('bold', name)} in ${shown} — ${choices.kit ? 'the starter kit' : 'a blank app'}${choices.docker ? ', Docker files' : ''}${choices.agents ? ', agent skills' : ''}, ${pm}`,
+  );
   const step = (text: string) => out(`  ${paint('green', '✓')} ${text}`);
   const fail = (text: string, output?: string) => {
     err(`  ${paint('red', '✗')} ${text}`);
     if (output?.trim()) err(output.trimEnd().replace(/^/gm, '    '));
-    err(`create-marmeon: ${shown} is left as it is — fix the cause and run the step yourself, or remove the directory and start again.`);
+    err(
+      `create-marmeon: ${shown} is left as it is — fix the cause and run the step yourself, or remove the directory and start again.`,
+    );
+
     return 1;
   };
 
@@ -182,19 +218,29 @@ export async function main(io: Io = processIo()): Promise<number> {
     copyTemplate('kit', target);
     registerModule(target, 'home');
   }
+
   let source: FrameworkSource = { version: ownVersion() };
+
   if (tarballs) {
     // For the framework's maintainers (pack:smoke, image): the packages from `pnpm pack` instead of the registry (CONTRIBUTING.md, "The starter's template").
     const vendored = vendorTarballs(resolve(io.cwd, tarballs), target);
+
     if (vendored.size === 0) return fail(`MARMEON_CREATE_TARBALLS=${tarballs} has no framework tarballs (marmeon-*.tgz).`);
     source = { tarballs: vendored, app: target };
   }
+
   const blank = readFileSync(join(target, 'package.json'), 'utf8');
   const template = choices.kit ? withKitDependencies(blank) : blank;
+
   if (pm === 'npm') writeFileSync(join(target, '.npmrc'), SAVE_EXACT_NPM);
-  else if ('tarballs' in source) writeFileSync(join(target, 'pnpm-workspace.yaml'), pnpmWorkspace(source.tarballs, installedClosure(JSON.parse(template), source)));
+  else if ('tarballs' in source)
+    writeFileSync(
+      join(target, 'pnpm-workspace.yaml'),
+      pnpmWorkspace(source.tarballs, installedClosure(JSON.parse(template), source)),
+    );
   else writeFileSync(join(target, 'pnpm-workspace.yaml'), `${SAVE_EXACT_PNPM}\n`);
   const manifest = appManifest(template, { name, packageManager: pm, source });
+
   writeFileSync(join(target, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   writeEnv(target, title);
   writeTitle(target, title);
@@ -202,7 +248,9 @@ export async function main(io: Io = processIo()): Promise<number> {
   writeFileSync(join(target, 'README.md'), readme({ name, title, packageManager: pm, kit: choices.kit, docker: choices.docker }));
   // The personalized files are not in it, and make:auth adds its own set later.
   writeStubManifest(target, stubSets(choices.kit));
-  step(`the files${choices.kit ? ' (with the home module)' : ''}, package.json${'version' in source ? ` (@marmeon/* and marmeon ${source.version})` : ' (the framework from MARMEON_CREATE_TARBALLS)'}, .env with a new APP_KEY`);
+  step(
+    `the files${choices.kit ? ' (with the home module)' : ''}, package.json${'version' in source ? ` (@marmeon/* and marmeon ${source.version})` : ' (the framework from MARMEON_CREATE_TARBALLS)'}, .env with a new APP_KEY`,
+  );
 
   // 2 · Install, then the app's own generators (they come with marmeon).
   // agents:sync comes first: when make:auth fails, the app still has its guide for coding agents.
@@ -214,33 +262,48 @@ export async function main(io: Io = processIo()): Promise<number> {
     ...(choices.docker ? [['make:docker']] : []),
   ];
   const pending: string[] = [];
+
   if (choices.install) {
     out(`  … ${pm} install`);
     const started = performance.now();
-    const install = spawnSync(pm, pm === 'npm' ? ['install', '--no-audit', '--no-fund'] : ['install'], { cwd: target, env, stdio: ['ignore', 'inherit', 'inherit'] });
+    const install = spawnSync(pm, pm === 'npm' ? ['install', '--no-audit', '--no-fund'] : ['install'], {
+      cwd: target,
+      env,
+      stdio: ['ignore', 'inherit', 'inherit'],
+    });
+
     if (install.status !== 0) return fail(`${pm} install failed (exit ${install.status ?? install.signal})`);
     step(`${pm} install (${((performance.now() - started) / 1000).toFixed(1)}s)`);
     const marmeon = join(target, 'node_modules', '.bin', 'marmeon');
+
     for (const args of generators) {
       const result = spawnSync(marmeon, args, { cwd: target, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      if (result.status !== 0) return fail(`marmeon ${args.join(' ')} failed (exit ${result.status ?? result.signal})`, output(result));
+
+      if (result.status !== 0)
+        return fail(`marmeon ${args.join(' ')} failed (exit ${result.status ?? result.signal})`, output(result));
       step(`marmeon ${args.join(' ')}`);
     }
+
     // Last, so its files are in the first commit — and not fatal: without the skills the app is still complete, and a failure here must not skip git.
     if (choices.agents) {
       const result = spawnSync(marmeon, ['agents:install'], { cwd: target, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+
       if (result.status === 0) {
         step('marmeon agents:install (skills, .mcp.json)');
         out('    Your agent asks you to approve the server marmeon the next time it starts.');
-      }
-      else {
-        err(`  ${paint('yellow', '!')} marmeon agents:install failed (exit ${result.status ?? result.signal}) — the app is complete; run it yourself (the next steps say how).`);
+      } else {
+        err(
+          `  ${paint('yellow', '!')} marmeon agents:install failed (exit ${result.status ?? result.signal}) — the app is complete; run it yourself (the next steps say how).`,
+        );
         if (output(result).trim()) err(output(result).trimEnd().replace(/^/gm, '    '));
         pending.push(`${pm === 'pnpm' ? 'pnpm exec marmeon' : 'npx marmeon'} agents:install`);
       }
     }
   } else {
-    pending.push(`${pm} install`, ...generators.map((args) => `${pm === 'pnpm' ? 'pnpm exec marmeon' : 'npx marmeon'} ${args.join(' ')}`));
+    pending.push(
+      `${pm} install`,
+      ...generators.map((args) => `${pm === 'pnpm' ? 'pnpm exec marmeon' : 'npx marmeon'} ${args.join(' ')}`),
+    );
     if (choices.agents) pending.push(`${pm === 'pnpm' ? 'pnpm exec marmeon' : 'npx marmeon'} agents:install`);
   }
 
@@ -248,16 +311,22 @@ export async function main(io: Io = processIo()): Promise<number> {
   // when it fails (a key that is not there), the files stay staged and the run says so.
   if (choices.git) {
     const git = (...args: string[]) => spawnSync('git', args, { cwd: target, env: io.env, encoding: 'utf8' });
+
     if (git('--version').error) out(`  ${paint('yellow', '!')} git is not installed — no repository`);
-    else if (git('rev-parse', '--is-inside-work-tree').stdout?.trim() === 'true') out(`  ${paint('yellow', '!')} ${shown} is inside a git repository already — no new one`);
+    else if (git('rev-parse', '--is-inside-work-tree').stdout?.trim() === 'true')
+      out(`  ${paint('yellow', '!')} ${shown} is inside a git repository already — no new one`);
     else {
       const init = git('init', '--quiet');
       const add = init.status === 0 ? git('add', '--all') : init;
+
       if (add.status !== 0) return fail('git init failed', output(add));
       const commit = git('commit', '--quiet', '--message', 'Create the app with create-marmeon');
+
       if (commit.status === 0) step('git: a repository with the first commit');
       else {
-        err(`  ${paint('yellow', '!')} git commit failed — the repository is there and every file is staged; commit yourself (git commit).`);
+        err(
+          `  ${paint('yellow', '!')} git commit failed — the repository is there and every file is staged; commit yourself (git commit).`,
+        );
         err(output(commit).trimEnd().replace(/^/gm, '    '));
       }
     }
@@ -267,8 +336,11 @@ export async function main(io: Io = processIo()): Promise<number> {
   out(`${paint('bold', 'Done.')} Next:`);
   if (shown !== '.') out(`  cd ${shown}`);
   for (const command of pending) out(`  ${command}`);
-  out(`  ${pm === 'pnpm' ? 'pnpm dev' : 'npm run dev'}${' '.repeat(pm === 'pnpm' ? 12 : 9)}# http://localhost:3000 — ${choices.kit ? 'register, and the confirmation link is in the log (MAIL_DRIVER=log)' : 'add modules: marmeon make:module <name>'}`);
+  out(
+    `  ${pm === 'pnpm' ? 'pnpm dev' : 'npm run dev'}${' '.repeat(pm === 'pnpm' ? 12 : 9)}# http://localhost:3000 — ${choices.kit ? 'register, and the confirmation link is in the log (MAIL_DRIVER=log)' : 'add modules: marmeon make:module <name>'}`,
+  );
   out(`  ${pm === 'pnpm' ? 'pnpm test' : 'npm test'}${' '.repeat(pm === 'pnpm' ? 11 : 12)}# Vitest`);
+
   return 0;
 }
 
@@ -276,19 +348,41 @@ export async function main(io: Io = processIo()): Promise<number> {
  * The choices: flags first, then — on a terminal, without --yes — questions for the rest. A missing directory is asked on a
  * terminal (with --yes too: it has no default); without one the result is undefined, and the run ends with exit 2.
  */
-async function choose(values: Record<string, boolean | undefined>, directory: string | undefined, ask: boolean, terminal: boolean, io: Io): Promise<Choices | undefined> {
+async function choose(
+  values: Record<string, boolean | undefined>,
+  directory: string | undefined,
+  ask: boolean,
+  terminal: boolean,
+  io: Io,
+): Promise<Choices | undefined> {
   if (directory === undefined && !terminal) return undefined;
   const questions = ask || directory === undefined ? createInterface({ input: io.stdin, output: io.stdout }) : undefined;
+
   try {
     const question = async (text: string, fallback: string) => (await questions!.question(`${text} `)).trim() || fallback;
-    const yesNo = async (text: string, fallback: boolean) => (await question(`${text} (${fallback ? 'Y/n' : 'y/N'})`, fallback ? 'y' : 'n')).toLowerCase().startsWith('y');
+    const yesNo = async (text: string, fallback: boolean) =>
+      (await question(`${text} (${fallback ? 'Y/n' : 'y/N'})`, fallback ? 'y' : 'n')).toLowerCase().startsWith('y');
     const dir = directory ?? (await question('Directory of the new app (my-app):', 'my-app'));
-    const kit = values.minimal === true ? false : !ask ? true : await yesNo('The starter kit — sign-in and registration, a layout, a home page?', true);
+    const kit =
+      values.minimal === true
+        ? false
+        : !ask
+          ? true
+          : await yesNo('The starter kit — sign-in and registration, a layout, a home page?', true);
     const docker = values.docker ?? (ask ? await yesNo('Docker files (Dockerfile, compose.production.yaml)?', false) : false);
-    const agents = values.agents ?? (ask ? await yesNo('Skills and the MCP server for coding agents (marmeon agents:install)?', false) : false);
+    const agents =
+      values.agents ??
+      (ask ? await yesNo('Skills and the MCP server for coding agents (marmeon agents:install)?', false) : false);
     const packageManager: PackageManager =
-      values.npm === true ? 'npm' : values.pnpm === true || !ask ? 'pnpm' : (await question('Package manager — pnpm or npm (pnpm):', 'pnpm')).toLowerCase().startsWith('n') ? 'npm' : 'pnpm';
+      values.npm === true
+        ? 'npm'
+        : values.pnpm === true || !ask
+          ? 'pnpm'
+          : (await question('Package manager — pnpm or npm (pnpm):', 'pnpm')).toLowerCase().startsWith('n')
+            ? 'npm'
+            : 'pnpm';
     const git = values.git ?? (ask ? await yesNo('A git repository with a first commit?', true) : true);
+
     return { directory: dir, kit, docker, agents, packageManager, install: values.install !== false, git };
   } finally {
     questions?.close();
@@ -301,11 +395,13 @@ async function choose(values: Record<string, boolean | undefined>, directory: st
  */
 function commandEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { NODE_ENV: _env, MARMEON_CREATE_TARBALLS: _tarballs, ...rest } = env;
+
   return rest;
 }
 
 function available(command: string, env: NodeJS.ProcessEnv): boolean {
   const result = spawnSync(command, ['--version'], { env, stdio: 'ignore' });
+
   return !result.error && result.status === 0;
 }
 

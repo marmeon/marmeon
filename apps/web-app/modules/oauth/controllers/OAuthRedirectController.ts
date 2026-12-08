@@ -19,6 +19,8 @@ export class OAuthRedirectController extends Controller {
     if (started.ok) return this.redirect(started.value.href);
     // An unknown or inactive provider is a path that does not exist.
     if (started.error.kind === 'unknown-provider') abort(404);
-    return this.redirect().route(TARGETS.login).flash('toast', { kind: 'error', message: this.#translator.get('oauth.messages.unavailable') });
+    return this.redirect()
+      .route(TARGETS.login)
+      .flash('toast', { kind: 'error', message: this.#translator.get('oauth.messages.unavailable') });
   }
 }

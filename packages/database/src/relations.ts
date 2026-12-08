@@ -48,7 +48,18 @@ import { jsonArrayFrom as pgArray, jsonObjectFrom as pgObject } from 'kysely/hel
 import { jsonArrayFrom as sqliteArray, jsonObjectFrom as sqliteObject } from 'kysely/helpers/sqlite';
 import type { Relation } from './introspection.ts';
 import type { ColumnKind as Kind, SchemaMetadata } from './metadata.ts';
-import { hasPlaceholder, MANY, ONE, RELATION, RELATION_TARGET, SECRET, sourceOf, sourcesOf, WITH_TRASHED, type Source } from './placeholders.ts';
+import {
+  hasPlaceholder,
+  MANY,
+  ONE,
+  RELATION,
+  RELATION_TARGET,
+  SECRET,
+  sourceOf,
+  sourcesOf,
+  WITH_TRASHED,
+  type Source,
+} from './placeholders.ts';
 import { asked, fold, guardSecrets, outputName, type Spelled } from './secret-guard.ts';
 import type { Driver } from './schema/blueprint.ts';
 import { pgNamePrefix, pgSelfAlias, samePgName } from './pg-names.ts';
@@ -81,7 +92,11 @@ const LATERAL = {
 /** Whether a join of this type may refer to the tables before it; throws for a join type this file does not know. */
 function isLateral(joinType: string): boolean {
   // `hasOwn`: a type named like an Object method (`constructor`) is no entry.
-  if (!Object.hasOwn(LATERAL, joinType)) throw new Error(`A relation callback joins with the type ${JSON.stringify(joinType)}, which Marmeon does not know, so it cannot tell which tables the joined one sees — the query was not sent. Report it as a bug.`);
+  if (!Object.hasOwn(LATERAL, joinType))
+    throw new Error(
+      `A relation callback joins with the type ${JSON.stringify(joinType)}, which Marmeon does not know, so it cannot tell which tables the joined one sees — the query was not sent. Report it as a bug.`,
+    );
+
   return LATERAL[joinType as JoinType];
 }
 
@@ -91,7 +106,14 @@ function isLateral(joinType: string): boolean {
  */
 export type RelationSpec =
   | { readonly kind: 'with'; readonly name: string; readonly use?: 'count' | 'exists' | 'missing' }
-  | { readonly kind: 'relation'; readonly name: string; readonly table: string; readonly foreignKey: string; readonly localKey: string; readonly one: boolean };
+  | {
+      readonly kind: 'relation';
+      readonly name: string;
+      readonly table: string;
+      readonly foreignKey: string;
+      readonly localKey: string;
+      readonly one: boolean;
+    };
 
 const METHODS = { count: 'withCount', exists: 'whereHas', missing: 'whereDoesntHave' } as const;
 
@@ -106,27 +128,39 @@ type Callback = (query: SelectQueryBuilder<any, any, any>) => unknown;
  * The selection `with()`, `withCount()` and `withRelation()` add: a placeholder holding what to load and the callback's query, which starts
  * from a stand-in table — the relation's table is only known once the placeholder is resolved.
  */
-export function relationSelection(spec: RelationSpec, alias: string, callback: Callback | undefined): { toOperationNode(): OperationNode } {
+export function relationSelection(
+  spec: RelationSpec,
+  alias: string,
+  callback: Callback | undefined,
+): { toOperationNode(): OperationNode } {
   const marker = placeholder(spec, callback);
+
   return { toOperationNode: () => AliasNode.create(marker, IdentifierNode.create(alias)) };
 }
 
 /** The condition `whereHas()` and `whereDoesntHave()` add: a placeholder like {@link relationSelection}'s, which becomes `exists (…)`. */
 export function relationCondition(spec: RelationSpec, callback: Callback | undefined): Expression<SqlBool> {
   const marker = placeholder(spec, callback);
+
   // `expressionType` makes it an expression to Kysely's `where()`.
   return { expressionType: undefined, toOperationNode: () => marker } as unknown as Expression<SqlBool>;
 }
 
 function placeholder(spec: RelationSpec, callback: Callback | undefined): FunctionNode {
   let query: OperationNode = SelectQueryNode.createFrom([TableNode.create(RELATION_TARGET)]);
+
   if (callback) {
     const built = callback(expressionBuilder<any, any>().selectFrom(RELATION_TARGET));
     const node = (built as { toOperationNode?: () => OperationNode } | undefined)?.toOperationNode?.();
     const own = node && SelectQueryNode.is(node) && node.from?.froms.some((from) => isTarget(from));
-    if (!own) throw new TypeError(`The callback of ${labelOf(spec)} returns something else than the query it was given — return the query: (q) => q.select(…).`);
+
+    if (!own)
+      throw new TypeError(
+        `The callback of ${labelOf(spec)} returns something else than the query it was given — return the query: (q) => q.select(…).`,
+      );
     query = node!;
   }
+
   return FunctionNode.create(RELATION, [ValueNode.createImmediate(JSON.stringify(spec)), query]);
 }
 
@@ -145,23 +179,48 @@ export function relationQuery(
   const spec = JSON.parse(String((marker.arguments[0] as ValueNode).value)) as RelationSpec;
   const label = labelOf(spec);
   const use = spec.kind === 'with' ? spec.use : undefined;
-  const { outer, relation } = spec.kind === 'with' ? lookUp(spec.name, sources, metadata, label) : defined(spec, sources, metadata, label);
+  const { outer, relation } =
+    spec.kind === 'with' ? lookUp(spec.name, sources, metadata, label) : defined(spec, sources, metadata, label);
   const one = relation.kind === 'belongsTo' || relation.kind === 'hasOne' || (spec.kind === 'relation' && spec.one);
+
   if (use === 'count' && one) {
-    throw new Error(`${label} counts the rows of a list — ${spec.name} is a ${relation.kind} of ${outer.table}, one row or none: ask whereHas('${spec.name}') instead.`);
+    throw new Error(
+      `${label} counts the rows of a list — ${spec.name} is a ${relation.kind} of ${outer.table}, one row or none: ask whereHas('${spec.name}') instead.`,
+    );
   }
+
   // MySQL only: whether each pair of key columns (the pivot's, then the related table's) is text and has to match code point for code point.
   const exact = metadata.driver === 'mysql' ? joinKeys(relation, outer, metadata, label) : [];
   const target = relation.table;
   // A relation to the outer row's own table (a parent category) needs a name of its own: the outer name would be the inner table. Names that differ only by case are one name on SQLite and MySQL.
-  const ref = target.toLowerCase() === outer.ref.toLowerCase() || sameName(target, outer.ref, metadata.driver, metadata.serverEncoding) ? alias(target) : target;
+  const ref =
+    target.toLowerCase() === outer.ref.toLowerCase() || sameName(target, outer.ref, metadata.driver, metadata.serverEncoding)
+      ? alias(target)
+      : target;
+
   if (ref !== target && sameName(ref, outer.ref, metadata.driver, metadata.serverEncoding)) {
-    throw new TypeError(`${label} cannot name the related side of ${target} apart from the table it is loaded for (${outer.ref}) — the names are too alike for ${metadata.driver}. Give the outer table a shorter alias.`);
+    throw new TypeError(
+      `${label} cannot name the related side of ${target} apart from the table it is loaded for (${outer.ref}) — the names are too alike for ${metadata.driver}. Give the outer table a shorter alias.`,
+    );
   }
+
   let query = marker.arguments[1] as SelectQueryNode;
+
   if (use !== undefined) refuseShaping(query, use, label);
   else refuseSetOperations(query, label, metadata.driver);
-  query = { ...query, from: { ...query.from!, froms: query.from!.froms.map((from) => (isTarget(from) ? (ref === target ? TableNode.create(target) : AliasNode.create(TableNode.create(target), IdentifierNode.create(ref))) : from)) } };
+  query = {
+    ...query,
+    from: {
+      ...query.from!,
+      froms: query.from!.froms.map((from) =>
+        isTarget(from)
+          ? ref === target
+            ? TableNode.create(target)
+            : AliasNode.create(TableNode.create(target), IdentifierNode.create(ref))
+          : from,
+      ),
+    },
+  };
   if (ref !== target) query = new Rename(target, ref).transformNode(query) as SelectQueryNode;
   refuseShadowing(query, outer, relation, label, metadata.driver, metadata.serverEncoding);
   refuseOuterColumns(query, label, metadata, use === undefined);
@@ -170,32 +229,66 @@ export function relationQuery(
   else {
     // What is counted or asked for is rows, not columns: the callback's selections and order (Postgres refuses an order next to count) go.
     const { orderBy: _, ...rest } = query;
+
     // Kysely's types want an alias on an expression; SQL does not.
-    query = { ...rest, selections: [SelectionNode.create((use === 'count' ? (metadata.driver === 'mysql' ? MYSQL_COUNT : COUNT) : ONE_VALUE) as never)] };
+    query = {
+      ...rest,
+      selections: [
+        SelectionNode.create((use === 'count' ? (metadata.driver === 'mysql' ? MYSQL_COUNT : COUNT) : ONE_VALUE) as never),
+      ],
+    };
   }
+
   // The callback's own conditions in parentheses: an `or` in raw SQL must not swallow the correlation or the soft-delete filter.
   if (query.where) query = { ...query, where: WhereNode.create(ParensNode.create(query.where.where)) };
   const at = (table: string, column: string) => ReferenceNode.create(ColumnNode.create(column), TableNode.create(table));
+
   if (relation.kind === 'belongsToMany') {
     const pivot = relation.pivot!;
+
     // The pivot is joined here, not by the callback: a column the callback names without its table is the related table's.
     query = new Qualify(ref, new Set(metadata.kinds.get(target)?.keys())).transformNode(query) as SelectQueryNode;
-    const join = JoinNode.createWithOn('InnerJoin', TableNode.create(pivot), equal(at(pivot, relation.relatedKey!), at(ref, relation.targetKey), exact[1] === true));
+    const join = JoinNode.createWithOn(
+      'InnerJoin',
+      TableNode.create(pivot),
+      equal(at(pivot, relation.relatedKey!), at(ref, relation.targetKey), exact[1] === true),
+    );
+
     query = { ...query, joins: [join, ...(query.joins ?? [])] };
-    query = QueryNode.cloneWithWhere(query, equal(at(pivot, relation.foreignKey), at(outer.ref, relation.localKey), exact[0] === true));
+    query = QueryNode.cloneWithWhere(
+      query,
+      equal(at(pivot, relation.foreignKey), at(outer.ref, relation.localKey), exact[0] === true),
+    );
   } else {
-    query = QueryNode.cloneWithWhere(query, equal(at(ref, relation.targetKey), at(outer.ref, relation.localKey), exact[0] === true));
+    query = QueryNode.cloneWithWhere(
+      query,
+      equal(at(ref, relation.targetKey), at(outer.ref, relation.localKey), exact[0] === true),
+    );
   }
+
   // Soft-deleted rows never come through a relation — unless its callback asked for them.
   if (!hasPlaceholder(query.where, WITH_TRASHED, true)) {
-    for (const [table, name] of [[target, ref], ...(relation.pivot ? [[relation.pivot, relation.pivot]] : [])] as [string, string][]) {
-      if (metadata.softDeletes.has(table)) query = QueryNode.cloneWithWhere(query, BinaryOperationNode.create(at(name, 'deleted_at'), OperatorNode.create('is'), ValueNode.createImmediate(null)));
+    for (const [table, name] of [[target, ref], ...(relation.pivot ? [[relation.pivot, relation.pivot]] : [])] as [
+      string,
+      string,
+    ][]) {
+      if (metadata.softDeletes.has(table))
+        query = QueryNode.cloneWithWhere(
+          query,
+          BinaryOperationNode.create(at(name, 'deleted_at'), OperatorNode.create('is'), ValueNode.createImmediate(null)),
+        );
     }
   }
+
   if (use === 'count') return { query, wrap: (counted) => ParensNode.create(counted) };
-  if (use !== undefined) return { query, wrap: (asked) => UnaryOperationNode.create(OperatorNode.create(use === 'exists' ? 'exists' : 'not exists'), asked) };
+  if (use !== undefined)
+    return {
+      query,
+      wrap: (asked) => UnaryOperationNode.create(OperatorNode.create(use === 'exists' ? 'exists' : 'not exists'), asked),
+    };
   // One row: the first the callback's order gives (Postgres' JSON object refuses a subquery of several rows).
   if (one && !query.limit) query = SelectQueryNode.cloneWithLimit(query, LimitNode.create(ValueNode.createImmediate(1)));
+
   return { query, wrap: (loaded) => FunctionNode.create(one ? ONE : MANY, [loaded, ValueNode.createImmediate(label)]) };
 }
 
@@ -210,23 +303,38 @@ export function relationQuery(
  * words of the raw text, folded, are compared with the outer name, and the escaped identifiers Postgres knows (`U&"…"`) are refused
  * outright, since the name they spell cannot be told from the text.
  */
-function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relation, label: string, driver: Driver, encoding: string | undefined): void {
+function refuseShadowing(
+  query: SelectQueryNode,
+  outer: Source,
+  relation: Relation,
+  label: string,
+  driver: Driver,
+  encoding: string | undefined,
+): void {
   const same = (name: string) => sameName(name, outer.ref, driver, encoding);
+
   if (relation.pivot && same(relation.pivot)) {
-    throw new TypeError(`${label} joins its pivot table "${relation.pivot}" to the table it is loaded for (${outer.ref}) — the correlation would bind to the pivot. Load it from a table that is not its own pivot.`);
+    throw new TypeError(
+      `${label} joins its pivot table "${relation.pivot}" to the table it is loaded for (${outer.ref}) — the correlation would bind to the pivot. Load it from a table that is not its own pivot.`,
+    );
   }
+
   // Postgres keeps 63 bytes of a name, raw ones too: a longer word that starts with them is that name. Cut first, then folded: folding
   // can change the length in bytes (the Kelvin sign is three bytes, `k` one).
   const folded = driver === 'pgsql' ? pgNamePrefix(outer.ref, encoding) : outer.ref.toLowerCase();
   const plain = !/[^\p{L}\p{N}_$]/u.test(folded);
-  const spells = (word: string) => (driver === 'pgsql' ? samePgName(word, outer.ref, encoding, true) : word.toLowerCase() === folded);
+  const spells = (word: string) =>
+    driver === 'pgsql' ? samePgName(word, outer.ref, encoding, true) : word.toLowerCase() === folded;
+
   for (const item of [...(query.from?.froms ?? []), ...(query.joins ?? []).map((join) => join.table)]) {
     const source = sourceOf(item);
+
     if (source && same(source.ref)) {
       throw new TypeError(
         `${label} joins "${source.ref}", the name of the table it is loaded for (${outer.ref}) — its correlation would bind to the join, not to the outer row. Give the joined source another alias.`,
       );
     }
+
     // What is raw SQL: the alias when it is not an identifier, and the aliased text unless it is a table or a builder's subquery (raw
     // SQL may bring a table of its own into this FROM, `users cross join …`). An unaliased subquery has no name outside of itself.
     const aliased = AliasNode.is(item);
@@ -234,10 +342,19 @@ function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relati
     // An aliased function (`json_each(…) as t`) has a name of its own to the database: only raw SQL in its arguments can say more.
     const raw = [
       ...(aliased && !source ? [textOf(item.alias, driver)] : []),
-      ...(TableNode.is(body) || SelectQueryNode.is(body) ? [] : aliased && !RawNode.is(body) ? rawIn(body, driver) : [textOf(body, driver)]),
+      ...(TableNode.is(body) || SelectQueryNode.is(body)
+        ? []
+        : aliased && !RawNode.is(body)
+          ? rawIn(body, driver)
+          : [textOf(body, driver)]),
     ];
     const text = raw.join(' ');
-    if (raw.length > 0 && (text.toLowerCase().includes('u&"') || (plain ? text.split(/[^\p{L}\p{N}_$]+/u).some(spells) : text.toLowerCase().includes(folded)))) {
+
+    if (
+      raw.length > 0 &&
+      (text.toLowerCase().includes('u&"') ||
+        (plain ? text.split(/[^\p{L}\p{N}_$]+/u).some(spells) : text.toLowerCase().includes(folded)))
+    ) {
       throw new TypeError(
         `${label} joins raw SQL that may name the table it is loaded for (${outer.ref}) — its correlation could bind to the join, not to the outer row. Give the joined source another alias, and use a query builder subquery instead of raw SQL for a derived table.`,
       );
@@ -251,12 +368,14 @@ function refuseShadowing(query: SelectQueryNode, outer: Source, relation: Relati
  */
 export function selfAlias(table: string, count: number, driver: Driver, encoding?: string): string {
   const suffix = `__${count}`;
+
   return driver === 'pgsql' ? pgSelfAlias(table, suffix, encoding) : table + suffix;
 }
 
 /** Whether two table names are one name for the driver: Postgres compares the names it keeps, in its encoding; SQLite folds ASCII letters only, MySQL may fold every letter. */
 function sameName(a: string, b: string, driver: Driver, encoding: string | undefined): boolean {
   if (driver === 'pgsql') return samePgName(a, b, encoding);
+
   return driver === 'sqlite' ? fold(a) === fold(b) : refusalFold(a) === refusalFold(b);
 }
 
@@ -265,6 +384,7 @@ function rawIn(node: unknown, driver: Driver): string[] {
   if (node === null || typeof node !== 'object') return [];
   if (Array.isArray(node)) return node.flatMap((item) => rawIn(item, driver));
   if ((node as { kind?: string }).kind === 'RawNode') return [textOf(node, driver)];
+
   return Object.values(node).flatMap((value) => rawIn(value, driver));
 }
 
@@ -280,20 +400,27 @@ export function textOf(node: unknown, driver: Driver, glued = false): string {
   if (node === null || typeof node !== 'object') return '';
   if (Array.isArray(node)) return node.map((item) => textOf(item, driver, glued)).join(' ');
   const { kind } = node as { kind?: string };
+
   if (kind === 'PrimitiveValueListNode') return '';
   if (kind === 'ValueNode') return (node as { immediate?: boolean }).immediate ? String((node as { value: unknown }).value) : ' ';
   if (kind === 'IdentifierNode') return String((node as { name: unknown }).name);
   if (kind === 'RawNode') {
     const { sqlFragments, parameters } = node as { sqlFragments: readonly string[]; parameters: readonly unknown[] };
-    const together = sqlFragments.map((fragment, index) => fragment + (index < parameters.length ? textOf(parameters[index], driver, true) : '')).join('');
+    const together = sqlFragments
+      .map((fragment, index) => fragment + (index < parameters.length ? textOf(parameters[index], driver, true) : ''))
+      .join('');
+
     return glued ? together : `${rawText(node as RawNode, driver)} ${together}`;
   }
+
   const parts: string[] = [];
+
   for (const [key, value] of Object.entries(node)) {
     if (key === 'kind') continue;
     if (typeof value === 'string') parts.push(value);
     else if (value !== null && typeof value === 'object') parts.push(textOf(value, driver, glued));
   }
+
   return parts.join(' ');
 }
 
@@ -307,7 +434,13 @@ export function textOf(node: unknown, driver: Driver, glued = false): string {
 function equal(left: ReferenceNode, right: ReferenceNode, exact: boolean): OperationNode {
   if (!exact) return BinaryOperationNode.create(left, OperatorNode.create('='), right);
   const exactly = (column: ReferenceNode) => RawNode.create(['convert(', ' using utf8mb4) collate utf8mb4_0900_bin'], [column]);
-  return ParensNode.create(AndNode.create(BinaryOperationNode.create(left, OperatorNode.create('='), exactly(right)), BinaryOperationNode.create(exactly(left), OperatorNode.create('='), right)));
+
+  return ParensNode.create(
+    AndNode.create(
+      BinaryOperationNode.create(left, OperatorNode.create('='), exactly(right)),
+      BinaryOperationNode.create(exactly(left), OperatorNode.create('='), right),
+    ),
+  );
 }
 
 /**
@@ -320,17 +453,31 @@ function equal(left: ReferenceNode, right: ReferenceNode, exact: boolean): Opera
 export function joinKeys(relation: Relation, outer: Source, metadata: SchemaMetadata, label: string): boolean[] {
   const classOf = (table: string, column: string) => {
     const found = keyClassOf(metadata.kinds.get(table)?.get(column), metadata.types.get(table)?.get(column) ?? '');
+
     return found === 'unknown' ? undefined : found === 'boolean' ? 'integer' : found;
   };
   const pairs: [[string, string], [string, string]][] =
     relation.kind === 'belongsToMany'
       ? [
-          [[relation.pivot!, relation.foreignKey], [outer.table!, relation.localKey]],
-          [[relation.pivot!, relation.relatedKey!], [relation.table, relation.targetKey]],
+          [
+            [relation.pivot!, relation.foreignKey],
+            [outer.table!, relation.localKey],
+          ],
+          [
+            [relation.pivot!, relation.relatedKey!],
+            [relation.table, relation.targetKey],
+          ],
         ]
-      : [[[relation.table, relation.targetKey], [outer.table!, relation.localKey]]];
+      : [
+          [
+            [relation.table, relation.targetKey],
+            [outer.table!, relation.localKey],
+          ],
+        ];
+
   return pairs.map(([left, right]) => {
     const [a, b] = [classOf(...left), classOf(...right)];
+
     if (a === undefined || a !== b) {
       throw new UnsupportedDriverError(
         withCode(
@@ -340,6 +487,7 @@ export function joinKeys(relation: Relation, outer: Source, metadata: SchemaMeta
         ),
       );
     }
+
     return a === 'text' || a === 'uuid';
   });
 }
@@ -380,11 +528,13 @@ interface Scope {
 function ownOf(scope: Scope): ReadonlySet<string> | undefined {
   if (scope.hidden === undefined || scope.hidden === 'all') return scope.own;
   const own = new Set<string>();
+
   for (const item of scope.items.slice(0, scope.hidden.before)) {
     if (item === null) continue;
     if (item === undefined) return undefined;
     for (const name of item) own.add(name);
   }
+
   return own;
 }
 
@@ -408,29 +558,47 @@ class Unknown extends OperationNodeTransformer {
     const joins = node.joins ?? [];
     const items = [...froms, ...joins.map((join) => join.table)].map((item) => {
       const source = sourceOf(item);
+
       if (source?.table === undefined) return null;
       const columns = this.#metadata.kinds.get(source.table)?.keys();
+
       return columns ? new Set([...columns, source.ref]) : undefined;
     });
     let own: Set<string> | undefined = new Set();
     let derived: Set<string> | undefined = new Set();
+
     for (const item of items) {
       if (item === null) continue;
       if (item === undefined || !own) own = undefined;
       else for (const name of item) own.add(name);
     }
+
     for (const source of sources) {
       if (source.table !== undefined) continue;
       const columns = outputsOf(source.query);
+
       if (!columns || !derived) derived = undefined;
       else for (const column of columns) derived.add(column);
       derived?.add(source.ref);
     }
+
     const aliases = new Set<string>();
+
     if (this.#scopes.length > 0 || this.#ordered) {
-      for (const { selection } of node.selections ?? []) if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) aliases.add(this.#aliasKey(selection.alias.name));
+      for (const { selection } of node.selections ?? [])
+        if (AliasNode.is(selection) && IdentifierNode.is(selection.alias)) aliases.add(this.#aliasKey(selection.alias.name));
     }
-    return { tables: sources.map((source) => source.table ?? source.ref), own, derived, aliases, items, joins, froms: froms.length, ordering: false };
+
+    return {
+      tables: sources.map((source) => source.table ?? source.ref),
+      own,
+      derived,
+      aliases,
+      items,
+      joins,
+      froms: froms.length,
+      ordering: false,
+    };
   }
 
   /** An alias as the order finds it: MySQL in any letter case (folded as it folds names), the others exactly. */
@@ -440,6 +608,7 @@ class Unknown extends OperationNodeTransformer {
 
   #hiding<T>(hidden: NonNullable<Scope['hidden']>, walk: () => T): T {
     const scope = this.#scopes.at(-1)!;
+
     scope.hidden = hidden;
     try {
       return walk();
@@ -472,12 +641,16 @@ class Unknown extends OperationNodeTransformer {
     // A lateral item sees only the items in front of it: a join written after it is not visible to it, so its columns resolve in the outer query.
     const at = scope.joins.indexOf(node);
     const position = at < 0 ? 0 : scope.froms + at;
-    const table = this.#hiding(isLateral(node.joinType) ? { before: position } : 'all', () => this.transformNode(node.table, queryId));
+    const table = this.#hiding(isLateral(node.joinType) ? { before: position } : 'all', () =>
+      this.transformNode(node.table, queryId),
+    );
+
     return { ...node, table, ...(node.on ? { on: this.transformNode(node.on, queryId) } : {}) };
   }
 
   protected override transformOrderBy(node: OrderByNode, queryId?: QueryId): OrderByNode {
     const scope = this.#scopes.at(-1)!;
+
     scope.ordering = true;
     try {
       return super.transformOrderBy(node, queryId);
@@ -496,16 +669,22 @@ class Unknown extends OperationNodeTransformer {
     const inner = this.#scopes.at(-1)!;
     // A column the select may not see is no column; one of a source with unknown columns may be the name.
     const visible = this.#scopes.filter((scope) => scope.hidden !== 'all');
-    const may = visible.some((scope) => ownOf(scope) === undefined || (scope.hidden === undefined && scope.derived === undefined));
+    const may = visible.some(
+      (scope) => ownOf(scope) === undefined || (scope.hidden === undefined && scope.derived === undefined),
+    );
     const found =
-      visible.some((scope) => ownOf(scope)?.has(name) || (scope.hidden === undefined && scope.derived?.has(name))) || (inner.ordering && inner.aliases.has(this.#aliasKey(name)));
+      visible.some((scope) => ownOf(scope)?.has(name) || (scope.hidden === undefined && scope.derived?.has(name))) ||
+      (inner.ordering && inner.aliases.has(this.#aliasKey(name)));
+
     if (!found && !may) {
       const tables = [...visible].reverse().flatMap((scope) => scope.tables);
+
       throw new Error(
         `${this.#label}: "${name}" is not a column of ${tables.join(' or ')} — an unqualified column in the callback is the related table's. ` +
           `To compare a column of the outer query, name its table: "<table>.${name}".`,
       );
     }
+
     return super.transformReference(node, queryId);
   }
 }
@@ -514,6 +693,7 @@ class Unknown extends OperationNodeTransformer {
 function outputsOf(node: OperationNode | undefined): string[] | undefined {
   if (!node || !SelectQueryNode.is(node)) return undefined;
   const names = (node.selections ?? []).map(({ selection }) => outputName(selection));
+
   return names.every((name) => name !== undefined) ? (names as string[]) : undefined;
 }
 
@@ -524,8 +704,11 @@ function outputsOf(node: OperationNode | undefined): string[] | undefined {
  */
 function refuseSetOperations(query: SelectQueryNode, label: string, driver: Driver): void {
   const parts = unionsOf(query, driver).map((operation) => `${operation}()`);
+
   if (parts.length > 0) {
-    throw new Error(`${label} loads the related rows its callback's conditions match — ${parts.join(' and ')} in the callback would add rows of other owners: leave ${parts.length > 1 ? 'them' : 'it'} out and filter with where().`);
+    throw new Error(
+      `${label} loads the related rows its callback's conditions match — ${parts.join(' and ')} in the callback would add rows of other owners: leave ${parts.length > 1 ? 'them' : 'it'} out and filter with where().`,
+    );
   }
 }
 
@@ -534,7 +717,11 @@ export function unionsOf(query: SelectQueryNode, driver: Driver): string[] {
   return (query.setOperations ?? []).flatMap((operation) => [
     ...(operation.operator === 'union' ? [`union${operation.all ? 'All' : ''}`] : []),
     // A raw operand is not parsed: the word `union` anywhere in its text is taken for one.
-    ...(SelectQueryNode.is(operation.expression) ? unionsOf(operation.expression, driver) : /(?<![\p{L}_])union(?![\p{L}\p{N}_$])/iu.test(textOf(operation.expression, driver)) ? ['union'] : []),
+    ...(SelectQueryNode.is(operation.expression)
+      ? unionsOf(operation.expression, driver)
+      : /(?<![\p{L}_])union(?![\p{L}\p{N}_$])/iu.test(textOf(operation.expression, driver))
+        ? ['union']
+        : []),
   ]);
 }
 
@@ -543,18 +730,23 @@ export function unionsOf(query: SelectQueryNode, driver: Driver): string[] {
  * limits — is refused, never dropped (a count of groups differs by database: one group on SQLite, an error on Postgres).
  */
 function refuseShaping(query: SelectQueryNode, use: 'count' | 'exists' | 'missing', label: string): void {
-  const what = use === 'count' ? ['counts the related rows', 'what it counts'] : ['asks whether there is a related row', 'the answer'];
+  const what =
+    use === 'count' ? ['counts the related rows', 'what it counts'] : ['asks whether there is a related row', 'the answer'];
   const parts = [
-    ...(use === 'count' ? (['groupBy', 'having', 'limit', 'offset'] as const) : (['limit', 'offset'] as const)).filter((part) => query[part] !== undefined),
+    ...(use === 'count' ? (['groupBy', 'having', 'limit', 'offset'] as const) : (['limit', 'offset'] as const)).filter(
+      (part) => query[part] !== undefined,
+    ),
     // A union's other rows are not the relation's: they would be counted, or answer the exists, too.
     ...(query.setOperations ?? []).map((operation) => `${operation.operator}${operation.all ? 'All' : ''}`),
   ].map((part) => `${part}()`);
+
   if (parts.length > 0) {
     throw new Error(
       `${label} ${what[0]} its callback's conditions match — ${parts.join(' and ')} in the callback would change ${what[1]}: ` +
         `leave ${parts.length > 1 ? 'them' : 'it'} out and filter with where().`,
     );
   }
+
   // Without a group, having() makes all rows one: SQLite refuses it in an exists, Postgres answers it.
   if (use !== 'count' && query.having !== undefined && query.groupBy === undefined) {
     throw new Error(
@@ -573,31 +765,63 @@ const COUNT = CastNode.create(AggregateFunctionNode.create('count', [SelectAllNo
 const MYSQL_COUNT = AggregateFunctionNode.create('count', [SelectAllNode.create()]);
 const ONE_VALUE = ValueNode.createImmediate(1);
 
-function lookUp(name: string, sources: readonly Source[], metadata: SchemaMetadata, label: string): { outer: Source; relation: Relation } {
+function lookUp(
+  name: string,
+  sources: readonly Source[],
+  metadata: SchemaMetadata,
+  label: string,
+): { outer: Source; relation: Relation } {
   const found = sources.flatMap((source) => {
     const relation = source.table === undefined ? undefined : metadata.relations.get(source.table)?.get(name);
+
     return relation ? [{ outer: source, relation }] : [];
   });
+
   if (found.length === 1) return found[0]!;
   const tables = sources.flatMap((source) => (source.table ? [source.table] : []));
+
   if (found.length > 1) {
-    throw new Error(`${label}: ${found.map(({ outer }) => outer.ref).join(' and ')} both have a relation "${name}" — load it in a query on one of them.`);
+    throw new Error(
+      `${label}: ${found.map(({ outer }) => outer.ref).join(' and ')} both have a relation "${name}" — load it in a query on one of them.`,
+    );
   }
+
   const known = [...new Set(tables.flatMap((table) => [...(metadata.relations.get(table)?.keys() ?? [])]))];
-  throw new Error(`${label}: ${tables.join(', ') || 'the query'} has no relation "${name}"${known.length ? ` — it has ${known.join(', ')}` : ''}.`);
+
+  throw new Error(
+    `${label}: ${tables.join(', ') || 'the query'} has no relation "${name}"${known.length ? ` — it has ${known.join(', ')}` : ''}.`,
+  );
 }
 
-function defined(spec: Extract<RelationSpec, { kind: 'relation' }>, sources: readonly Source[], metadata: SchemaMetadata, label: string): { outer: Source; relation: Relation } {
+function defined(
+  spec: Extract<RelationSpec, { kind: 'relation' }>,
+  sources: readonly Source[],
+  metadata: SchemaMetadata,
+  label: string,
+): { outer: Source; relation: Relation } {
   const columns = metadata.kinds.get(spec.table);
+
   if (!columns) throw new Error(`${label}: there is no table "${spec.table}".`);
   if (!columns.has(spec.foreignKey)) throw new Error(`${label}: "${spec.table}" has no column "${spec.foreignKey}".`);
   // The local key is a column of the query's tables: the first (in FROM and join order) that has it.
   const outer = sources.find((source) => source.table !== undefined && metadata.kinds.get(source.table)?.has(spec.localKey));
+
   if (!outer) {
     const tables = sources.flatMap((source) => (source.table ? [source.table] : []));
+
     throw new Error(`${label}: ${tables.join(', ') || 'the query'} has no column "${spec.localKey}".`);
   }
-  return { outer, relation: { kind: spec.one ? 'hasOne' : 'hasMany', table: spec.table, foreignKey: spec.foreignKey, localKey: spec.localKey, targetKey: spec.foreignKey } };
+
+  return {
+    outer,
+    relation: {
+      kind: spec.one ? 'hasOne' : 'hasMany',
+      table: spec.table,
+      foreignKey: spec.foreignKey,
+      localKey: spec.localKey,
+      targetKey: spec.foreignKey,
+    },
+  };
 }
 
 function isTarget(node: OperationNode): boolean {
@@ -608,24 +832,42 @@ function isTarget(node: OperationNode): boolean {
  * The relation's selections: the callback's, with `selectAll()` spelled out as the columns a relation may load — and, when the
  * callback selects no column of the table itself, those columns first (the same rule as the result type).
  */
-function selectionsOf(query: SelectQueryNode, target: string, ref: string, metadata: SchemaMetadata, label: string): SelectionNode[] {
+function selectionsOf(
+  query: SelectQueryNode,
+  target: string,
+  ref: string,
+  metadata: SchemaMetadata,
+  label: string,
+): SelectionNode[] {
   const own = metadata.kinds.get(target);
-  const loadable = (source: Source) => (metadata.columns.get(source.table!) ?? []).map((column) => SelectionNode.create(ReferenceNode.create(ColumnNode.create(column), TableNode.create(source.ref))));
+  const loadable = (source: Source) =>
+    (metadata.columns.get(source.table!) ?? []).map((column) =>
+      SelectionNode.create(ReferenceNode.create(ColumnNode.create(column), TableNode.create(source.ref))),
+    );
   const sources = sourcesOf(query);
   const spelled = (source: Source | undefined, name: string) => {
-    if (!source?.table) throw new Error(`${label}: name the columns of "${name}" — a relation does not load all columns of a subquery.`);
+    if (!source?.table)
+      throw new Error(`${label}: name the columns of "${name}" — a relation does not load all columns of a subquery.`);
+
     return loadable(source);
   };
   const selections = (query.selections ?? []).flatMap((node) => {
     const { selection } = node;
+
     if (selection.kind === 'SelectAllNode') return sources.flatMap((source) => spelled(source, source.ref));
     if (ReferenceNode.is(selection) && selection.column.kind === 'SelectAllNode') {
       const name = selection.table!.table.identifier.name;
-      return spelled(sources.find((source) => source.ref === name), name);
+
+      return spelled(
+        sources.find((source) => source.ref === name),
+        name,
+      );
     }
+
     return [node];
   });
   const explicit = selections.some(({ selection }) => own?.has(outputName(selection) ?? '') === true);
+
   return explicit ? selections : [...loadable({ table: target, ref }), ...selections];
 }
 
@@ -657,6 +899,7 @@ class Rename extends OperationNodeTransformer {
 
   protected override transformReference(node: ReferenceNode, queryId?: QueryId): ReferenceNode {
     if (node.table?.table.identifier.name !== this.#from) return super.transformReference(node, queryId);
+
     return ReferenceNode.create(node.column as ColumnNode, TableNode.create(this.#to));
   }
 }
@@ -688,7 +931,9 @@ class Qualify extends OperationNodeTransformer {
   }
 
   protected override transformReference(node: ReferenceNode, queryId?: QueryId): ReferenceNode {
-    if (node.table || !ColumnNode.is(node.column) || !this.#columns.has(node.column.column.name)) return super.transformReference(node, queryId);
+    if (node.table || !ColumnNode.is(node.column) || !this.#columns.has(node.column.column.name))
+      return super.transformReference(node, queryId);
+
     return ReferenceNode.create(node.column, TableNode.create(this.#ref));
   }
 }
@@ -734,9 +979,11 @@ export class RelationsPlugin implements KyselyPlugin {
     // (a derived table, a common table expression): refused now, since the recheck on the connection trusts the positions this plugin made for the query.
     if (this.#driver === 'mysql' && !this.#metadata.fresh) this.#refusePositions(node, queryId, false);
     const result = this.#metadata.fresh ? this.transform(node, queryId) : node;
+
     // Frozen all the way down: Kysely leaves some arrays open, and a plugin changing the node in place would keep its identity.
     freezeDeep(result);
     this.#passed.set(queryId, result);
+
     return result;
   }
 
@@ -759,10 +1006,20 @@ export class RelationsPlugin implements KyselyPlugin {
    */
   #refusePositions(node: RootOperationNode, queryId: QueryId, rechecking: boolean): void {
     const found = scanPositions(node);
+
     if (found.relations + found.names === 0) return;
     const passed = this.#passed.get(queryId);
-    const own = rechecking && found.names === 0 && passed !== undefined && this.#done.has(passed) && found.relations <= (this.#positions.get(passed) ?? 0);
-    if (!own) throw new UnsupportedDriverError(withCode('D29', found.names > 0 && found.relations === 0 ? POSITION_RESERVED : POSITION_UNSELECTED));
+    const own =
+      rechecking &&
+      found.names === 0 &&
+      passed !== undefined &&
+      this.#done.has(passed) &&
+      found.relations <= (this.#positions.get(passed) ?? 0);
+
+    if (!own)
+      throw new UnsupportedDriverError(
+        withCode('D29', found.names > 0 && found.relations === 0 ? POSITION_RESERVED : POSITION_UNSELECTED),
+      );
   }
 
   /** The query checked for secret columns, with its relations as JSON — while compiling, or on the connection after loading. */
@@ -770,26 +1027,44 @@ export class RelationsPlugin implements KyselyPlugin {
     if (this.#done.has(node)) {
       // Run again (the same builder, after a sibling of its query id): the last compile of the id is this one's, not the sibling's.
       this.#lastShapes.set(queryId, this.#shapes.get(node) ?? new Map());
+
       return node;
     }
+
     if (this.#driver === 'mysql') this.#refusePositions(node, queryId, rechecking);
     const spelled = guardSecrets(node, this.#metadata);
     const relations = hasPlaceholder(node, RELATIONS);
-    const transformed = relations || spelled.size > 0 || hasPlaceholder(node, SECRET) ? new RelationTransformer(this.#driver, spelled, relations && SelectQueryNode.is(node) ? shapedRelations(node) : new Set()).transformNode(node, queryId) : node;
+    const transformed =
+      relations || spelled.size > 0 || hasPlaceholder(node, SECRET)
+        ? new RelationTransformer(
+            this.#driver,
+            spelled,
+            relations && SelectQueryNode.is(node) ? shapedRelations(node) : new Set(),
+          ).transformNode(node, queryId)
+        : node;
+
     this.#done.add(transformed);
     if (this.#driver === 'mysql') this.#positions.set(transformed, scanPositions(transformed).relations);
     // Only the keys of the query's own rows (a nested relation's shape is reached through its parent's) — for every compile, an
     // empty map included: a builder derived from the same one shares the query id, never what this compile loads.
     const shapes = new Map<string, Shape>();
+
     if (relations && SelectQueryNode.is(node)) {
       for (const { selection } of node.selections ?? []) {
-        if (AliasNode.is(selection) && IdentifierNode.is(selection.alias) && FunctionNode.is(selection.node) && RELATIONS.includes(selection.node.func)) {
+        if (
+          AliasNode.is(selection) &&
+          IdentifierNode.is(selection.alias) &&
+          FunctionNode.is(selection.node) &&
+          RELATIONS.includes(selection.node.func)
+        ) {
           shapes.set(selection.alias.name, shapeOf(selection.node.arguments[0] as SelectQueryNode));
         }
       }
     }
+
     this.#shapes.set(transformed, shapes);
     this.#lastShapes.set(queryId, shapes);
+
     return transformed;
   }
 
@@ -800,10 +1075,12 @@ export class RelationsPlugin implements KyselyPlugin {
   recheck(node: RootOperationNode, queryId: QueryId): RootOperationNode {
     const shapes = this.#lastShapes.get(queryId);
     const transformed = this.transform(node, queryId, true);
+
     if (shapes?.size && !this.#shapes.get(transformed)?.size) {
       this.#shapes.set(transformed, shapes);
       this.#lastShapes.set(queryId, shapes);
     }
+
     return transformed;
   }
 
@@ -814,9 +1091,11 @@ export class RelationsPlugin implements KyselyPlugin {
   /** @internal — converts the nested values of `result`, the rows of `query` as it ran (called by the connection). */
   convert(query: CompiledQuery, result: QueryResult<unknown>): void {
     const shapes = this.#shapes.get(query.query) ?? this.#lastShapes.get(query.queryId);
+
     if (!shapes?.size || result.rows.length === 0) return;
     // Loaded by the driver on the connection this query ran on (a lookup here could deadlock inside a transaction).
     const metadata = { kinds: this.#metadata.kinds, types: this.#metadata.types };
+
     for (const row of result.rows) convertRow(row as Record<string, unknown>, shapes, metadata, this.#driver);
   }
 }
@@ -836,11 +1115,13 @@ class RelationTransformer extends OperationNodeTransformer {
 
   protected override transformSelectQuery(node: SelectQueryNode, queryId?: QueryId): SelectQueryNode {
     const selections = this.#spelled.get(node);
+
     return super.transformSelectQuery(selections ? { ...node, selections } : node, queryId);
   }
 
   protected override transformReturning(node: ReturningNode, queryId?: QueryId): ReturningNode {
     const selections = this.#spelled.get(node);
+
     return super.transformReturning(selections ? { ...node, selections } : node, queryId);
   }
 
@@ -852,6 +1133,7 @@ class RelationTransformer extends OperationNodeTransformer {
     const expression = { toOperationNode: () => subquery } as never;
     const many = node.func === MANY;
     let json: { toOperationNode(): unknown };
+
     switch (this.#driver) {
       case 'sqlite':
         json = many ? sqliteArray(expression) : sqliteObject(expression);
@@ -863,12 +1145,15 @@ class RelationTransformer extends OperationNodeTransformer {
         // The JSON aggregate of MySQL knows no order: the rows get their place in the order as a column, and the connection sorts by it.
         const rows = positioned(subquery, many, this.#shaped.has(node));
         const mysqlExpression = { toOperationNode: () => rows } as never;
+
         json = many ? mysqlArray(mysqlExpression) : mysqlObject(mysqlExpression);
         break;
       }
+
       default:
         return unknownDriver(this.#driver);
     }
+
     return json.toOperationNode() as unknown as FunctionNode;
   }
 }
@@ -881,7 +1166,11 @@ const POSITION_UNSELECTED =
 const POSITION_RESERVED = `The name "${POSITION}" is reserved on MySQL: no selection outside a relation may carry it.`;
 
 // Folded: MySQL compares aliases without case, and a plugin may have written ours in capitals.
-const isPositionAlias = (node: unknown): node is AliasNode => AliasNode.is(node as OperationNode) && IdentifierNode.is((node as AliasNode).alias) && typeof ((node as AliasNode).alias as IdentifierNode).name === 'string' && fold(((node as AliasNode).alias as IdentifierNode).name) === POSITION;
+const isPositionAlias = (node: unknown): node is AliasNode =>
+  AliasNode.is(node as OperationNode) &&
+  IdentifierNode.is((node as AliasNode).alias) &&
+  typeof ((node as AliasNode).alias as IdentifierNode).name === 'string' &&
+  fold(((node as AliasNode).alias as IdentifierNode).name) === POSITION;
 
 /**
  * The selections named {@link POSITION} in `node`: `relations` are the ones {@link positioned} makes (a window function), `names` any other. In a
@@ -891,6 +1180,7 @@ const isPositionAlias = (node: unknown): node is AliasNode => AliasNode.is(node 
 function scanPositions(node: unknown, found = { relations: 0, names: 0 }): { relations: number; names: number } {
   if (node === null || typeof node !== 'object') return found;
   const kind = (node as { kind?: unknown }).kind;
+
   // A value is the app's own object, not a part of the statement.
   if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return found;
   if (kind === 'FunctionNode' && (RELATIONS.includes((node as FunctionNode).func) || (node as FunctionNode).func === RELATION)) {
@@ -899,28 +1189,41 @@ function scanPositions(node: unknown, found = { relations: 0, names: 0 }): { rel
         scanPositions(argument, found);
         continue;
       }
-      for (const { selection } of argument.selections ?? []) scanPositions(isPositionAlias(selection) ? selection.node : selection, found);
+
+      for (const { selection } of argument.selections ?? [])
+        scanPositions(isPositionAlias(selection) ? selection.node : selection, found);
       for (const [key, value] of Object.entries(argument)) if (key !== 'selections') scanPositions(value, found);
     }
+
     return found;
   }
+
   if (isPositionAlias(node)) {
     const made = AggregateFunctionNode.is(node.node) && (node.node.func === 'row_number' || node.node.func === 'dense_rank');
+
     if (made) found.relations++;
     else found.names++;
   }
+
   for (const value of Object.values(node)) scanPositions(value, found);
+
   return found;
 }
 
 /** The relations of a select that {@link shapeOf} records, nested ones included: its own selections named by an alias, and theirs. */
 function shapedRelations(query: SelectQueryNode, found = new Set<OperationNode>()): Set<OperationNode> {
   for (const { selection } of query.selections ?? []) {
-    if (AliasNode.is(selection) && IdentifierNode.is(selection.alias) && FunctionNode.is(selection.node) && RELATIONS.includes(selection.node.func)) {
+    if (
+      AliasNode.is(selection) &&
+      IdentifierNode.is(selection.alias) &&
+      FunctionNode.is(selection.node) &&
+      RELATIONS.includes(selection.node.func)
+    ) {
       found.add(selection.node);
       shapedRelations(selection.node.arguments[0] as SelectQueryNode, found);
     }
   }
+
   return found;
 }
 
@@ -932,64 +1235,100 @@ function shapedRelations(query: SelectQueryNode, found = new Set<OperationNode>(
 function positioned(query: OperationNode, list: boolean, shaped: boolean): OperationNode {
   if (!SelectQueryNode.is(query)) return query;
   if (query.selections?.some(({ selection }) => fold(outputName(selection) ?? '') === POSITION)) {
-    throw new TypeError(`A relation cannot select a column named "${POSITION}" on MySQL: Marmeon uses the name to keep the order of the related rows.`);
+    throw new TypeError(
+      `A relation cannot select a column named "${POSITION}" on MySQL: Marmeon uses the name to keep the order of the related rows.`,
+    );
   }
+
   if (!list || !query.orderBy) return query;
   if (!shaped) {
     throw new UnsupportedDriverError(withCode('D29', POSITION_UNSELECTED));
   }
+
   if (query.setOperations?.length) {
-    throw new UnsupportedDriverError(withCode('D29', 'An ordered relation that loads a list and is made of an intersect or an except does not run on MySQL: leave the order out, or the set operation.'));
+    throw new UnsupportedDriverError(
+      withCode(
+        'D29',
+        'An ordered relation that loads a list and is made of an intersect or an except does not run on MySQL: leave the order out, or the set operation.',
+      ),
+    );
   }
+
   // A window's order sees no alias of the select, the select's own order does: an item naming one is spelled with what it stands for. MySQL
   // finds an alias in any letter case, so the names are folded as it folds them; two aliases one name then would be a guess, and are refused.
   const aliased = new Map<string, OperationNode[]>();
+
   for (const { selection } of query.selections ?? []) {
     if (!AliasNode.is(selection) || !IdentifierNode.is(selection.alias)) continue;
     const key = foldIdentifier(selection.alias.name);
+
     aliased.set(key, [...(aliased.get(key) ?? []), selection.node]);
   }
+
   const items = query.orderBy.items.map((item) => {
     const by = item.orderBy;
-    const name = ReferenceNode.is(by) && !by.table && ColumnNode.is(by.column) ? by.column.column.name : ColumnNode.is(by) ? by.column.name : undefined;
+    const name =
+      ReferenceNode.is(by) && !by.table && ColumnNode.is(by.column)
+        ? by.column.column.name
+        : ColumnNode.is(by)
+          ? by.column.name
+          : undefined;
     const stands = name === undefined ? undefined : aliased.get(foldIdentifier(name));
+
     if (stands && stands.length > 1) {
-      throw new TypeError(`An ordered relation orders by "${name}", and on MySQL that names more than one of its selections (their aliases differ only in letter case): give them names that differ in more than that.`);
+      throw new TypeError(
+        `An ordered relation orders by "${name}", and on MySQL that names more than one of its selections (their aliases differ only in letter case): give them names that differ in more than that.`,
+      );
     }
+
     return stands ? { ...item, orderBy: stands[0]! } : item;
   });
   const distinct = query.frontModifiers?.some((modifier) => modifier.modifier === 'Distinct') === true;
-  const number = AggregateFunctionNode.cloneWithOver(AggregateFunctionNode.create(distinct ? 'dense_rank' : 'row_number'), OverNode.cloneWithOrderByItems(OverNode.create(), items));
-  return SelectQueryNode.cloneWithSelections(query, [SelectionNode.create(AliasNode.create(number, IdentifierNode.create(POSITION)))]);
+  const number = AggregateFunctionNode.cloneWithOver(
+    AggregateFunctionNode.create(distinct ? 'dense_rank' : 'row_number'),
+    OverNode.cloneWithOrderByItems(OverNode.create(), items),
+  );
+
+  return SelectQueryNode.cloneWithSelections(query, [
+    SelectionNode.create(AliasNode.create(number, IdentifierNode.create(POSITION))),
+  ]);
 }
 
 function shapeOf(query: SelectQueryNode): Shape {
   const sources = sourcesOf(query);
-  const tableOf = (ref: string | undefined) => (ref === undefined ? sources[0]?.table : (sources.find((source) => source.ref === ref)?.table ?? ref));
+  const tableOf = (ref: string | undefined) =>
+    ref === undefined ? sources[0]?.table : (sources.find((source) => source.ref === ref)?.table ?? ref);
   const shape: Shape = { columns: new Map(), relations: new Map() };
+
   for (const { selection } of query.selections ?? []) {
     let node: OperationNode = selection;
     let key: string | undefined;
+
     if (AliasNode.is(node) && IdentifierNode.is(node.alias)) {
       key = node.alias.name;
       node = node.node;
     }
+
     if (FunctionNode.is(node) && (node.func === MANY || node.func === ONE) && key) {
       shape.relations.set(key, shapeOf(node.arguments[0] as SelectQueryNode));
     } else if (ReferenceNode.is(node) && ColumnNode.is(node.column)) {
       const table = tableOf(node.table?.table.identifier.name);
+
       if (table) shape.columns.set(key ?? node.column.column.name, { table, column: node.column.column.name });
     } else if (ColumnNode.is(node)) {
       const table = tableOf(undefined);
+
       if (table) shape.columns.set(key ?? node.column.name, { table, column: node.column.name });
     }
   }
+
   return shape;
 }
 
 function convertRow(row: Record<string, unknown>, shapes: Map<string, Shape>, metadata: Conversion, driver: Driver): void {
   for (const [key, shape] of shapes) {
     let value = row[key];
+
     // SQLite loses the JSON subtype at a subquery boundary: a relation inside a relation arrives as JSON text. On Postgres it never does.
     if (driver === 'sqlite' && typeof value === 'string') row[key] = value = JSON.parse(value);
     if (Array.isArray(value)) {
@@ -1007,7 +1346,9 @@ interface Conversion {
 
 /** Puts the rows of an ordered relation on MySQL in the order of their `__marmeon_position` and removes it; a list without one (unordered) stays as it came. */
 function sortByPosition(rows: unknown[]): void {
-  const place = (row: unknown) => (row !== null && typeof row === 'object' ? (row as Record<string, unknown>)[POSITION] : undefined);
+  const place = (row: unknown) =>
+    row !== null && typeof row === 'object' ? (row as Record<string, unknown>)[POSITION] : undefined;
+
   if (!rows.every((row) => typeof place(row) === 'number')) return;
   rows.sort((a, b) => (place(a) as number) - (place(b) as number));
   for (const row of rows) delete (row as Record<string, unknown>)[POSITION];
@@ -1016,8 +1357,10 @@ function sortByPosition(rows: unknown[]): void {
 function convertNested(object: Record<string, unknown>, shape: Shape, metadata: Conversion, driver: Driver): void {
   for (const [key, { table, column }] of shape.columns) {
     const kind = metadata.kinds.get(table)?.get(column);
+
     if (kind && key in object) object[key] = convert(object[key], kind, driver, metadata.types.get(table)?.get(column));
   }
+
   convertRow(object, shape.relations, metadata, driver);
 }
 
@@ -1036,8 +1379,10 @@ function convert(value: unknown, kind: Kind, driver: Driver, type?: string): unk
   // Postgres writes bytes into JSON as `\x…` text; MySQL's form is turned into that one, by the column's type: a text column may hold any string.
   if (driver === 'mysql' && type !== undefined && BINARY.test(type) && typeof value === 'string') {
     const encoded = BASE64.exec(value)?.[1];
+
     if (encoded !== undefined) return `\\x${Buffer.from(encoded, 'base64').toString('hex')}`;
   }
+
   return value;
 }
 
@@ -1045,8 +1390,10 @@ function convert(value: unknown, kind: Kind, driver: Driver, type?: string): unk
 function freezeDeep(node: unknown): void {
   if (node === null || typeof node !== 'object') return;
   const prototype = Object.getPrototypeOf(node);
+
   if (!Array.isArray(node) && prototype !== Object.prototype && prototype !== null) return;
   const kind = (node as { kind?: unknown }).kind;
+
   // A value is the app's own object, not a part of the statement.
   if (kind === 'ValueNode' || kind === 'PrimitiveValueListNode') return void Object.freeze(node);
   if (!Object.isFrozen(node)) Object.freeze(node);

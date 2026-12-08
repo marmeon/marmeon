@@ -18,16 +18,35 @@ const [root = '.', mode = 'worker', driver = 'memory'] = process.argv.slice(2);
 
 async function boot(): Promise<number> {
   try {
-    const app = await createApplication({
-      root,
-      discover: false,
-      providers: [EncryptionServiceProvider, HttpServiceProvider, ...(driver === 'database' ? [DatabaseServiceProvider] : []), LiveServiceProvider],
-    }, { env: { APP_KEY: generateKey(), LIVE_DRIVER: driver, NODE_ENV: 'production', ...(driver === 'database' ? { DB_DRIVER: 'sqlite', DB_DATABASE: join(root, 'live.sqlite'), DB_MANAGED: 'false' } : {}) }, override: (container) => container.instance(Logger, quiet) });
+    const app = await createApplication(
+      {
+        root,
+        discover: false,
+        providers: [
+          EncryptionServiceProvider,
+          HttpServiceProvider,
+          ...(driver === 'database' ? [DatabaseServiceProvider] : []),
+          LiveServiceProvider,
+        ],
+      },
+      {
+        env: {
+          APP_KEY: generateKey(),
+          LIVE_DRIVER: driver,
+          NODE_ENV: 'production',
+          ...(driver === 'database' ? { DB_DRIVER: 'sqlite', DB_DATABASE: join(root, 'live.sqlite'), DB_MANAGED: 'false' } : {}),
+        },
+        override: (container) => container.instance(Logger, quiet),
+      },
+    );
+
     await app.shutdown();
     process.stdout.write('booted\n');
+
     return 0;
   } catch (error) {
     process.stdout.write(`failed: ${(error as Error).message}\n`);
+
     return 70;
   }
 }

@@ -24,7 +24,13 @@ export interface McpMerge {
 export function hasMcpEntry(text: string): boolean {
   try {
     const root: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
-    return isObject(root) && Object.hasOwn(root, 'mcpServers') && isObject(root.mcpServers) && Object.hasOwn(root.mcpServers, 'marmeon');
+
+    return (
+      isObject(root) &&
+      Object.hasOwn(root, 'mcpServers') &&
+      isObject(root.mcpServers) &&
+      Object.hasOwn(root.mcpServers, 'marmeon')
+    );
   } catch {
     return false;
   }
@@ -39,20 +45,28 @@ export function hasMcpEntry(text: string): boolean {
  */
 export function mergeMcpJson(whole: string | undefined): Result<McpMerge, McpJsonError> {
   const entry = { command: MCP_ENTRY.command, args: [...MCP_ENTRY.args] };
-  if (whole === undefined) return ok({ text: `${JSON.stringify({ mcpServers: { marmeon: entry } }, null, 2)}\n`, change: 'create', replaced: false });
+
+  if (whole === undefined)
+    return ok({ text: `${JSON.stringify({ mcpServers: { marmeon: entry } }, null, 2)}\n`, change: 'create', replaced: false });
   const bom = whole.startsWith('\uFEFF') ? '\uFEFF' : '';
   const text = whole.slice(bom.length);
   let root: unknown;
+
   try {
     root = JSON.parse(text);
   } catch (error) {
-    return fail(`.mcp.json is not valid JSON (${(error as Error).message}). Fix it or remove it, then run marmeon agents:install again. Nothing was written.`);
+    return fail(
+      `.mcp.json is not valid JSON (${(error as Error).message}). Fix it or remove it, then run marmeon agents:install again. Nothing was written.`,
+    );
   }
+
   if (!isObject(root)) return fail('.mcp.json is not a JSON object. Nothing was written.');
-  if (Object.hasOwn(root, 'mcpServers') && !isObject(root.mcpServers)) return fail('"mcpServers" in .mcp.json is not an object. Nothing was written.');
+  if (Object.hasOwn(root, 'mcpServers') && !isObject(root.mcpServers))
+    return fail('"mcpServers" in .mcp.json is not an object. Nothing was written.');
 
   const servers = Object.hasOwn(root, 'mcpServers') ? (root.mcpServers as Record<string, unknown>) : undefined;
   const existing = servers !== undefined && Object.hasOwn(servers, 'marmeon');
+
   if (existing && isDeepStrictEqual(servers['marmeon'], entry)) return ok({ text: whole, change: 'unchanged', replaced: false });
 
   // The parsed object is changed in place. Its keys must never be copied onto a new object with [[Set]] (`Object.assign`, or
@@ -62,6 +76,7 @@ export function mergeMcpJson(whole: string | undefined): Result<McpMerge, McpJso
 
   const indent = /^([ \t]+)\S/m.exec(text)?.[1]?.slice(0, 10) ?? '  ';
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
+
   return ok({ text: bom + JSON.stringify(root, null, indent).replaceAll('\n', eol) + eol, change: 'update', replaced: existing });
 }
 

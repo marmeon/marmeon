@@ -14,13 +14,30 @@ describe.runIf(MYSQL_URL !== undefined)('SESSION_DRIVER=database on DB_DRIVER=my
   it('boots with the default connection on MySQL, and the store writes and reads its row', async () => {
     const database = await freshMysql();
     const app = await createApplication(
-      { root: import.meta.dirname, discover: false, providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, SessionServiceProvider], modules: [] },
-      { env: { APP_KEY: generateKey(), SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', DB_DRIVER: 'mysql', DB_URL: database.url, DB_MANAGED: 'false', SESSION_DRIVER: 'database' } },
+      {
+        root: import.meta.dirname,
+        discover: false,
+        providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, SessionServiceProvider],
+        modules: [],
+      },
+      {
+        env: {
+          APP_KEY: generateKey(),
+          SESSION_LOTTERY: '0/1',
+          LOG_LEVEL: 'silent',
+          DB_DRIVER: 'mysql',
+          DB_URL: database.url,
+          DB_MANAGED: 'false',
+          SESSION_DRIVER: 'database',
+        },
+      },
     );
+
     try {
       expect(app.container.make(Connections).options().driver).toBe('mysql');
       const store = app.container.make(SessionStore);
       const id = 'a'.repeat(64);
+
       expect(await store.write(id, 'data', { expectedVersion: undefined, lifetimeSeconds: 60 })).toBe('written');
       expect((await store.read(id))?.data).toBe('data');
     } finally {

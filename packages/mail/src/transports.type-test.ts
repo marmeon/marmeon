@@ -15,6 +15,7 @@ export const withOptions: MailTransport = {
   async send(_message: MailMessage, options?: MailSendOptions): Promise<MailReceipt> {
     void options?.signal;
     void options?.idempotencyKey;
+
     return { messageId: undefined };
   },
 };

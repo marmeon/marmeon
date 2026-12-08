@@ -112,11 +112,13 @@ describe('the dashboard as it streams', () => {
     }
   });
 
-  it('streams under the strict CSP: React\'s scripts that reveal the late islands carry the response\'s nonce — every script does', async () => {
+  it("streams under the strict CSP: React's scripts that reveal the late islands carry the response's nonce — every script does", async () => {
     const response = await app.actingAs(ada).stream('/dashboard');
     const html = await response.text();
     const nonce = /'nonce-([^']+)'/.exec(response.headers.get('content-security-policy') ?? '')?.[1];
-    expect(response.headers.get('content-security-policy')).toBe(`script-src 'nonce-${nonce}' 'strict-dynamic'; object-src 'none'; base-uri 'self'; style-src 'self' 'nonce-${nonce}'; frame-ancestors 'none'`);
+    expect(response.headers.get('content-security-policy')).toBe(
+      `script-src 'nonce-${nonce}' 'strict-dynamic'; object-src 'none'; base-uri 'self'; style-src 'self' 'nonce-${nonce}'; frame-ancestors 'none'`,
+    );
     expect(html).toMatch(/data-island="dashboard\.members" data-status="ready"/);
     expect(html).toContain('$RC'); // a boundary streamed in after the shell
     const scripts = html.match(/<script\b[^>]*>/g)!;
@@ -131,7 +133,9 @@ describe('the dashboard as it streams', () => {
   });
 
   it('gives a bot every island in the HTML — the whole page at once', async () => {
-    const response = await app.actingAs(ada).stream('/dashboard', { headers: { 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1)' } });
+    const response = await app
+      .actingAs(ada)
+      .stream('/dashboard', { headers: { 'user-agent': 'Mozilla/5.0 (compatible; Googlebot/2.1)' } });
     const html = await response.text();
     expect(html).toMatch(/data-island="dashboard\.members" data-status="ready"/);
     // Complete: no boundary was sent as a fallback first (no `<template>` for a late part, no streaming script).
@@ -149,7 +153,10 @@ describe('the dashboard as it streams', () => {
       }),
     );
     try {
-      const response = await app.actingAs(ada).get('/dashboard', { headers: { accept: 'text/html' } }).assertOk();
+      const response = await app
+        .actingAs(ada)
+        .get('/dashboard', { headers: { accept: 'text/html' } })
+        .assertOk();
       expect(response.body).toMatch(/data-island="dashboard\.sign-ins" data-status="exception"/);
       response.assertSessionMissing('island_wrote');
     } finally {
@@ -164,10 +171,17 @@ describe('deferred props in the first response', () => {
     holdActivity(activity.opened);
     try {
       const response = await app.actingAs(ada).stream(`/users/${ada.public_id}`);
-      const { order, html } = await follow(response, { shell: /<h1>Ada Lovelace<\/h1>/, activity: /id="marmeon-deferred-[^"]*">\{"props":\{"activity"/ }, (name) => {
-        if (name === 'shell') activity.open();
-      });
-      const page = JSON.parse(/<script type="application\/json" id="marmeon-page">(.*?)<\/script>/.exec(html)![1]!) as { streamedProps?: string[]; deferredProps?: Record<string, string[]> };
+      const { order, html } = await follow(
+        response,
+        { shell: /<h1>Ada Lovelace<\/h1>/, activity: /id="marmeon-deferred-[^"]*">\{"props":\{"activity"/ },
+        (name) => {
+          if (name === 'shell') activity.open();
+        },
+      );
+      const page = JSON.parse(/<script type="application\/json" id="marmeon-page">(.*?)<\/script>/.exec(html)![1]!) as {
+        streamedProps?: string[];
+        deferredProps?: Record<string, string[]>;
+      };
       expect(page).toMatchObject({ streamedProps: ['default'], deferredProps: { default: ['activity'] } });
       expect(order).toEqual(['shell', 'activity']);
     } finally {
@@ -187,7 +201,10 @@ describe('deferred props in the first response', () => {
       }),
     );
     try {
-      const response = await app.actingAs(ada).get(`/users/${ada.public_id}`, { headers: { accept: 'text/html' } }).assertOk();
+      const response = await app
+        .actingAs(ada)
+        .get(`/users/${ada.public_id}`, { headers: { accept: 'text/html' } })
+        .assertOk();
       expect(response.body).toMatch(/id="marmeon-deferred-[^"]*">null<\/script>/);
       response.assertSessionMissing('deferred_wrote');
     } finally {
@@ -211,8 +228,23 @@ describe('a deep link of a layer, streamed', () => {
 
 describe('hydration, streamed (assertHydrates with ssr: "stream")', () => {
   it('the dashboard, the profile with its streamed activity and a layer’s deep link hydrate — compared as the browser has them once everything streamed in', async () => {
-    await app.actingAs(ada).get('/dashboard', { headers: { accept: 'text/html' } }).assertOk().assertServerRendered().assertHydrates();
-    await app.actingAs(ada).get(`/users/${ada.public_id}`, { headers: { accept: 'text/html' } }).assertOk().assertServerRendered().assertHydrates();
-    await app.actingAs(ada).get(`/users/${ada.public_id}/edit`, { headers: { accept: 'text/html' } }).assertOk().assertServerRendered().assertHydrates();
+    await app
+      .actingAs(ada)
+      .get('/dashboard', { headers: { accept: 'text/html' } })
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
+    await app
+      .actingAs(ada)
+      .get(`/users/${ada.public_id}`, { headers: { accept: 'text/html' } })
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
+    await app
+      .actingAs(ada)
+      .get(`/users/${ada.public_id}/edit`, { headers: { accept: 'text/html' } })
+      .assertOk()
+      .assertServerRendered()
+      .assertHydrates();
   });
 });

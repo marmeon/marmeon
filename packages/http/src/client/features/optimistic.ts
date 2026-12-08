@@ -29,11 +29,16 @@ export const PATCHES = slot(
       queue.clear();
       revalidations.abort();
     }
+
     entries.clear();
   },
 );
 
-type PatchesCore = Pick<FeatureHost, 'cache' | 'page' | 'key' | 'left' | 'transitioning' | 'draw' | 'setPage' | 'props' | 'document'> & RevalidateCore;
+type PatchesCore = Pick<
+  FeatureHost,
+  'cache' | 'page' | 'key' | 'left' | 'transitioning' | 'draw' | 'setPage' | 'props' | 'document'
+> &
+  RevalidateCore;
 
 /** The patches of one navigator's history entries, by key. */
 export class PagePatches {
@@ -66,24 +71,30 @@ export class PagePatches {
   /** The optimistic patches of entry `key` — a target for actions, kept apart from the page in memory. */
   target(key: string): PatchTarget {
     const existing = this.#entries.get(key);
+
     if (existing) return existing.target;
     const queue = new PatchQueue();
     const revalidations = new Revalidations();
     const target: PatchTarget = {
       add: (patch) => {
         const id = queue.add(patch);
+
         this.#repaint(key);
+
         return id;
       },
       settle: (ids, commit, { quiet = false } = {}) => {
         if (!ids.some((id) => queue.has(id))) return;
         const base = commit ? this.#core.props.base(key) : undefined;
+
         // Its action succeeded and nothing reloads it: what the patches show is the state now — in memory, like a reload's props.
         if (base) {
           const folded = queue.fold(base, ids);
+
           updatePage(this.#core.cache, key, folded);
           if (key === this.#core.key) this.#core.setPage(folded);
         }
+
         queue.remove(ids);
         if (!quiet) this.#repaint(key);
       },
@@ -95,7 +106,9 @@ export class PagePatches {
           (all) => target.settle(all, true),
         ),
     };
+
     this.#entries.set(key, { queue, revalidations, target });
+
     return target;
   }
 
@@ -112,8 +125,14 @@ export class PagePatches {
  * patches (`visit({ optimistic })`, a form's) shows them until its answer lands, and rolls them back when it fails — the core
  * does that, for patches of any target (a layer and an island keep their own).
  */
-export const optimistic = /* @__PURE__ */ defineFeature('optimistic', (host) => {
-  const patches = new PagePatches(host);
-  host.on('paint', (key, page) => patches.paint(key, page));
-  return patches;
-}, 5);
+export const optimistic = /* @__PURE__ */ defineFeature(
+  'optimistic',
+  (host) => {
+    const patches = new PagePatches(host);
+
+    host.on('paint', (key, page) => patches.paint(key, page));
+
+    return patches;
+  },
+  5,
+);

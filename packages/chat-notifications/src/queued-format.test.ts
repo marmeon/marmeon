@@ -22,19 +22,31 @@ const KEY = 'base64:J1THMmM0weaSNoc1xHnSWExHWTxE/5A9NwgE4YJajvY=';
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent };
 
-const fixture = (name: string): QueuedChatPayload => JSON.parse(readFileSync(new URL(name, DIRECTORY), 'utf8')) as QueuedChatPayload;
-const validate = (value: unknown) => SendQueuedChatMessage.schema['~standard'].validate(value) as Promise<{ value?: QueuedChatPayload; issues?: readonly { message: string; path?: readonly unknown[] }[] }>;
+const fixture = (name: string): QueuedChatPayload =>
+  JSON.parse(readFileSync(new URL(name, DIRECTORY), 'utf8')) as QueuedChatPayload;
+const validate = (value: unknown) =>
+  SendQueuedChatMessage.schema['~standard'].validate(value) as Promise<{
+    value?: QueuedChatPayload;
+    issues?: readonly { message: string; path?: readonly unknown[] }[];
+  }>;
 
 function worker() {
   const http = new HttpClientFake();
-  const targets = new ChatTargets({ driver: 'slack', webhooks: new Map([['ops', OPS]]), custom: () => new Map(), context: (name) => ({ name, container: undefined as never, logger: silent }) });
+  const targets = new ChatTargets({
+    driver: 'slack',
+    webhooks: new Map([['ops', OPS]]),
+    custom: () => new Map(),
+    context: (name) => ({ name, container: undefined as never, logger: silent }),
+  });
   const poster = new ChatPoster({ targets, http: () => http, logger: silent, clock: { now: () => 0 }, protected: false });
+
   return { http, job: new SendQueuedChatMessage(poster, targets) };
 }
 
 const run = (): JobContext & { failed: unknown[]; released: unknown[] } => {
   const failed: unknown[] = [];
   const released: unknown[] = [];
+
   return {
     failed,
     released,
@@ -63,6 +75,7 @@ describe('the payload of marmeon.chat as the queue keeps it', () => {
   it('reads every fixture of the format, unchanged', async () => {
     for (const name of readdirSync(DIRECTORY)) {
       const result = await validate(fixture(name));
+
       expect(result.issues, name).toBeUndefined();
       // `v.object` drops the keys it does not know: nothing may be dropped
       expect(result.value, name).toEqual(fixture(name));
@@ -70,11 +83,18 @@ describe('the payload of marmeon.chat as the queue keeps it', () => {
   });
 
   it('hands every fixture to the worker, which posts it to the host of its destination', async () => {
-    const hosts: Record<string, string> = { 'v1.json': 'hooks.slack.com', 'v1-raw.json': 'hooks.slack.com', 'v1-url.json': 'discord.com' };
+    const hosts: Record<string, string> = {
+      'v1.json': 'hooks.slack.com',
+      'v1-raw.json': 'hooks.slack.com',
+      'v1-url.json': 'discord.com',
+    };
+
     for (const name of readdirSync(DIRECTORY)) {
       const { http, job } = worker();
+
       http.respond(/./, new Response(null, { status: 204 }));
       const context = run();
+
       await job.handle(fixture(name), context);
       expect(context.failed, name).toEqual([]);
       http.assertSentCount(1);
@@ -84,22 +104,39 @@ describe('the payload of marmeon.chat as the queue keeps it', () => {
 
   it('posts the body its fixture describes', async () => {
     const { http, job } = worker();
+
     http.respond(/./, new Response('ok'));
     await job.handle(fixture('v1.json'), run());
     const body = JSON.stringify(await http.requests[0]!.clone().json());
+
     for (const text of ['Deploy done', 'Version 1.4.2 is live.', 'eu-west', 'Release notes']) expect(body).toContain(text);
     const raw = worker();
+
     raw.http.respond(/./, new Response('ok'));
     await raw.job.handle(fixture('v1-raw.json'), run());
-    expect(await raw.http.requests[0]!.clone().json()).toMatchObject({ blocks: [{ type: 'section', text: { text: '*Deploy* done' } }] });
+    expect(await raw.http.requests[0]!.clone().json()).toMatchObject({
+      blocks: [{ type: 'section', text: { text: '*Deploy* done' } }],
+    });
   });
 
   it('is what chat.queue() writes today', async () => {
     const queue: { fake?: QueueFake } = {};
     const app = await createApplication(
-      { root: workspaceTempDir('marmeon-chat-format-'), discover: false, providers: [FetchServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ChatServiceProvider] },
       {
-        env: { LOG_LEVEL: 'silent', NODE_ENV: 'test', APP_KEY: KEY, QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'null', CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${OPS}` },
+        root: workspaceTempDir('marmeon-chat-format-'),
+        discover: false,
+        providers: [FetchServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ChatServiceProvider],
+      },
+      {
+        env: {
+          LOG_LEVEL: 'silent',
+          NODE_ENV: 'test',
+          APP_KEY: KEY,
+          QUEUE_DRIVER: 'sync',
+          QUEUE_FAILED_DRIVER: 'null',
+          CHAT_DRIVER: 'slack',
+          CHAT_WEBHOOKS: `ops=${OPS}`,
+        },
         override: (container) => {
           container.instance(HttpClient, new HttpClientFake());
           queue.fake = new QueueFake(container);
@@ -107,12 +144,31 @@ describe('the payload of marmeon.chat as the queue keeps it', () => {
         },
       },
     );
+
     try {
       const chat = app.container.make(ChatNotifier);
-      await chat.queue({ to: 'ops', title: 'Deploy done', text: 'Version 1.4.2 is live.', fields: [{ label: 'Region', value: 'eu-west' }], links: [{ label: 'Release notes', url: 'https://example.com/releases/1.4.2' }] });
-      await chat.queue({ to: { url: 'https://discord.com/api/webhooks/1/test', driver: 'discord' }, title: 'Payment failed', text: 'Order o-1 was declined.', fields: [{ label: 'Order', value: 'o-1' }], links: [{ label: 'Open the order', url: 'https://example.com/orders/o-1' }] });
-      await chat.queue({ to: 'ops', text: 'Deploy done', raw: { slack: { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '*Deploy* done' } }] } } });
+
+      await chat.queue({
+        to: 'ops',
+        title: 'Deploy done',
+        text: 'Version 1.4.2 is live.',
+        fields: [{ label: 'Region', value: 'eu-west' }],
+        links: [{ label: 'Release notes', url: 'https://example.com/releases/1.4.2' }],
+      });
+      await chat.queue({
+        to: { url: 'https://discord.com/api/webhooks/1/test', driver: 'discord' },
+        title: 'Payment failed',
+        text: 'Order o-1 was declined.',
+        fields: [{ label: 'Order', value: 'o-1' }],
+        links: [{ label: 'Open the order', url: 'https://example.com/orders/o-1' }],
+      });
+      await chat.queue({
+        to: 'ops',
+        text: 'Deploy done',
+        raw: { slack: { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '*Deploy* done' } }] } },
+      });
       const payloads = queue.fake!.dispatched(SendQueuedChatMessage).map((job) => job.payload);
+
       expect(payloads).toEqual([fixture('v1.json'), fixture('v1-url.json'), fixture('v1-raw.json')]);
     } finally {
       await app.shutdown();
@@ -121,17 +177,25 @@ describe('the payload of marmeon.chat as the queue keeps it', () => {
 
   it('refuses a destination with a name and an address, or a key it does not know', async () => {
     const both = await validate({ ...fixture('v1.json'), to: { name: 'ops', url: OPS } });
+
     expect(both.issues?.length).toBeGreaterThan(0);
     expect(both.issues?.[0]?.path?.map((key) => (key as { key: unknown }).key)).toEqual(['to']);
     const unknown = await validate({ ...fixture('v1-url.json'), to: { url: OPS, driver: 'slack', extra: 1 } });
+
     expect(unknown.issues?.length).toBeGreaterThan(0);
   });
 
   it('refuses a content without text, and a raw format that is an array', async () => {
     const { text: _text, ...withoutText } = fixture('v1.json').content;
     const missing = await validate({ ...fixture('v1.json'), content: withoutText });
-    expect(missing.issues?.map((issue) => issue.path?.map((key) => (key as { key: unknown }).key))).toEqual([['content', 'text']]);
+
+    expect(missing.issues?.map((issue) => issue.path?.map((key) => (key as { key: unknown }).key))).toEqual([
+      ['content', 'text'],
+    ]);
     const array = await validate({ ...fixture('v1.json'), content: { ...fixture('v1.json').content, raw: [] } });
-    expect(array.issues?.map((issue) => [issue.message, issue.path?.map((key) => (key as { key: unknown }).key)])).toEqual([['must be an object', ['content', 'raw']]]);
+
+    expect(array.issues?.map((issue) => [issue.message, issue.path?.map((key) => (key as { key: unknown }).key)])).toEqual([
+      ['must be an object', ['content', 'raw']],
+    ]);
   });
 });

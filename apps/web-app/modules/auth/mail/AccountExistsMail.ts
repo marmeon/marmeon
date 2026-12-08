@@ -30,7 +30,10 @@ export class AccountExistsMail implements Mailable {
   }
 
   envelope() {
-    return { to: recipient(this.#user.email, confirmedName(this.#user)), subject: this.#t.get('auth.mail.account_exists.subject') };
+    return {
+      to: recipient(this.#user.email, confirmedName(this.#user)),
+      subject: this.#t.get('auth.mail.account_exists.subject'),
+    };
   }
 
   content() {

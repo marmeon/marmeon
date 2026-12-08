@@ -25,8 +25,11 @@ const PAGE = /^[1-9]\d{0,8}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The keys of the table's state in the URL — `members_sort` etc. with a prefix. */
-export function queryKeys(definition: TableDefinition): TableQueryKeys & { filter: (name: string) => string; filterPrefix: string } {
+export function queryKeys(
+  definition: TableDefinition,
+): TableQueryKeys & { filter: (name: string) => string; filterPrefix: string } {
   const p = definition.prefix ? `${definition.prefix}_` : '';
+
   return {
     sort: `${p}sort`,
     page: `${p}page`,
@@ -62,49 +65,80 @@ function single(key: string, value: unknown): string {
 function parseKey(definition: TableDefinition, key: string, raw: unknown): string | number {
   const keys = queryKeys(definition);
   const value = single(key, raw);
+
   if (key === keys.sort) {
     const column = value.startsWith('-') ? value.slice(1) : value;
+
     if (!Object.hasOwn(definition.columns, column) || !definition.columns[column]!.isSortable) {
       throw new TableQueryError(`${key}: the table "${definition.name}" does not sort by that.`);
     }
+
     return value;
   }
+
   if (key === keys.perPage) {
     const size = Number(value);
-    if (!/^\d{1,4}$/.test(value) || !definition.perPage.includes(size)) throw new TableQueryError(`${key}: one of ${definition.perPage.join(', ')}.`);
+
+    if (!/^\d{1,4}$/.test(value) || !definition.perPage.includes(size))
+      throw new TableQueryError(`${key}: one of ${definition.perPage.join(', ')}.`);
+
     return size;
   }
+
   if (!definition.cursor && key === keys.page) {
     if (!PAGE.test(value)) throw new TableQueryError(`${key}: a whole number from 1.`);
+
     return Number(value);
   }
+
   if (definition.cursor && key === keys.cursor) {
-    if (value.length === 0 || value.length > MAX_CURSOR || !/^[\w.~:+/=-]+$/.test(value)) throw new TableQueryError(`${key}: not a cursor of this table.`);
+    if (value.length === 0 || value.length > MAX_CURSOR || !/^[\w.~:+/=-]+$/.test(value))
+      throw new TableQueryError(`${key}: not a cursor of this table.`);
+
     return value;
   }
+
   if (key === keys.search && searchable(definition)) {
     if (!isText(value)) throw new TableQueryError(`${key}: no NUL character or half of a surrogate pair.`);
     const trimmed = value.trim();
+
     if (trimmed.length > MAX_SEARCH) throw new TableQueryError(`${key}: at most ${MAX_SEARCH} characters.`);
+
     return trimmed;
   }
+
   if (key.startsWith(keys.filterPrefix) && key.endsWith(']')) {
     const name = key.slice(keys.filterPrefix.length, -1);
     const found = Object.hasOwn(definition.filters, name) ? definition.filters[name] : undefined;
+
     if (!found) throw new TableQueryError(`${key}: the table "${definition.name}" has no such filter.`);
     if (found.type === 'select' || found.type === 'has') {
       // Options computed for each request are checked against that request's list (`checkState`); here only their shape.
       const allowed = found.source ? undefined : found.options;
+
       if (!isText(value)) throw new TableQueryError(`${key}: no NUL character or half of a surrogate pair.`);
-      if (allowed ? !allowed.includes(value) : value.length === 0 || value.length > 100) throw new TableQueryError(`${key}: one of its options.`);
+      if (allowed ? !allowed.includes(value) : value.length === 0 || value.length > 100)
+        throw new TableQueryError(`${key}: one of its options.`);
+
       return value;
     }
+
     const [from = '', to = '', ...rest] = value.split('..');
-    if (rest.length > 0 || !value.includes('..') || (from === '' && to === '') || (from !== '' && !isDay(from)) || (to !== '' && !isDay(to)) || (from !== '' && to !== '' && from > to)) {
+
+    if (
+      rest.length > 0 ||
+      !value.includes('..') ||
+      (from === '' && to === '') ||
+      (from !== '' && !isDay(from)) ||
+      (to !== '' && !isDay(to)) ||
+      (from !== '' && to !== '' && from > to)
+    ) {
       throw new TableQueryError(`${key}: a range of days, YYYY-MM-DD..YYYY-MM-DD (either end may be empty).`);
     }
+
     return value;
   }
+
   throw new TableQueryError(`${key}: the table "${definition.name}" has no such field.`);
 }
 
@@ -116,13 +150,22 @@ export function isText(value: string): boolean {
 function isDay(value: string): boolean {
   if (!DAY.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
+
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
 }
 
 /** Whether `key` belongs to the table: one of its keys, or anything that looks like one of its filters. */
 export function isTableKey(definition: TableDefinition, key: string): boolean {
   const keys = queryKeys(definition);
-  return key === keys.sort || key === keys.page || key === keys.perPage || key === keys.cursor || key === keys.search || key.startsWith(keys.filterPrefix);
+
+  return (
+    key === keys.sort ||
+    key === keys.page ||
+    key === keys.perPage ||
+    key === keys.cursor ||
+    key === keys.search ||
+    key.startsWith(keys.filterPrefix)
+  );
 }
 
 /**
@@ -133,19 +176,23 @@ export function isTableKey(definition: TableDefinition, key: string): boolean {
 export function parseState(definition: TableDefinition, query: Iterable<[string, unknown]>): TableState {
   const keys = queryKeys(definition);
   const seen = new Map<string, unknown>();
+
   for (const [key, value] of query) {
     if (!isTableKey(definition, key)) continue;
     // A repeated key is a list: refused (one sort, one page, one value per filter).
     seen.set(key, seen.has(key) ? [seen.get(key), value] : value);
   }
+
   let sort = definition.defaultSort;
   let page = 1;
   let perPage = definition.perPage[0];
   let cursor: string | undefined;
   let search = '';
   const filters: Record<string, string> = {};
+
   for (const [key, raw] of seen) {
     const value = parseKey(definition, key, raw);
+
     if (key === keys.sort) sort = value as string;
     else if (key === keys.page) page = value as number;
     else if (key === keys.perPage) perPage = value as number;
@@ -153,8 +200,14 @@ export function parseState(definition: TableDefinition, query: Iterable<[string,
     else if (key === keys.search) search = value as string;
     else filters[key.slice(keys.filterPrefix.length, -1)] = value as string;
   }
+
   return {
-    sort: sort === undefined ? undefined : sort.startsWith('-') ? { column: sort.slice(1), direction: 'desc' } : { column: sort, direction: 'asc' },
+    sort:
+      sort === undefined
+        ? undefined
+        : sort.startsWith('-')
+          ? { column: sort.slice(1), direction: 'desc' }
+          : { column: sort, direction: 'asc' },
     page,
     perPage,
     cursor,
@@ -168,9 +221,11 @@ export function stateQuery(definition: TableDefinition, state: TableState): Reco
   const keys = queryKeys(definition);
   const out: Record<string, string> = {};
   const sort = state.sort && (state.sort.direction === 'desc' ? `-${state.sort.column}` : state.sort.column);
+
   if (sort !== undefined && sort !== definition.defaultSort) out[keys.sort] = sort;
   if (state.search) out[keys.search] = state.search;
   for (const [name, value] of Object.entries(state.filters)) out[keys.filter(name)] = value;
+
   return out;
 }
 
@@ -181,8 +236,14 @@ type QueryValue = string | readonly string[] | undefined;
  * A field that is the table's: its value checked by {@link parseKey} — a wrong one throws the 400 out of the query's parsing. A
  * missing one is `fallback` (an empty one is checked: `?sort=` is a 400, not the default).
  */
-function strict(definition: TableDefinition, key: string, fallback?: string | number): Rule<string | number | undefined, QueryValue> {
-  return r.value<unknown, QueryValue>(() => undefined).transform((value) => (value === undefined ? fallback : parseKey(definition, key, value)));
+function strict(
+  definition: TableDefinition,
+  key: string,
+  fallback?: string | number,
+): Rule<string | number | undefined, QueryValue> {
+  return r
+    .value<unknown, QueryValue>(() => undefined)
+    .transform((value) => (value === undefined ? fallback : parseKey(definition, key, value)));
 }
 
 /**
@@ -194,12 +255,15 @@ function strict(definition: TableDefinition, key: string, fallback?: string | nu
 export function querySchema(definition: TableDefinition): TableQuerySchema {
   const keys = queryKeys(definition);
   const fields: Record<string, Rule<string | number | undefined, QueryValue>> = {};
+
   // Without a sortable column everyone sees there is no default sort (`undefined`), the key is still the table's.
-  if (Object.values(definition.columns).some((column) => column.isSortable)) fields[keys.sort] = strict(definition, keys.sort, definition.defaultSort);
+  if (Object.values(definition.columns).some((column) => column.isSortable))
+    fields[keys.sort] = strict(definition, keys.sort, definition.defaultSort);
   if (definition.cursor) fields[keys.cursor] = strict(definition, keys.cursor);
   else fields[keys.page] = strict(definition, keys.page, 1);
   fields[keys.perPage] = strict(definition, keys.perPage, definition.perPage[0]);
   if (searchable(definition)) fields[keys.search] = strict(definition, keys.search, '');
   for (const name of Object.keys(definition.filters)) fields[keys.filter(name)] = strict(definition, keys.filter(name));
+
   return r.query(fields as never) as unknown as TableQuerySchema;
 }

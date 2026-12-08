@@ -26,14 +26,27 @@ class MailOnly {
 describe('the notifications table', () => {
   const env = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:', NODE_ENV: 'test' };
   const open = (modules: ModuleDefinition[]) =>
-    createApplication({ root: tempDir('marmeon-notifications-tables-'), discover: false, providers: [DatabaseServiceProvider, NotificationServiceProvider], modules }, { env, override: (container) => container.instance(Logger, silent) });
+    createApplication(
+      {
+        root: tempDir('marmeon-notifications-tables-'),
+        discover: false,
+        providers: [DatabaseServiceProvider, NotificationServiceProvider],
+        modules,
+      },
+      { env, override: (container) => container.instance(Logger, silent) },
+    );
   const shop = [{ name: 'shop', notifications: [Welcome], recipients: { member: Members } }];
 
   it('is a table readiness waits for when a notification has `static database` — one that only sends mail needs none', async () => {
     const required = async (modules: ModuleDefinition[]) => {
       await using application = await open(modules);
-      return application.container.make(SchemaRequirements).all().map((requirement) => requirement.table);
+
+      return application.container
+        .make(SchemaRequirements)
+        .all()
+        .map((requirement) => requirement.table);
     };
+
     expect(await required(shop)).toEqual(['notifications']);
     expect(await required([])).toEqual([]);
     expect(await required([{ name: 'shop', notifications: [MailOnly as never], recipients: { member: Members } }])).toEqual([]);
@@ -41,9 +54,10 @@ describe('the notifications table', () => {
 });
 
 describe('the migrations in the apps', () => {
-  it("the notifications table of the web app, the blank app and the starter comes from the stub", () => {
+  it('the notifications table of the web app, the blank app and the starter comes from the stub', () => {
     const repo = new URL('../../../', import.meta.url);
     const filesOf = (dir: string) => readdirSync(new URL(dir, repo)).filter((file) => /notifications_table/.test(file));
+
     for (const [dir, file] of [
       ['apps/web-app/modules/system/migrations/', '2026_10_03_094821_create_notifications_table.ts'],
       ['apps/blank-app/modules/system/migrations/', '2026_11_08_124605_create_notifications_table.ts'],

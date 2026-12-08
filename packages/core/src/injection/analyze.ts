@@ -80,6 +80,7 @@ export function analyzeInjections(source: string, filename: string): InjectionSi
   if (!mayHaveInsertions(source)) return [];
 
   const { program, errors } = parseSync(filename, source);
+
   if (errors.length > 0) return []; // let the runtime report syntax errors with its own diagnostics
 
   const bindings = collectBindings(program.body);
@@ -89,8 +90,10 @@ export function analyzeInjections(source: string, filename: string): InjectionSi
   for (const { node, name, index } of classesOf(program)) {
     const members: Node[] = node.body.body;
     const island = callsIsland(node.body, islandNames) ? ({ island: true } as const) : {};
+
     if (members.some((member) => member.static && member.key?.name === 'inject')) {
-      if (island.island) sites.push({ className: name, classIndex: index, bodyStart: node.body.start, dependencies: [], ...island });
+      if (island.island)
+        sites.push({ className: name, classIndex: index, bodyStart: node.body.start, dependencies: [], ...island });
       continue;
     }
 
@@ -99,20 +102,44 @@ export function analyzeInjections(source: string, filename: string): InjectionSi
     const firstOptional = allParams.findIndex((param) => param.type === 'AssignmentPattern' || param.optional);
     const params = firstOptional === -1 ? allParams : allParams.slice(0, firstOptional);
     const context = { source, filename, className: name, bindings };
-    const warnings = firstOptional === -1 ? [] : allParams.slice(firstOptional).flatMap((param) => optionalWarning(param, context) ?? []);
+    const warnings =
+      firstOptional === -1 ? [] : allParams.slice(firstOptional).flatMap((param) => optionalWarning(param, context) ?? []);
+
     if (params.length === 0) {
       if (warnings.length > 0 || island.island) {
-        sites.push({ className: name, classIndex: index, bodyStart: node.body.start, dependencies: [], ...(warnings.length > 0 ? { warnings } : {}), ...island });
+        sites.push({
+          className: name,
+          classIndex: index,
+          bodyStart: node.body.start,
+          dependencies: [],
+          ...(warnings.length > 0 ? { warnings } : {}),
+          ...island,
+        });
       }
+
       continue;
     }
 
     try {
       const dependencies = params.map((param) => dependencyOf(param, context));
-      sites.push({ className: name, classIndex: index, bodyStart: node.body.start, dependencies, ...(warnings.length > 0 ? { warnings } : {}), ...island });
+
+      sites.push({
+        className: name,
+        classIndex: index,
+        bodyStart: node.body.start,
+        dependencies,
+        ...(warnings.length > 0 ? { warnings } : {}),
+        ...island,
+      });
     } catch (error) {
       if (!(error instanceof InjectionError)) throw error;
-      sites.push({ className: name, classIndex: index, bodyStart: node.body.start, unresolvable: withoutCode(error.message), ...island });
+      sites.push({
+        className: name,
+        classIndex: index,
+        bodyStart: node.body.start,
+        unresolvable: withoutCode(error.message),
+        ...island,
+      });
     }
   }
 
@@ -134,6 +161,7 @@ export function insertionsOf(sites: readonly InjectionSite[]): Insertion[] {
           (site.warnings?.length ? ` static [Symbol.for(${JSON.stringify(WARNINGS)})] = ${JSON.stringify(site.warnings)};` : '')
         : ` static [Symbol.for(${JSON.stringify(UNRESOLVABLE)})] = ${JSON.stringify(site.unresolvable)};`;
     const marker = site.island ? ` static [Symbol.for(${JSON.stringify(ISLAND_CONTROLLER)})] = true;` : '';
+
     return [site.bodyStart + 1, field + marker] as const;
   });
 }
@@ -141,9 +169,11 @@ export function insertionsOf(sites: readonly InjectionSite[]): Insertion[] {
 /** Applies {@link insertionsOf}'s result — from the back, so earlier offsets stay valid. */
 export function applyInsertions(source: string, insertions: readonly Insertion[]): string {
   let output = source;
+
   for (const [at, text] of [...insertions].sort((a, b) => b[0] - a[0])) {
     if (text !== '') output = `${output.slice(0, at)}${text}${output.slice(at)}`;
   }
+
   return output;
 }
 
@@ -158,6 +188,7 @@ export function insertInjections(source: string, sites: readonly InjectionSite[]
 /** Source transform for app code: derive and insert the injection lists, and mark island controllers. */
 export function injectConstructorDependencies(source: string, filename: string): string {
   const sites = analyzeInjections(source, filename);
+
   return sites.length === 0 ? source : insertInjections(source, sites);
 }
 
@@ -173,18 +204,24 @@ export function classesOf(program: Node): { node: Node; name: string; index: num
   const visit = (node: unknown, parent: Node | undefined): void => {
     if (Array.isArray(node)) {
       for (const child of node) visit(child, parent);
+
       return;
     }
+
     if (typeof node !== 'object' || node === null || typeof (node as Node).type !== 'string') return;
     const current = node as Node;
+
     if ((current.type === 'ClassDeclaration' || current.type === 'ClassExpression') && !current.declare) {
       found.push({ node: current, name: className(current, parent) });
     }
+
     for (const [key, value] of Object.entries(current)) {
       if (key !== 'type' && typeof value === 'object') visit(value, current);
     }
   };
+
   visit(program, undefined);
+
   return found.sort((a, b) => a.node.start - b.node.start).map((entry, index) => ({ ...entry, index }));
 }
 
@@ -197,13 +234,17 @@ interface IslandNames {
 function islandImports(body: Node[]): IslandNames {
   const functions = new Set<string>();
   const namespaces = new Set<string>();
+
   for (const statement of body) {
-    if (statement.type !== 'ImportDeclaration' || statement.source.value !== '@marmeon/http' || statement.importKind === 'type') continue;
+    if (statement.type !== 'ImportDeclaration' || statement.source.value !== '@marmeon/http' || statement.importKind === 'type')
+      continue;
     for (const specifier of statement.specifiers) {
       if (specifier.type === 'ImportNamespaceSpecifier') namespaces.add(specifier.local.name);
-      else if (specifier.type === 'ImportSpecifier' && specifier.importKind !== 'type' && specifier.imported.name === 'island') functions.add(specifier.local.name);
+      else if (specifier.type === 'ImportSpecifier' && specifier.importKind !== 'type' && specifier.imported.name === 'island')
+        functions.add(specifier.local.name);
     }
   }
+
   return { functions, namespaces };
 }
 
@@ -215,23 +256,44 @@ function islandImports(body: Node[]): IslandNames {
  */
 function callsIsland(body: Node, names: IslandNames): boolean {
   const children = (current: Node, inner: boolean): boolean =>
-    Object.entries(current).some(([key, value]) => key !== 'type' && key !== 'decorators' && typeof value === 'object' && visit(value, inner));
+    Object.entries(current).some(
+      ([key, value]) => key !== 'type' && key !== 'decorators' && typeof value === 'object' && visit(value, inner),
+    );
   const visit = (node: unknown, thisIsClass: boolean): boolean => {
     if (Array.isArray(node)) return node.some((child) => visit(child, thisIsClass));
     if (typeof node !== 'object' || node === null || typeof (node as Node).type !== 'string') return false;
     const current = node as Node;
+
     if (current.type === 'ClassDeclaration' || current.type === 'ClassExpression') return false;
     if (current.type === 'CallExpression') {
       const callee: Node = current.callee;
+
       if (callee.type === 'Identifier' && names.functions.has(callee.name)) return true;
-      if (callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier' && names.namespaces.has(callee.object.name) && callee.property.name === 'island') return true;
-      if (thisIsClass && callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'ThisExpression' && callee.property.name === 'island') return true;
+      if (
+        callee.type === 'MemberExpression' &&
+        !callee.computed &&
+        callee.object.type === 'Identifier' &&
+        names.namespaces.has(callee.object.name) &&
+        callee.property.name === 'island'
+      )
+        return true;
+      if (
+        thisIsClass &&
+        callee.type === 'MemberExpression' &&
+        !callee.computed &&
+        callee.object.type === 'ThisExpression' &&
+        callee.property.name === 'island'
+      )
+        return true;
     }
+
     return children(current, thisIsClass && current.type !== 'FunctionExpression' && current.type !== 'FunctionDeclaration');
   };
+
   return (body.body as Node[]).some((member) => {
     if (member.type === 'StaticBlock') return visit(member, false);
     if (member.type === 'MethodDefinition') return children(member.value, true);
+
     return visit(member.value, !member.static);
   });
 }
@@ -240,6 +302,7 @@ function className(node: Node, parent: Node | undefined): string {
   if (node.id?.name) return node.id.name;
   if (parent?.type === 'VariableDeclarator' && parent.id?.type === 'Identifier') return parent.id.name;
   if (parent?.type === 'ExportDefaultDeclaration') return 'default';
+
   return 'anonymous class';
 }
 
@@ -252,8 +315,10 @@ function collectBindings(body: Node[]): ModuleBindings {
     if (statement.type === 'ImportDeclaration') {
       for (const specifier of statement.specifiers) {
         const typeOnly = statement.importKind === 'type' || specifier.importKind === 'type';
+
         (typeOnly ? typeImports : values).add(specifier.local.name);
       }
+
       continue;
     }
 
@@ -261,6 +326,7 @@ function collectBindings(body: Node[]): ModuleBindings {
       statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
         ? statement.declaration
         : statement;
+
     if (!declaration) continue;
 
     switch (declaration.type) {
@@ -272,6 +338,7 @@ function collectBindings(body: Node[]): ModuleBindings {
         for (const declarator of declaration.declarations) {
           if (declarator.id.type === 'Identifier') values.add(declarator.id.name);
         }
+
         break;
       case 'TSInterfaceDeclaration':
       case 'TSTypeAliasDeclaration':
@@ -300,9 +367,11 @@ function dependencyOf(param: Node, context: ParamContext): string {
   }
 
   const type: Node | undefined = target.typeAnnotation?.typeAnnotation;
+
   if (!type) {
     throw new InjectionError(`Cannot inject ${where()}: add a type annotation naming a class or token.`);
   }
+
   if (type.type !== 'TSTypeReference') {
     throw new InjectionError(
       `Cannot inject ${where()}: only classes and tokens can be injected, not "${context.source.slice(type.start, type.end)}". ` +
@@ -322,12 +391,14 @@ function dependencyOf(param: Node, context: ParamContext): string {
         `Import its token as a value: import { ${root} } from '…'.`,
     );
   }
+
   if (localTypes.has(root)) {
     throw new InjectionError(
       `Cannot inject ${where()}: "${root}" is only a type. Declare a token next to it: ` +
         `export const ${root} = token<${root}>('${root}');`,
     );
   }
+
   throw new InjectionError(`Cannot inject ${where()}: "${root}" is not imported or declared in this module.`);
 }
 
@@ -339,13 +410,16 @@ function dependencyOf(param: Node, context: ParamContext): string {
 function optionalWarning(param: Node, context: ParamContext): string | undefined {
   const target: Node = param.type === 'AssignmentPattern' ? param.left : param;
   const type: Node | undefined = target.typeAnnotation?.typeAnnotation;
+
   if (type?.type !== 'TSTypeReference') return undefined;
   const expression = context.source.slice(type.typeName.start, type.typeName.end);
+
   // `parent?: Node` in `class Node` is a tree, not a dependency.
   if (!context.bindings.values.has(expression.split('.')[0]!) || expression === context.className) return undefined;
   const where = `${context.filename}:${lineOf(context.source, param.start)}`;
   const text = context.source.slice(param.start, param.end);
   const outcome = param.type === 'AssignmentPattern' ? 'its default is always used' : 'it stays undefined';
+
   return (
     `${context.className} (${where}): the parameter "${text}" is ${param.type === 'AssignmentPattern' ? 'defaulted' : 'optional'}, so the container never injects ${expression} — ` +
     `${outcome}, also when a provider or a test binds another ${expression}. Remove the ${param.type === 'AssignmentPattern' ? 'default' : '"?"'} to have it injected, ` +
@@ -355,6 +429,8 @@ function optionalWarning(param: Node, context: ParamContext): string | undefined
 
 function lineOf(source: string, offset: number): number {
   let line = 1;
+
   for (let i = 0; i < offset; i++) if (source.charCodeAt(i) === 10) line++;
+
   return line;
 }

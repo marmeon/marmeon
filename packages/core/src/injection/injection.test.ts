@@ -14,7 +14,9 @@ const inject = (source: string) => injectConstructorDependencies(source, 'app/Ex
 /** The reason attached to the (single) class in `source` that cannot be injected. */
 const failure = (source: string) => {
   const [site] = analyzeInjections(source, 'app/Example.ts');
+
   if (!site || !('unresolvable' in site)) throw new Error('expected an unresolvable class');
+
   return site.unresolvable;
 };
 
@@ -30,6 +32,7 @@ describe('injectConstructorDependencies', () => {
     ].join('\n');
 
     const output = inject(source);
+
     expect(output.split('\n')[3]).toBe('export class ShowUserProfileController { static inject = [UserRepository, Mailer];');
     expect(output.split('\n')).toHaveLength(source.split('\n').length);
   });
@@ -43,6 +46,7 @@ describe('injectConstructorDependencies', () => {
         'export const Job = class { constructor(clock: Clock) {} };',
       ].join('\n'),
     );
+
     expect(output).toContain('export default class { static inject = [mail.Mailer];');
     expect(output).toContain('export const Job = class { static inject = [Clock];');
   });
@@ -60,6 +64,7 @@ describe('injectConstructorDependencies', () => {
         '});',
       ].join('\n'),
     );
+
     expect(output).toContain('  return class { static inject = [RateLimiter]; constructor');
     expect(output).toContain('  class Local { static inject = [RateLimiter]; constructor');
     // A type declared inside the function is not visible to the module: a reason, not a silent gap.
@@ -68,12 +73,16 @@ describe('injectConstructorDependencies', () => {
 
   it('erases type arguments', () => {
     const output = inject("import { Repository } from './x.ts';\nclass A { constructor(r: Repository<User>) {} }");
+
     expect(output).toContain('static inject = [Repository];');
   });
 
   it('stops at the first optional or defaulted parameter, so JavaScript defaults apply', () => {
     const source = "import { A, B } from './x.ts';\nclass C { constructor(a: A, b?: B, name = 'x') {} }";
-    expect(inject(source)).toContain('class C { static inject = [A]; static [Symbol.for("marmeon.injection.warnings")] = ["C (app/Example.ts:2): the parameter \\"b?: B\\" is optional');
+
+    expect(inject(source)).toContain(
+      'class C { static inject = [A]; static [Symbol.for("marmeon.injection.warnings")] = ["C (app/Example.ts:2): the parameter \\"b?: B\\" is optional',
+    );
     // A tree's `parent?: Self` is no dependency: no warning.
     expect(inject('class Container { constructor(parent?: Container) {} }')).toBe(
       'class Container { constructor(parent?: Container) {} }',
@@ -92,6 +101,7 @@ describe('injectConstructorDependencies', () => {
       'export class OnlyDefaults { constructor(clock: Clock = new SystemClock()) {} }',
     ].join('\n');
     const [job, onlyDefaults] = analyzeInjections(source, 'modules/auth/jobs/PruneTokensJob.ts');
+
     expect(job).toMatchObject({ className: 'PruneTokensJob', dependencies: ['TokenRepository'] });
     expect(job && 'warnings' in job ? job.warnings : undefined).toEqual([
       'PruneTokensJob (modules/auth/jobs/PruneTokensJob.ts:5): the parameter "clock: Clock = new SystemClock()" is defaulted, so the container never injects Clock — ' +
@@ -100,15 +110,21 @@ describe('injectConstructorDependencies', () => {
     // Only defaults: no list (JavaScript's defaults apply), but the warning still goes with the class.
     expect(onlyDefaults).toMatchObject({ className: 'OnlyDefaults', dependencies: [] });
     const output = injectConstructorDependencies(source, 'modules/auth/jobs/PruneTokensJob.ts');
+
     expect(output).toContain('export class OnlyDefaults { static [Symbol.for("marmeon.injection.warnings")] = ["OnlyDefaults (');
     expect(output).not.toContain('static inject = [];');
     expect(output.split('\n')).toHaveLength(source.split('\n').length);
     // A class that declares its own list made the choice: no warning.
-    expect(inject("import { Clock, SystemClock } from './c.ts';\nclass D { static inject = []; constructor(clock: Clock = new SystemClock()) {} }")).not.toContain('warnings');
+    expect(
+      inject(
+        "import { Clock, SystemClock } from './c.ts';\nclass D { static inject = []; constructor(clock: Clock = new SystemClock()) {} }",
+      ),
+    ).not.toContain('warnings');
   });
 
   it('never throws for classes it cannot inject — it attaches the reason instead', () => {
     const output = inject('export class Money { constructor(amount: number) {} }');
+
     expect(output).toContain(
       'export class Money { static [Symbol.for("marmeon.injection.unresolvable")] = "Cannot inject app/Example.ts:1 — Money',
     );
@@ -116,11 +132,13 @@ describe('injectConstructorDependencies', () => {
 
   it('an InjectionError carries its code', () => {
     let thrown: unknown;
+
     try {
       embedInjections('export class Money { constructor(a: Foo) {} }', 'src/a.ts', 'export class Other {}', 'dist/a.js');
     } catch (error) {
       thrown = error;
     }
+
     expect(thrown).toBeInstanceOf(InjectionError);
     expect((thrown as Error).message).toMatch(/^\[marmeon:K5\] /);
   });
@@ -131,11 +149,13 @@ describe('injectConstructorDependencies', () => {
       'class B { constructor() {} }',
       "import { C } from './c.ts';\nclass D { static inject = [C]; constructor(c: C) {} }",
     ];
+
     for (const source of untouched) expect(inject(source)).toBe(source);
   });
 
   it('inserts at the right offset after non-ASCII text', () => {
     const output = inject("// Grüße 🚀\nimport { Clock } from './c.ts';\nclass Ä { constructor(c: Clock) {} }");
+
     expect(output).toContain('class Ä { static inject = [Clock]; constructor');
   });
 
@@ -160,7 +180,11 @@ describe('injectConstructorDependencies', () => {
   });
 
   it('reports every site in a module', () => {
-    const sites = analyzeInjections("import { X } from './x.ts';\nclass A { constructor(x: X) {} }\nclass B { constructor(x: X) {} }", 'm.ts');
+    const sites = analyzeInjections(
+      "import { X } from './x.ts';\nclass A { constructor(x: X) {} }\nclass B { constructor(x: X) {} }",
+      'm.ts',
+    );
+
     expect(sites.map((site) => site.className)).toEqual(['A', 'B']);
   });
 });
@@ -170,11 +194,16 @@ describe('island controllers', () => {
   const http = "import { island } from '@marmeon/http';\n";
 
   it('marks a class that calls this.island(…), also without a constructor', () => {
-    expect(inject('class A { handle() { return this.island(View, {}); } }')).toBe(`class A {${marker} handle() { return this.island(View, {}); } }`);
+    expect(inject('class A { handle() { return this.island(View, {}); } }')).toBe(
+      `class A {${marker} handle() { return this.island(View, {}); } }`,
+    );
   });
 
   it('writes the list and the mark for a class with constructor dependencies', () => {
-    const output = inject("import { X } from './x.ts';\nclass A { constructor(x: X) {} handle() { return this.island(V, {}); } }");
+    const output = inject(
+      "import { X } from './x.ts';\nclass A { constructor(x: X) {} handle() { return this.island(V, {}); } }",
+    );
+
     expect(output).toContain(`class A { static inject = [X];${marker}`);
   });
 
@@ -183,19 +212,24 @@ describe('island controllers', () => {
   });
 
   it('marks a class with its own static inject, and leaves the list alone', () => {
-    const output = inject("class A { static inject = []; handle() { return this.island(V, {}); } }");
+    const output = inject('class A { static inject = []; handle() { return this.island(V, {}); } }');
+
     expect(output).toBe(`class A {${marker} static inject = []; handle() { return this.island(V, {}); } }`);
   });
 
   it('marks calls of island() imported from @marmeon/http, also under another name', () => {
     expect(inject(`${http}class A { handle() { return island(V, {}); } }`)).toContain(marker);
-    expect(inject("import { island as isl } from '@marmeon/http';\nclass A { handle() { return isl(V, {}); } }")).toContain(marker);
+    expect(inject("import { island as isl } from '@marmeon/http';\nclass A { handle() { return isl(V, {}); } }")).toContain(
+      marker,
+    );
   });
 
   it('does not mark a local island function, one from another module or a type-only import', () => {
     expect(inject('function island() {}\nclass A { handle() { return island(); } }')).not.toContain(marker);
     expect(inject("import { island } from './helpers.ts';\nclass A { handle() { return island(); } }")).not.toContain(marker);
-    expect(inject("import type { island } from '@marmeon/http';\nclass A { handle() { return island(); } }")).not.toContain(marker);
+    expect(inject("import type { island } from '@marmeon/http';\nclass A { handle() { return island(); } }")).not.toContain(
+      marker,
+    );
     expect(inject('class A { handle() { return other.island(V, {}); } }')).not.toContain(marker);
   });
 
@@ -206,19 +240,33 @@ describe('island controllers', () => {
   });
 
   it('marks only the nested class that calls island', () => {
-    const sites = analyzeInjections('class Outer { handle() { return class Inner { handle() { return this.island(V, {}); } }; } }', 'm.ts');
+    const sites = analyzeInjections(
+      'class Outer { handle() { return class Inner { handle() { return this.island(V, {}); } }; } }',
+      'm.ts',
+    );
+
     expect(sites.map((site) => [site.className, site.island])).toEqual([['Inner', true]]);
   });
 
   it('marks island called through a namespace import of @marmeon/http, also an aliased one', () => {
-    expect(inject("import * as http from '@marmeon/http';\nclass A { handle() { return http.island(V, {}); } }")).toContain(marker);
-    expect(inject("import * as h from '@marmeon/http';\nclass A { handle() { return h.island<'x', P>(V, {}); } }")).toContain(marker);
-    expect(inject("import * as http from './http.ts';\nclass A { handle() { return http.island(V, {}); } }")).not.toContain(marker);
-    expect(inject("import * as http from '@marmeon/http';\nclass A { handle() { return http.other(V, {}); } }")).not.toContain(marker);
+    expect(inject("import * as http from '@marmeon/http';\nclass A { handle() { return http.island(V, {}); } }")).toContain(
+      marker,
+    );
+    expect(inject("import * as h from '@marmeon/http';\nclass A { handle() { return h.island<'x', P>(V, {}); } }")).toContain(
+      marker,
+    );
+    expect(inject("import * as http from './http.ts';\nclass A { handle() { return http.island(V, {}); } }")).not.toContain(
+      marker,
+    );
+    expect(inject("import * as http from '@marmeon/http';\nclass A { handle() { return http.other(V, {}); } }")).not.toContain(
+      marker,
+    );
   });
 
   it('does not notice an island that a module of the app re-exports', () => {
-    expect(inject("import { island } from './islands.ts';\nclass A { handle() { return island(V, {}); } }")).not.toContain(marker);
+    expect(inject("import { island } from './islands.ts';\nclass A { handle() { return island(V, {}); } }")).not.toContain(
+      marker,
+    );
   });
 
   it('marks calls with type arguments, without a constructor', () => {
@@ -238,6 +286,7 @@ describe('island controllers', () => {
 
   it('keeps the line count', () => {
     const source = 'class A {\n  handle() {\n    return this.island(V, {});\n  }\n}\n';
+
     expect(inject(source).split('\n')).toHaveLength(source.split('\n').length);
   });
 });
@@ -261,18 +310,27 @@ describe('embedInjections (marmeon package:build)', () => {
       '    constructor(clock, formatter) { this.#clock = clock; }',
       '}',
     ].join('\n');
+
     expect(embedInjections(ts, 'src/smtp.ts', js, 'dist/smtp.js')).toContain(
       'export class SmtpMailer { static inject = [Clock, Formatter];',
     );
   });
 
   it('is idempotent, because tsc -b leaves up-to-date output untouched', () => {
-    const js = "import { Clock } from '@acme/clock';\nimport { Formatter } from './formatter.js';\nexport class SmtpMailer {\n    constructor(clock, formatter) {}\n}";
+    const js =
+      "import { Clock } from '@acme/clock';\nimport { Formatter } from './formatter.js';\nexport class SmtpMailer {\n    constructor(clock, formatter) {}\n}";
     const once = embedInjections(ts, 'src/smtp.ts', js, 'dist/smtp.js');
+
     expect(embedInjections(ts, 'src/smtp.ts', once, 'dist/smtp.js')).toBe(once);
 
     const money = 'export class Money { constructor(amount: number) {} }';
-    const moneyOnce = embedInjections(money, 'src/money.ts', 'export class Money {\n    constructor(amount) {}\n}', 'dist/money.js');
+    const moneyOnce = embedInjections(
+      money,
+      'src/money.ts',
+      'export class Money {\n    constructor(amount) {}\n}',
+      'dist/money.js',
+    );
+
     expect(embedInjections(money, 'src/money.ts', moneyOnce, 'dist/money.js')).toBe(moneyOnce);
   });
 
@@ -280,14 +338,17 @@ describe('embedInjections (marmeon package:build)', () => {
     const island = 'export class Panel { handle() { return this.island(View, {}); } }';
     const compiled = 'export class Panel {\n    handle() { return this.island(View, {}); }\n}';
     const once = embedInjections(island, 'src/panel.ts', compiled, 'dist/panel.js');
+
     expect(once).toContain(`export class Panel { static [Symbol.for("${ISLAND_CONTROLLER}")] = true;`);
     expect(embedInjections(island, 'src/panel.ts', once, 'dist/panel.js')).toBe(once);
     expect(removeEmbeddedInjections(once, 'dist/panel.js')).toBe(compiled);
   });
 
   it('still checks the compiled imports of a class that already carries the island mark', () => {
-    const ts = "import { Clock } from '@acme/clock';\nexport class Panel { constructor(c: Clock) {} handle() { return this.island(V, {}); } }";
+    const ts =
+      "import { Clock } from '@acme/clock';\nexport class Panel { constructor(c: Clock) {} handle() { return this.island(V, {}); } }";
     const js = `export class Panel { static [Symbol.for("${ISLAND_CONTROLLER}")] = true;\n    constructor(c) {}\n}`;
+
     expect(() => embedInjections(ts, 'src/panel.ts', js, 'dist/panel.js')).toThrow(/"Clock".*verbatimModuleSyntax/);
   });
 
@@ -295,12 +356,14 @@ describe('embedInjections (marmeon package:build)', () => {
     const island = 'export class Panel { static inject = []; handle() { return this.island(View, {}); } }';
     const compiled = 'export class Panel {\n    static inject = [];\n    handle() { return this.island(View, {}); }\n}';
     const once = embedInjections(island, 'src/panel.ts', compiled, 'dist/panel.js');
+
     expect(once).toContain(ISLAND_CONTROLLER);
     expect(embedInjections(island, 'src/panel.ts', once, 'dist/panel.js')).toBe(once);
   });
 
   it('fails when tsc elided an import the list needs', () => {
     const elided = "import { Clock } from '@acme/clock';\nexport class SmtpMailer {\n    constructor(clock, formatter) {}\n}";
+
     expect(() => embedInjections(ts, 'src/smtp.ts', elided, 'dist/smtp.js')).toThrow(/"Formatter".*verbatimModuleSyntax/);
   });
 });
@@ -316,17 +379,22 @@ describe('browser sources get no injection metadata', () => {
       'dist/client/widget.js': 'export class Widget {\n    constructor(label) { }\n}',
       'dist/server.js': 'export class Mailer {\n    constructor(host) { }\n}',
     };
+
     for (const [file, text] of Object.entries(files)) {
       mkdirSync(join(dir, file, '..'), { recursive: true });
       writeFileSync(join(dir, file), text);
     }
+
     return dir;
   }
-  const embed = (dir: string) => embedPackageInjections({ srcDir: join(dir, 'src'), outDir: join(dir, 'dist'), browser: browserSources(dir) });
+
+  const embed = (dir: string) =>
+    embedPackageInjections({ srcDir: join(dir, 'src'), outDir: join(dir, 'dist'), browser: browserSources(dir) });
   const read = (dir: string, file: string) => readFileSync(join(dir, 'dist', file), 'utf8');
 
   it('marmeon package:build embeds only into server sources — the browser globs come from package.json', () => {
     const dir = fixture(['src/client/**']);
+
     try {
       expect(embed(dir)).toEqual([join(dir, 'dist/server.js')]);
       expect(read(dir, 'server.js')).toContain('Cannot inject src/server.ts:1 — Mailer');
@@ -338,6 +406,7 @@ describe('browser sources get no injection metadata', () => {
 
   it('takes out what an earlier build embedded into a browser source (tsc -b leaves up-to-date output alone)', () => {
     const dir = fixture(undefined);
+
     try {
       embed(dir);
       expect(read(dir, 'client/widget.js')).toContain('marmeon.injection.unresolvable');
@@ -351,19 +420,25 @@ describe('browser sources get no injection metadata', () => {
   });
 
   it('only removes what it inserted — never a list written by hand', () => {
-    const embedded = 'class A { static inject = [B]; static [Symbol.for("marmeon.injection.unresolvable")] = "x";\n    constructor(b) {}\n}';
+    const embedded =
+      'class A { static inject = [B]; static [Symbol.for("marmeon.injection.unresolvable")] = "x";\n    constructor(b) {}\n}';
+
     expect(removeEmbeddedInjections(embedded, 'a.js')).toBe('class A {\n    constructor(b) {}\n}');
     const handWritten = 'class A {\n    static inject = [B];\n    constructor(b) {}\n}';
+
     expect(removeEmbeddedInjections(handWritten, 'a.js')).toBe(handWritten);
   });
 
   it('the Vite plugin and the load hook skip browser sources too (by the nearest package.json)', () => {
     const dir = fixture(['src/client/**']);
+
     try {
       const widget = join(dir, 'src/client/widget.ts');
       const mailer = join(dir, 'src/server.ts');
+
       expect([isBrowserSource(widget), isBrowserSource(mailer)]).toEqual([true, false]);
       const plugin = marmeonInjection();
+
       expect(plugin.transform(readFileSync(widget, 'utf8'), widget)).toBeNull();
       expect(plugin.transform(readFileSync(mailer, 'utf8'), mailer)?.code).toContain('Cannot inject');
     } finally {
@@ -373,6 +448,7 @@ describe('browser sources get no injection metadata', () => {
 
   it('a malformed list is an error, not silently ignored', () => {
     const dir = fixture(undefined);
+
     try {
       writeFileSync(join(dir, 'package.json'), JSON.stringify({ marmeon: { browser: 'src/client/**' } }));
       expect(() => browserSources(dir)).toThrow(/"marmeon\.browser" must be a list of globs/);

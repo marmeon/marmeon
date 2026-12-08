@@ -26,8 +26,9 @@ it('user-profile owns login_activity and may read — never write — the users 
       .select(['users.name', 'legacy_orders.id'])
       .execute();
   expectTypeOf(legacyOrders).returns.resolves.toEqualTypeOf<{ name: string; id: number }[]>();
-  // @ts-expect-error — a declared table is never written
-  void ((db: Database<'user-profile'>) => db.withTables<{ legacy_orders: { id: number } }>().insertInto('legacy_orders').values({ id: 1 }).execute());
+  void ((db: Database<'user-profile'>) =>
+    // @ts-expect-error — a declared table is never written
+    db.withTables<{ legacy_orders: { id: number } }>().insertInto('legacy_orders').values({ id: 1 }).execute());
   // @ts-expect-error — a table Marmeon knows cannot be declared again, whichever module owns it
   void ((db: Database<'user-profile'>) => db.withTables<{ sessions: { id: string } }>());
 

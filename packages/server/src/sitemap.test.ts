@@ -20,6 +20,7 @@ class Recording implements Logger {
   warn(message: string) {
     this.warnings.push(message);
   }
+
   error() {}
   child(): Logger {
     return this;
@@ -27,6 +28,7 @@ class Recording implements Logger {
 }
 
 const reports: ErrorReport[] = [];
+
 class Collecting implements ErrorReporter {
   report(report: ErrorReport): void {
     reports.push(report);
@@ -37,17 +39,25 @@ class Reporting {
 }
 
 /** What the hooks of the controllers below return — set per test. */
-const state = { slugs: [] as { params: { slug: string }; lastModified?: Date; alternates?: Record<string, { slug: string }> }[], calls: 0, fail: false, pause: 0 };
+const state = {
+  slugs: [] as { params: { slug: string }; lastModified?: Date; alternates?: Record<string, { slug: string }> }[],
+  calls: 0,
+  fail: false,
+  pause: 0,
+};
 
 class PostController {
   handle() {
     return 'post';
   }
+
   sitemap(): SitemapEntries<{ slug: string }> {
     state.calls++;
     if (state.fail) throw new Error('the database is down');
+
     return (async () => {
       if (state.pause > 0) await new Promise((resolve) => setTimeout(resolve, state.pause));
+
       return state.slugs;
     })();
   }
@@ -57,6 +67,7 @@ class StreamController {
   handle() {
     return 'stream';
   }
+
   async *sitemap(): SitemapEntries<{ slug: string }> {
     yield { params: { slug: 'first' }, lastModified: new Date('2026-01-02T03:04:05Z') };
     yield { params: { slug: 'second' } };
@@ -67,17 +78,25 @@ class AboutController {
   handle() {
     return 'about';
   }
+
   sitemap(): SitemapEntries<{}> {
-    return [{ params: {}, lastModified: new Date('2026-02-03T23:59:59Z') }, { params: {}, lastModified: new Date('2026-05-06T00:00:01Z') }];
+    return [
+      { params: {}, lastModified: new Date('2026-02-03T23:59:59Z') },
+      { params: {}, lastModified: new Date('2026-05-06T00:00:01Z') },
+    ];
   }
 }
 
 /** A localized page without parameters: what its hook returns is set per test. */
-const aboutEntries = { list: [] as { params: { locale?: string }; lastModified?: Date; alternates?: Record<string, { locale?: string }> }[] };
+const aboutEntries = {
+  list: [] as { params: { locale?: string }; lastModified?: Date; alternates?: Record<string, { locale?: string }> }[],
+};
+
 class LocalizedAboutController {
   handle() {
     return 'about';
   }
+
   sitemap(): SitemapEntries<{ locale?: string }> {
     return aboutEntries.list;
   }
@@ -85,23 +104,37 @@ class LocalizedAboutController {
 
 const url = 'https://marmeon.example';
 
-async function boot({ routes, env = { APP_URL: url }, urlLocales }: { routes: RouteDefinitions; env?: Record<string, string>; urlLocales?: UrlLocales }) {
+async function boot({
+  routes,
+  env = { APP_URL: url },
+  urlLocales,
+}: {
+  routes: RouteDefinitions;
+  env?: Record<string, string>;
+  urlLocales?: UrlLocales;
+}) {
   const logger = new Recording();
   const clock = new TestClock();
+
   clock.freeze();
-  const application = await createApplication({
-    root: fileURLToPath(new URL('../../../', import.meta.url)),
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, Reporting],
-    modules: [defineModule({ name: 'pages', routes })],
-  }, {
-    env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent', ...env },
-    override: (container) => {
-      container.instance(Logger, logger);
-      container.instance(Clock, clock);
+  const application = await createApplication(
+    {
+      root: fileURLToPath(new URL('../../../', import.meta.url)),
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, Reporting],
+      modules: [defineModule({ name: 'pages', routes })],
     },
-  });
+    {
+      env: { APP_KEY: generateKey(), LOG_LEVEL: 'silent', ...env },
+      override: (container) => {
+        container.instance(Logger, logger);
+        container.instance(Clock, clock);
+      },
+    },
+  );
+
   if (urlLocales) application.container.instance(UrlLocales, urlLocales);
+
   return { application, logger, clock, create: () => createHttpKernel(application) };
 }
 
@@ -129,19 +162,30 @@ describe('/sitemap.xml', () => {
   it('lists a route without parameters once, with the latest date its hook gives, and a route with its entries', async () => {
     state.slugs = [{ params: { slug: 'hello' }, lastModified: new Date('2026-03-04T10:00:00Z') }, { params: { slug: 'plain' } }];
     const { application, create } = await boot({ routes: marked });
+
     try {
       const response = await create().request('/sitemap.xml');
+
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe('application/xml; charset=utf-8');
       expect(response.headers.get('cache-control')).toBe('public, max-age=300');
       expect(response.headers.has('set-cookie')).toBe(false);
       const xml = await response.text();
-      expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')).toBe(true);
+
+      expect(
+        xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'),
+      ).toBe(true);
       expect(locs(xml)).toEqual([`${url}/about`, `${url}/posts/hello`, `${url}/posts/plain`]);
       expect(xml).toContain(`<loc>${url}/about</loc><lastmod>2026-05-06</lastmod>`);
       expect(xml).toContain(`<loc>${url}/posts/hello</loc><lastmod>2026-03-04</lastmod>`);
       expect(xml).toContain(`<loc>${url}/posts/plain</loc></url>`);
-      expect(xml).toBe(expectedSitemap([aboutEntry, `<url><loc>${url}/posts/hello</loc><lastmod>2026-03-04</lastmod></url>`, `<url><loc>${url}/posts/plain</loc></url>`]));
+      expect(xml).toBe(
+        expectedSitemap([
+          aboutEntry,
+          `<url><loc>${url}/posts/hello</loc><lastmod>2026-03-04</lastmod></url>`,
+          `<url><loc>${url}/posts/plain</loc></url>`,
+        ]),
+      );
       expect((await create().request('/sitemap.xml', { method: 'HEAD' })).status).toBe(200);
     } finally {
       await application.shutdown();
@@ -149,9 +193,13 @@ describe('/sitemap.xml', () => {
   });
 
   it('takes the entries of an async generator', async () => {
-    const { application, create } = await boot({ routes: openRoutes((Route) => void Route.get('/streams/:slug', StreamController).sitemap()) });
+    const { application, create } = await boot({
+      routes: openRoutes((Route) => void Route.get('/streams/:slug', StreamController).sitemap()),
+    });
+
     try {
       const xml = await (await create().request('/sitemap.xml')).text();
+
       expect(xml).toContain(`<loc>${url}/streams/first</loc><lastmod>2026-01-02</lastmod>`);
       expect(xml).toContain(`<loc>${url}/streams/second</loc></url>`);
     } finally {
@@ -160,10 +208,12 @@ describe('/sitemap.xml', () => {
   });
 
   it('writes a parameter encoded and the address escaped for XML', async () => {
-    state.slugs = [{ params: { slug: "a&b<c>\"d'e" } }];
+    state.slugs = [{ params: { slug: 'a&b<c>"d\'e' } }];
     const { application, create } = await boot({ routes: marked });
+
     try {
       const xml = await (await create().request('/sitemap.xml')).text();
+
       // encodeURIComponent leaves the apostrophe: the XML escape is what keeps it in its element.
       expect(xml).toContain(`<loc>${url}/posts/a%26b%3Cc%3E%22d&apos;e</loc>`);
       expect(locs(xml).every((loc) => !/[<>"']/.test(loc))).toBe(true);
@@ -173,10 +223,18 @@ describe('/sitemap.xml', () => {
   });
 
   it('leaves out an entry that names no page of the route, with one warning for the route', async () => {
-    state.slugs = [{ params: { slug: '../admin' } }, { params: { slug: '..' } }, { params: { slug: 'a/b' } }, { params: { slug: '' } }, { params: { slug: 'ok' } }];
+    state.slugs = [
+      { params: { slug: '../admin' } },
+      { params: { slug: '..' } },
+      { params: { slug: 'a/b' } },
+      { params: { slug: '' } },
+      { params: { slug: 'ok' } },
+    ];
     const { application, create, logger } = await boot({ routes: marked });
+
     try {
       const xml = await (await create().request('/sitemap.xml')).text();
+
       expect(locs(xml)).toEqual([`${url}/about`, `${url}/posts/ok`]);
       expect(xml).toBe(expectedSitemap([aboutEntry, `<url><loc>${url}/posts/ok</loc></url>`]));
       expect(logger.warnings).toHaveLength(1);
@@ -190,6 +248,7 @@ describe('/sitemap.xml', () => {
     state.slugs = [{ params: { slug: 'Upper' } }, { params: { slug: 'lower-case' } }];
     const routes = openRoutes((Route) => void Route.get('/posts/:slug{[a-z-]+}', PostController).sitemap());
     const { application, create } = await boot({ routes });
+
     try {
       expect(locs(await (await create().request('/sitemap.xml')).text())).toEqual([`${url}/posts/lower-case`]);
     } finally {
@@ -201,6 +260,7 @@ describe('/sitemap.xml', () => {
     state.slugs = [{ params: { slug: '2026' } }, { params: { slug: '26' } }, { params: { slug: '2026}/x' } }];
     const routes = openRoutes((Route) => void Route.get('/archive/:slug{[0-9]{4}}', PostController).sitemap());
     const { application, create } = await boot({ routes });
+
     try {
       expect(locs(await (await create().request('/sitemap.xml')).text())).toEqual([`${url}/archive/2026`]);
     } finally {
@@ -211,13 +271,20 @@ describe('/sitemap.xml', () => {
   it('writes APP_URL into every address, whatever Host or X-Forwarded-Host says', async () => {
     state.slugs = [{ params: { slug: 'x' } }];
     const { application, create } = await boot({ routes: marked, env: { APP_URL: url, SERVER_TRUSTED_PROXIES: '*' } });
+
     try {
-      const response = await create().request('/sitemap.xml', { headers: { host: 'evil.example', 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'http' } });
+      const response = await create().request('/sitemap.xml', {
+        headers: { host: 'evil.example', 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'http' },
+      });
       const xml = await response.text();
+
       expect(response.status).toBe(200);
       expect(xml).toBe(expectedSitemap([aboutEntry, `<url><loc>${url}/posts/x</loc></url>`]));
       expect(locs(xml).every((loc) => loc.startsWith(`${url}/`))).toBe(true);
-      const robots = await (await create().request('/robots.txt', { headers: { host: 'evil.example', 'x-forwarded-host': 'evil.example' } })).text();
+      const robots = await (
+        await create().request('/robots.txt', { headers: { host: 'evil.example', 'x-forwarded-host': 'evil.example' } })
+      ).text();
+
       expect(robots).toBe(`User-agent: *\nDisallow: /_marmeon/\n\nSitemap: ${url}/sitemap.xml\n`);
     } finally {
       await application.shutdown();
@@ -226,6 +293,7 @@ describe('/sitemap.xml', () => {
 
   it('lists nothing else than the marked routes: 404 for both paths without a mark', async () => {
     const { application, create } = await boot({ routes: openRoutes((Route) => void Route.get('/hello', () => 'hi')), env: {} });
+
     try {
       expect((await create().request('/sitemap.xml')).status).toBe(404);
       expect((await create().request('/robots.txt')).status).toBe(404);
@@ -238,9 +306,13 @@ describe('/sitemap.xml', () => {
     const routes = openRoutes((Route) => {
       Route.get('/about', () => 'about').sitemap();
       Route.get('/sitemap.xml', () => new Response('mine', { headers: { 'content-type': 'text/plain' } }));
-      Route.get('/robots.txt', () => new Response('User-agent: *\nDisallow: /search\n', { headers: { 'content-type': 'text/plain' } }));
+      Route.get(
+        '/robots.txt',
+        () => new Response('User-agent: *\nDisallow: /search\n', { headers: { 'content-type': 'text/plain' } }),
+      );
     });
     const { application, create } = await boot({ routes });
+
     try {
       expect(await (await create().request('/sitemap.xml')).text()).toBe('mine');
       expect(await (await create().request('/robots.txt')).text()).toBe('User-agent: *\nDisallow: /search\n');
@@ -256,8 +328,10 @@ describe('/sitemap.xml', () => {
       Route.localized().get('/:page', () => 'page');
     });
     const { application, create } = await boot({ routes: withMark, urlLocales });
+
     try {
       const kernel = create();
+
       // `GET /:page` (the localized route without its locale) would redirect every one-segment path: not these two.
       expect(locs(await (await kernel.request('/sitemap.xml')).text())).toEqual([`${url}/about`]);
       expect((await kernel.request('/robots.txt')).status).toBe(200);
@@ -273,17 +347,25 @@ describe('/sitemap.xml', () => {
     const features = openRoutes((Route) => {
       Route.localized().get('/about', AboutController).name('about').sitemap();
       Route.localized().get('/features/:slug', PostController).name('features.show').sitemap();
-      Route.get('/plain', () => 'plain').name('plain').sitemap();
+      Route.get('/plain', () => 'plain')
+        .name('plain')
+        .sitemap();
     });
-    const links = (xml: string): string[] => [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map((match) => `${match[1]} ${match[2]}`);
+    const links = (xml: string): string[] =>
+      [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map(
+        (match) => `${match[1]} ${match[2]}`,
+      );
 
     it('lists every locale of every entry, each `<url>` naming all versions and x-default without a prefix', async () => {
       state.slugs = [{ params: { slug: 'a' } }, { params: { slug: 'b' } }, { params: { slug: 'c' } }];
       const { application, create } = await boot({ routes: features, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
+
         expect(xml).toContain('xmlns:xhtml="http://www.w3.org/1999/xhtml"');
         const urls = xml.split('<url>').slice(1);
+
         expect(locs(xml)).toEqual([
           `${url}/en/about`,
           `${url}/de/about`,
@@ -297,6 +379,7 @@ describe('/sitemap.xml', () => {
         ]);
         // Three entries in two locales: six `<url>` with three links each.
         const pages = urls.filter((entry) => entry.includes('/features/'));
+
         expect(pages).toHaveLength(6);
         for (const entry of pages) expect(entry.match(/<xhtml:link /g)).toHaveLength(3);
         expect(links(urls[2]!)).toEqual([`en ${url}/en/features/a`, `de ${url}/de/features/a`, `x-default ${url}/features/a`]);
@@ -312,10 +395,14 @@ describe('/sitemap.xml', () => {
     it('escapes the parameters in every address and attribute, and leaves out an entry that names no page', async () => {
       state.slugs = [{ params: { slug: "a&b'c" } }, { params: { slug: '..' } }];
       const { application, create, logger } = await boot({ routes: features, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
+
         expect(xml).toContain(`<xhtml:link rel="alternate" hreflang="x-default" href="${url}/features/a%26b&apos;c"/>`);
-        const escaped = (locale: string) => `<url><loc>${url}/${locale}/features/a%26b&apos;c</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/en/features/a%26b&apos;c"/><xhtml:link rel="alternate" hreflang="de" href="${url}/de/features/a%26b&apos;c"/><xhtml:link rel="alternate" hreflang="x-default" href="${url}/features/a%26b&apos;c"/></url>`;
+        const escaped = (locale: string) =>
+          `<url><loc>${url}/${locale}/features/a%26b&apos;c</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/en/features/a%26b&apos;c"/><xhtml:link rel="alternate" hreflang="de" href="${url}/de/features/a%26b&apos;c"/><xhtml:link rel="alternate" hreflang="x-default" href="${url}/features/a%26b&apos;c"/></url>`;
+
         expect(xml).toBe(expectedSitemap([...localizedAbout, escaped('en'), escaped('de'), plainEntry], true));
         expect(logger.warnings).toHaveLength(1);
       } finally {
@@ -325,9 +412,17 @@ describe('/sitemap.xml', () => {
 
     it('writes APP_URL into every link, whatever Host says', async () => {
       state.slugs = [];
-      const { application, create } = await boot({ routes: features, urlLocales, env: { APP_URL: url, SERVER_TRUSTED_PROXIES: '*' } });
+      const { application, create } = await boot({
+        routes: features,
+        urlLocales,
+        env: { APP_URL: url, SERVER_TRUSTED_PROXIES: '*' },
+      });
+
       try {
-        const xml = await (await create().request('/sitemap.xml', { headers: { host: 'evil.example', 'x-forwarded-host': 'evil.example' } })).text();
+        const xml = await (
+          await create().request('/sitemap.xml', { headers: { host: 'evil.example', 'x-forwarded-host': 'evil.example' } })
+        ).text();
+
         expect(xml).toBe(expectedSitemap([...localizedAbout, plainEntry], true));
         expect(links(xml).every((link) => link.split(' ')[1]!.startsWith(`${url}/`))).toBe(true);
       } finally {
@@ -336,25 +431,44 @@ describe('/sitemap.xml', () => {
     });
 
     it('lists an entry that names its locale once, in that language, with the versions it gives', async () => {
-      state.slugs = [{ params: { slug: 'leistungen', locale: 'de' }, alternates: { de: { slug: 'leistungen' }, en: { slug: 'services' }, 'x-default': { slug: 'services', locale: 'en' } } }] as unknown as typeof state.slugs;
+      state.slugs = [
+        {
+          params: { slug: 'leistungen', locale: 'de' },
+          alternates: { de: { slug: 'leistungen' }, en: { slug: 'services' }, 'x-default': { slug: 'services', locale: 'en' } },
+        },
+      ] as unknown as typeof state.slugs;
       const { application, create } = await boot({ routes: features, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
+
         expect(xml).toContain('xmlns:xhtml="http://www.w3.org/1999/xhtml"');
         const feature = xml.split('<url>').filter((entry) => entry.includes('/features/'));
+
         expect(feature).toHaveLength(1);
         expect(locs(feature[0]!)).toEqual([`${url}/de/features/leistungen`]);
-        expect(links(feature[0]!)).toEqual([`de ${url}/de/features/leistungen`, `en ${url}/en/features/services`, `x-default ${url}/en/features/services`]);
+        expect(links(feature[0]!)).toEqual([
+          `de ${url}/de/features/leistungen`,
+          `en ${url}/en/features/services`,
+          `x-default ${url}/en/features/services`,
+        ]);
       } finally {
         await application.shutdown();
       }
     });
 
     it('takes x-default without a locale as the address without a prefix, and lists no links for an entry without alternates', async () => {
-      state.slugs = [{ params: { slug: 'a', locale: 'en' }, alternates: { en: { slug: 'a' }, 'x-default': { slug: 'a' } } }, { params: { slug: 'only', locale: 'de' } }] as unknown as typeof state.slugs;
+      state.slugs = [
+        { params: { slug: 'a', locale: 'en' }, alternates: { en: { slug: 'a' }, 'x-default': { slug: 'a' } } },
+        { params: { slug: 'only', locale: 'de' } },
+      ] as unknown as typeof state.slugs;
       const { application, create } = await boot({ routes: features, urlLocales });
+
       try {
-        const feature = (await (await create().request('/sitemap.xml')).text()).split('<url>').filter((entry) => entry.includes('/features/'));
+        const feature = (await (await create().request('/sitemap.xml')).text())
+          .split('<url>')
+          .filter((entry) => entry.includes('/features/'));
+
         expect(links(feature[0]!)).toEqual([`en ${url}/en/features/a`, `x-default ${url}/features/a`]);
         expect(feature[1]!.trim()).toBe(`<loc>${url}/de/features/only</loc></url>`);
       } finally {
@@ -363,10 +477,16 @@ describe('/sitemap.xml', () => {
     });
 
     it('leaves out an entry that names a locale the app does not have, with one warning', async () => {
-      state.slugs = [{ params: { slug: 'a', locale: '//evil.example' } }, { params: { slug: 'a', locale: 'fr' } }, { params: { slug: 'b', locale: 5 } }] as unknown as typeof state.slugs;
+      state.slugs = [
+        { params: { slug: 'a', locale: '//evil.example' } },
+        { params: { slug: 'a', locale: 'fr' } },
+        { params: { slug: 'b', locale: 5 } },
+      ] as unknown as typeof state.slugs;
       const { application, logger, create } = await boot({ routes: features, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
+
         expect(locs(xml).filter((loc) => loc.includes('/features/'))).toEqual([]);
         expect(xml).toBe(expectedSitemap([...localizedAbout, plainEntry], true));
         expect(logger.warnings.filter((warning) => warning.includes('names a locale the app does not support'))).toHaveLength(1);
@@ -380,25 +500,55 @@ describe('/sitemap.xml', () => {
         { params: { slug: 'a', locale: 'de' }, alternates: { de: { slug: 'a' }, 'x"><evil': { slug: 'b' } } },
         { params: { slug: 'b', locale: 'de' }, alternates: { de: { slug: 'b' }, en: { slug: '..' } } },
         { params: { slug: 'c', locale: 'de' }, alternates: { de: { slug: 'c' }, 'x-default': { slug: 'c', locale: 'fr' } } },
-        { params: { slug: 'd', locale: 'de' }, alternates: { de: { slug: 'd' }, 'x-default': { slug: 'd', locale: '//evil.example' } } },
+        {
+          params: { slug: 'd', locale: 'de' },
+          alternates: { de: { slug: 'd' }, 'x-default': { slug: 'd', locale: '//evil.example' } },
+        },
       ] as unknown as typeof state.slugs;
       const { application, create } = await boot({ routes: features, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
-        expect(locs(xml).filter((loc) => loc.includes('/features/'))).toEqual([`${url}/de/features/a`, `${url}/de/features/b`, `${url}/de/features/c`, `${url}/de/features/d`]);
-        expect(xml).toBe(expectedSitemap([...localizedAbout, ...['a', 'b', 'c', 'd'].map((slug) => `<url><loc>${url}/de/features/${slug}</loc></url>`), plainEntry], true));
+
+        expect(locs(xml).filter((loc) => loc.includes('/features/'))).toEqual([
+          `${url}/de/features/a`,
+          `${url}/de/features/b`,
+          `${url}/de/features/c`,
+          `${url}/de/features/d`,
+        ]);
+        expect(xml).toBe(
+          expectedSitemap(
+            [
+              ...localizedAbout,
+              ...['a', 'b', 'c', 'd'].map((slug) => `<url><loc>${url}/de/features/${slug}</loc></url>`),
+              plainEntry,
+            ],
+            true,
+          ),
+        );
       } finally {
         await application.shutdown();
       }
     });
 
     it('leaves out the links of an entry whose value names another locale than its key, and keeps the entry', async () => {
-      state.slugs = [{ params: { slug: 'a', locale: 'de' }, alternates: { de: { slug: 'a' }, en: { slug: 'a', locale: 'de' } } }] as unknown as typeof state.slugs;
+      state.slugs = [
+        { params: { slug: 'a', locale: 'de' }, alternates: { de: { slug: 'a' }, en: { slug: 'a', locale: 'de' } } },
+      ] as unknown as typeof state.slugs;
       const { application, create } = await boot({ routes: features, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
+
         expect(locs(xml).filter((loc) => loc.includes('/features/'))).toEqual([`${url}/de/features/a`]);
-        expect(links(xml.split('<url>').filter((entry) => entry.includes('/features/')).join(''))).toEqual([]);
+        expect(
+          links(
+            xml
+              .split('<url>')
+              .filter((entry) => entry.includes('/features/'))
+              .join(''),
+          ),
+        ).toEqual([]);
       } finally {
         await application.shutdown();
       }
@@ -408,6 +558,7 @@ describe('/sitemap.xml', () => {
       const about = openRoutes((Route) => void Route.localized().get('/about', LocalizedAboutController).name('about').sitemap());
       const aboutLocs = async (): Promise<{ xml: string; warnings: string[] }> => {
         const { application, logger, create } = await boot({ routes: about, urlLocales });
+
         try {
           return { xml: await (await create().request('/sitemap.xml')).text(), warnings: logger.warnings };
         } finally {
@@ -418,6 +569,7 @@ describe('/sitemap.xml', () => {
       it('lists an entry that names its locale in that language alone', async () => {
         aboutEntries.list = [{ params: { locale: 'de' } }];
         const { xml } = await aboutLocs();
+
         expect(locs(xml)).toEqual([`${url}/de/about`]);
         expect(links(xml)).toEqual([]);
       });
@@ -425,18 +577,25 @@ describe('/sitemap.xml', () => {
       it('leaves out an entry that names a locale the app does not have, with the warning', async () => {
         aboutEntries.list = [{ params: { locale: 'fr' } }];
         const { xml, warnings } = await aboutLocs();
+
         expect(locs(xml)).toEqual([]);
         expect(warnings.filter((warning) => warning.includes('names a locale the app does not support'))).toHaveLength(1);
       });
 
       it('lets an entry that names its locale win over the generated one for its language, every <url> naming the same versions', async () => {
-        aboutEntries.list = [{ params: {}, lastModified: new Date('2026-01-02T00:00:00Z') }, { params: { locale: 'de' }, lastModified: new Date('2026-05-06T00:00:00Z') }];
+        aboutEntries.list = [
+          { params: {}, lastModified: new Date('2026-01-02T00:00:00Z') },
+          { params: { locale: 'de' }, lastModified: new Date('2026-05-06T00:00:00Z') },
+        ];
         const { xml } = await aboutLocs();
+
         expect(locs(xml)).toEqual([`${url}/de/about`, `${url}/en/about`]);
         const entries = xml.split('<url>').slice(1);
+
         expect(entries[0]).toContain('<lastmod>2026-05-06</lastmod>');
         expect(entries[1]).toContain('<lastmod>2026-01-02</lastmod>');
         const set = [`en ${url}/en/about`, `de ${url}/de/about`, `x-default ${url}/about`];
+
         expect(links(entries[0]!)).toEqual(set);
         expect(links(entries[1]!)).toEqual(set);
       });
@@ -445,6 +604,7 @@ describe('/sitemap.xml', () => {
         aboutEntries.list = [{ params: {} }, { params: { locale: 'de' }, alternates: { de: { locale: 'de' } } }];
         const { xml, warnings } = await aboutLocs();
         const entries = xml.split('<url>').slice(1);
+
         expect(links(entries[0]!)).toEqual([`en ${url}/en/about`, `de ${url}/de/about`, `x-default ${url}/about`]);
         expect(links(entries[1]!)).toEqual(links(entries[0]!));
         expect(warnings.filter((warning) => warning.includes('name alternates, which are ignored'))).toHaveLength(1);
@@ -453,30 +613,53 @@ describe('/sitemap.xml', () => {
       it('lists the alternates an entry writes itself when every entry names its locale', async () => {
         aboutEntries.list = [{ params: { locale: 'de' }, alternates: { de: { locale: 'de' }, en: { locale: 'en' } } }];
         const { xml } = await aboutLocs();
+
         expect(locs(xml)).toEqual([`${url}/de/about`]);
         expect(links(xml)).toEqual([`de ${url}/de/about`, `en ${url}/en/about`]);
       });
 
       it('keeps one <url> for a locale two entries name, the one with the latest date', async () => {
-        aboutEntries.list = [{ params: { locale: 'de' }, lastModified: new Date('2026-01-02T00:00:00Z') }, { params: { locale: 'de' }, lastModified: new Date('2026-03-04T00:00:00Z') }, { params: { locale: 'de' } }];
+        aboutEntries.list = [
+          { params: { locale: 'de' }, lastModified: new Date('2026-01-02T00:00:00Z') },
+          { params: { locale: 'de' }, lastModified: new Date('2026-03-04T00:00:00Z') },
+          { params: { locale: 'de' } },
+        ];
         const { xml } = await aboutLocs();
+
         expect(locs(xml)).toEqual([`${url}/de/about`]);
         expect(xml).toContain('<lastmod>2026-03-04</lastmod>');
       });
     });
 
-    it('lets no hook choose a prefix: a locale that is not the app\'s never reaches an address', async () => {
-      state.slugs = [{ params: { slug: 'a' }, alternates: { en: { slug: 'a', locale: '//evil.example' } } }, { params: { slug: 'a', locale: 'en' }, alternates: { en: { slug: 'a', locale: '//evil.example' } } }] as unknown as typeof state.slugs;
+    it("lets no hook choose a prefix: a locale that is not the app's never reaches an address", async () => {
+      state.slugs = [
+        { params: { slug: 'a' }, alternates: { en: { slug: 'a', locale: '//evil.example' } } },
+        { params: { slug: 'a', locale: 'en' }, alternates: { en: { slug: 'a', locale: '//evil.example' } } },
+      ] as unknown as typeof state.slugs;
       const { application, create } = await boot({ routes: features, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
-        expect(xml).toBe(expectedSitemap([
-          ...localizedAbout,
-          ...['en', 'de'].map((locale) => `<url><loc>${url}/${locale}/features/a</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/en/features/a"/><xhtml:link rel="alternate" hreflang="de" href="${url}/de/features/a"/><xhtml:link rel="alternate" hreflang="x-default" href="${url}/features/a"/></url>`),
-          `<url><loc>${url}/en/features/a</loc></url>`,
-          plainEntry,
-        ], true));
-        expect(locs(xml).filter((loc) => loc.includes('/features/'))).toEqual([`${url}/en/features/a`, `${url}/de/features/a`, `${url}/en/features/a`]);
+
+        expect(xml).toBe(
+          expectedSitemap(
+            [
+              ...localizedAbout,
+              ...['en', 'de'].map(
+                (locale) =>
+                  `<url><loc>${url}/${locale}/features/a</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/en/features/a"/><xhtml:link rel="alternate" hreflang="de" href="${url}/de/features/a"/><xhtml:link rel="alternate" hreflang="x-default" href="${url}/features/a"/></url>`,
+              ),
+              `<url><loc>${url}/en/features/a</loc></url>`,
+              plainEntry,
+            ],
+            true,
+          ),
+        );
+        expect(locs(xml).filter((loc) => loc.includes('/features/'))).toEqual([
+          `${url}/en/features/a`,
+          `${url}/de/features/a`,
+          `${url}/en/features/a`,
+        ]);
       } finally {
         await application.shutdown();
       }
@@ -485,12 +668,16 @@ describe('/sitemap.xml', () => {
     it('counts every locale against the limit and leaves out an entry that does not fit whole', async () => {
       state.slugs = Array.from({ length: SITEMAP_LIMIT_URLS }, (_, index) => ({ params: { slug: `p${index}` } }));
       const routes = openRoutes((Route) => {
-        Route.get('/plain', () => 'plain').name('plain').sitemap();
+        Route.get('/plain', () => 'plain')
+          .name('plain')
+          .sitemap();
         Route.localized().get('/features/:slug', PostController).sitemap();
       });
       const { application, create, logger } = await boot({ routes, urlLocales });
+
       try {
         const xml = await (await create().request('/sitemap.xml')).text();
+
         // One plain URL and 24 999 entries of two locales fit; the next entry would make 50 001, so neither of its versions is listed.
         expect(locs(xml)).toHaveLength(SITEMAP_LIMIT_URLS - 1);
         expect(locs(xml).at(-1)).toBe(`${url}/de/features/p24998`);
@@ -503,9 +690,13 @@ describe('/sitemap.xml', () => {
 
   describe('alternates of an entry', () => {
     const help = openRoutes((Route) => void Route.get('/help/:slug{[a-z-]+}', PostController).name('help.show').sitemap());
-    const links = (xml: string): string[] => [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map((match) => `${match[1]} ${match[2]}`);
+    const links = (xml: string): string[] =>
+      [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map(
+        (match) => `${match[1]} ${match[2]}`,
+      );
     const sitemapOf = async (routes: RouteDefinitions, urlLocales?: UrlLocales) => {
       const { application, create, logger } = await boot({ routes, ...(urlLocales ? { urlLocales } : {}) });
+
       try {
         return { xml: await (await create().request('/sitemap.xml')).text(), logger };
       } finally {
@@ -514,8 +705,14 @@ describe('/sitemap.xml', () => {
     };
 
     it('writes a link for each version of a route that is not localized, and declares the namespace', async () => {
-      state.slugs = [{ params: { slug: 'about' }, alternates: { en: { slug: 'about' }, de: { slug: 'ueber-uns' }, 'x-default': { slug: 'about' } } }];
+      state.slugs = [
+        {
+          params: { slug: 'about' },
+          alternates: { en: { slug: 'about' }, de: { slug: 'ueber-uns' }, 'x-default': { slug: 'about' } },
+        },
+      ];
       const { xml, logger } = await sitemapOf(help);
+
       expect(xml).toContain('xmlns:xhtml="http://www.w3.org/1999/xhtml"');
       expect(links(xml)).toEqual([`en ${url}/help/about`, `de ${url}/help/ueber-uns`, `x-default ${url}/help/about`]);
       expect(locs(xml)).toEqual([`${url}/help/about`]);
@@ -525,27 +722,52 @@ describe('/sitemap.xml', () => {
     it('is byte for byte as before without alternates', async () => {
       state.slugs = [{ params: { slug: 'a' } }];
       const { xml } = await sitemapOf(help);
-      expect(xml).toBe(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${url}/help/a</loc></url>\n</urlset>\n`);
+
+      expect(xml).toBe(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${url}/help/a</loc></url>\n</urlset>\n`,
+      );
     });
 
     it('leaves out all links of an entry with a key that is no language tag, and keeps the entry', async () => {
-      state.slugs = [
-        { params: { slug: 'bad' } },
-        { params: { slug: 'good' }, alternates: { 'en-GB': { slug: 'good' } } },
-      ];
-      for (const key of ['"><evil/>', 'a"b', 'de<', 'e', 'de_DE', 'x-defaults', ' de', '', 'en-a', 'en-x', 'en-x-foo', 'de-DE-1996', 'en-US-u-ca-gregory']) {
+      state.slugs = [{ params: { slug: 'bad' } }, { params: { slug: 'good' }, alternates: { 'en-GB': { slug: 'good' } } }];
+      for (const key of [
+        '"><evil/>',
+        'a"b',
+        'de<',
+        'e',
+        'de_DE',
+        'x-defaults',
+        ' de',
+        '',
+        'en-a',
+        'en-x',
+        'en-x-foo',
+        'de-DE-1996',
+        'en-US-u-ca-gregory',
+      ]) {
         state.slugs[0] = { params: { slug: 'bad' }, alternates: { [key]: { slug: 'bad' } } };
         const { xml, logger } = await sitemapOf(help);
+
         expect(locs(xml)).toEqual([`${url}/help/bad`, `${url}/help/good`]);
-        expect(xml).toBe(expectedSitemap([`<url><loc>${url}/help/bad</loc></url>`, `<url><loc>${url}/help/good</loc><xhtml:link rel="alternate" hreflang="en-GB" href="${url}/help/good"/></url>`], true));
+        expect(xml).toBe(
+          expectedSitemap(
+            [
+              `<url><loc>${url}/help/bad</loc></url>`,
+              `<url><loc>${url}/help/good</loc><xhtml:link rel="alternate" hreflang="en-GB" href="${url}/help/good"/></url>`,
+            ],
+            true,
+          ),
+        );
         expect(logger.warnings).toHaveLength(1);
       }
     });
 
     it('accepts the language tags search engines read', async () => {
       const keys = ['de', 'en-GB', 'zh-Hant', 'zh-Hant-TW', 'es-419', 'x-default'];
+
       state.slugs = [{ params: { slug: 'a' }, alternates: Object.fromEntries(keys.map((key) => [key, { slug: 'a' }])) }];
       const { xml, logger } = await sitemapOf(help);
+
       expect(links(xml).map((link) => link.split(' ')[0])).toEqual(keys);
       expect(logger.warnings).toEqual([]);
     });
@@ -559,27 +781,54 @@ describe('/sitemap.xml', () => {
         { params: { slug: 'e' }, alternates: { de: 'https://evil.example/x' as unknown as { slug: string } } },
       ];
       const { xml, logger } = await sitemapOf(help);
+
       expect(locs(xml)).toEqual(['a', 'b', 'c', 'd', 'e'].map((slug) => `${url}/help/${slug}`));
       expect(xml).toBe(expectedSitemap(['a', 'b', 'c', 'd', 'e'].map((slug) => `<url><loc>${url}/help/${slug}</loc></url>`)));
       expect(logger.warnings).toHaveLength(1);
     });
 
     it('builds every address from APP_URL, whatever an alternate says', async () => {
-      state.slugs = [{ params: { slug: 'a' }, alternates: { de: { slug: 'a', host: 'evil.example', locale: '//evil.example' } as unknown as { slug: string } } }];
+      state.slugs = [
+        {
+          params: { slug: 'a' },
+          alternates: { de: { slug: 'a', host: 'evil.example', locale: '//evil.example' } as unknown as { slug: string } },
+        },
+      ];
       const { xml } = await sitemapOf(help);
-      expect(xml).toBe(expectedSitemap([`<url><loc>${url}/help/a</loc><xhtml:link rel="alternate" hreflang="de" href="${url}/help/a"/></url>`], true));
+
+      expect(xml).toBe(
+        expectedSitemap(
+          [`<url><loc>${url}/help/a</loc><xhtml:link rel="alternate" hreflang="de" href="${url}/help/a"/></url>`],
+          true,
+        ),
+      );
     });
 
     it('ignores the alternates of a localized route, and warns once', async () => {
       const urlLocales: UrlLocales = { supported: ['en', 'de'], unprefixed: undefined, preferred: async () => 'en' };
-      state.slugs = [{ params: { slug: 'a' }, alternates: { en: { slug: 'a' }, fr: { slug: 'x' } } }, { params: { slug: 'b' }, alternates: { en: { slug: 'b' } } }];
-      const { xml, logger } = await sitemapOf(openRoutes((Route) => void Route.localized().get('/features/:slug', PostController).sitemap()), urlLocales);
-      expect(links(xml.split('<url>').slice(1, 2).join(''))).toEqual([`en ${url}/en/features/a`, `de ${url}/de/features/a`, `x-default ${url}/features/a`]);
+
+      state.slugs = [
+        { params: { slug: 'a' }, alternates: { en: { slug: 'a' }, fr: { slug: 'x' } } },
+        { params: { slug: 'b' }, alternates: { en: { slug: 'b' } } },
+      ];
+      const { xml, logger } = await sitemapOf(
+        openRoutes((Route) => void Route.localized().get('/features/:slug', PostController).sitemap()),
+        urlLocales,
+      );
+
+      expect(links(xml.split('<url>').slice(1, 2).join(''))).toEqual([
+        `en ${url}/en/features/a`,
+        `de ${url}/de/features/a`,
+        `x-default ${url}/features/a`,
+      ]);
       expect(links(xml)).toHaveLength(12);
       expect(xml).toBe(
         expectedSitemap(
           ['a', 'b'].flatMap((slug) =>
-            ['en', 'de'].map((locale) => `<url><loc>${url}/${locale}/features/${slug}</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/en/features/${slug}"/><xhtml:link rel="alternate" hreflang="de" href="${url}/de/features/${slug}"/><xhtml:link rel="alternate" hreflang="x-default" href="${url}/features/${slug}"/></url>`),
+            ['en', 'de'].map(
+              (locale) =>
+                `<url><loc>${url}/${locale}/features/${slug}</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/en/features/${slug}"/><xhtml:link rel="alternate" hreflang="de" href="${url}/de/features/${slug}"/><xhtml:link rel="alternate" hreflang="x-default" href="${url}/features/${slug}"/></url>`,
+            ),
           ),
           true,
         ),
@@ -588,9 +837,15 @@ describe('/sitemap.xml', () => {
     });
 
     it('does not count the links against the limit', async () => {
-      const word = (index: number): string => [...index.toString(26)].map((char) => String.fromCharCode(97 + Number.parseInt(char, 26))).join('');
-      state.slugs = Array.from({ length: SITEMAP_LIMIT_URLS }, (_, index) => ({ params: { slug: word(index) }, alternates: { en: { slug: word(index) }, de: { slug: `q${word(index)}` } } }));
+      const word = (index: number): string =>
+        [...index.toString(26)].map((char) => String.fromCharCode(97 + Number.parseInt(char, 26))).join('');
+
+      state.slugs = Array.from({ length: SITEMAP_LIMIT_URLS }, (_, index) => ({
+        params: { slug: word(index) },
+        alternates: { en: { slug: word(index) }, de: { slug: `q${word(index)}` } },
+      }));
       const { xml, logger } = await sitemapOf(help);
+
       expect(locs(xml)).toHaveLength(SITEMAP_LIMIT_URLS);
       expect(logger.warnings).toEqual([]);
     });
@@ -598,9 +853,13 @@ describe('/sitemap.xml', () => {
 
   it('cuts the file at 50 000 URLs and warns once', async () => {
     state.slugs = Array.from({ length: SITEMAP_LIMIT_URLS + 1 }, (_, index) => ({ params: { slug: `p${index}` } }));
-    const { application, create, logger, clock } = await boot({ routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()) });
+    const { application, create, logger, clock } = await boot({
+      routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()),
+    });
+
     try {
       const xml = await (await create().request('/sitemap.xml')).text();
+
       expect(locs(xml)).toHaveLength(SITEMAP_LIMIT_URLS);
       expect(locs(xml).at(-1)).toBe(`${url}/posts/p${SITEMAP_LIMIT_URLS - 1}`);
       expect(logger.warnings.filter((line) => line.includes('50000'))).toHaveLength(1);
@@ -616,10 +875,14 @@ describe('/sitemap.xml', () => {
     state.slugs = [{ params: { slug: 'one' } }];
     state.calls = 0;
     state.pause = 20;
-    const { application, create, clock } = await boot({ routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()) });
+    const { application, create, clock } = await boot({
+      routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()),
+    });
+
     try {
       const kernel = create();
       const [first, second] = await Promise.all([kernel.request('/sitemap.xml'), kernel.request('/sitemap.xml')]);
+
       expect(await first.text()).toBe(await second.text());
       expect(state.calls).toBe(1);
       state.slugs = [{ params: { slug: 'two' } }];
@@ -640,11 +903,15 @@ describe('/sitemap.xml', () => {
     state.calls = 0;
     state.fail = true;
     state.pause = 20;
-    const { application, create, clock } = await boot({ routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()) });
+    const { application, create, clock } = await boot({
+      routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()),
+    });
+
     reports.length = 0;
     try {
       const kernel = create();
       const [first, second] = await Promise.all([kernel.request('/sitemap.xml'), kernel.request('/sitemap.xml')]);
+
       for (const failed of [first, second]) {
         expect(failed.status).toBe(503);
         expect(failed.headers.get('retry-after')).toBe('30');
@@ -652,6 +919,7 @@ describe('/sitemap.xml', () => {
         expect(failed.headers.has('set-cookie')).toBe(false);
         expect(await failed.text()).toBe('Service Unavailable');
       }
+
       expect(reports).toHaveLength(1);
       expect(reports[0]!.error.message).toBe('the database is down');
       expect(state.calls).toBe(1);
@@ -661,6 +929,7 @@ describe('/sitemap.xml', () => {
       expect(state.calls).toBe(1);
       clock.travel({ milliseconds: 1 });
       const recovered = await kernel.request('/sitemap.xml');
+
       expect(recovered.status).toBe(200);
       expect(locs(await recovered.text())).toEqual([`${url}/posts/one`]);
     } finally {
@@ -674,14 +943,19 @@ describe('/sitemap.xml', () => {
     state.slugs = [{ params: { slug: 'one' } }];
     state.calls = 0;
     state.fail = false;
-    const { application, create, clock } = await boot({ routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()) });
+    const { application, create, clock } = await boot({
+      routes: openRoutes((Route) => void Route.get('/posts/:slug', PostController).sitemap()),
+    });
+
     reports.length = 0;
     try {
       const kernel = create();
+
       expect((await kernel.request('/sitemap.xml')).status).toBe(200);
       state.fail = true;
       clock.travel({ milliseconds: SITEMAP_CACHE_MS });
       const stale = await kernel.request('/sitemap.xml');
+
       expect(stale.status).toBe(200);
       expect(locs(await stale.text())).toEqual([`${url}/posts/one`]);
       expect(reports).toHaveLength(1);
@@ -698,14 +972,18 @@ describe('/sitemap.xml', () => {
     state.slugs = [];
     const baker = defineMiddleware('baker', async (ctx, next) => {
       ctx.cookies.set('tracking', 'abc');
+
       return next();
     });
     const { application, create } = await boot({ routes: marked });
+
     try {
       application.container.make(Router).middleware.append(GLOBAL, baker);
       const kernel = create();
+
       for (const path of ['/sitemap.xml', '/robots.txt']) {
         const response = await kernel.request(path);
+
         expect(response.status).toBe(200);
         expect(response.headers.has('set-cookie')).toBe(false);
       }
@@ -716,10 +994,12 @@ describe('/sitemap.xml', () => {
 });
 
 describe('/robots.txt', () => {
-  it('names the sitemap and shuts out the framework\'s paths — three lines, nothing more', async () => {
+  it("names the sitemap and shuts out the framework's paths — three lines, nothing more", async () => {
     const { application, create } = await boot({ routes: marked });
+
     try {
       const response = await create().request('/robots.txt');
+
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8');
       expect(response.headers.has('set-cookie')).toBe(false);
@@ -733,6 +1013,7 @@ describe('/robots.txt', () => {
 describe('the start with a marked route', () => {
   it('stops without APP_URL, naming the route', async () => {
     const { application, create } = await boot({ routes: marked, env: {} });
+
     try {
       expect(() => create()).toThrow(/needs APP_URL.*not set|APP_URL.*is not set/);
       expect(() => create()).toThrow('GET /about');
@@ -743,6 +1024,7 @@ describe('the start with a marked route', () => {
 
   it('stops on an APP_URL that is no http address', async () => {
     const { application, create } = await boot({ routes: marked, env: { APP_URL: 'javascript:alert(1)' } });
+
     try {
       expect(() => create()).toThrow('no http or https URL');
     } finally {
@@ -751,8 +1033,11 @@ describe('the start with a marked route', () => {
   });
 
   it('stops when a middleware of a group adds the user to a marked route', async () => {
-    const authenticate = defineMiddleware<{ user: { id: number } }>('authenticate', (_ctx, next) => next({ user: { id: 1 } }), { adds: ['user'] });
+    const authenticate = defineMiddleware<{ user: { id: number } }>('authenticate', (_ctx, next) => next({ user: { id: 1 } }), {
+      adds: ['user'],
+    });
     const { application, create } = await boot({ routes: marked });
+
     try {
       application.container.make(Router).middleware.append(GLOBAL, authenticate);
       expect(() => create()).toThrow('a sitemap lists pages anyone can open');
@@ -767,11 +1052,15 @@ describe('the start with a marked route', () => {
         return 'x';
       }
     }
-    await expect(boot({ routes: openRoutes((Route) => void Route.get('/posts/:slug', Plain).sitemap()) })).rejects.toThrow('needs a sitemap() method');
+    await expect(boot({ routes: openRoutes((Route) => void Route.get('/posts/:slug', Plain).sitemap()) })).rejects.toThrow(
+      'needs a sitemap() method',
+    );
   });
 
   it('stops on a marked POST route', async () => {
-    await expect(boot({ routes: openRoutes((Route) => void Route.post('/contact', () => 'x').sitemap()) })).rejects.toThrow(TypeError);
+    await expect(boot({ routes: openRoutes((Route) => void Route.post('/contact', () => 'x').sitemap()) })).rejects.toThrow(
+      TypeError,
+    );
   });
 });
 
@@ -780,8 +1069,15 @@ describe('/sitemap.xml of a fallback', () => {
     handle() {
       return 'page';
     }
+
     sitemap(): SitemapEntries<{ path: string }> {
-      return [{ params: { path: 'about' } }, { params: { path: 'free' } }, { params: { path: 'sitemap.xml' } }, { params: { path: 'assets/a.js' } }, { params: { path: 'help/inner' } }];
+      return [
+        { params: { path: 'about' } },
+        { params: { path: 'free' } },
+        { params: { path: 'sitemap.xml' } },
+        { params: { path: 'assets/a.js' } },
+        { params: { path: 'help/inner' } },
+      ];
     }
   }
   const routes = openRoutes((Route) => {
@@ -792,11 +1088,15 @@ describe('/sitemap.xml of a fallback', () => {
 
   it('leaves out an entry on a path another route or the framework answers, and warns once per route', async () => {
     const { application, logger, create } = await boot({ routes });
+
     try {
       const kernel = create();
       const xml = await (await kernel.request('/sitemap.xml')).text();
+
       expect(locs(xml)).toEqual([`${url}/free`]);
-      expect(logger.warnings.filter((warning) => warning.includes('is answered by another route or the framework'))).toHaveLength(1);
+      expect(logger.warnings.filter((warning) => warning.includes('is answered by another route or the framework'))).toHaveLength(
+        1,
+      );
     } finally {
       await application.shutdown();
     }
@@ -807,14 +1107,18 @@ describe('/sitemap.xml of a fallback', () => {
       handle() {
         return 'root';
       }
+
       sitemap(): SitemapEntries<{ path: string }> {
         return [{ params: { path: 'free' } }, { params: { path: 'help/deeper' } }, { params: { path: 'help' } }];
       }
     }
-    const { application, create } = await boot({ routes: openRoutes((Route) => {
-      Route.fallback(Root).sitemap();
-      Route.prefix('/help').fallback(() => 'help');
-    }) });
+    const { application, create } = await boot({
+      routes: openRoutes((Route) => {
+        Route.fallback(Root).sitemap();
+        Route.prefix('/help').fallback(() => 'help');
+      }),
+    });
+
     try {
       expect(locs(await (await create().request('/sitemap.xml')).text())).toEqual([`${url}/free`]);
     } finally {
@@ -827,6 +1131,7 @@ describe('/sitemap.xml of a fallback', () => {
       handle() {
         return 'page';
       }
+
       sitemap(): SitemapEntries<{ path: string }> {
         return [{ params: { path: 'free' } }, { params: { path: 'docs/a' } }];
       }
@@ -835,9 +1140,12 @@ describe('/sitemap.xml of a fallback', () => {
       urlLocales: { supported: ['de', 'en'], unprefixed: undefined, preferred: async () => 'de' },
       routes: openRoutes((Route) => {
         Route.localized().fallback(Pages).sitemap();
-        Route.localized().prefix('/docs').fallback(() => 'docs');
+        Route.localized()
+          .prefix('/docs')
+          .fallback(() => 'docs');
       }),
     });
+
     try {
       expect(locs(await (await create().request('/sitemap.xml')).text())).toEqual([`${url}/de/free`, `${url}/en/free`]);
     } finally {
@@ -850,6 +1158,7 @@ describe('/sitemap.xml of a fallback', () => {
       handle() {
         return 'p';
       }
+
       sitemap(): SitemapEntries<{ path: string }> {
         return [
           { params: { path: 'free' }, alternates: { en: { path: 'free' }, de: { path: 'about' } } },
@@ -857,17 +1166,26 @@ describe('/sitemap.xml of a fallback', () => {
         ];
       }
     }
-    const { application, logger, create } = await boot({ routes: openRoutes((Route) => {
-      Route.get('/about', () => 'about');
-      Route.fallback(WithAlternates).sitemap();
-    }) });
+    const { application, logger, create } = await boot({
+      routes: openRoutes((Route) => {
+        Route.get('/about', () => 'about');
+        Route.fallback(WithAlternates).sitemap();
+      }),
+    });
+
     try {
       const xml = await (await create().request('/sitemap.xml')).text();
+
       expect(locs(xml)).toEqual([`${url}/free`, `${url}/other`]);
-      expect(xml).toBe(expectedSitemap([
-        `<url><loc>${url}/free</loc></url>`,
-        `<url><loc>${url}/other</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/other"/><xhtml:link rel="alternate" hreflang="de" href="${url}/anderes"/></url>`,
-      ], true));
+      expect(xml).toBe(
+        expectedSitemap(
+          [
+            `<url><loc>${url}/free</loc></url>`,
+            `<url><loc>${url}/other</loc><xhtml:link rel="alternate" hreflang="en" href="${url}/other"/><xhtml:link rel="alternate" hreflang="de" href="${url}/anderes"/></url>`,
+          ],
+          true,
+        ),
+      );
       expect(xml).toContain('hreflang="de" href="https://marmeon.example/anderes"');
       expect(logger.warnings.filter((warning) => warning.includes('The alternates of a sitemap entry'))).toHaveLength(1);
     } finally {
@@ -877,13 +1195,17 @@ describe('/sitemap.xml of a fallback', () => {
 
   describe('a localized fallback', () => {
     const urlLocales: UrlLocales = { supported: ['de', 'en'], unprefixed: undefined, preferred: async () => 'de' };
-    const links = (xml: string): string[] => [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map((match) => `${match[1]} ${match[2]}`);
+    const links = (xml: string): string[] =>
+      [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map(
+        (match) => `${match[1]} ${match[2]}`,
+      );
 
     it('leaves x-default out of an entry whose address without a locale another route answers, and keeps the other links', async () => {
       class Pages {
         handle() {
           return 'page';
         }
+
         sitemap(): SitemapEntries<{ path: string }> {
           return [{ params: { path: 'free' } }, { params: { path: 'about' } }];
         }
@@ -895,8 +1217,10 @@ describe('/sitemap.xml of a fallback', () => {
           Route.localized().fallback(Pages).sitemap();
         }),
       });
+
       try {
         const urls = (await (await create().request('/sitemap.xml')).text()).split('<url>').slice(1);
+
         expect(links(urls[0]!)).toEqual([`de ${url}/de/free`, `en ${url}/en/free`, `x-default ${url}/free`]);
         expect(links(urls[2]!)).toEqual([`de ${url}/de/about`, `en ${url}/en/about`]);
         expect(logger.warnings.filter((warning) => warning.includes('The x-default of a sitemap entry'))).toHaveLength(1);
@@ -910,8 +1234,12 @@ describe('/sitemap.xml of a fallback', () => {
         handle() {
           return 'page';
         }
+
         sitemap(): SitemapEntries<{ locale?: string; path: string }> {
-          return [{ params: { locale: 'de', path: 'a' }, alternates: { 'x-default': { path: 'about' } } }, { params: { path: 'about' } }];
+          return [
+            { params: { locale: 'de', path: 'a' }, alternates: { 'x-default': { path: 'about' } } },
+            { params: { path: 'about' } },
+          ];
         }
       }
       const { application, logger, create } = await boot({
@@ -921,6 +1249,7 @@ describe('/sitemap.xml of a fallback', () => {
           Route.localized().fallback(Pages).sitemap();
         }),
       });
+
       try {
         await (await create().request('/sitemap.xml')).text();
         expect(logger.warnings.filter((warning) => warning.includes('The alternates of a sitemap entry'))).toHaveLength(1);
@@ -935,10 +1264,17 @@ describe('/sitemap.xml of a fallback', () => {
         handle() {
           return 'page';
         }
+
         sitemap(): SitemapEntries<{ locale?: string; path: string }> {
           return [
-            { params: { locale: 'de', path: 'leistungen' }, alternates: { de: { locale: 'de', path: 'leistungen' }, 'x-default': { path: 'leistungen' } } },
-            { params: { locale: 'de', path: 'ueber' }, alternates: { de: { locale: 'de', path: 'ueber' }, 'x-default': { path: 'about' } } },
+            {
+              params: { locale: 'de', path: 'leistungen' },
+              alternates: { de: { locale: 'de', path: 'leistungen' }, 'x-default': { path: 'leistungen' } },
+            },
+            {
+              params: { locale: 'de', path: 'ueber' },
+              alternates: { de: { locale: 'de', path: 'ueber' }, 'x-default': { path: 'about' } },
+            },
           ];
         }
       }
@@ -949,8 +1285,10 @@ describe('/sitemap.xml of a fallback', () => {
           Route.localized().fallback(Pages).sitemap();
         }),
       });
+
       try {
         const urls = (await (await create().request('/sitemap.xml')).text()).split('<url>').slice(1);
+
         expect(locs(urls.join(''))).toEqual([`${url}/de/leistungen`, `${url}/de/ueber`]);
         expect(links(urls[0]!)).toEqual([`de ${url}/de/leistungen`, `x-default ${url}/leistungen`]);
         expect(links(urls[1]!)).toEqual([]);
@@ -965,14 +1303,18 @@ describe('/sitemap.xml of a fallback', () => {
       handle() {
         return 'o';
       }
+
       sitemap(): SitemapEntries<{ slug: string }> {
         return [{ params: { slug: 'x' } }];
       }
     }
-    const { application, create } = await boot({ routes: openRoutes((Route) => {
-      Route.get('/posts/x', () => 'taken');
-      Route.get('/posts/:slug', Other).sitemap();
-    }) });
+    const { application, create } = await boot({
+      routes: openRoutes((Route) => {
+        Route.get('/posts/x', () => 'taken');
+        Route.get('/posts/:slug', Other).sitemap();
+      }),
+    });
+
     try {
       expect(locs(await (await create().request('/sitemap.xml')).text())).toEqual([`${url}/posts/x`]);
     } finally {
@@ -983,9 +1325,13 @@ describe('/sitemap.xml of a fallback', () => {
 
 describe('/sitemap.xml with the default locale without a prefix', () => {
   const urlLocales: UrlLocales = { supported: ['de', 'en'], unprefixed: 'de', preferred: async () => 'de' };
-  const links = (xml: string): string[] => [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map((match) => `${match[1]} ${match[2]}`);
+  const links = (xml: string): string[] =>
+    [...xml.matchAll(/<xhtml:link rel="alternate" hreflang="([^"]+)" href="([^"]+)"\/>/g)].map(
+      (match) => `${match[1]} ${match[2]}`,
+    );
   const sitemapOf = async (routes: RouteDefinitions) => {
     const { application, logger, create } = await boot({ routes, urlLocales });
+
     try {
       return { xml: await (await create().request('/sitemap.xml')).text(), warnings: logger.warnings };
     } finally {
@@ -994,32 +1340,51 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
   };
 
   it('lists the page of the default locale without its prefix, and x-default as that same address', async () => {
-    const { xml } = await sitemapOf(openRoutes((Route) => void Route.localized().get('/about', AboutController).name('about').sitemap()));
+    const { xml } = await sitemapOf(
+      openRoutes((Route) => void Route.localized().get('/about', AboutController).name('about').sitemap()),
+    );
+
     expect(locs(xml)).toEqual([`${url}/about`, `${url}/en/about`]);
     const set = [`de ${url}/about`, `en ${url}/en/about`, `x-default ${url}/about`];
+
     for (const entry of xml.split('<url>').slice(1)) expect(links(entry)).toEqual(set);
   });
 
   it('lists the root of a page whose only parameter is optional, left out', async () => {
     aboutEntries.list = [{ params: {} }];
-    const { xml, warnings } = await sitemapOf(openRoutes((Route) => void Route.localized().get('/:page?', LocalizedAboutController).name('start').sitemap()));
+    const { xml, warnings } = await sitemapOf(
+      openRoutes((Route) => void Route.localized().get('/:page?', LocalizedAboutController).name('start').sitemap()),
+    );
+
     expect(locs(xml)).toEqual([`${url}/`, `${url}/en`]);
     expect(warnings).toEqual([]);
   });
 
   it('builds the address of a page with a parameter and of the root the same way', async () => {
     state.slugs = [{ params: { slug: 'a' } }];
-    const { xml } = await sitemapOf(openRoutes((Route) => {
-      Route.localized().get('/', AboutController).name('home').sitemap();
-      Route.localized().get('/features/:slug', PostController).name('features.show').sitemap();
-    }));
+    const { xml } = await sitemapOf(
+      openRoutes((Route) => {
+        Route.localized().get('/', AboutController).name('home').sitemap();
+        Route.localized().get('/features/:slug', PostController).name('features.show').sitemap();
+      }),
+    );
+
     expect(locs(xml)).toEqual([`${url}/`, `${url}/en`, `${url}/features/a`, `${url}/en/features/a`]);
-    expect(links(xml.split('<url>')[3]!)).toEqual([`de ${url}/features/a`, `en ${url}/en/features/a`, `x-default ${url}/features/a`]);
+    expect(links(xml.split('<url>')[3]!)).toEqual([
+      `de ${url}/features/a`,
+      `en ${url}/en/features/a`,
+      `x-default ${url}/features/a`,
+    ]);
   });
 
   it('lists an entry that names the default locale without a prefix, and its alternates the same way', async () => {
-    aboutEntries.list = [{ params: { locale: 'de' }, alternates: { de: { locale: 'de' }, en: { locale: 'en' }, 'x-default': { locale: 'de' } } }];
-    const { xml } = await sitemapOf(openRoutes((Route) => void Route.localized().get('/about', LocalizedAboutController).name('about').sitemap()));
+    aboutEntries.list = [
+      { params: { locale: 'de' }, alternates: { de: { locale: 'de' }, en: { locale: 'en' }, 'x-default': { locale: 'de' } } },
+    ];
+    const { xml } = await sitemapOf(
+      openRoutes((Route) => void Route.localized().get('/about', LocalizedAboutController).name('about').sitemap()),
+    );
+
     expect(locs(xml)).toEqual([`${url}/about`]);
     expect(links(xml)).toEqual([`de ${url}/about`, `en ${url}/en/about`, `x-default ${url}/about`]);
   });
@@ -1029,11 +1394,13 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
       handle() {
         return 'page';
       }
+
       sitemap(): SitemapEntries<{ path: string }> {
         return [{ params: { path: 'en/x' } }, { params: { path: 'x' } }];
       }
     }
     const { xml, warnings } = await sitemapOf(openRoutes((Route) => void Route.localized().fallback(Pages).sitemap()));
+
     expect(locs(xml)).toEqual([`${url}/de/en/x`, `${url}/en/en/x`, `${url}/x`, `${url}/en/x`]);
     expect(links(xml.split('<url>')[1]!)).toEqual([`de ${url}/de/en/x`, `en ${url}/en/en/x`, `x-default ${url}/de/en/x`]);
     expect(links(xml.split('<url>')[3]!)).toEqual([`de ${url}/x`, `en ${url}/en/x`, `x-default ${url}/x`]);
@@ -1042,14 +1409,23 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
 
   it('keeps the prefix of a page whose first parameter looks like a locale (a user named EN), and only that one', async () => {
     state.slugs = [{ params: { slug: 'EN' } }];
-    const { xml } = await sitemapOf(openRoutes((Route) => void Route.localized().get('/users/:slug', PostController).name('users').sitemap()));
+    const { xml } = await sitemapOf(
+      openRoutes((Route) => void Route.localized().get('/users/:slug', PostController).name('users').sitemap()),
+    );
+
     // The value is no first segment here: `/users/EN` is a page of the default locale like any other.
     expect(locs(xml)).toEqual([`${url}/users/EN`, `${url}/en/users/EN`]);
     state.slugs = [{ params: { slug: 'a' } }];
-    const first = await sitemapOf(openRoutes((Route) => void Route.localized().get('/:slug/edit', PostController).name('slug').sitemap()));
+    const first = await sitemapOf(
+      openRoutes((Route) => void Route.localized().get('/:slug/edit', PostController).name('slug').sitemap()),
+    );
+
     expect(locs(first.xml)).toEqual([`${url}/a/edit`, `${url}/en/a/edit`]);
     state.slugs = [{ params: { slug: 'EN' } }];
-    const named = await sitemapOf(openRoutes((Route) => void Route.localized().get('/:slug/edit', PostController).name('slug').sitemap()));
+    const named = await sitemapOf(
+      openRoutes((Route) => void Route.localized().get('/:slug/edit', PostController).name('slug').sitemap()),
+    );
+
     expect(locs(named.xml)).toEqual([`${url}/de/EN/edit`, `${url}/en/EN/edit`]);
     expect(links(named.xml)).toContain(`x-default ${url}/de/EN/edit`);
   });
@@ -1059,30 +1435,41 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
       handle() {
         return 'page';
       }
+
       sitemap(): SitemapEntries<{ path: string }> {
         return [{ params: { path: 'free' } }, { params: { path: 'about' } }, { params: { path: 'contact' } }];
       }
     }
-    const { xml, warnings } = await sitemapOf(openRoutes((Route) => {
-      Route.get('/about', () => 'about');
-      Route.get('/contact', () => 'contact');
-      Route.localized().fallback(Pages).sitemap();
-    }));
+    const { xml, warnings } = await sitemapOf(
+      openRoutes((Route) => {
+        Route.get('/about', () => 'about');
+        Route.get('/contact', () => 'contact');
+        Route.localized().fallback(Pages).sitemap();
+      }),
+    );
     const urls = xml.split('<url>').slice(1);
+
     expect(locs(xml)).toEqual([`${url}/free`, `${url}/en/free`, `${url}/en/about`, `${url}/en/contact`]);
     expect(links(urls[0]!)).toEqual([`de ${url}/free`, `en ${url}/en/free`, `x-default ${url}/free`]);
     expect(links(urls[2]!)).toEqual([`en ${url}/en/about`]);
     expect(links(urls[3]!)).toEqual([`en ${url}/en/contact`]);
-    expect(warnings.filter((warning) => warning.includes('are left out: another route or the framework answers its address'))).toHaveLength(1);
+    expect(
+      warnings.filter((warning) => warning.includes('are left out: another route or the framework answers its address')),
+    ).toHaveLength(1);
   });
 
   it('leaves out the version without a prefix of an ordinary localized page when the framework answers its address, with one warning', async () => {
     state.slugs = [{ params: { slug: 'about' } }, { params: { slug: 'sitemap.xml' } }];
-    const { xml, warnings } = await sitemapOf(openRoutes((Route) => void Route.localized().get('/:slug', PostController).name('slug').sitemap()));
+    const { xml, warnings } = await sitemapOf(
+      openRoutes((Route) => void Route.localized().get('/:slug', PostController).name('slug').sitemap()),
+    );
+
     expect(locs(xml)).toEqual([`${url}/about`, `${url}/en/about`, `${url}/en/sitemap.xml`]);
     expect(links(xml.split('<url>')[1]!)).toEqual([`de ${url}/about`, `en ${url}/en/about`, `x-default ${url}/about`]);
     expect(links(xml.split('<url>')[3]!)).toEqual([`en ${url}/en/sitemap.xml`]);
-    expect(warnings.filter((warning) => warning.includes('are left out: another route or the framework answers its address'))).toHaveLength(1);
+    expect(
+      warnings.filter((warning) => warning.includes('are left out: another route or the framework answers its address')),
+    ).toHaveLength(1);
   });
 
   it('leaves out the version without a prefix of a page an earlier route answers, and keeps the versions with a prefix', async () => {
@@ -1092,13 +1479,18 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
       Route.localized().get('/:slug', PostController).name('slug').sitemap();
     });
     const { xml, warnings } = await sitemapOf(routes);
+
     expect(locs(xml)).toEqual([`${url}/en/foo`]);
     expect(links(xml)).toEqual([`en ${url}/en/foo`]);
-    expect(warnings.filter((warning) => warning.includes('are left out: another route or the framework answers its address'))).toHaveLength(1);
+    expect(
+      warnings.filter((warning) => warning.includes('are left out: another route or the framework answers its address')),
+    ).toHaveLength(1);
     // Without the mode the same routes are listed as they were: the prefix on every version, x-default without one.
     const { application, create } = await boot({ routes, urlLocales: { ...urlLocales, unprefixed: undefined } });
+
     try {
       const plain = await (await create().request('/sitemap.xml')).text();
+
       expect(locs(plain)).toEqual([`${url}/de/foo`, `${url}/en/foo`]);
       expect(links(plain.split('<url>')[1]!)).toEqual([`de ${url}/de/foo`, `en ${url}/en/foo`, `x-default ${url}/foo`]);
     } finally {
@@ -1107,9 +1499,14 @@ describe('/sitemap.xml with the default locale without a prefix', () => {
   });
 
   it('is unchanged without the mode: the prefix on every version, x-default without one', async () => {
-    const { application, create } = await boot({ routes: openRoutes((Route) => void Route.localized().get('/about', AboutController).name('about').sitemap()), urlLocales: { ...urlLocales, unprefixed: undefined } });
+    const { application, create } = await boot({
+      routes: openRoutes((Route) => void Route.localized().get('/about', AboutController).name('about').sitemap()),
+      urlLocales: { ...urlLocales, unprefixed: undefined },
+    });
+
     try {
       const xml = await (await create().request('/sitemap.xml')).text();
+
       expect(locs(xml)).toEqual([`${url}/de/about`, `${url}/en/about`]);
       expect(links(xml.split('<url>')[1]!)).toEqual([`de ${url}/de/about`, `en ${url}/en/about`, `x-default ${url}/about`]);
     } finally {

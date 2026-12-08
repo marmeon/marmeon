@@ -3,6 +3,7 @@ import { Clock, FixedClock } from './services.ts';
 import { WelcomeController } from './WelcomeController.ts';
 
 const controller = new Container().bind(Clock, FixedClock).make(WelcomeController);
+
 console.log(controller.handle());
 
 try {

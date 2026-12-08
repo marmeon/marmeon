@@ -1,4 +1,10 @@
-import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, CONFIRM_REAUTHENTICATED, type ReauthenticationProof, type Reauthenticator } from '@marmeon/auth/internal';
+import {
+  ACCOUNT_STILL_CLAIMED,
+  CLAIM_ACCOUNT,
+  CONFIRM_REAUTHENTICATED,
+  type ReauthenticationProof,
+  type Reauthenticator,
+} from '@marmeon/auth/internal';
 import { TwoFactorState, type AuthUser, type AuthUserId, type SecondFactor } from '@marmeon/auth';
 import { err, inTransaction, ok, type Result } from '@marmeon/core';
 import { TestClock } from '@marmeon/core/testing';
@@ -27,7 +33,12 @@ export function idOf(user: AuthUser): number {
 }
 
 /** A `SocialUser` the flow would have returned, marked for `intent`; `overrides` change the profile before it is marked, `reauthenticatedAt` (milliseconds) is what a confirmation carries. */
-export function marked(intent: 'sign-in' | 'link' | 'confirm', overrides: Partial<SocialUser> = {}, flowUserId?: string, reauthenticatedAt?: number): SocialUser {
+export function marked(
+  intent: 'sign-in' | 'link' | 'confirm',
+  overrides: Partial<SocialUser> = {},
+  flowUserId?: string,
+  reauthenticatedAt?: number,
+): SocialUser {
   const user: SocialUser = {
     provider: 'github',
     id: 'gh-1',
@@ -40,7 +51,9 @@ export function marked(intent: 'sign-in' | 'link' | 'confirm', overrides: Partia
     tokens: { accessToken: ['access', 'token'].join('-'), scopes: ['read:user'] },
     ...overrides,
   };
+
   markVerified(user, { intent, flowUserId, ...(reauthenticatedAt === undefined ? {} : { reauthenticatedAt }) });
+
   return user;
 }
 
@@ -49,9 +62,11 @@ class FakeFactors extends TwoFactorState {
   async factors(userId: AuthUserId): Promise<readonly SecondFactor[]> {
     return this.factorsOf.get(Number(userId)) ?? [];
   }
+
   async enabledSince(): Promise<Date | undefined> {
     return undefined;
   }
+
   async removeAll(): Promise<void> {}
 }
 
@@ -60,9 +75,11 @@ export class UnboundFactors extends TwoFactorState {
   async factors(): Promise<readonly SecondFactor[]> {
     return [];
   }
+
   async enabledSince(): Promise<Date | undefined> {
     return undefined;
   }
+
   async removeAll(): Promise<void> {}
 }
 
@@ -108,7 +125,11 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     afterLookup: undefined as (() => Promise<void>) | undefined,
     /** How often `findByEmail` ran, and what it answers from the second run on instead of the truth (the user changed in between). */
     lookups: 0,
-    relookup: undefined as ((answer: { user: TestUser; emailVerified: boolean } | undefined) => { user: TestUser; emailVerified: boolean } | undefined) | undefined,
+    relookup: undefined as
+      | ((
+          answer: { user: TestUser; emailVerified: boolean } | undefined,
+        ) => { user: TestUser; emailVerified: boolean } | undefined)
+      | undefined,
     /** Whether each `findByEmail` ran inside a transaction. */
     lookupInTransaction: [] as boolean[],
     createCalls: 0,
@@ -145,8 +166,10 @@ export function world(connections: Connections, options: WorldOptions = {}) {
   const db = () => connections.get<any>();
   const add = async (user: Partial<TestUser> & { id: number }): Promise<TestUser> => {
     const full: TestUser = { email: `user${user.id}@example.com`, emailVerified: true, passwordHash: 'hash', ...user };
+
     await db().insertInto('users').values({ id: full.id }).execute();
     users.set(full.id, full);
+
     return full;
   };
   const auth = {
@@ -157,12 +180,15 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     [CONFIRM_REAUTHENTICATED]: async () => state.windowOpens,
     [CLAIM_ACCOUNT]: async () => {
       await state.beforeClaim?.();
+
       return state.claim;
     },
     [ACCOUNT_STILL_CLAIMED]: async () => {
       const answer = state.stillClaimed.shift() ?? true;
+
       if (answer instanceof Error) throw answer;
       if (!answer) await auth.signOut();
+
       return answer;
     },
     signOut: async () => {
@@ -172,16 +198,20 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     signIn: async (user: TestUser) => {
       state.signIns.push(user);
       const second = (await factors.factors(user.id as AuthUserId)).length > 0;
+
       if (!second) state.signedIn = user;
       else state.pending = user;
       await state.afterAuthSignIn?.();
+
       return second ? ('two-factor-required' as const) : ('signed-in' as const);
     },
   };
   const userProvider = {
     findById: async (id: number) => {
-      if (state.confirmedInDatabase) await db().selectFrom('users').select('email_verified').where('id', '=', Number(id)).execute();
+      if (state.confirmedInDatabase)
+        await db().selectFrom('users').select('email_verified').where('id', '=', Number(id)).execute();
       const user = state.noUsers ? undefined : users.get(Number(id));
+
       return user === undefined ? undefined : { user, passwordHash: user.passwordHash, sessionKey: null };
     },
   };
@@ -189,25 +219,32 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     findByEmail: async (email) => {
       const found = [...users.values()].find((user) => user.email === email);
       const truth = found === undefined ? undefined : { user: found, emailVerified: found.emailVerified };
+
       state.lookups += 1;
       state.lookupInTransaction.push(inTransaction());
       const answer = state.lookups > 1 && state.relookup !== undefined ? state.relookup(truth) : truth;
+
       await state.afterLookup?.();
+
       return state.lookupNull ? (null as never) : answer;
     },
     emailConfirmed: async (user) => {
       const hook = state.afterFirstCheck;
+
       state.afterFirstCheck = undefined;
       await hook?.();
       if (state.confirmedInDatabase) {
         const row = await db().selectFrom('users').select('email_verified').where('id', '=', user.id).executeTakeFirst();
+
         return row !== undefined && Boolean(row.email_verified);
       }
+
       return state.confirmedAnswer !== undefined ? (state.confirmedAnswer as boolean) : user.emailVerified;
     },
     create: async (social, { emailVerified }): Promise<Result<TestUser, { readonly kind: 'duplicate' }>> => {
       state.createCalls += 1;
       if (state.duplicate) return err({ kind: 'duplicate' });
+
       return ok(await add({ id: nextUserId++, email: social.email, emailVerified, passwordHash: null }));
     },
   };
@@ -216,24 +253,30 @@ export function world(connections: Connections, options: WorldOptions = {}) {
       state.events.push(event);
       state.inTransaction.push(inTransaction());
       const owner = event.user === undefined ? undefined : await store.forUser(event.user.id as AuthUserId);
+
       state.heldAtEvent.push(owner?.some((record) => record.provider === event.provider));
     },
   };
   const socialUsersOf = () => {
     if (state.buildFails) throw new Error('UserRepository needs a table');
+
     return state.boundSocialUsers ? socialUsers : undefined;
   };
   const reauthenticator: Reauthenticator = {
     issue: ({ userId, authenticatedAt }): ReauthenticationProof => {
       state.proofs.push({ userId: String(userId), authenticatedAt: authenticatedAt.getTime() });
+
       return Object.freeze({ via: 'oauth' });
     },
   };
   const definitionOf = (name: string): object => {
     if (options.definitions?.[name] !== undefined) return options.definitions[name];
+
     return (options.oidc ?? []).includes(name) ? oidc({ issuer: ISSUER })(contextOf(() => clock, name)) : {};
   };
-  const providers = new OAuthProviders((options.active ?? []).map((name) => activeProvider(name, name.toUpperCase(), definitionOf(name))));
+  const providers = new OAuthProviders(
+    (options.active ?? []).map((name) => activeProvider(name, name.toUpperCase(), definitionOf(name))),
+  );
   const accounts = new SocialAccounts(
     auth as never,
     userProvider as never,
@@ -247,11 +290,14 @@ export function world(connections: Connections, options: WorldOptions = {}) {
     socialUsersOf as never,
     clock,
     {
-      warn: (message: string, context?: Readonly<Record<string, unknown>>) => void state.logs.push({ level: 'warn', message, context }),
-      error: (message: string, context?: Readonly<Record<string, unknown>>) => void state.logs.push({ level: 'error', message, context }),
+      warn: (message: string, context?: Readonly<Record<string, unknown>>) =>
+        void state.logs.push({ level: 'warn', message, context }),
+      error: (message: string, context?: Readonly<Record<string, unknown>>) =>
+        void state.logs.push({ level: 'error', message, context }),
     } as never,
     reauthenticator,
   );
+
   return {
     accounts,
     store,

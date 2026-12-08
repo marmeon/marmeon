@@ -28,11 +28,18 @@ export class OfficeSecurityMail implements Mailable {
   }
 
   envelope() {
-    return { to: { address: this.#editor.email, name: this.#editor.name }, subject: this.#t.get(`office.mail.${this.#notice.kind}.subject`) };
+    return {
+      to: { address: this.#editor.email, name: this.#editor.name },
+      subject: this.#t.get(`office.mail.${this.#notice.kind}.subject`),
+    };
   }
 
   content() {
-    const body = this.#notice.kind === 'signedIn' ? this.#t.get('office.mail.signedIn.body', { at: this.#notice.at }) : this.#t.get(`office.mail.${this.#notice.kind}.body`);
+    const body =
+      this.#notice.kind === 'signedIn'
+        ? this.#t.get('office.mail.signedIn.body', { at: this.#notice.at })
+        : this.#t.get(`office.mail.${this.#notice.kind}.body`);
+
     return html`<p>${this.#t.get('office.mail.hello', { name: this.#editor.name })}</p><p>${body}</p><p>${this.#t.get('office.mail.ignore')}</p>`;
   }
 }

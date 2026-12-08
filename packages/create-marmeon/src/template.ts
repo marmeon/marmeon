@@ -40,6 +40,7 @@ export function ownVersion(): string {
 /** The files below `dir`, relative to it, with forward slashes, sorted. */
 export function filesUnder(dir: string): string[] {
   if (!existsSync(dir)) return [];
+
   return (readdirSync(dir, { recursive: true, withFileTypes: true }) as Dirent[])
     .filter((entry) => entry.isFile() && entry.name !== '.DS_Store')
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
@@ -50,6 +51,7 @@ export function filesUnder(dir: string): string[] {
 export function appPath(file: string): string {
   const name = basename(file);
   const renamed = RENAMED[name];
+
   return renamed ? `${file.slice(0, file.length - name.length)}${renamed}` : file;
 }
 
@@ -57,12 +59,15 @@ export function appPath(file: string): string {
 export function copyTemplate(part: 'base' | 'kit', target: string, template = TEMPLATE): string[] {
   const source = join(template, part);
   const copied: string[] = [];
+
   for (const file of filesUnder(source)) {
     const destination = join(target, appPath(file));
+
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(source, file), destination);
     copied.push(appPath(file));
   }
+
   return copied;
 }
 
@@ -100,8 +105,10 @@ export function stubSets(kit: boolean, template = TEMPLATE): StubSetPlan[] {
     filesUnder(join(template, part))
       .map((file) => ({ path: appPath(file), stub: `template/${part}/${file}` }))
       .filter(({ path }) => !PERSONALIZED.includes(path) && !MIGRATION.test(path));
+
   if (!kit) return [{ key: 'create-marmeon:base', files: recorded('base') }];
   const overwritten = new Set(filesUnder(join(template, 'kit')).map(appPath));
+
   return [
     { key: 'create-marmeon:base', files: recorded('base').filter(({ path }) => !overwritten.has(path)) },
     { key: 'create-marmeon:kit', files: recorded('kit') },
@@ -112,13 +119,19 @@ export function stubSets(kit: boolean, template = TEMPLATE): StubSetPlan[] {
 function stubHash(bytes: Uint8Array): string {
   // latin1 maps every byte to one character and back, so binary files pass through unchanged.
   const text = Buffer.from(bytes).toString('latin1').replaceAll('\r\n', '\n');
+
   return `sha256:${createHash('sha256').update(Buffer.from(text, 'latin1')).digest('hex')}`;
 }
 
 function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);
   if (typeof value !== 'object' || value === null) return value;
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted((value as Record<string, unknown>)[key])]));
+
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, sorted((value as Record<string, unknown>)[key])]),
+  );
 }
 
 /**
@@ -131,10 +144,17 @@ export function writeStubManifest(app: string, sets: readonly StubSetPlan[], ver
     sets: Object.fromEntries(
       sets.map(({ key, files }) => [
         key,
-        { package: 'create-marmeon', version, files: Object.fromEntries(files.map(({ path, stub }) => [path, { stub, sha256: stubHash(readFileSync(join(app, path))) }])) },
+        {
+          package: 'create-marmeon',
+          version,
+          files: Object.fromEntries(
+            files.map(({ path, stub }) => [path, { stub, sha256: stubHash(readFileSync(join(app, path))) }]),
+          ),
+        },
       ]),
     ),
   };
+
   writeFileSync(join(app, 'marmeon-stubs.json'), `${JSON.stringify(sorted(manifest), null, 2)}\n`);
 }
 
@@ -147,6 +167,7 @@ export function packageName(directory: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^[._-]+|(?<!-)-+$/g, '');
+
   return name === '' ? 'marmeon-app' : name.slice(0, 214);
 }
 
@@ -160,7 +181,9 @@ export function titleOf(name: string): string {
 }
 
 /** Where the framework comes from: the registry at this package's version, or tarballs inside the app (maintainers, see CONTRIBUTING.md, "The starter's template"). */
-export type FrameworkSource = { readonly version: string } | { readonly tarballs: ReadonlyMap<string, string>; readonly app: string };
+export type FrameworkSource =
+  | { readonly version: string }
+  | { readonly tarballs: ReadonlyMap<string, string>; readonly app: string };
 
 export interface ManifestOptions {
   readonly name: string;
@@ -178,7 +201,9 @@ export const KIT_DEV_DEPENDENCIES: Readonly<Record<string, string>> = { '@fontso
 export function withKitDependencies(template: string): string {
   const manifest = JSON.parse(template) as { devDependencies?: Record<string, string> };
   const merged = { ...manifest.devDependencies, ...KIT_DEV_DEPENDENCIES };
+
   manifest.devDependencies = Object.fromEntries(Object.entries(merged).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
   return JSON.stringify(manifest);
 }
 
@@ -189,16 +214,22 @@ export function withKitDependencies(template: string): string {
 export function appManifest(template: string, { name, packageManager, source }: ManifestOptions): Record<string, unknown> {
   const manifest = JSON.parse(template) as Record<string, any>;
   const result: Record<string, unknown> = {};
+
   for (const [key, value] of Object.entries(manifest)) {
     if (key === 'description') continue;
     result[key] = key === 'name' ? name : value;
     if (key === 'version' && packageManager === 'pnpm') result.packageManager = `pnpm@${PNPM_VERSION}`;
   }
+
   for (const field of ['dependencies', 'devDependencies'] as const) {
     const list = manifest[field] as Record<string, string> | undefined;
+
     if (!list) continue;
-    result[field] = Object.fromEntries(Object.entries(list).map(([dependency, range]) => [dependency, isFramework(dependency) ? spec(dependency, source) : range]));
+    result[field] = Object.fromEntries(
+      Object.entries(list).map(([dependency, range]) => [dependency, isFramework(dependency) ? spec(dependency, source) : range]),
+    );
   }
+
   if ('tarballs' in source && packageManager === 'npm') {
     // npm resolves the packages' dependencies on each other through overrides (pnpm: pnpm-workspace.yaml). What gets installed
     // (the app's packages and what they depend on) by its path relative to the app, as the lockfile records it — an override of
@@ -206,48 +237,73 @@ export function appManifest(template: string, { name, packageManager, source }: 
     // installs (redis, live, …) by absolute path: npm reads their manifests to check the peer ranges, and reads a relative
     // `file:` of an override from the dependent's directory, where there is no vendor/.
     const installed = installedClosure(manifest, source);
-    result.overrides = Object.fromEntries([...source.tarballs].map(([dependency, file]) => [dependency, installed.has(dependency) ? `file:${file}` : `file:${join(source.app, file)}`]));
+
+    result.overrides = Object.fromEntries(
+      [...source.tarballs].map(([dependency, file]) => [
+        dependency,
+        installed.has(dependency) ? `file:${file}` : `file:${join(source.app, file)}`,
+      ]),
+    );
   }
+
   return result;
 }
 
 /** The framework packages an install of `manifest` puts into node_modules: its own and, transitively, their `dependencies`. */
-export function installedClosure(manifest: Record<string, any>, source: { tarballs: ReadonlyMap<string, string>; app: string }): Set<string> {
-  const pending = [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})].filter(isFramework);
+export function installedClosure(
+  manifest: Record<string, any>,
+  source: { tarballs: ReadonlyMap<string, string>; app: string },
+): Set<string> {
+  const pending = [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {})].filter(
+    isFramework,
+  );
   const installed = new Set<string>();
+
   for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
     const file = source.tarballs.get(name);
+
     if (installed.has(name) || !file) continue;
     installed.add(name);
-    const packed = JSON.parse(readTarEntry(join(source.app, file), 'package/package.json')) as { dependencies?: Record<string, string> };
+    const packed = JSON.parse(readTarEntry(join(source.app, file), 'package/package.json')) as {
+      dependencies?: Record<string, string>;
+    };
+
     pending.push(...Object.keys(packed.dependencies ?? {}).filter(isFramework));
   }
+
   return installed;
 }
 
 /** A tar header field up to its first NUL byte. */
 function beforeNul(field: string): string {
   const end = field.indexOf('\0');
+
   return end === -1 ? field : field.slice(0, end);
 }
 
 /** One file of a `.tgz` (gzip, then tar: 512-byte headers, the size in octal) — Node's zlib, no tar package. */
 export function readTarEntry(tarball: string, path: string): string {
   const tar = gunzipSync(readFileSync(tarball));
-  for (let offset = 0; offset + 512 <= tar.length; ) {
+
+  for (let offset = 0; offset + 512 <= tar.length;) {
     const name = beforeNul(tar.toString('utf8', offset, offset + 100));
+
     if (name === '') break;
     const size = Number.parseInt(beforeNul(tar.toString('utf8', offset + 124, offset + 136)).trim() || '0', 8);
+
     if (name === path) return tar.toString('utf8', offset + 512, offset + 512 + size);
     offset += 512 + Math.ceil(size / 512) * 512;
   }
+
   throw new Error(`${path} is not in ${tarball}.`);
 }
 
 function spec(dependency: string, source: FrameworkSource): string {
   if ('version' in source) return source.version;
   const file = source.tarballs.get(dependency);
+
   if (!file) throw new Error(`No tarball for ${dependency} in MARMEON_CREATE_TARBALLS.`);
+
   return `file:${file}`;
 }
 
@@ -261,7 +317,9 @@ export function pnpmWorkspace(tarballs: ReadonlyMap<string, string>, installed: 
   return [
     '# Written by create-marmeon (MARMEON_CREATE_TARBALLS): the framework from its tarballs.',
     'overrides:',
-    ...[...tarballs].filter(([dependency]) => installed.has(dependency)).map(([dependency, file]) => `  ${JSON.stringify(dependency)}: ${JSON.stringify(`file:${file}`)}`),
+    ...[...tarballs]
+      .filter(([dependency]) => installed.has(dependency))
+      .map(([dependency, file]) => `  ${JSON.stringify(dependency)}: ${JSON.stringify(`file:${file}`)}`),
     '# Nothing hoisted: a package can only import what it declares.',
     'hoistPattern: []',
     SAVE_EXACT_PNPM,
@@ -271,12 +329,13 @@ export function pnpmWorkspace(tarballs: ReadonlyMap<string, string>, installed: 
 
 /** pnpm's setting that saves what `pnpm add` installs without a caret: `@marmeon/*` packages must all be in one version. */
 export const SAVE_EXACT_PNPM = [
-  '# Save packages in the version installed, not as a range: every @marmeon/* package must have the app\'s version.',
+  "# Save packages in the version installed, not as a range: every @marmeon/* package must have the app's version.",
   'saveExact: true',
 ].join('\n');
 
 /** npm's setting for the same (`.npmrc`). */
-export const SAVE_EXACT_NPM = '# Save packages in the version installed, not as a range: every @marmeon/* package must have the app\'s version.\nsave-exact=true\n';
+export const SAVE_EXACT_NPM =
+  "# Save packages in the version installed, not as a range: every @marmeon/* package must have the app's version.\nsave-exact=true\n";
 
 /**
  * The framework's tarballs in `dir` (`pnpm pack` names them `marmeon-<short>-<version>.tgz`, the CLI `marmeon-<version>.tgz`), copied into the app under
@@ -285,13 +344,18 @@ export const SAVE_EXACT_NPM = '# Save packages in the version installed, not as 
 export function vendorTarballs(dir: string, app: string): Map<string, string> {
   const tarballs = new Map<string, string>();
   const vendor = join(app, 'vendor', 'marmeon');
-  for (const file of readdirSync(dir).filter((name) => name.endsWith('.tgz')).sort()) {
+
+  for (const file of readdirSync(dir)
+    .filter((name) => name.endsWith('.tgz'))
+    .sort()) {
     const match = /^marmeon(?:-(.+))?-\d+\.\d+\.\d+(?:-[\w.]+)?\.tgz$/.exec(file);
+
     if (!match) continue;
     mkdirSync(vendor, { recursive: true });
     copyFileSync(join(dir, file), join(vendor, file));
     tarballs.set(match[1] === undefined ? 'marmeon' : `@marmeon/${match[1]}`, `./vendor/marmeon/${file}`);
   }
+
   return tarballs;
 }
 
@@ -308,7 +372,9 @@ function envValue(value: string): string {
 /** Sets `KEY=value` in a `.env` text — the line must be there (the template's files have every key a new app sets). */
 export function setEnv(text: string, key: string, value: string): string {
   const line = new RegExp(`^${key}=.*$`, 'm');
+
   if (!line.test(text)) throw new Error(`${key}= is missing — the template changed?`);
+
   return text.replace(line, () => `${key}=${envValue(value)}`);
 }
 
@@ -319,9 +385,12 @@ export function setEnv(text: string, key: string, value: string): string {
  */
 export function writeEnv(app: string, title: string): void {
   const example = setEnv(readFileSync(join(app, '.env.example'), 'utf8'), 'APP_NAME', title);
+
   writeFileSync(join(app, '.env.example'), example);
   const test = join(app, '.env.test');
-  if (existsSync(test)) writeFileSync(test, setEnv(setEnv(readFileSync(test, 'utf8'), 'APP_NAME', `${title} (test)`), 'APP_KEY', generateKey()));
+
+  if (existsSync(test))
+    writeFileSync(test, setEnv(setEnv(readFileSync(test, 'utf8'), 'APP_NAME', `${title} (test)`), 'APP_KEY', generateKey()));
   writeFileSync(join(app, '.env'), setEnv(example, 'APP_KEY', generateKey()), { mode: 0o600 });
 }
 
@@ -332,9 +401,14 @@ export const TEMPLATE_TITLE = '<title>App</title>';
 export function writeTitle(app: string, title: string): void {
   const file = join(app, 'index.html');
   const html = readFileSync(file, 'utf8');
+
   if (!html.includes(TEMPLATE_TITLE)) throw new Error(`${TEMPLATE_TITLE} is missing in index.html — the template changed?`);
   const escaped = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  writeFileSync(file, html.replace(TEMPLATE_TITLE, () => `<title>${escaped}</title>`));
+
+  writeFileSync(
+    file,
+    html.replace(TEMPLATE_TITLE, () => `<title>${escaped}</title>`),
+  );
 }
 
 /** The line of the blank app's `bootstrap/head.ts` that holds the app's name — what a new app replaces with its own. */
@@ -345,8 +419,13 @@ export function nameTitles(app: string, title: string): void {
   const file = join(app, 'bootstrap', 'head.ts');
   const source = readFileSync(file, 'utf8');
   const line = /^const APP = 'App';$/gm;
-  if (source.match(line)?.length !== 1) throw new Error(`${TEMPLATE_APP_CONSTANT} must be in bootstrap/head.ts exactly once — the template changed?`);
-  writeFileSync(file, source.replace(line, () => `const APP = ${JSON.stringify(title)};`));
+
+  if (source.match(line)?.length !== 1)
+    throw new Error(`${TEMPLATE_APP_CONSTANT} must be in bootstrap/head.ts exactly once — the template changed?`);
+  writeFileSync(
+    file,
+    source.replace(line, () => `const APP = ${JSON.stringify(title)};`),
+  );
 }
 
 /** Adds a module to `modules: [...]` of `bootstrap/app.ts`, imported next to `system` (the blank app has exactly that). */
@@ -354,8 +433,15 @@ export function registerModule(app: string, name: string): void {
   const file = join(app, 'bootstrap', 'app.ts');
   const source = readFileSync(file, 'utf8');
   const anchor = "import system from '#modules/system';";
-  if (!source.includes(anchor) || !/modules: \[system\]/.test(source)) throw new Error(`bootstrap/app.ts has no \`${anchor}\` and \`modules: [system]\` — the template changed?`);
-  writeFileSync(file, source.replace(anchor, `import ${name} from '#modules/${name}';\n${anchor}`).replace('modules: [system]', `modules: [${name}, system]`));
+
+  if (!source.includes(anchor) || !/modules: \[system\]/.test(source))
+    throw new Error(`bootstrap/app.ts has no \`${anchor}\` and \`modules: [system]\` — the template changed?`);
+  writeFileSync(
+    file,
+    source
+      .replace(anchor, `import ${name} from '#modules/${name}';\n${anchor}`)
+      .replace('modules: [system]', `modules: [${name}, system]`),
+  );
 }
 
 export interface ReadmeOptions {
@@ -368,7 +454,8 @@ export interface ReadmeOptions {
 
 /** The app's README: what it is, the commands, where things are. */
 export function readme({ title, packageManager, kit, docker }: ReadmeOptions): string {
-  const run = (script: string) => (packageManager === 'pnpm' ? `pnpm ${script}` : script === 'test' ? 'npm test' : `npm run ${script}`);
+  const run = (script: string) =>
+    packageManager === 'pnpm' ? `pnpm ${script}` : script === 'test' ? 'npm test' : `npm run ${script}`;
   const exec = packageManager === 'pnpm' ? 'pnpm exec marmeon' : 'npx marmeon';
   const lines = [
     `# ${title}`,
@@ -385,7 +472,7 @@ export function readme({ title, packageManager, kit, docker }: ReadmeOptions): s
     `${`${exec} queue:work`.padEnd(26)}# production: a worker on every queue — the queued jobs and the auth module's mails (marmeon dev runs one)`,
     '```',
     '',
-    '`.env` holds this machine\'s configuration and the application key (`APP_KEY`) — it is not committed. `.env.example` lists',
+    "`.env` holds this machine's configuration and the application key (`APP_KEY`) — it is not committed. `.env.example` lists",
     'every setting; `.env.test` is what the tests run with.',
     '',
     '## Where things are',
@@ -401,10 +488,12 @@ export function readme({ title, packageManager, kit, docker }: ReadmeOptions): s
           'modules/home/           the home page (/)',
         ]
       : []),
-    'modules/system/         the framework drivers\' tables (the queue\'s jobs, the notifications, the live hints) — `marmeon make:*-table` writes there',
+    "modules/system/         the framework drivers' tables (the queue's jobs, the notifications, the live hints) — `marmeon make:*-table` writes there",
     'config/app.ts           APP_NAME, APP_URL',
     'storage/                the SQLite database, sessions, cache, uploads (git keeps the folders only)',
-    ...(docker ? ['Dockerfile              `marmeon make:docker`: the image; compose.production.yaml runs web, worker and scheduler'] : []),
+    ...(docker
+      ? ['Dockerfile              `marmeon make:docker`: the image; compose.production.yaml runs web, worker and scheduler']
+      : []),
     '```',
     '',
     `Development tools — the error page, the devtools at \`/_marmeon/devtools\` and the in-page bar — run with \`NODE_ENV=development\``,
@@ -412,5 +501,6 @@ export function readme({ title, packageManager, kit, docker }: ReadmeOptions): s
     ...(docker ? ['https://marmeon.com/docs/deployment#the-docker-image'] : []),
     '',
   ];
+
   return lines.join('\n');
 }

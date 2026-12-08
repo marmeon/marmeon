@@ -1,8 +1,26 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, resolve, sep } from 'node:path';
 import { token, type Clock, type Resolver } from '@marmeon/core';
-import type { CheckDiskName, DefaultDiskName, DiskDriverFactory, DiskFor, DiskNameInput, DiskOptions, StorageOptions } from './config.ts';
-import type { Disk, DiskDriver, FileContents, ListOptions, OpenedFile, OpenOptions, PutOptions, TemporaryUrlOptions, Visibility } from './disk.ts';
+import type {
+  CheckDiskName,
+  DefaultDiskName,
+  DiskDriverFactory,
+  DiskFor,
+  DiskNameInput,
+  DiskOptions,
+  StorageOptions,
+} from './config.ts';
+import type {
+  Disk,
+  DiskDriver,
+  FileContents,
+  ListOptions,
+  OpenedFile,
+  OpenOptions,
+  PutOptions,
+  TemporaryUrlOptions,
+  Visibility,
+} from './disk.ts';
 import { forDriver } from './contents.ts';
 import { normalizeDirectory, normalizeKey } from './keys.ts';
 import { frameworkDisk } from './framework-disks.ts';
@@ -43,9 +61,25 @@ export const BUILT_IN_DISK_DRIVERS = ['local', 's3', 'memory'] as const;
 
 /** Every function a driver's disk must have: a key per member of {@link DiskDriver}, so a new member cannot be forgotten here. */
 const DISK_MEMBERS = Object.keys({
-  put: true, get: true, text: true, stream: true, open: true, exists: true, delete: true, move: true, copy: true,
-  size: true, mimeType: true, lastModified: true, list: true, url: true, temporaryUrl: true,
-} satisfies Record<Exclude<keyof DiskDriver, 'name' | 'visibility' | 'close' | 'acceptsRanges'>, true>) as readonly (keyof DiskDriver)[];
+  put: true,
+  get: true,
+  text: true,
+  stream: true,
+  open: true,
+  exists: true,
+  delete: true,
+  move: true,
+  copy: true,
+  size: true,
+  mimeType: true,
+  lastModified: true,
+  list: true,
+  url: true,
+  temporaryUrl: true,
+} satisfies Record<
+  Exclude<keyof DiskDriver, 'name' | 'visibility' | 'close' | 'acceptsRanges'>,
+  true
+>) as readonly (keyof DiskDriver)[];
 
 /**
  * A disk of a provider's driver, as the app gets it: every key is checked here ({@link normalizeKey}) before the driver sees it,
@@ -71,15 +105,34 @@ class GuardedDisk implements Disk {
   constructor(name: string, visibility: Visibility, made: unknown) {
     const disk = made as Partial<DiskDriver> | null | undefined;
     const missing = DISK_MEMBERS.filter((member) => typeof disk?.[member] !== 'function');
+
     if (typeof disk !== 'object' || disk === null || missing.length > 0) {
-      throw new StorageSetupError(withCode('S2', `The driver of the disk "${name}" must return a DiskDriver with ${DISK_MEMBERS.join(', ')}, name and visibility${missing.length > 0 ? ` — missing: ${missing.join(', ')}` : ''}.`));
+      throw new StorageSetupError(
+        withCode(
+          'S2',
+          `The driver of the disk "${name}" must return a DiskDriver with ${DISK_MEMBERS.join(', ')}, name and visibility${missing.length > 0 ? ` — missing: ${missing.join(', ')}` : ''}.`,
+        ),
+      );
     }
+
     if (disk.name !== name) {
-      throw new StorageSetupError(withCode('S2', `The driver of the disk "${name}" returned a disk named "${String(disk.name)}" — name must be the disk's name from the configuration.`));
+      throw new StorageSetupError(
+        withCode(
+          'S2',
+          `The driver of the disk "${name}" returned a disk named "${String(disk.name)}" — name must be the disk's name from the configuration.`,
+        ),
+      );
     }
+
     if (disk.visibility !== visibility) {
-      throw new StorageSetupError(withCode('S2', `The disk "${name}" is ${visibility} in the configuration, but its driver returned a ${String(disk.visibility)} disk — it must keep the configured visibility.`));
+      throw new StorageSetupError(
+        withCode(
+          'S2',
+          `The disk "${name}" is ${visibility} in the configuration, but its driver returned a ${String(disk.visibility)} disk — it must keep the configured visibility.`,
+        ),
+      );
     }
+
     this.#name = name;
     this.#visibility = visibility;
     this.#disk = disk as unknown as DiskDriver;
@@ -89,60 +142,81 @@ class GuardedDisk implements Disk {
   async put(key: string, contents: FileContents, options?: PutOptions): Promise<void> {
     return this.#disk.put(normalizeKey(key), contents, options);
   }
+
   async get(key: string): Promise<Uint8Array> {
     return this.#disk.get(normalizeKey(key));
   }
+
   async text(key: string): Promise<string> {
     return this.#disk.text(normalizeKey(key));
   }
+
   async stream(key: string): Promise<ReadableStream<Uint8Array>> {
     return this.#disk.stream(normalizeKey(key));
   }
+
   async open(key: string, options?: OpenOptions): Promise<OpenedFile> {
     const checked = normalizeKey(key);
     const asked = options?.range;
     const range = asked === undefined ? undefined : checkRange(asked);
+
     // A driver that did not opt in never gets the argument, whatever its own second parameter means.
     if (!this.#ranges) return withoutRange(await this.#disk.open(checked), range !== undefined);
     if (range === undefined) return wholeFile(await this.#disk.open(checked));
+
     return confirmedRange(range, await this.#disk.open(checked, { range }));
   }
+
   async exists(key: string): Promise<boolean> {
     return this.#disk.exists(normalizeKey(key));
   }
+
   async delete(key: string): Promise<boolean> {
     return this.#disk.delete(normalizeKey(key));
   }
+
   async move(from: string, to: string): Promise<void> {
     return this.#disk.move(normalizeKey(from), normalizeKey(to));
   }
+
   async copy(from: string, to: string): Promise<void> {
     return this.#disk.copy(normalizeKey(from), normalizeKey(to));
   }
+
   async size(key: string): Promise<number> {
     return this.#disk.size(normalizeKey(key));
   }
+
   async mimeType(key: string): Promise<string> {
     return this.#disk.mimeType(normalizeKey(key));
   }
+
   async lastModified(key: string): Promise<Date> {
     return this.#disk.lastModified(normalizeKey(key));
   }
+
   async list(directory = '', options?: ListOptions): Promise<string[]> {
     return this.#disk.list(normalizeDirectory(directory), options);
   }
 
   url(key: string): string {
     const checked = normalizeKey(key);
+
     if (this.#visibility === 'private') {
-      throw new StorageError(`The disk "${this.#name}" is private: its files have no public URL — use temporaryUrl(key, { expiresIn }).`);
+      throw new StorageError(
+        `The disk "${this.#name}" is private: its files have no public URL — use temporaryUrl(key, { expiresIn }).`,
+      );
     }
+
     return this.#disk.url(checked);
   }
 
   async temporaryUrl(key: string, options: TemporaryUrlOptions): Promise<string> {
     const url = await this.#disk.temporaryUrl(normalizeKey(key), forDriver(options));
-    if (typeof url !== 'string' || url === '') throw new StorageError(`The driver of the disk "${this.name}" returned no URL from temporaryUrl().`);
+
+    if (typeof url !== 'string' || url === '')
+      throw new StorageError(`The driver of the disk "${this.name}" returned no URL from temporaryUrl().`);
+
     return url;
   }
 
@@ -150,7 +224,6 @@ class GuardedDisk implements Disk {
     await this.#disk.close?.();
   }
 }
-
 
 /** A disk's visibility, `private` unless configured `public`. */
 export function visibilityOf(options: DiskOptions): Visibility {
@@ -169,18 +242,30 @@ export function localRoot(appRoot: string, root: string): string {
  */
 function realOrSelf(path: string): string {
   const missing: string[] = [];
+
   for (let existing = path; ; existing = dirname(existing)) {
     try {
       return resolve(realpathSync.native(existing), ...missing);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
+
       if (code === 'ENOENT' && lstatSync(existing, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        throw new StorageSetupError(withCode('S2', `The local root ${path} runs through ${existing}, a link to nothing — its files would be created where it points. Remove or fix the link.`));
+        throw new StorageSetupError(
+          withCode(
+            'S2',
+            `The local root ${path} runs through ${existing}, a link to nothing — its files would be created where it points. Remove or fix the link.`,
+          ),
+        );
       }
+
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        throw new StorageSetupError(withCode('S2', `The local root ${path} cannot be inspected (${existing}: ${code ?? 'error'}).`));
+        throw new StorageSetupError(
+          withCode('S2', `The local root ${path} cannot be inspected (${existing}: ${code ?? 'error'}).`),
+        );
       }
+
       const parent = dirname(existing);
+
       if (parent === existing) return path;
       missing.unshift(basename(existing));
     }
@@ -189,6 +274,7 @@ function realOrSelf(path: string): string {
 
 function nests(a: string, b: string): boolean {
   const withSep = (path: string) => (path.endsWith(sep) ? path : path + sep);
+
   return a === b || a.startsWith(withSep(b)) || b.startsWith(withSep(a));
 }
 
@@ -200,17 +286,33 @@ function nests(a: string, b: string): boolean {
 export function checkStorage(options: StorageOptions, appRoot: string, drivers: Iterable<string> = []): void {
   const known = [...BUILT_IN_DISK_DRIVERS, ...drivers];
   const names = Object.keys(options.disks);
+
   if (names.length === 0) throw new StorageSetupError(withCode('S2', 'The storage configuration has no disks.'));
   if (!Object.hasOwn(options.disks, options.default)) {
-    throw new StorageSetupError(withCode('S2', `The default disk "${options.default}" is not configured — the disks: ${names.join(', ')}.${didYouMean(options.default, names)}`));
+    throw new StorageSetupError(
+      withCode(
+        'S2',
+        `The default disk "${options.default}" is not configured — the disks: ${names.join(', ')}.${didYouMean(options.default, names)}`,
+      ),
+    );
   }
+
   for (const [name, disk] of Object.entries(options.disks)) {
     if (!known.includes(disk.driver)) {
-      throw new StorageSetupError(withCode('S2', `The disk "${name}" has an unknown driver "${String(disk.driver)}" — the drivers: ${known.join(', ')}.${didYouMean(String(disk.driver), known)}`));
+      throw new StorageSetupError(
+        withCode(
+          'S2',
+          `The disk "${name}" has an unknown driver "${String(disk.driver)}" — the drivers: ${known.join(', ')}.${didYouMean(String(disk.driver), known)}`,
+        ),
+      );
     }
+
     if (disk.visibility !== undefined && disk.visibility !== 'public' && disk.visibility !== 'private') {
-      throw new StorageSetupError(withCode('S2', `The disk "${name}" has an unknown visibility "${String(disk.visibility)}" — public or private.`));
+      throw new StorageSetupError(
+        withCode('S2', `The disk "${name}" has an unknown visibility "${String(disk.visibility)}" — public or private.`),
+      );
     }
+
     if (visibilityOf(disk) === 'private' && disk.url !== undefined) {
       throw new StorageSetupError(
         withCode(
@@ -219,14 +321,26 @@ export function checkStorage(options: StorageOptions, appRoot: string, drivers: 
         ),
       );
     }
-    if (disk.url !== undefined && (disk.driver === 'local' || disk.driver === 'memory') && !disk.url.startsWith('/') && !/^https?:\/\//.test(disk.url)) {
-      throw new StorageSetupError(withCode('S2', `The url of the disk "${name}" must be a path ("/storage") or an absolute URL, not "${disk.url}".`));
+
+    if (
+      disk.url !== undefined &&
+      (disk.driver === 'local' || disk.driver === 'memory') &&
+      !disk.url.startsWith('/') &&
+      !/^https?:\/\//.test(disk.url)
+    ) {
+      throw new StorageSetupError(
+        withCode('S2', `The url of the disk "${name}" must be a path ("/storage") or an absolute URL, not "${disk.url}".`),
+      );
     }
-    if (disk.driver === 'local' && (typeof disk.root !== 'string' || disk.root === '')) throw new StorageSetupError(withCode('S2', `The local disk "${name}" needs a root directory.`));
+
+    if (disk.driver === 'local' && (typeof disk.root !== 'string' || disk.root === ''))
+      throw new StorageSetupError(withCode('S2', `The local disk "${name}" needs a root directory.`));
   }
+
   const local = Object.entries(options.disks).flatMap(([name, disk]) =>
     disk.driver === 'local' ? [{ name, visibility: visibilityOf(disk), root: realOrSelf(localRoot(appRoot, disk.root)) }] : [],
   );
+
   for (const open of local.filter((disk) => disk.visibility === 'public')) {
     for (const closed of local.filter((disk) => disk.visibility === 'private')) {
       if (nests(open.root, closed.root)) {
@@ -239,11 +353,22 @@ export function checkStorage(options: StorageOptions, appRoot: string, drivers: 
       }
     }
   }
+
   // The same on S3: one bucket (on one endpoint), the prefix of one inside the other's — the public one's URLs (and the bucket policy
   // that makes them public) reach the private files.
   const buckets = Object.entries(options.disks).flatMap(([name, disk]) =>
-    disk.driver === 's3' && disk.bucket ? [{ name, visibility: visibilityOf(disk), at: `${disk.endpoint ?? ''} ${disk.bucket}`, root: (disk.root ?? '').replace(/^\/+|(?<!\/)\/+$/g, '') }] : [],
+    disk.driver === 's3' && disk.bucket
+      ? [
+          {
+            name,
+            visibility: visibilityOf(disk),
+            at: `${disk.endpoint ?? ''} ${disk.bucket}`,
+            root: (disk.root ?? '').replace(/^\/+|(?<!\/)\/+$/g, ''),
+          },
+        ]
+      : [],
   );
+
   for (const open of buckets.filter((disk) => disk.visibility === 'public')) {
     for (const closed of buckets.filter((disk) => disk.visibility === 'private' && disk.at === open.at)) {
       if (open.root === '' || closed.root === '' || nests(`${open.root}/`, `${closed.root}/`)) {
@@ -284,10 +409,12 @@ export class StorageManager implements Storage {
   /** The disk `name`, untyped — for names from configuration or the URL (an unknown one throws {@link StorageError}). */
   named(name: string): Disk {
     let disk = this.#disks.get(name);
+
     if (!disk) {
       disk = frameworkDisk(this.build(name, this.options(name)));
       this.#disks.set(name, disk);
     }
+
     return disk;
   }
 
@@ -306,6 +433,7 @@ export class StorageManager implements Storage {
     if (!Object.hasOwn(this.#options.disks, name)) {
       throw new StorageError(`No disk "${name}" — the disks: ${this.names.join(', ')}.${didYouMean(name, this.names)}`);
     }
+
     return this.#options.disks[name]!;
   }
 
@@ -313,6 +441,7 @@ export class StorageManager implements Storage {
   protected build(name: string, options: DiskOptions): Disk {
     const { clock, temporaryUrls, root } = this.#dependencies;
     const visibility = visibilityOf(options);
+
     switch (options.driver) {
       case 'local':
         return new LocalDisk({ name, root: localRoot(root, options.root), visibility, url: options.url, temporaryUrls });
@@ -330,9 +459,16 @@ export class StorageManager implements Storage {
     const { drivers, container, root } = this.#dependencies;
     const driver = String(options.driver);
     const factory = drivers?.get(driver);
+
     if (!factory || !container) {
-      throw new StorageSetupError(withCode('S2', `The disk "${name}" has an unknown driver "${driver}" — the drivers: ${[...BUILT_IN_DISK_DRIVERS, ...(drivers?.keys() ?? [])].join(', ')}.`));
+      throw new StorageSetupError(
+        withCode(
+          'S2',
+          `The disk "${name}" has an unknown driver "${driver}" — the drivers: ${[...BUILT_IN_DISK_DRIVERS, ...(drivers?.keys() ?? [])].join(', ')}.`,
+        ),
+      );
     }
+
     return new GuardedDisk(name, visibilityOf(options), factory(options, { name, root, container }));
   }
 
@@ -340,7 +476,9 @@ export class StorageManager implements Storage {
   protected memory(name: string, options: DiskOptions): Disk {
     const { clock, temporaryUrls } = this.#dependencies;
     const visibility = visibilityOf(options);
-    const url = options.driver === 's3' ? (visibility === 'public' && options.bucket ? s3BaseUrl(options) : undefined) : options.url;
+    const url =
+      options.driver === 's3' ? (visibility === 'public' && options.bucket ? s3BaseUrl(options) : undefined) : options.url;
+
     return new MemoryDisk({ name, visibility, url, temporaryUrls, clock });
   }
 

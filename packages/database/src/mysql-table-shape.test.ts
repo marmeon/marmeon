@@ -19,13 +19,16 @@ const SHAPE: MysqlTableShape = {
   indexes: [['name']],
   added: { columns: [{ name: 'rank', type: 'int', nullable: false, text: false, default: '0' }], indexes: [['name', 'rank']] },
 };
-const BASE = 'create table things (id bigint not null auto_increment primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))';
+const BASE =
+  'create table things (id bigint not null auto_increment primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))';
 
 describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a generated id and a later migration', () => {
   let drop: () => Promise<void>;
   let db: Kysely<any>;
+
   beforeAll(async () => {
     const fresh = await freshDatabase('mysql', { managed: false });
+
     drop = fresh.drop;
     db = new Kysely<any>({ dialect: createMysqlDialect({ url: (fresh.options as { url: string }).url, poolMax: 1 }) });
   });
@@ -38,114 +41,196 @@ describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a 
   const judged = async (statements: string[], shape: MysqlTableShape = SHAPE) => {
     await sql.raw('drop table if exists things').execute(db);
     for (const statement of statements) await sql.raw(statement).execute(db);
-    return requireMysqlTables(db, [shape], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message);
+
+    return requireMysqlTables(db, [shape], FEATURE).then(
+      () => undefined,
+      (error: unknown) => (error as Error).message,
+    );
   };
 
   it('accepts an AUTO_INCREMENT column that the shape says is one, and exactly that', async () => {
     expect(await judged([BASE])).toBeUndefined();
-    expect(await judged(['create table things (id bigint not null primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))'])).toContain('has the column id without AUTO_INCREMENT');
-    expect(await judged([BASE, 'alter table things modify id bigint not null auto_increment invisible'])).toContain('has the column id with the extra');
+    expect(
+      await judged([
+        'create table things (id bigint not null primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))',
+      ]),
+    ).toContain('has the column id without AUTO_INCREMENT');
+    expect(await judged([BASE, 'alter table things modify id bigint not null auto_increment invisible'])).toContain(
+      'has the column id with the extra',
+    );
   });
 
   it('refuses an AUTO_INCREMENT column that the shape does not say is one, as before', async () => {
-    const plain: MysqlTableShape = { ...SHAPE, columns: [{ name: 'id', type: 'bigint', nullable: false, text: false }, SHAPE.columns[1]!] };
+    const plain: MysqlTableShape = {
+      ...SHAPE,
+      columns: [{ name: 'id', type: 'bigint', nullable: false, text: false }, SHAPE.columns[1]!],
+    };
+
     expect(await judged([BASE], plain)).toContain('has the column id, which is AUTO_INCREMENT');
   });
 
   it('gives the statement that makes a column AUTO_INCREMENT again, and it runs', async () => {
-    const message = (await judged(['create table things (id bigint not null primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))']))!;
+    const message = (await judged([
+      'create table things (id bigint not null primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))',
+    ]))!;
     const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+
     expect(statement).toBe('alter table things modify `id` bigint not null auto_increment');
     await sql.raw(statement).execute(db);
-    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [SHAPE], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
   });
 
   it('judges a table with a later migration against the shape with it when it has the column or an index on it, and against the shape without it otherwise', async () => {
     expect(await judged([BASE])).toBeUndefined();
-    expect(await judged([BASE, 'alter table things add column `rank` int not null default 0, add index (name, `rank`)'])).toBeUndefined();
+    expect(
+      await judged([BASE, 'alter table things add column `rank` int not null default 0, add index (name, `rank`)']),
+    ).toBeUndefined();
   });
 
   it('refuses a table with part of what the later migration adds, whichever part', async () => {
-    expect(await judged([BASE, 'alter table things add column `rank` int not null default 0'])).toContain('has no index on name, rank, which the migration creates');
+    expect(await judged([BASE, 'alter table things add column `rank` int not null default 0'])).toContain(
+      'has no index on name, rank, which the migration creates',
+    );
     // The column goes, the index stays (on name alone, as MySQL shrinks it): that is an index the shape without the later migration does not have.
-    expect(await judged([BASE, 'alter table things add column `rank` int not null default 0, add index (name, `rank`)', 'alter table things drop column `rank`'])).toContain('that the migration does not create');
-    expect(await judged([BASE, 'alter table things add index (name, id)'])).toContain('has an index, name_2, on `name`, `id`, that the migration does not create');
+    expect(
+      await judged([
+        BASE,
+        'alter table things add column `rank` int not null default 0, add index (name, `rank`)',
+        'alter table things drop column `rank`',
+      ]),
+    ).toContain('that the migration does not create');
+    expect(await judged([BASE, 'alter table things add index (name, id)'])).toContain(
+      'has an index, name_2, on `name`, `id`, that the migration does not create',
+    );
   });
 
   it('keeps the messages and statements of a table without a later migration as they were', async () => {
     const plain: MysqlTableShape = { table: SHAPE.table, columns: SHAPE.columns, unique: SHAPE.unique, indexes: SHAPE.indexes };
-    expect(await judged([BASE, 'alter table things add column note text'], plain)).toContain('has a column, note, that the migration does not create');
-    expect(await judged([BASE, 'alter table things add column `rank` int not null default 0'], plain)).toContain('has a column, rank, that the migration does not create');
+
+    expect(await judged([BASE, 'alter table things add column note text'], plain)).toContain(
+      'has a column, note, that the migration does not create',
+    );
+    expect(await judged([BASE, 'alter table things add column `rank` int not null default 0'], plain)).toContain(
+      'has a column, rank, that the migration does not create',
+    );
   });
 
   it('names a column that differs from a column of the shape only in case, and renames it instead of dropping it', async () => {
     const message = (await judged([BASE, 'alter table things rename column name to Name']))!;
+
     expect(message).toContain('has the column Name, which is the column name of the migration under another case');
     expect(message).not.toContain('drop column');
     const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+
     expect(statement).toBe('alter table things rename column `Name` to `name`');
     await sql.raw(statement).execute(db);
-    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [SHAPE], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
   });
 
   it('reports a missing column of the shape before an unknown column, so that the unknown one is never dropped while its data is the missing one', async () => {
-    const message = (await judged([BASE, 'alter table things drop index name, change column name title varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null', 'alter table things add index (title)']))!;
+    const message = (await judged([
+      BASE,
+      'alter table things drop index name, change column name title varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null',
+      'alter table things add index (title)',
+    ]))!;
+
     expect(message).toContain('has no column name');
     expect(message).toContain('add column `name`');
   });
 
   it('says of an unknown column that its data goes with it, and still prints the statement that drops it', async () => {
     const message = (await judged([BASE, 'alter table things add column note text']))!;
-    expect(message).toContain('has a column, note, that the migration does not create. Dropping it loses its data: move the data first if it matters');
+
+    expect(message).toContain(
+      'has a column, note, that the migration does not create. Dropping it loses its data: move the data first if it matters',
+    );
     expect(/To make it so, run (.+)\.$/.exec(message)![1]).toBe('alter table things drop column `note`');
   });
 
   it('renames an AUTO_INCREMENT column that differs from the id only in case, never drops it', async () => {
     const message = (await judged([BASE, 'alter table things rename column id to ID']))!;
+
     expect(message).toContain('has the column ID, which is the column id of the migration under another case');
     expect(message).not.toContain('drop column');
     const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+
     expect(statement).toBe('alter table things rename column `ID` to `id`');
     await sql.raw(statement).execute(db);
-    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [SHAPE], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
   });
 
   it('names a missing id before an AUTO_INCREMENT column of another name, and warns before its drop', async () => {
     const message = (await judged([BASE, 'alter table things change column id job_id bigint not null auto_increment']))!;
+
     expect(message).toContain('has no column id');
     expect(message).not.toContain('drop column `job_id`');
   });
 
   it('warns before the drop of a generated column the shape does not have', async () => {
     const message = (await judged([BASE, 'alter table things add column gen int generated always as (1) virtual']))!;
+
     expect(message).toContain('has a column, gen, that the migration does not create. Dropping it loses its data');
   });
 
   it('prints, for a missing AUTO_INCREMENT key column, a statement MySQL accepts: the column is the primary key as it is added', async () => {
-    const message = (await judged(['create table things (name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))']))!;
+    const message = (await judged([
+      'create table things (name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, index (name))',
+    ]))!;
+
     expect(message).toContain('has no column id');
     const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+
     expect(statement).toBe('alter table things add column `id` bigint not null auto_increment primary key');
     await sql.raw(statement).execute(db);
-    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [SHAPE], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
   });
 
   it('says of a missing AUTO_INCREMENT column that the column that holds it can be renamed instead', async () => {
     const message = (await judged([BASE, 'alter table things change column id job_id bigint not null auto_increment']))!;
+
     expect(message).toContain('has no column id (or rename the column that holds it)');
   });
 
   const settle = async (message: string, expected: string) => {
     expect(message).not.toContain('drop column');
     const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+
     expect(statement).toBe(expected);
     await sql.raw(statement).execute(db);
-    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [SHAPE], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
   };
   const WITH_RANK = `${BASE.slice(0, -1)}, \`rank\` int not null default 0, index (name, \`rank\`))`;
 
   it('recognises a case variant of the column a later migration adds, and renames it', async () => {
-    const message = (await judged(['create table things (id bigint not null auto_increment primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, `Rank` int not null default 0, index (name, `Rank`), index (name))']))!;
+    const message = (await judged([
+      'create table things (id bigint not null auto_increment primary key, name varchar(100) character set utf8mb4 collate utf8mb4_0900_bin not null, `Rank` int not null default 0, index (name, `Rank`), index (name))',
+    ]))!;
+
     expect(message).toContain('has the column Rank, which is the column rank of the migration under another case');
     await settle(message, 'alter table things rename column `Rank` to `rank`');
   });
@@ -153,63 +238,138 @@ describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a 
   it('renames a column MySQL takes for the same name though JavaScript lower-cases it differently: İD for id, and the Kelvin sign in rank', async () => {
     const dotted = `${String.fromCodePoint(0x130)}D`;
     const first = (await judged([BASE, `alter table things rename column id to \`${dotted}\``]))!;
+
     expect(first).toContain(`has the column ${dotted}, which is the column id of the migration under another case`);
     await settle(first, `alter table things rename column \`${dotted}\` to \`id\``);
     const kelvin = `ran${String.fromCodePoint(0x212a)}`;
     const second = (await judged([WITH_RANK, `alter table things rename column \`rank\` to \`${kelvin}\``]))!;
+
     expect(second).toContain(`has the column ${kelvin}, which is the column rank of the migration under another case`);
     await settle(second, `alter table things rename column \`${kelvin}\` to \`rank\``);
   });
 
   it('folds names as MySQL compares them: the pairs it calls the same fold equal, the pairs it keeps apart fold apart', () => {
     const c = (...points: number[]) => String.fromCodePoint(...points);
-    const same: [string, string][] = [['id', 'ID'], ['id', `${c(0x130)}d`], ['k', c(0x212a)], ['a', 'A'], [c(0xe9), c(0xc9)], [c(0x3c3), c(0x3a3)], [c(0xc5), c(0x212b)], [c(0x3a9), c(0x2126)], [c(0x1c4), c(0x1c5)], [c(0x1c5), c(0x1c6)]];
-    const apart: [string, string][] = [['i', c(0x131)], ['ss', c(0xdf)], [c(0xdf), c(0x1e9e)], [c(0x3c3), c(0x3c2)], ['s', c(0x17f)], [c(0x65, 0x301), c(0xe9)], [c(0x130), c(0x131)], [c(0x23a), c(0x2c65)], [c(0x370), c(0x371)]];
+    const same: [string, string][] = [
+      ['id', 'ID'],
+      ['id', `${c(0x130)}d`],
+      ['k', c(0x212a)],
+      ['a', 'A'],
+      [c(0xe9), c(0xc9)],
+      [c(0x3c3), c(0x3a3)],
+      [c(0xc5), c(0x212b)],
+      [c(0x3a9), c(0x2126)],
+      [c(0x1c4), c(0x1c5)],
+      [c(0x1c5), c(0x1c6)],
+    ];
+    const apart: [string, string][] = [
+      ['i', c(0x131)],
+      ['ss', c(0xdf)],
+      [c(0xdf), c(0x1e9e)],
+      [c(0x3c3), c(0x3c2)],
+      ['s', c(0x17f)],
+      [c(0x65, 0x301), c(0xe9)],
+      [c(0x130), c(0x131)],
+      [c(0x23a), c(0x2c65)],
+      [c(0x370), c(0x371)],
+    ];
+
     for (const [a, b] of same) expect(foldIdentifier(a), `${a} ${b}`).toBe(foldIdentifier(b));
     for (const [a, b] of apart) expect(foldIdentifier(a), `${a} ${b}`).not.toBe(foldIdentifier(b));
   });
 
   it('folds every character of the basic plane as MySQL does: its comparison of identifiers and the fold agree on which characters are one', async () => {
-    const { rows } = await sql<{ cp: number; weight: string }>`with recursive n(cp) as (select 1 union all select cp + 1 from n where cp < 65535)
-      select /*+ SET_VAR(cte_max_recursion_depth = 70000) */ cp as cp, hex(weight_string(convert(char(cp using ucs2) using utf8mb3) collate utf8mb3_tolower_ci)) as weight from n where cp not between 55296 and 57343`.execute(db);
+    const { rows } = await sql<{
+      cp: number;
+      weight: string;
+    }>`with recursive n(cp) as (select 1 union all select cp + 1 from n where cp < 65535)
+      select /*+ SET_VAR(cte_max_recursion_depth = 70000) */ cp as cp, hex(weight_string(convert(char(cp using ucs2) using utf8mb3) collate utf8mb3_tolower_ci)) as weight from n where cp not between 55296 and 57343`.execute(
+      db,
+    );
     const byWeight = new Map<string, Set<string>>();
+
     for (const row of rows) {
       const folded = foldIdentifier(String.fromCodePoint(Number(row.cp)));
+
       byWeight.set(row.weight, (byWeight.get(row.weight) ?? new Set()).add(folded));
     }
-    expect([...byWeight.values()].filter((folds) => folds.size > 1), 'characters MySQL calls one that fold apart').toEqual([]);
+
+    expect(
+      [...byWeight.values()].filter((folds) => folds.size > 1),
+      'characters MySQL calls one that fold apart',
+    ).toEqual([]);
     const byFold = new Map<string, Set<string>>();
-    for (const row of rows) byFold.set(foldIdentifier(String.fromCodePoint(Number(row.cp))), (byFold.get(foldIdentifier(String.fromCodePoint(Number(row.cp)))) ?? new Set()).add(row.weight));
-    expect([...byFold.values()].filter((weights) => weights.size > 1), 'characters that fold alike that MySQL keeps apart').toEqual([]);
+
+    for (const row of rows)
+      byFold.set(
+        foldIdentifier(String.fromCodePoint(Number(row.cp))),
+        (byFold.get(foldIdentifier(String.fromCodePoint(Number(row.cp)))) ?? new Set()).add(row.weight),
+      );
+    expect(
+      [...byFold.values()].filter((weights) => weights.size > 1),
+      'characters that fold alike that MySQL keeps apart',
+    ).toEqual([]);
   }, 60_000);
 
   it('refuses a functional index (a key part without a column) on a table that has a later migration, as an index the migration does not create', async () => {
     const message = (await judged([BASE, 'alter table things add index things_functional ((length(name)))']))!;
+
     expect(message).toContain('has an index, things_functional, on <expression>, that the migration does not create');
   });
 
   it('holds an index that the shape names to that name, and leaves an index the shape does not name to its columns', async () => {
     const named: MysqlTableShape = { ...SHAPE, indexes: [{ columns: ['name'], name: 'things_by_name' }] };
     const message = (await judged([BASE], named))!;
+
     expect(message).toContain('has the index name on `name`, which the migration names things_by_name');
     await sql.raw(/To make it so, run (.+)\.$/.exec(message)![1]!).execute(db);
-    expect(await requireMysqlTables(db, [named], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
-    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [named], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [SHAPE], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
     await sql.raw('alter table things drop index things_by_name').execute(db);
-    const missing = (await requireMysqlTables(db, [named], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message))!;
+    const missing = (await requireMysqlTables(db, [named], FEATURE).then(
+      () => undefined,
+      (error: unknown) => (error as Error).message,
+    ))!;
+
     expect(missing).toContain('run alter table things add index `things_by_name` (`name`)');
   });
 
   it('refuses an invisible index that the shape names, with the statement that makes it visible, and an invisible one it does not name passes', async () => {
     const named: MysqlTableShape = { ...SHAPE, indexes: [{ columns: ['name'], name: 'things_by_name' }] };
-    const message = (await judged([BASE, 'alter table things rename index name to things_by_name', 'alter table things alter index things_by_name invisible'], named))!;
+    const message = (await judged(
+      [BASE, 'alter table things rename index name to things_by_name', 'alter table things alter index things_by_name invisible'],
+      named,
+    ))!;
+
     expect(message).toContain('has the index things_by_name, which is invisible');
     const statement = /To make it so, run (.+)\.$/.exec(message)![1]!;
+
     expect(statement).toBe('alter table things alter index `things_by_name` visible');
     await sql.raw(statement).execute(db);
-    expect(await requireMysqlTables(db, [named], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message)).toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [named], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+    ).toBeUndefined();
     await sql.raw('alter table things alter index things_by_name invisible').execute(db);
-    expect(await requireMysqlTables(db, [SHAPE], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message), 'a shape that names no index').toBeUndefined();
+    expect(
+      await requireMysqlTables(db, [SHAPE], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      ),
+      'a shape that names no index',
+    ).toBeUndefined();
   });
 
   // A table whose migration declares no primary key, on a server that generates one (`sql_generate_invisible_primary_key`): the pool has one connection, so the session setting holds for the statements below.
@@ -230,31 +390,56 @@ describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a 
       // One connection for the setting and the statements that need it.
       await db.connection().execute(async (own) => {
         const generatedColumns = async (name: string) =>
-          Number((await sql<{ n: number | string }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = ${name} and column_name = 'my_row_id'`.execute(own)).rows[0]!.n);
+          Number(
+            (
+              await sql<{
+                n: number | string;
+              }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = ${name} and column_name = 'my_row_id'`.execute(
+                own,
+              )
+            ).rows[0]!.n,
+          );
+
         await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(own);
         try {
           // MySQL 8.4 adds the invisible `my_row_id` to a table without a primary key of its own; MySQL 9 adds none to a table with a unique key on NOT NULL columns, because that key serves as
           // the primary key. A probe table without a unique key first proves that the setting reached this connection: the server generates a key for it on both versions.
           await sql.raw('create table generated_key_probe (a int not null)').execute(own);
-          if ((await generatedColumns('generated_key_probe')) !== 1) throw new Error('the setting sql_generate_invisible_primary_key did not reach this connection: a table without a unique key got no generated key');
+          if ((await generatedColumns('generated_key_probe')) !== 1)
+            throw new Error(
+              'the setting sql_generate_invisible_primary_key did not reach this connection: a table without a unique key got no generated key',
+            );
           await sql.raw('drop table generated_key_probe').execute(own);
           await sql.raw(`create table things (${COLUMNS}, unique key (name, n))`).execute(own);
         } finally {
           await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(own);
         }
+
         if ((await generatedColumns('things')) !== 1) {
           // Only on MySQL 9 and newer is the column declared by hand, in the form the server writes it; on 8.4 a table without the generated key fails the test.
           const version = (await sql<{ v: string }>`select version() as v`.execute(own)).rows[0]!.v;
-          if (version.startsWith('8.')) throw new Error(`things has no generated key on MySQL ${version}, which generates one for it`);
+
+          if (version.startsWith('8.'))
+            throw new Error(`things has no generated key on MySQL ${version}, which generates one for it`);
           await sql.raw('drop table things').execute(own);
-          await sql.raw(`create table things (my_row_id bigint unsigned not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`).execute(own);
+          await sql
+            .raw(
+              `create table things (my_row_id bigint unsigned not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`,
+            )
+            .execute(own);
         }
+
         for (const statement of statements) await sql.raw(statement).execute(own);
       });
-      return requireMysqlTables(db, [shape], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message);
+
+      return requireMysqlTables(db, [shape], FEATURE).then(
+        () => undefined,
+        (error: unknown) => (error as Error).message,
+      );
     };
     const refusedAs = (message: string | undefined) => {
       expect(message).toMatch(/^\[marmeon:D6\] The table things /);
+
       return message!;
     };
 
@@ -268,11 +453,26 @@ describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a 
     });
 
     it.each([
-      ['a visible my_row_id', `create table things (my_row_id bigint unsigned not null auto_increment primary key, ${COLUMNS}, unique key (name, n))`],
-      ['my_row_id of another type', `create table things (my_row_id int unsigned not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`],
-      ['a signed my_row_id', `create table things (my_row_id bigint not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`],
-      ['a primary key on another column', `create table things (my_row_id bigint unsigned not null auto_increment invisible, ${COLUMNS}, primary key (n), unique key (my_row_id), unique key (name, n))`],
-      ['a composite primary key', `create table things (my_row_id bigint unsigned not null auto_increment invisible, ${COLUMNS}, primary key (my_row_id, n), unique key (name, n))`],
+      [
+        'a visible my_row_id',
+        `create table things (my_row_id bigint unsigned not null auto_increment primary key, ${COLUMNS}, unique key (name, n))`,
+      ],
+      [
+        'my_row_id of another type',
+        `create table things (my_row_id int unsigned not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`,
+      ],
+      [
+        'a signed my_row_id',
+        `create table things (my_row_id bigint not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`,
+      ],
+      [
+        'a primary key on another column',
+        `create table things (my_row_id bigint unsigned not null auto_increment invisible, ${COLUMNS}, primary key (n), unique key (my_row_id), unique key (name, n))`,
+      ],
+      [
+        'a composite primary key',
+        `create table things (my_row_id bigint unsigned not null auto_increment invisible, ${COLUMNS}, primary key (my_row_id, n), unique key (name, n))`,
+      ],
     ])('refuses %s', async (_what, statement) => {
       expect(refusedAs(await judged([statement], KEYED))).toContain('the column my_row_id');
     });

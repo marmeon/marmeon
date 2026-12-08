@@ -20,6 +20,7 @@ export const typo = describeAccess((ctx) => ctx.params.evnt.nonsense !== undefin
 export const user = describeAccess((ctx) => ctx.user !== undefined, 'user');
 export const plain = describeAccess((ctx, resolve) => {
   void resolve;
+
   return ctx.request.url.length > 0;
 }, 'plain');
 
@@ -35,6 +36,7 @@ export default defineRoutes((Route) => {
     .authorize(
       describeAccess((ctx) => {
         const open: boolean = ctx.params.event.open;
+
         return open;
       }, 'inline'),
     )
@@ -51,7 +53,10 @@ export default defineRoutes((Route) => {
 
   // A check annotated apart from its route fits a route that binds what it reads, and no other.
   const annotated = describeAccess((ctx: HttpContext<object, { event: Event }>) => ctx.params.event.open, 'annotated');
-  Route.bind('event', Events).authorize(annotated).get('/d/:event', () => 'x');
+
+  Route.bind('event', Events)
+    .authorize(annotated)
+    .get('/d/:event', () => 'x');
   // @ts-expect-error — no `event` is bound on this route.
   Route.authorize(annotated).get('/e', () => 'x');
 

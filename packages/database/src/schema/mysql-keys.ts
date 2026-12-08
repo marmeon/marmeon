@@ -23,8 +23,10 @@ function decimalBytes(precision: number, scale: number): number | undefined {
  */
 export function mysqlKeyBytes(type: string, perCharacter = 4): number | 'unindexable' | undefined {
   const text = /^(?:varchar|char)\((\d+)\)$/.exec(type);
+
   if (text) return Number(text[1]) * perCharacter;
   const decimal = /^numeric\((\d+), ?(\d+)\)$/.exec(type);
+
   if (decimal) return decimalBytes(Number(decimal[1]), Number(decimal[2]));
   switch (type) {
     case 'bigint':
@@ -95,12 +97,16 @@ export function mysqlCatalogKeyBytes(column: CatalogColumn): number | 'unindexab
       return 3;
     case 'datetime': {
       const fraction = /^datetime(?:\(([0-6])\))?$/.exec(column.columnType);
+
       return fraction ? 5 + FRACTION_BYTES[Number(fraction[1] ?? 0)]! : undefined;
     }
+
     case 'decimal': {
       const decimal = /^decimal\((\d+),(\d+)\)(?: unsigned)?$/.exec(column.columnType);
+
       return decimal ? decimalBytes(Number(decimal[1]), Number(decimal[2])) : undefined;
     }
+
     default:
       return undefined;
   }

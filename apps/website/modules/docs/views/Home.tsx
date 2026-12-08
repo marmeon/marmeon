@@ -11,7 +11,16 @@ import { roman } from '../roman.ts';
 const COMMANDS = ['pnpm create marmeon my-app', 'cd my-app', 'pnpm dev'];
 
 const ARROW = (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true" focusable="false">
+  <svg
+    width="13"
+    height="13"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2.2"
+    aria-hidden="true"
+    focusable="false"
+  >
     <path d="M5 12h14M13 6l6 6-6 6" />
   </svg>
 );
@@ -20,7 +29,11 @@ const ARROW = (
 const AGENT_WAYS = [
   { name: '/llms.txt', href: '/llms.txt', text: 'A short index of every page, for language models.' },
   { name: '/llms-full.txt', href: '/llms-full.txt', text: 'All pages in one file.' },
-  { name: 'View as Markdown', href: '/docs/installation.md', text: 'Every page as plain Markdown, at its address with .md. This one is Installation.' },
+  {
+    name: 'View as Markdown',
+    href: '/docs/installation.md',
+    text: 'Every page as plain Markdown, at its address with .md. This one is Installation.',
+  },
   { name: 'docs_search · docs_read', href: '/docs/mcp', text: 'MCP tools that look up the docs of the installed version.' },
 ] as const;
 
@@ -45,11 +58,26 @@ export default function Home({ sections, lines }: PageProps<ShowHomeController>)
               Marmeon <span className="serif-accent">documentation</span>
             </h1>
             <p className="docs-home-summary">
-              A full-stack framework for TypeScript on Node.js. An app is a set of modules whose routes, controllers and React pages are typed from
-              end to end, and the server renders each page before the browser takes over.
+              A full-stack framework for TypeScript on Node.js. An app is a set of modules whose routes, controllers and React
+              pages are typed from end to end, and the server renders each page before the browser takes over.
             </p>
-            <Link route="docs.search" layer className="docs-home-search" data-search-trigger aria-keyshortcuts={SEARCH_KEYSHORTCUTS}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true" focusable="false">
+            <Link
+              route="docs.search"
+              layer
+              className="docs-home-search"
+              data-search-trigger
+              aria-keyshortcuts={SEARCH_KEYSHORTCUTS}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <circle cx="11" cy="11" r="7" />
                 <path d="m20 20-3.5-3.5" />
               </svg>
@@ -60,8 +88,8 @@ export default function Home({ sections, lines }: PageProps<ShowHomeController>)
           <div className="docs-home-terminal">
             <Terminal commands={COMMANDS} />
             <p className="docs-home-batteries">
-              A new app comes with a database, sessions, validation, mail, queues and a scheduler already wired together. Further packages add file
-              storage, Redis, live updates and more.
+              A new app comes with a database, sessions, validation, mail, queues and a scheduler already wired together. Further
+              packages add file storage, Redis, live updates and more.
             </p>
           </div>
         </div>
@@ -147,8 +175,8 @@ export default function Home({ sections, lines }: PageProps<ShowHomeController>)
               The same docs, <span className="serif-accent">in a form it reads.</span>
             </h2>
             <p>
-              Every page is also served as Markdown, and <code>/llms.txt</code> indexes them. In development, the MCP server answers from the docs of
-              exactly the installed version.
+              Every page is also served as Markdown, and <code>/llms.txt</code> indexes them. In development, the MCP server
+              answers from the docs of exactly the installed version.
             </p>
           </div>
           <ul className="docs-home-agent-list">

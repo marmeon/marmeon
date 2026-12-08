@@ -47,7 +47,10 @@ describe("the area's route", () => {
   it('refuses everybody while the app binds no access', async () => {
     // Without the dashboard module nothing binds `StatusAccess`: the administrator of the other tests is refused like anybody.
     await app.close();
-    const unbound = await createTestApp({ ...application, modules: application.modules!.filter((module) => module.name !== 'dashboard') }, { database: 'refresh', seed: true });
+    const unbound = await createTestApp(
+      { ...application, modules: application.modules!.filter((module) => module.name !== 'dashboard') },
+      { database: 'refresh', seed: true },
+    );
     const [admin] = (await unbound.make(UserRepository).query().selectAll().orderBy('id').execute()) as User[];
     await unbound.actingAs(admin!).get('/status', html()).assertForbidden();
     await unbound.close();
@@ -69,7 +72,9 @@ describe("the area's policy", () => {
   it('is the one its route group sets (not the app’s), with the response’s nonce on the entry script', async () => {
     const response = await app.actingAs(ada).get('/status', html()).assertOk();
     const policy = response.headers.get('content-security-policy')!;
-    expect(policy).toMatch(/^script-src 'nonce-[^']+' 'strict-dynamic'; object-src 'none'; base-uri 'self'; style-src 'self' 'nonce-[^']+'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'$/);
+    expect(policy).toMatch(
+      /^script-src 'nonce-[^']+' 'strict-dynamic'; object-src 'none'; base-uri 'self'; style-src 'self' 'nonce-[^']+'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'$/,
+    );
     const nonce = /script-src 'nonce-([^']+)'/.exec(policy)![1];
     expect(response.body).toMatch(new RegExp(`<script[^>]* nonce="${nonce!.replace(/[+/=]/g, '\\$&')}"`));
     // The app's page has its own policy: no `img-src`, no `connect-src`.

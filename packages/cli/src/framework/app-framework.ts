@@ -31,7 +31,13 @@ export type FrameworkRefusal = 'no-manifest' | 'unreadable' | 'no-framework' | '
  */
 export type FrameworkState =
   | { readonly ok: true; readonly version: Version; readonly packages: ListedPackage[] }
-  | { readonly ok: false; readonly reason: FrameworkRefusal; readonly message: string; /** What the developer can do about it. */ readonly fix?: string; readonly packages: ListedPackage[] };
+  | {
+      readonly ok: false;
+      readonly reason: FrameworkRefusal;
+      readonly message: string;
+      /** What the developer can do about it. */ readonly fix?: string;
+      readonly packages: ListedPackage[];
+    };
 
 const GROUPS = ['dependencies', 'optionalDependencies', 'devDependencies', 'peerDependencies'] as const;
 
@@ -41,15 +47,19 @@ function namesFramework(key: string): boolean {
     const segment = raw.trim();
     // The range starts at the first `@` that is not the scope's and does not follow a `/` (`name@npm:@scope/x@1`, `name@github:user/repo`).
     let cut = segment.length;
+
     for (let at = 1; at < segment.length; at++) {
       if (segment[at] === '@' && segment[at - 1] !== '/') {
         cut = at;
         break;
       }
     }
+
     // The last package of a path (`**/name`, `parent/@scope/name`).
     const tokens = segment.slice(0, cut).trim().split('/');
-    const last = tokens.length >= 2 && tokens[tokens.length - 2]!.startsWith('@') ? tokens.slice(-2).join('/') : tokens[tokens.length - 1]!;
+    const last =
+      tokens.length >= 2 && tokens[tokens.length - 2]!.startsWith('@') ? tokens.slice(-2).join('/') : tokens[tokens.length - 1]!;
+
     return isFramework(last);
   });
 }
@@ -58,14 +68,18 @@ function namesFramework(key: string): boolean {
 function overridesFramework(value: unknown): boolean {
   if (typeof value === 'string') {
     const alias = value.trim();
+
     return alias.startsWith('npm:') && namesFramework(alias.slice(4));
   }
+
   if (typeof value !== 'object' || value === null) return false;
+
   return Object.entries(value).some(([key, inner]) => namesFramework(key) || overridesFramework(inner));
 }
 
 /** Whether the keys of `value` (a `patchedDependencies` object) include a framework package. */
-const patchesFramework = (value: unknown): boolean => typeof value === 'object' && value !== null && Object.keys(value).some(namesFramework);
+const patchesFramework = (value: unknown): boolean =>
+  typeof value === 'object' && value !== null && Object.keys(value).some(namesFramework);
 
 /**
  * The framework version of the app in `root`, when it is unambiguous: every `marmeon` and `@marmeon/*` package the app lists (in
@@ -77,95 +91,216 @@ const patchesFramework = (value: unknown): boolean => typeof value === 'object' 
  */
 export function readFrameworkState(root: string, { maxWalk }: { readonly maxWalk?: number } = {}): FrameworkState {
   const file = join(root, 'package.json');
-  const refuse = (reason: FrameworkRefusal, message: string, fix?: string, packages: ListedPackage[] = []): FrameworkState => ({ ok: false, reason, message, ...(fix === undefined ? {} : { fix }), packages });
-  if (!existsSync(file)) return refuse('no-manifest', 'there is no package.json here', "run this in the app's root, next to its package.json");
+  const refuse = (reason: FrameworkRefusal, message: string, fix?: string, packages: ListedPackage[] = []): FrameworkState => ({
+    ok: false,
+    reason,
+    message,
+    ...(fix === undefined ? {} : { fix }),
+    packages,
+  });
+
+  if (!existsSync(file))
+    return refuse('no-manifest', 'there is no package.json here', "run this in the app's root, next to its package.json");
   const app = readManifest(file) as Record<string, unknown> | undefined;
-  if (!app || Array.isArray(app)) return refuse('unreadable', 'package.json could not be read', 'correct package.json so that it is one JSON object');
+
+  if (!app || Array.isArray(app))
+    return refuse('unreadable', 'package.json could not be read', 'correct package.json so that it is one JSON object');
 
   const packages: ListedPackage[] = [];
   const peerSpecs: { name: string; spec: string }[] = [];
+
   for (const group of GROUPS) {
     const entries = app[group];
+
     if (entries === undefined) continue;
-    if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) return refuse('unreadable', `"${group}" in package.json is not an object`, `make "${group}" an object of package names and versions`, packages);
+    if (typeof entries !== 'object' || entries === null || Array.isArray(entries))
+      return refuse(
+        'unreadable',
+        `"${group}" in package.json is not an object`,
+        `make "${group}" an object of package names and versions`,
+        packages,
+      );
     for (const [name, spec] of Object.entries(entries)) {
       if (!isFramework(name)) {
         // A framework package installed under another name (`"legacy": "npm:@marmeon/core@1.0.0"`) is not in lockstep with the app's.
         const alias = resolveFirst(root, name, root);
+
         if (typeof alias?.manifest?.name === 'string' && FRAMEWORK_NAME.test(alias.manifest.name)) {
-          return refuse('not-from-registry', `${name} is installed as ${alias.manifest.name}, a framework package under another name`, 'list the framework package under its own name, from the registry', packages);
+          return refuse(
+            'not-from-registry',
+            `${name} is installed as ${alias.manifest.name}, a framework package under another name`,
+            'list the framework package under its own name, from the registry',
+            packages,
+          );
         }
+
         continue;
       }
-      if (!FRAMEWORK_NAME.test(name)) return refuse('unreadable', `package.json lists "${name}", which is not the name of a framework package`, 'remove it, or correct the name', packages);
-      if (typeof spec !== 'string') return refuse('unreadable', `${name} has no version in package.json`, `list ${name} with an exact version from the registry`, packages);
+
+      if (!FRAMEWORK_NAME.test(name))
+        return refuse(
+          'unreadable',
+          `package.json lists "${name}", which is not the name of a framework package`,
+          'remove it, or correct the name',
+          packages,
+        );
+      if (typeof spec !== 'string')
+        return refuse(
+          'unreadable',
+          `${name} has no version in package.json`,
+          `list ${name} with an exact version from the registry`,
+          packages,
+        );
       const before = packages.find((listed) => listed.name === name);
+
       if (before) {
         // A peer range beside the pin of a package's own repository is no contradiction: the peer spec is only validated, the other listing is judged.
         if (group === 'peerDependencies') {
           peerSpecs.push({ name, spec });
           continue;
         }
-        if (before.spec !== spec) return refuse('unreadable', `${name} is listed as "${before.spec}" in ${before.group} and as "${spec}" in ${group}`, `list ${name} once, or with the same version in both`, packages);
+
+        if (before.spec !== spec)
+          return refuse(
+            'unreadable',
+            `${name} is listed as "${before.spec}" in ${before.group} and as "${spec}" in ${group}`,
+            `list ${name} once, or with the same version in both`,
+            packages,
+          );
         continue;
       }
+
       // The first package.json Node would load, whatever it says.
       const found = resolveFirst(root, name, root);
-      if (found && typeof found.manifest?.version !== 'string') return refuse('unreadable', `the installed ${name} has no readable version in its package.json`, 'reinstall it from the registry', packages);
+
+      if (found && typeof found.manifest?.version !== 'string')
+        return refuse(
+          'unreadable',
+          `the installed ${name} has no readable version in its package.json`,
+          'reinstall it from the registry',
+          packages,
+        );
       packages.push({ name, spec, group, installed: found?.manifest?.version as string | undefined });
     }
   }
-  if (packages.length === 0) return refuse('no-framework', 'package.json lists neither marmeon nor an @marmeon package', 'run this in a Marmeon app');
+
+  if (packages.length === 0)
+    return refuse('no-framework', 'package.json lists neither marmeon nor an @marmeon package', 'run this in a Marmeon app');
 
   for (const { name, spec } of [...packages, ...peerSpecs]) {
-    if (PROTOCOL.test(spec) || TARBALL.test(spec) || !REGISTRY_SPEC.test(spec)) return refuse('not-from-registry', `${name} is listed as "${spec}", which is not a version from a registry`, `list an exact version of ${name} from the registry`, packages);
+    if (PROTOCOL.test(spec) || TARBALL.test(spec) || !REGISTRY_SPEC.test(spec))
+      return refuse(
+        'not-from-registry',
+        `${name} is listed as "${spec}", which is not a version from a registry`,
+        `list an exact version of ${name} from the registry`,
+        packages,
+      );
   }
-  const pnpm = (typeof app.pnpm === 'object' && app.pnpm !== null ? app.pnpm : {}) as { overrides?: unknown; patchedDependencies?: unknown };
+
+  const pnpm = (typeof app.pnpm === 'object' && app.pnpm !== null ? app.pnpm : {}) as {
+    overrides?: unknown;
+    patchedDependencies?: unknown;
+  };
   const PATCH_FIX = 'remove the patch before you add or upgrade framework packages';
+
   if (patchesFramework(pnpm.patchedDependencies) || patchesFramework(app.patchedDependencies)) {
     return refuse('not-from-registry', 'package.json patches a framework package', PATCH_FIX, packages);
   }
+
   if (overridesFramework(app.overrides) || overridesFramework(app.resolutions) || overridesFramework(pnpm.overrides)) {
-    return refuse('not-from-registry', 'an override in package.json changes a framework package', 'remove the override, so that every framework package comes from the registry in one version', packages);
+    return refuse(
+      'not-from-registry',
+      'an override in package.json changes a framework package',
+      'remove the override, so that every framework package comes from the registry in one version',
+      packages,
+    );
   }
+
   const workspaceFile = join(root, 'pnpm-workspace.yaml');
+
   if (existsSync(workspaceFile)) {
     const workspace = readPnpmWorkspace(workspaceFile);
-    if (!workspace.readable) return refuse('unreadable', 'pnpm-workspace.yaml could not be read', `rewrite line ${workspace.line} of pnpm-workspace.yaml in block style with plain or quoted scalars, or take it out`, packages);
-    if (workspace.patchedDependencies.some(namesFramework)) return refuse('not-from-registry', 'pnpm-workspace.yaml patches a framework package', PATCH_FIX, packages);
-    if (workspace.overrides.some(({ key, value }) => namesFramework(key) || overridesFramework(value))) return refuse('not-from-registry', 'an override in pnpm-workspace.yaml changes a framework package', 'remove the override, so that every framework package comes from the registry in one version', packages);
+
+    if (!workspace.readable)
+      return refuse(
+        'unreadable',
+        'pnpm-workspace.yaml could not be read',
+        `rewrite line ${workspace.line} of pnpm-workspace.yaml in block style with plain or quoted scalars, or take it out`,
+        packages,
+      );
+    if (workspace.patchedDependencies.some(namesFramework))
+      return refuse('not-from-registry', 'pnpm-workspace.yaml patches a framework package', PATCH_FIX, packages);
+    if (workspace.overrides.some(({ key, value }) => namesFramework(key) || overridesFramework(value)))
+      return refuse(
+        'not-from-registry',
+        'an override in pnpm-workspace.yaml changes a framework package',
+        'remove the override, so that every framework package comes from the registry in one version',
+        packages,
+      );
   }
 
   const missing = packages.filter((listed) => listed.installed === undefined);
+
   if (missing.length > 0) {
     const names = missing.map((listed) => listed.name).join(', ');
-    return refuse('not-installed', `${names} ${missing.length === 1 ? 'is' : 'are'} not installed`, "run your package manager's install, then try again", packages);
+
+    return refuse(
+      'not-installed',
+      `${names} ${missing.length === 1 ? 'is' : 'are'} not installed`,
+      "run your package manager's install, then try again",
+      packages,
+    );
   }
 
   const core = packages.find((listed) => listed.name === '@marmeon/core');
   const reference = core ?? packages.find((listed) => listed.name === 'marmeon');
-  if (!reference) return refuse('no-framework', 'package.json lists neither marmeon nor @marmeon/core', 'run this in a Marmeon app', packages);
+
+  if (!reference)
+    return refuse('no-framework', 'package.json lists neither marmeon nor @marmeon/core', 'run this in a Marmeon app', packages);
   const referenceVersion = reference.installed!;
   const version = parseVersion(referenceVersion);
-  if (!version) return refuse('unreadable', `the installed ${reference.name} has the version "${referenceVersion}", which is not an exact version`, 'reinstall it from the registry', packages);
 
-  const mixed = (messages: string[]) => refuse('mixed', messages.join('; '), "install every Marmeon package in the app's version", packages);
+  if (!version)
+    return refuse(
+      'unreadable',
+      `the installed ${reference.name} has the version "${referenceVersion}", which is not an exact version`,
+      'reinstall it from the registry',
+      packages,
+    );
+
+  const mixed = (messages: string[]) =>
+    refuse('mixed', messages.join('; '), "install every Marmeon package in the app's version", packages);
+
   if (core === undefined) {
     // The CLI runs on the core `marmeon` brings; it must be that very version.
     const brought = resolveFirst(resolveFirst(root, 'marmeon', root)!.dir, '@marmeon/core')?.manifest?.version;
+
     if (brought !== referenceVersion) {
-      return mixed([`marmeon ${referenceVersion} uses @marmeon/core ${typeof brought === 'string' ? brought : '(not installed or not readable)'}, not its own version`]);
+      return mixed([
+        `marmeon ${referenceVersion} uses @marmeon/core ${typeof brought === 'string' ? brought : '(not installed or not readable)'}, not its own version`,
+      ]);
     }
   }
+
   let problems;
+
   try {
-    problems = problemsAgainst(root, core ? '@marmeon/core' : 'marmeon', { transitive: true, strict: true, ...(maxWalk === undefined ? {} : { maxWalk }) });
+    problems = problemsAgainst(root, core ? '@marmeon/core' : 'marmeon', {
+      transitive: true,
+      strict: true,
+      ...(maxWalk === undefined ? {} : { maxWalk }),
+    });
   } catch (error) {
-    if (error instanceof UnreadableTree) return refuse('unreadable', error.message, 'reinstall the package, or remove it', packages);
+    if (error instanceof UnreadableTree)
+      return refuse('unreadable', error.message, 'reinstall the package, or remove it', packages);
+
     return refuse('unreadable', 'package.json could not be read', 'correct package.json so that it is one JSON object', packages);
   }
+
   if (problems === undefined) return mixed(['the versions of the framework packages could not be compared']);
   const errors = problems.filter((problem) => problem.severity === 'error');
+
   if (errors.length > 0) return mixed(errors.map((problem) => problem.message));
+
   return { ok: true, version, packages };
 }

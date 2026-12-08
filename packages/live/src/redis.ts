@@ -63,6 +63,7 @@ export class RedisLiveBackend implements LiveBackend {
 
   async refresh(channel: string, only: readonly string[] | null, except: string | undefined): Promise<number> {
     const head = messageText({ kind: 'refresh', channel, only, except }).slice(0, -1) + ',"seq":';
+
     return Number(await this.#connection.run(this.#refresh, [this.#seqKey(channel), this.#channel], [SEQ_TTL_SECONDS, head]));
   }
 
@@ -72,7 +73,11 @@ export class RedisLiveBackend implements LiveBackend {
 
   async seqs(channels: readonly string[]): Promise<number[]> {
     if (channels.length === 0) return [];
-    const values = await this.#connection.command<(string | null)[]>(['MGET', ...channels.map((channel) => this.#seqKey(channel))]);
+    const values = await this.#connection.command<(string | null)[]>([
+      'MGET',
+      ...channels.map((channel) => this.#seqKey(channel)),
+    ]);
+
     return values.map((value) => (value === null ? 0 : Number(value)));
   }
 
@@ -84,9 +89,12 @@ export class RedisLiveBackend implements LiveBackend {
         if (this.#subscription === pending) this.#subscription = undefined;
         throw error;
       });
+
       this.#subscription = pending;
     }
+
     const subscription = this.#subscription;
+
     try {
       await subscription;
       // close() came while it subscribed: that start is closed once it stands, so nothing hears this listener.
@@ -95,6 +103,7 @@ export class RedisLiveBackend implements LiveBackend {
       this.#listeners.delete(listener);
       throw error;
     }
+
     return async () => void this.#listeners.delete(listener);
   }
 
@@ -102,8 +111,10 @@ export class RedisLiveBackend implements LiveBackend {
     this.#generation++;
     this.#listeners.clear();
     const subscription = this.#subscription;
+
     this.#subscription = undefined;
     const open = await subscription?.catch(() => undefined);
+
     await open?.stop().catch(() => undefined);
     await open?.subscriber.close();
   }
@@ -112,11 +123,13 @@ export class RedisLiveBackend implements LiveBackend {
   async #subscribe(): Promise<Subscription> {
     const generation = this.#generation;
     const subscriber = this.#connection.duplicate();
+
     try {
       // After close() the stop may still be pending, and the connection can call onResume until it resolves: only this count's own subscription tells of a gap.
       const onResume = () => {
         this.#resumed(generation);
       };
+
       return { subscriber, stop: await subscriber.subscribe(this.#channel, (text) => this.#hear(text), { onResume }) };
     } catch (error) {
       await subscriber.close().catch(() => undefined);
@@ -126,7 +139,11 @@ export class RedisLiveBackend implements LiveBackend {
 
   #hear(text: string): void {
     const message = parseMessage(text);
-    if (!message) return void this.#logger.warn('A live message that is not one was published on the live channel; ignored', { channel: this.#channel });
+
+    if (!message)
+      return void this.#logger.warn('A live message that is not one was published on the live channel; ignored', {
+        channel: this.#channel,
+      });
     for (const each of [...this.#listeners.keys()]) {
       // A listener that an earlier one stopped hears nothing more.
       if (this.#listeners.has(each)) each(message);
@@ -141,17 +158,20 @@ export class RedisLiveBackend implements LiveBackend {
     for (const listener of [...this.#listeners.keys()]) {
       if (generation !== this.#generation) return;
       const onLost = this.#listeners.get(listener);
+
       if (!onLost) continue;
       try {
         onLost();
       } catch (error) {
         try {
           let text: string;
+
           try {
             text = String(error);
           } catch {
             text = Object.prototype.toString.call(error);
           }
+
           this.#logger.error('A listener of the live backend failed to catch up', { exception: this.#redactor.text(text) });
         } catch {
           // Nothing left to report to.

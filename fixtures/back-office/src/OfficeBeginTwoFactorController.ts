@@ -15,6 +15,7 @@ export class OfficeBeginTwoFactorController extends Controller {
   async handle() {
     // Already on: nothing to begin (`begin()` would throw; turn it off first).
     if (!(await this.#twoFactor.status()).factors.includes('totp')) await this.#twoFactor.begin();
+
     return this.redirect().route('office.security');
   }
 }

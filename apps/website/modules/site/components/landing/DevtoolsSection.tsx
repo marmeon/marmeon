@@ -15,7 +15,8 @@ export function DevtoolsSection() {
               </h2>
             </div>
             <p>
-              Requests, queries, jobs and mails, recorded in development with secrets redacted, in a bar on every page and on a page of its own. Production has none of it. Try the copy below; its data is invented.{' '}
+              Requests, queries, jobs and mails, recorded in development with secrets redacted, in a bar on every page and on a
+              page of its own. Production has none of it. Try the copy below; its data is invented.{' '}
               <Link href="/docs/devtools">Read the devtools page</Link>
             </p>
           </div>

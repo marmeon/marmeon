@@ -19,7 +19,11 @@ describe('chat types', () => {
       text: 'x',
       raw: {
         slack: { blocks: [{ type: 'divider' }] },
-        discord: { content: undefined, embeds: [{ title: 'x' }], allowedMentions: { everyone: true, users: 'all', roles: ['1'] } },
+        discord: {
+          content: undefined,
+          embeds: [{ title: 'x' }],
+          allowedMentions: { everyone: true, users: 'all', roles: ['1'] },
+        },
         teams: { card: { type: 'AdaptiveCard', version: '1.2', body: [] } },
       },
     };
@@ -75,6 +79,7 @@ describe('chat types', () => {
       // @ts-expect-error a block has a type
       raw: { slack: { blocks: [{ text: 'x' }] } },
     };
+
     expectTypeOf([fine, text, typo, date, blocks, mention, parse, snake, card, noBody, noType]).toBeArray();
   });
 
@@ -89,6 +94,7 @@ describe('chat types', () => {
     expectTypeOf<ChatRaw<Record<never, never>>>().toBeNever();
     // @ts-expect-error without a declared format nothing is a raw value
     const none: ChatRaw<Record<never, never>> = {};
+
     expectTypeOf(none).toBeNever();
   });
 
@@ -113,6 +119,7 @@ describe('chat types', () => {
       // @ts-expect-error a list of unknown is no JSON
       slack: [1],
     };
+
     expectTypeOf([fine, text, typo, wrong, date, iface, unknownList]).toBeArray();
   });
 
@@ -129,6 +136,7 @@ describe('chat types', () => {
     })();
     // @ts-expect-error a function is no JSON
     const fn: ChatJson = { run: () => 1 };
+
     expectTypeOf([undef, date, map, instance, fn]).toBeArray();
   });
 
@@ -137,17 +145,20 @@ describe('chat types', () => {
     const noText: ChatMessage = { to: 'ops' };
     // @ts-expect-error `to` is a name or an object
     const badTo: ChatMessage = { to: 5, text: 'x' };
+
     expectTypeOf([noText, badTo]).toBeArray();
   });
 
   it('needs a rule to check a webhook address against', () => {
     // @ts-expect-error the rule is required
     const result = checkWebhook('https://example.com/x');
+
     expectTypeOf(result).toBeObject();
   });
 
   it('gives no WebhookHref for a sink address', () => {
     const sink = checkSinkAddress('https://example.com/x');
+
     if (sink.ok) {
       // @ts-expect-error a sink result carries no checked address
       expectTypeOf(sink.href).toEqualTypeOf<WebhookHref>();

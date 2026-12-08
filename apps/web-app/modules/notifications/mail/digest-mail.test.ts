@@ -20,7 +20,11 @@ describe('DigestMail', () => {
 
   it('writes a title that holds markup as text, so it cannot add an element or an image', async () => {
     const app = await createTestApp(application);
-    await app.mail.send(new DigestMail('ada@example.com', URL, app.make(Translators).for('en'), ['<img src="https://tracker.test/p.gif"> & "more"']));
+    await app.mail.send(
+      new DigestMail('ada@example.com', URL, app.make(Translators).for('en'), [
+        '<img src="https://tracker.test/p.gif"> & "more"',
+      ]),
+    );
     const { message } = app.mail.sent(DigestMail)[0]!;
     expect(message.html).toContain('&lt;img src=&quot;https://tracker.test/p.gif&quot;&gt; &amp; &quot;more&quot;');
     expect(message.html).not.toContain('<img');

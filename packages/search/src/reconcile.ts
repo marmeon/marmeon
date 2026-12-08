@@ -10,10 +10,17 @@ export function sameRead(first: ReadResult, second: ReadResult): boolean {
   const shape = (found: ReadResult): string =>
     JSON.stringify([
       found.documents
-        .map((document) => [keyId(document.key), { ...document, filters: Object.fromEntries(Object.entries(document.filters).sort(([a], [b]) => (a < b ? -1 : 1))) }] as const)
+        .map(
+          (document) =>
+            [
+              keyId(document.key),
+              { ...document, filters: Object.fromEntries(Object.entries(document.filters).sort(([a], [b]) => (a < b ? -1 : 1))) },
+            ] as const,
+        )
         .sort(([a], [b]) => (a < b ? -1 : 1)),
       found.removed.map(keyId).sort(),
     ]);
+
   return shape(first) === shape(second);
 }
 
@@ -34,10 +41,12 @@ export interface ReconcileSteps {
 /** @internal Writes `first`, reads again, writes again while the read differs (MAX_WRITES writes at most); returns the read written last. */
 export async function reconcile(first: ReadResult, steps: ReconcileSteps): Promise<ReadResult> {
   let found = first;
+
   for (let round = 1; ; round++) {
     await steps.write(found);
     steps.afterWrite?.();
     const again = await steps.read();
+
     if (sameRead(found, again)) return found;
     if (round === MAX_WRITES) throw steps.exhausted();
     steps.beforeRewrite?.();

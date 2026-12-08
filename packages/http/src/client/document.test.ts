@@ -43,6 +43,7 @@ describe('readAppOrigin', () => {
     document.head.innerHTML = meta('https://app.example');
     // What `<img name="head">` / `<form name="head">` does in a browser: the property reads as the attacker's element.
     const decoy = document.createElement('form');
+
     decoy.innerHTML = meta('https://evil.example');
     Object.defineProperty(document, 'head', { configurable: true, value: decoy });
     expect(readAppOrigin()).toBe('https://app.example');
@@ -62,6 +63,7 @@ describe('readInitialPage', () => {
   it('ignores a getElementById that named elements put in place of the real one', () => {
     document.head.innerHTML = `<script id="marmeon-page" type="application/json">${PAGE}</script>`;
     const decoy = document.createElement('script');
+
     decoy.type = 'application/json';
     decoy.textContent = PAGE.replace('Home', 'Evil');
     shadowGetElementById(decoy);
@@ -72,6 +74,7 @@ describe('readInitialPage', () => {
     for (const namespace of ['http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML']) {
       document.head.replaceChildren();
       const decoy = document.createElementNS(namespace, 'script');
+
       decoy.setAttribute('id', 'marmeon-page');
       decoy.setAttribute('type', 'application/json');
       decoy.textContent = PAGE.replace('Home', 'Evil');

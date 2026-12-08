@@ -12,7 +12,12 @@ export function OnThePeoplePage() {
   const [query, setQuery] = useQueryState('user-profile.people', { only: ['people'], debounceMs: 300, history: 'replace' });
   // The parsed query, defaults filled in — what the controller's ctx.query is.
   expectTypeOf(query).toEqualTypeOf<QueryOf<ListPeopleController>>();
-  expectTypeOf(query).toEqualTypeOf<{ q: string; sort: 'name' | '-name' | 'joined' | '-joined'; page: number; per_page: 10 | 25 | 50 }>();
+  expectTypeOf(query).toEqualTypeOf<{
+    q: string;
+    sort: 'name' | '-name' | 'joined' | '-joined';
+    page: number;
+    per_page: 10 | 25 | 50;
+  }>();
   setQuery({ q: 'ada', page: undefined });
   setQuery((current) => ({ sort: current.sort === 'name' ? '-name' : 'name' }));
   const route = useRoute();

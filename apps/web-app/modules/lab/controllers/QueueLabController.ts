@@ -50,8 +50,12 @@ abstract class StartQueueRunLabController extends LabController {
 
   /** The lines of the text, at most `MAX_LINES`: a longer text is refused with an error on the `text` field. */
   protected lines(ctx: ContextOf<typeof StartQueueRunRequest>): string[] {
-    const lines = ctx.body.text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
-    if (lines.length > MAX_LINES) throw new ValidationError({ text: [`The text has ${lines.length} lines; the most is ${MAX_LINES}.`] }, ctx.body);
+    const lines = ctx.body.text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '');
+    if (lines.length > MAX_LINES)
+      throw new ValidationError({ text: [`The text has ${lines.length} lines; the most is ${MAX_LINES}.`] }, ctx.body);
     // A line is cut to what `CountWordsJob` takes (500), so a long one is counted and not refused by the job's schema.
     return lines.map((line) => line.slice(0, 500));
   }
@@ -121,11 +125,25 @@ export class ShowQueueRunLabController extends LabController {
     // Nothing to show, and nothing to guess: the batch was pruned, or the connection keeps no batches (`sync`). Fail closed with a 404.
     if (!batch) abort(404);
     const jobIds = run.job_ids ?? [];
-    const counts = run.kind === 'batch' ? (await Promise.all(jobIds.map((id) => this.#queue.result(CountWordsJob, id)))).flatMap((count) => (count ? [count.words] : [])) : [];
-    const summary = run.kind === 'flow' && jobIds[0] !== undefined ? ((await this.#queue.result(SummarizeJob, jobIds[0])) ?? null) : null;
+    const counts =
+      run.kind === 'batch'
+        ? (await Promise.all(jobIds.map((id) => this.#queue.result(CountWordsJob, id)))).flatMap((count) =>
+            count ? [count.words] : [],
+          )
+        : [];
+    const summary =
+      run.kind === 'flow' && jobIds[0] !== undefined ? ((await this.#queue.result(SummarizeJob, jobIds[0])) ?? null) : null;
     return this.view('lab/QueueRun', {
       kind: run.kind,
-      progress: { name: batch.name ?? null, progress: batch.progress, totalJobs: batch.totalJobs, processedJobs: batch.processedJobs, failedJobs: batch.failedJobs, finished: batch.finished, cancelled: batch.cancelled },
+      progress: {
+        name: batch.name ?? null,
+        progress: batch.progress,
+        totalJobs: batch.totalJobs,
+        processedJobs: batch.processedJobs,
+        failedJobs: batch.failedJobs,
+        finished: batch.finished,
+        cancelled: batch.cancelled,
+      },
       notified: run.notified_at !== null,
       counts,
       summary,

@@ -29,7 +29,10 @@ async function createTokenThenSignOut() {
   await tab.visit('/settings/tokens');
   // The form is a layer over the list; its answer — the plain text — replaces it, shown once.
   await tab.visit('/settings/tokens/create', { layer: true });
-  await tab.layerVisit('/settings/tokens', { method: 'post', data: { current_password: 'password', name: 'Backup script', abilities: ['users:read'] } });
+  await tab.layerVisit('/settings/tokens', {
+    method: 'post',
+    data: { current_password: 'password', name: 'Backup script', abilities: ['users:read'] },
+  });
   expect(tab.layers.map((layer) => layer.component)).toEqual(['auth/NewAccessToken']);
   const plainText = tab.layers[0]!.props.plainText as string;
   expect(plainText).toMatch(/^marmeon_[A-Za-z0-9]{48}$/);
@@ -75,7 +78,10 @@ describe('Back after signing out', () => {
     const asked = tab.requests.length;
     while (tab.index > 0) {
       await tab.back();
-      expect(leaks(tab.visible, 'no token here'), `Back to ${tab.entries[tab.index]!.url} shows ${tab.visible.component}`).toEqual([]);
+      expect(
+        leaks(tab.visible, 'no token here'),
+        `Back to ${tab.entries[tab.index]!.url} shows ${tab.visible.component}`,
+      ).toEqual([]);
     }
     // Every protected document was requested again (and redirected to the login page), none came from a cache.
     expect(tab.requests.slice(asked)).toEqual(expect.arrayContaining([`GET /users/${ada.public_id}`, 'GET /settings/security']));
@@ -111,7 +117,12 @@ describe('Back after signing out', () => {
       expect(state).not.toContain('ada@example.com');
       // A layer's entry adds its depth and the keys beneath it — never what it shows.
       // `index`: the entry's position (the navigation guard) — a number.
-      if (state !== 'null') expect(Object.keys(JSON.parse(state)).filter((key) => key !== 'layer').sort()).toEqual(['component', 'index', 'key', 'scroll', 'url']);
+      if (state !== 'null')
+        expect(
+          Object.keys(JSON.parse(state))
+            .filter((key) => key !== 'layer')
+            .sort(),
+        ).toEqual(['component', 'index', 'key', 'scroll', 'url']);
     }
   });
 
@@ -157,7 +168,17 @@ describe('Cache headers', () => {
     const html = await app.get('/login').assertOk();
     const json = await app.navigating().get('/login').assertOk();
     for (const response of [html, json]) {
-      expect(response.headers.get('vary')?.split(', ')).toEqual([PAGE_HEADER, 'x-marmeon-region', 'x-marmeon-partial-component', 'x-marmeon-partial-data', 'x-marmeon-partial-except', 'purpose', 'x-marmeon-once', 'x-marmeon-once-scope', 'accept-language']);
+      expect(response.headers.get('vary')?.split(', ')).toEqual([
+        PAGE_HEADER,
+        'x-marmeon-region',
+        'x-marmeon-partial-component',
+        'x-marmeon-partial-data',
+        'x-marmeon-partial-except',
+        'purpose',
+        'x-marmeon-once',
+        'x-marmeon-once-scope',
+        'accept-language',
+      ]);
     }
   });
 
@@ -174,19 +195,31 @@ describe('Cache headers', () => {
 
   it('answers a sign-in visit with a full page load to where the login was headed', async () => {
     const ada = await app.factory(UserFactory).create();
-    const visit = await app.navigating().post('/login', { json: { email: ada.email, password: 'password' } }).assertStatus(409).assertAuthenticated(ada);
+    const visit = await app
+      .navigating()
+      .post('/login', { json: { email: ada.email, password: 'password' } })
+      .assertStatus(409)
+      .assertAuthenticated(ada);
     expect(visit.headers.get(LOCATION_HEADER)).toBe('/users/me');
     expect(visit.headers.get('clear-site-data')).toBeNull(); // only signing out clears the storage
 
     // A failed login changes nobody: an ordinary visit answer (back to the form, with errors).
-    await app.navigating().post('/login', { json: { email: ada.email, password: 'wrong' } }).assertStatus(303);
+    await app
+      .navigating()
+      .post('/login', { json: { email: ada.email, password: 'wrong' } })
+      .assertStatus(303);
   });
 
   it('does not reload for a "keep me signed in" sign-in — the same person continues', async () => {
     const ada = await app.factory(UserFactory).create();
     const login = await app.post('/login', { form: { email: ada.email, password: 'password', remember: 'on' } });
     // A new browser session (no session cookie), the remember-me cookie signs in during an ordinary visit.
-    await app.withCookie(REMEMBER, login.cookie(REMEMBER)!).navigating().get(`/users/${ada.public_id}`).assertOk().assertAuthenticated(ada);
+    await app
+      .withCookie(REMEMBER, login.cookie(REMEMBER)!)
+      .navigating()
+      .get(`/users/${ada.public_id}`)
+      .assertOk()
+      .assertAuthenticated(ada);
   });
 });
 
@@ -268,7 +301,9 @@ describe('Actions in a tab — the real app, the real navigator', () => {
   };
 
   async function onProfileWithLinks() {
-    const ada = await app.factory(UserFactory).create({ name: 'Ada Lovelace', email: 'ada@example.com', email_verified_at: new Date() });
+    const ada = await app
+      .factory(UserFactory)
+      .create({ name: 'Ada Lovelace', email: 'ada@example.com', email_verified_at: new Date() });
     const { ProfileLinkFactory } = await import('../user-profile/factories/ProfileLinkFactory.ts');
     const [notes, blog] = await Promise.all([
       app.factory(ProfileLinkFactory).create({ user_id: ada.id, label: 'Notes' }),
@@ -288,10 +323,18 @@ describe('Actions in a tab — the real app, the real navigator', () => {
       optimistic: tab.optimistic(without('Notes')),
       reload: tab.reloading({ only: ['profile'] }),
     });
-    expect(outcome).toMatchObject({ ok: true, kind: 'redirect', redirect: `/users/${ada.public_id}`, flash: [{ key: 'toast', data: { message: 'Link removed.' } }] });
+    expect(outcome).toMatchObject({
+      ok: true,
+      kind: 'redirect',
+      redirect: `/users/${ada.public_id}`,
+      flash: [{ key: 'toast', data: { message: 'Link removed.' } }],
+    });
     expect(linksOf(tab.visible)).toEqual(['Blog']);
     expect(tab.toasts).toEqual(['toast: Link removed.']);
-    expect(tab.requests.slice(-2)).toEqual([`DELETE /users/${ada.public_id}/links/${notes.id} (visit)`, `GET /users/${ada.public_id} (visit)`]);
+    expect(tab.requests.slice(-2)).toEqual([
+      `DELETE /users/${ada.public_id}/links/${notes.id} (visit)`,
+      `GET /users/${ada.public_id} (visit)`,
+    ]);
     expect(JSON.stringify(tab.entries)).toBe(entries);
   });
 
@@ -301,7 +344,10 @@ describe('Actions in a tab — the real app, the real navigator', () => {
     const { ProfileLinkFactory } = await import('../user-profile/factories/ProfileLinkFactory.ts');
     const theirs = (await app.factory(ProfileLinkFactory).create({ user_id: alan.id, label: 'Theirs' }))!;
     // Ada's user id with Alan's link: the scoped binding answers 404 (no IDOR).
-    const outcome = await tab.action(`/users/${ada.public_id}/links/${theirs.id}`, { method: 'delete', optimistic: tab.optimistic(without('Notes')) });
+    const outcome = await tab.action(`/users/${ada.public_id}/links/${theirs.id}`, {
+      method: 'delete',
+      optimistic: tab.optimistic(without('Notes')),
+    });
     expect(outcome).toMatchObject({ ok: false, kind: 'exception', exception: { type: 'server', status: 404 } });
     expect(linksOf(tab.visible).sort()).toEqual(['Blog', 'Notes']);
     expect(notes).toBeDefined();
@@ -328,16 +374,18 @@ describe('Actions in a tab — the real app, the real navigator', () => {
   });
 });
 
-
 describe('Flash in a tab — exactly once, from whichever answer is shown', () => {
   async function onProfile() {
-    const ada = await app.factory(UserFactory).create({ name: 'Ada Lovelace', email: 'ada@example.com', email_verified_at: new Date() });
+    const ada = await app
+      .factory(UserFactory)
+      .create({ name: 'Ada Lovelace', email: 'ada@example.com', email_verified_at: new Date() });
     await tab.open('/login');
     await tab.visit('/login', { method: 'post', data: { email: 'ada@example.com', password: 'password' } });
     expect(tab.visible.component).toBe('user-profile/Show');
     return ada;
   }
-  const save = (ada: { public_id: string }, name: string) => tab.visit(`/users/${ada.public_id}`, { method: 'put', data: { name, bio: '' } });
+  const save = (ada: { public_id: string }, name: string) =>
+    tab.visit(`/users/${ada.public_id}`, { method: 'put', data: { name, bio: '' } });
 
   it('a save’s toast fires once — not again for a partial reload, a full reload of the page, Back or Forward', async () => {
     const ada = await onProfile();
@@ -384,8 +432,15 @@ describe('Flash in a tab — exactly once, from whichever answer is shown', () =
 
   it('an action delivers its message with the answer — and no reload after it brings it again', async () => {
     const ada = await onProfile();
-    const outcome = await tab.action(`/users/${ada.public_id}/links`, { data: { label: 'Blog', url: 'https://blog.example' }, reload: tab.reloading({ only: ['profile'] }) });
-    expect(outcome).toMatchObject({ ok: true, kind: 'redirect', flash: [{ key: 'toast', data: { kind: 'success', message: 'Link added.' } }] });
+    const outcome = await tab.action(`/users/${ada.public_id}/links`, {
+      data: { label: 'Blog', url: 'https://blog.example' },
+      reload: tab.reloading({ only: ['profile'] }),
+    });
+    expect(outcome).toMatchObject({
+      ok: true,
+      kind: 'redirect',
+      flash: [{ key: 'toast', data: { kind: 'success', message: 'Link added.' } }],
+    });
     expect(tab.toasts).toEqual(['toast: Link added.']);
     await tab.navigator.reload();
     await tab.idle();

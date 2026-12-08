@@ -55,6 +55,8 @@ export type TextKey = KeysOf<Texts>;
 /** The English text of `key`. */
 export function englishText(key: TextKey): string {
   let node: unknown = VALIDATION_TEXTS;
+
   for (const segment of key.split('.')) node = (node as Record<string, unknown>)[segment];
+
   return node as string;
 }

@@ -16,7 +16,11 @@ export const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
  */
 export const MYSQL_URL = process.env[`MARMEON_TEST_${'MYSQL_URL'}`];
 /** The drivers a suite runs on: SQLite, and the servers whose variable is set. */
-export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = ['sqlite', ...(PGSQL_URL ? (['pgsql'] as const) : []), ...(MYSQL_URL ? (['mysql'] as const) : [])];
+export const drivers: readonly ('sqlite' | 'pgsql' | 'mysql')[] = [
+  'sqlite',
+  ...(PGSQL_URL ? (['pgsql'] as const) : []),
+  ...(MYSQL_URL ? (['mysql'] as const) : []),
+];
 export type TestDriver = (typeof drivers)[number];
 /** {@link drivers} without MySQL: for a suite whose statements are written in SQLite's and Postgres's SQL. MySQL has its own suites (`mysql-*.test.ts`) and cases. */
 export const otherDrivers = drivers.filter((driver): driver is 'sqlite' | 'pgsql' => driver !== 'mysql');
@@ -27,19 +31,30 @@ export const silent: Logger = Object.assign(new ConsoleLogger(), { debug() {}, i
 export type PgsqlEncoding = 'LATIN1' | 'EUC_JP';
 
 /** A fresh database per suite: SQLite in memory, or a new Postgres or MySQL database dropped by `drop()`. */
-export async function freshDatabase(driver: 'sqlite' | 'pgsql' | 'mysql', { managed = true, encoding }: { managed?: boolean; encoding?: PgsqlEncoding } = {}): Promise<{ options: ConnectionOptions; drop: () => Promise<void> }> {
+export async function freshDatabase(
+  driver: 'sqlite' | 'pgsql' | 'mysql',
+  { managed = true, encoding }: { managed?: boolean; encoding?: PgsqlEncoding } = {},
+): Promise<{ options: ConnectionOptions; drop: () => Promise<void> }> {
   // `managed: false` for a test that builds its tables itself instead of migrating them: no record of migrations, and none is asked for.
   const unmanaged = managed ? {} : { managed: false };
+
   if (encoding && driver !== 'pgsql') throw new Error(`freshDatabase: encoding is for pgsql only, not ${driver}.`);
   if (driver === 'sqlite') return { options: { driver: 'sqlite', database: ':memory:', ...unmanaged }, drop: async () => {} };
   const name = `marmeon_test_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`;
+
   if (driver === 'mysql') return freshMysqlDatabase(name, unmanaged);
   const admin = new Connections({ connections: { default: { driver: 'pgsql', url: PGSQL_URL! } }, root: '/', logger: silent });
+
   // Another encoding needs `template0` and a collation that does not depend on one.
-  if (encoding) await sql`create database ${sql.id(name)} encoding ${sql.lit(encoding)} lc_collate 'C' lc_ctype 'C' template template0`.execute(admin.get());
+  if (encoding)
+    await sql`create database ${sql.id(name)} encoding ${sql.lit(encoding)} lc_collate 'C' lc_ctype 'C' template template0`.execute(
+      admin.get(),
+    );
   else await sql`create database ${sql.id(name)}`.execute(admin.get());
   const url = new URL(PGSQL_URL!);
+
   url.pathname = `/${name}`;
+
   return {
     options: { driver: 'pgsql', url: url.href, poolMax: 3, ...unmanaged },
     drop: async () => {
@@ -50,11 +65,17 @@ export async function freshDatabase(driver: 'sqlite' | 'pgsql' | 'mysql', { mana
 }
 
 /** The database `name` on the MySQL server, created in the collation of every session. The administration goes through the dialect, not a `Connections`: no record of migrations is asked for. */
-async function freshMysqlDatabase(name: string, unmanaged: { managed?: boolean }): Promise<{ options: ConnectionOptions; drop: () => Promise<void> }> {
+async function freshMysqlDatabase(
+  name: string,
+  unmanaged: { managed?: boolean },
+): Promise<{ options: ConnectionOptions; drop: () => Promise<void> }> {
   const admin = new Kysely<any>({ dialect: createMysqlDialect({ url: MYSQL_URL!, poolMax: 1 }) });
+
   await sql`create database ${sql.id(name)} default character set utf8mb4 collate utf8mb4_0900_bin`.execute(admin);
   const url = new URL(MYSQL_URL!);
+
   url.pathname = `/${name}`;
+
   return {
     options: { driver: 'mysql', url: url.href, poolMax: 3, ...unmanaged },
     drop: async () => {
@@ -66,7 +87,11 @@ async function freshMysqlDatabase(name: string, unmanaged: { managed?: boolean }
 
 /** The three tables Marmeon 0.3 kept beside `migrations`, as 0.3 created them — empty, on `db`. Nothing of this release reads or writes them. */
 export async function createLegacyTables(db: Kysely<any>): Promise<void> {
-  await db.schema.createTable('table_owners').addColumn('table_name', 'varchar(255)', (c) => c.primaryKey()).addColumn('module', 'varchar(255)', (c) => c.notNull()).execute();
+  await db.schema
+    .createTable('table_owners')
+    .addColumn('table_name', 'varchar(255)', (c) => c.primaryKey())
+    .addColumn('module', 'varchar(255)', (c) => c.notNull())
+    .execute();
   await db.schema
     .createTable('secret_columns')
     .addColumn('table_name', 'varchar(255)', (c) => c.notNull())
@@ -89,9 +114,17 @@ export async function freshConnections(
   options: { managed?: boolean; record?: boolean; now?: () => number; encoding?: PgsqlEncoding } = {},
 ): Promise<{ connections: Connections; close: () => Promise<void> }> {
   const fresh = await freshDatabase(driver, options);
-  const connections = new Connections({ connections: { default: fresh.options }, root: '/', logger: silent, ...(options.now ? { now: options.now } : {}) });
+  const connections = new Connections({
+    connections: { default: fresh.options },
+    root: '/',
+    logger: silent,
+    ...(options.now ? { now: options.now } : {}),
+  });
+
   // The empty record of migrations a first `migrate` writes: a test that builds its tables itself runs the default path.
-  if (options.managed !== false && options.record !== false) await createMigrationsTable(migratorConnection(connections), connections.options().driver);
+  if (options.managed !== false && options.record !== false)
+    await createMigrationsTable(migratorConnection(connections), connections.options().driver);
+
   return {
     connections,
     close: async () => {
@@ -117,12 +150,15 @@ export function appOf(modules: ModuleDefinition[], root: string): Application {
 export function unfresh(connections: Connections): () => void {
   const owner = {};
   const metadata = connections.metadata();
+
   metadata.during(owner, connections.projection());
+
   return () => metadata.after(owner);
 }
 
 /** A `TypeGenerator` for the modules of `app`: it reads migration files and the driver, so no database is opened. */
 export function typeGenerator(app: Application, driver: 'sqlite' | 'pgsql' | 'mysql' = 'sqlite'): TypeGenerator {
   const connections = { options: () => ({ driver }) } as unknown as Connections;
+
   return new TypeGenerator(app, connections, new Migrator(app, connections));
 }

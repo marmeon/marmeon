@@ -7,13 +7,29 @@ describe('isSensitiveField', () => {
     expect(readFileSync(new URL('./sensitive-fields.ts', import.meta.url), 'utf8')).not.toMatch(/\(\?[-ims]+:/);
   });
 
-  it.each(['password', 'userOtp', 'user_totp', 'otpCode', 'smsCode', 'api_key', 'session-id', 'code', 'payment.userTotp', 'items[0].secret', 'authCode', 'AUTH'])('%s is sensitive', (field) => {
+  it.each([
+    'password',
+    'userOtp',
+    'user_totp',
+    'otpCode',
+    'smsCode',
+    'api_key',
+    'session-id',
+    'code',
+    'payment.userTotp',
+    'items[0].secret',
+    'authCode',
+    'AUTH',
+  ])('%s is sensitive', (field) => {
     expect(isSensitiveField(field)).toBe(true);
   });
 
-  it.each(['footprint', 'rootPath', 'zip_code', 'promoCode', 'name', 'email', 'notebook', 'items[0].title'])('%s is not', (field) => {
-    expect(isSensitiveField(field)).toBe(false);
-  });
+  it.each(['footprint', 'rootPath', 'zip_code', 'promoCode', 'name', 'email', 'notebook', 'items[0].title'])(
+    '%s is not',
+    (field) => {
+      expect(isSensitiveField(field)).toBe(false);
+    },
+  );
 
   it('tells a camel-case boundary by its capital: only a lower-case letter before it counts', () => {
     expect(isSensitiveField('xOtp')).toBe(true);

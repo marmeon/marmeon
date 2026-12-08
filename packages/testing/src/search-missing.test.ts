@@ -13,7 +13,10 @@ describe('app.search without @marmeon/search', () => {
     ['by default', {}],
     ["with search: 'fake'", { search: 'fake' as const }],
   ])('starts the app and says the package is missing (%s)', async (_name, options) => {
-    await using app = await createTestApp({ root: tempDir('marmeon-testing-search-missing-'), discover: false, modules: [defineModule({ name: 'no-search' })] }, options);
+    await using app = await createTestApp(
+      { root: tempDir('marmeon-testing-search-missing-'), discover: false, modules: [defineModule({ name: 'no-search' })] },
+      options,
+    );
     expect(() => app.search).toThrow(new Error(missingMessage));
   });
 });

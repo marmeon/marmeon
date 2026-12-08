@@ -26,7 +26,9 @@ export class ShowLineDocController extends Controller {
     const newest = newestPath(this.#docs, page);
     if (prefersMarkdown(ctx.request)) {
       const url = publicUrl(this.#app, newest);
-      return markdownResponse(lineNote(line, url, newest !== '/docs') + page.markdown, url, { 'content-location': `${page.path}.md` });
+      return markdownResponse(lineNote(line, url, newest !== '/docs') + page.markdown, url, {
+        'content-location': `${page.path}.md`,
+      });
     }
     const { previous, next } = line.repository.neighbours(page);
     const link = (other: DocPage | null) => (other ? { path: other.path, title: other.title, section: other.section } : null);

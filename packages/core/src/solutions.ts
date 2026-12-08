@@ -41,9 +41,9 @@ export interface SolutionDefinition<E = Error> {
  * page shows the ones that match. Each entry's `when` and `solve` get the error typed by its `for`.
  * See docs/errors.md#solutions.
  */
-export function defineSolutions<const Classes extends readonly ErrorClass<unknown>[]>(
-  definitions: { readonly [I in keyof Classes]: SolutionDefinition<InstanceType<Classes[I]>> & { readonly for: Classes[I] } },
-): readonly SolutionDefinition<any>[] {
+export function defineSolutions<const Classes extends readonly ErrorClass<unknown>[]>(definitions: {
+  readonly [I in keyof Classes]: SolutionDefinition<InstanceType<Classes[I]>> & { readonly for: Classes[I] };
+}): readonly SolutionDefinition<any>[] {
   return Object.freeze([...(definitions as readonly SolutionDefinition<any>[])]);
 }
 
@@ -62,6 +62,7 @@ export class ErrorSolutions {
   /** @internal Registers solutions; the container does. */
   add(definitions: Iterable<SolutionDefinition<any>>): this {
     for (const definition of definitions) if (!this.#definitions.includes(definition)) this.#definitions.push(definition);
+
     return this;
   }
 
@@ -73,23 +74,29 @@ export class ErrorSolutions {
   async find(error: unknown, context: SolutionContext = {}): Promise<Solution[]> {
     const found: Solution[] = [];
     let current: unknown = error;
+
     for (let depth = 0; current instanceof Error && depth < 5; depth++) {
       for (const definition of this.#definitions) {
         if (!(current instanceof definition.for)) continue;
         const code = codeOfMessage(current.message);
+
         if (definition.code !== undefined && code !== definition.code) continue;
         try {
           if (definition.when && !definition.when(current)) continue;
           const solved = await definition.solve(current, context);
           const solutionCode = definition.code ?? code;
-          const solution = solved && solutionCode !== undefined && solved.code === undefined ? { ...solved, code: solutionCode } : solved;
+          const solution =
+            solved && solutionCode !== undefined && solved.code === undefined ? { ...solved, code: solutionCode } : solved;
+
           if (solution && !found.some((other) => other.title === solution.title)) found.push(solution);
         } catch {
           // A hint that cannot be worked out is left out.
         }
       }
+
       current = current.cause;
     }
+
     return found;
   }
 }

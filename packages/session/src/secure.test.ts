@@ -8,12 +8,25 @@ import { SessionServiceProvider } from './provider.ts';
 /** Boots the session with `env` — its config, the cookie defaults it binds, and what it warned about. */
 async function boot(env: Record<string, string>) {
   const warnings: string[] = [];
-  const logger: Logger = { debug() {}, info() {}, warn: (message: string, _context?: LogContext) => void warnings.push(message), error() {}, child: () => logger };
-  const app = await createApplication({
-    root: import.meta.dirname,
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
-  }, { env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', ...env }, override: (container: Container) => container.instance(Logger, logger) });
+  const logger: Logger = {
+    debug() {},
+    info() {},
+    warn: (message: string, _context?: LogContext) => void warnings.push(message),
+    error() {},
+    child: () => logger,
+  };
+  const app = await createApplication(
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, SessionServiceProvider],
+    },
+    {
+      env: { APP_KEY: generateKey(), SESSION_DRIVER: 'memory', ...env },
+      override: (container: Container) => container.instance(Logger, logger),
+    },
+  );
+
   return { config: app.container.make(SessionConfig), defaults: app.container.make(CookieDefaults), warnings };
 }
 
@@ -22,14 +35,27 @@ describe('SESSION_SECURE_COOKIE follows APP_URL', () => {
     expect((await boot({ NODE_ENV: 'test', APP_URL: 'https://example.com' })).defaults).toEqual({ secure: true });
     expect((await boot({ NODE_ENV: 'test', APP_URL: 'http://localhost:3000' })).defaults).toEqual({ secure: false });
     expect((await boot({ NODE_ENV: 'test' })).config.secure).toBe(false);
-    expect((await boot({ NODE_ENV: 'test', APP_URL: 'http://localhost', SESSION_SECURE_COOKIE: 'true' })).config).toMatchObject({ secure: true, secureFrom: 'SESSION_SECURE_COOKIE' });
-    expect((await boot({ NODE_ENV: 'test', APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' })).config).toMatchObject({ secure: false, secureFrom: 'SESSION_SECURE_COOKIE' });
-    expect((await boot({ NODE_ENV: 'test', APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: '' })).config).toMatchObject({ secure: true, secureFrom: 'APP_URL' });
+    expect((await boot({ NODE_ENV: 'test', APP_URL: 'http://localhost', SESSION_SECURE_COOKIE: 'true' })).config).toMatchObject({
+      secure: true,
+      secureFrom: 'SESSION_SECURE_COOKIE',
+    });
+    expect(
+      (await boot({ NODE_ENV: 'test', APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' })).config,
+    ).toMatchObject({ secure: false, secureFrom: 'SESSION_SECURE_COOKIE' });
+    expect((await boot({ NODE_ENV: 'test', APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: '' })).config).toMatchObject({
+      secure: true,
+      secureFrom: 'APP_URL',
+    });
   });
 
   it('warns once at boot when a protected environment sends cookies without Secure — never in development or test', async () => {
-    expect((await boot({ NODE_ENV: 'production', APP_URL: 'http://example.com' })).warnings).toEqual([insecureCookieWarning('APP_URL')]);
-    expect((await boot({ NODE_ENV: 'production', APP_ENV: 'local', APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' })).warnings).toEqual([insecureCookieWarning('SESSION_SECURE_COOKIE')]);
+    expect((await boot({ NODE_ENV: 'production', APP_URL: 'http://example.com' })).warnings).toEqual([
+      insecureCookieWarning('APP_URL'),
+    ]);
+    expect(
+      (await boot({ NODE_ENV: 'production', APP_ENV: 'local', APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' }))
+        .warnings,
+    ).toEqual([insecureCookieWarning('SESSION_SECURE_COOKIE')]);
     expect((await boot({ APP_URL: 'http://example.com' })).warnings).toEqual([insecureCookieWarning('APP_URL')]); // no NODE_ENV = protected
     expect((await boot({ NODE_ENV: 'production', APP_URL: 'https://example.com' })).warnings).toEqual([]);
     expect((await boot({ NODE_ENV: 'development', APP_URL: 'http://localhost:3000' })).warnings).toEqual([]);

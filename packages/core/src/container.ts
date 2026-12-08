@@ -117,7 +117,9 @@ export class Container implements Resolver {
    */
   onWarning(listener: (warning: InjectionWarning) => void): () => void {
     const root = this.#root();
+
     root.#warningListeners.add(listener);
+
     return () => root.#warningListeners.delete(listener);
   }
 
@@ -128,7 +130,9 @@ export class Container implements Resolver {
 
   #root(): Container {
     let container: Container = this;
+
     while (container.#parent) container = container.#parent;
+
     return container;
   }
 
@@ -155,8 +159,10 @@ export class Container implements Resolver {
 
   instance<T>(key: Key<T>, value: NoInfer<T>): this {
     const id = idOf(key);
+
     this.#instances.set(id, value);
     this.#bindings.set(id, { key, lifetime: 'instance', owner: this, create: () => value });
+
     return this;
   }
 
@@ -171,9 +177,11 @@ export class Container implements Resolver {
    */
   keys(): Key[] {
     const keys = new Map<unknown, Key>();
+
     for (let container: Container | undefined = this; container; container = container.#parent) {
       for (const [id, binding] of container.#bindings) if (!keys.has(id)) keys.set(id, binding.key);
     }
+
     return [...keys.values()];
   }
 
@@ -186,12 +194,14 @@ export class Container implements Resolver {
    */
   make<K extends Key<any>>(key: K & (K extends Constructor ? InjectCheck<K> : unknown)): Resolve<K> {
     if (key === undefined) throw undefinedKey([]);
+
     return this.#resolve(key, []) as Resolve<K>;
   }
 
   #resolve(key: Key, path: readonly Key[], singletonOrigin?: readonly Key[]): unknown {
     const id = idOf(key);
     const binding = this.#findBinding(id);
+
     // What is already there — an instance, a built singleton, this scope's built service — is handed out as it is: no chain to
     // track, nothing to allocate (the request path resolves dozens of these per request). Only what is built below can be circular.
     if (binding?.lifetime === 'instance') return binding.owner.#instances.get(id);
@@ -204,15 +214,19 @@ export class Container implements Resolver {
         path: path.map(describeKey),
       });
     }
+
     const chain = [...path, key];
 
     if (!binding) {
       if (typeof key === 'function') return this.#within(chain, () => this.#build(key as Concrete, chain));
-      throw new ContainerError(withCode('K1', `No binding for [${describeKey(key)}]${neededBy(path)}. Bind it in a service provider.`), {
-        reason: 'unbound',
-        key: describeKey(key),
-        path: path.map(describeKey),
-      });
+      throw new ContainerError(
+        withCode('K1', `No binding for [${describeKey(key)}]${neededBy(path)}. Bind it in a service provider.`),
+        {
+          reason: 'unbound',
+          key: describeKey(key),
+          path: path.map(describeKey),
+        },
+      );
     }
 
     switch (binding.lifetime) {
@@ -222,7 +236,13 @@ export class Container implements Resolver {
       case 'singleton': {
         // Built in the owning (root) container, so it can never capture request-scoped state.
         const { owner } = binding;
-        if (!owner.#instances.has(id)) owner.#instances.set(id, this.#within(chain, () => binding.create(owner, chain)));
+
+        if (!owner.#instances.has(id))
+          owner.#instances.set(
+            id,
+            this.#within(chain, () => binding.create(owner, chain)),
+          );
+
         return owner.#instances.get(id);
       }
 
@@ -237,7 +257,13 @@ export class Container implements Resolver {
             { reason: 'scoped', key: describeKey(key), path: (singletonOrigin ?? path).map(describeKey) },
           );
         }
-        if (!this.#instances.has(id)) this.#instances.set(id, this.#within(chain, () => binding.create(this, chain)));
+
+        if (!this.#instances.has(id))
+          this.#instances.set(
+            id,
+            this.#within(chain, () => binding.create(this, chain)),
+          );
+
         return this.#instances.get(id);
       }
     }
@@ -247,6 +273,7 @@ export class Container implements Resolver {
   #within<T>(chain: readonly Key[], build: () => T): T {
     const root = this.#root();
     const before = root.#active;
+
     root.#active = chain;
     try {
       return build();
@@ -257,9 +284,11 @@ export class Container implements Resolver {
 
   #build(concrete: Concrete, chain: readonly Key[]): unknown {
     const inject = (concrete as { inject?: readonly Key[] }).inject;
+
     if (inject === undefined && concrete.length > 0) {
       // The injection transform attaches the reason when it could not derive a list.
       const reason = (concrete as unknown as Record<symbol, string | undefined>)[UNRESOLVABLE];
+
       throw new ContainerError(
         withCode(
           'K3',
@@ -269,15 +298,26 @@ export class Container implements Resolver {
               'Lists are generated from the constructor types by the Marmeon loader (app code), ' +
                 '"marmeon package:build" or "marmeon discover" (packages).'),
         ),
-        { reason: 'no-injection-list', key: describeKey(concrete), path: chain.slice(0, -1).map(describeKey), ...(reason ? { injection: reason } : {}) },
+        {
+          reason: 'no-injection-list',
+          key: describeKey(concrete),
+          path: chain.slice(0, -1).map(describeKey),
+          ...(reason ? { injection: reason } : {}),
+        },
       );
     }
+
     // Inherited with the constructor — unless the class has a list of its own (its own constructor, analyzed by itself).
-    const warnings = Object.hasOwn(concrete, WARNINGS) || !Object.hasOwn(concrete, 'inject') ? (concrete as unknown as Record<symbol, readonly string[] | undefined>)[WARNINGS] : undefined;
+    const warnings =
+      Object.hasOwn(concrete, WARNINGS) || !Object.hasOwn(concrete, 'inject')
+        ? (concrete as unknown as Record<symbol, readonly string[] | undefined>)[WARNINGS]
+        : undefined;
+
     if (warnings) this.#warn(concrete, warnings);
     // An import cycle between modules leaves an entry of the list undefined while the class is defined. Found here, at build time,
     // so the hot path of resolving a built service pays nothing.
     const missing = inject?.indexOf(undefined as never) ?? -1;
+
     if (missing !== -1) {
       throw new ContainerError(
         withCode(
@@ -288,14 +328,17 @@ export class Container implements Resolver {
         { reason: 'undefined-dependency', key: describeKey(concrete), path: chain.slice(0, -1).map(describeKey) },
       );
     }
+
     return new concrete(...(inject ?? []).map((dependency) => this.#resolve(dependency, chain)));
   }
 
   /** Reports a built class's injection warnings — once per class, on the root. */
   #warn(concrete: Concrete, messages: readonly string[]): void {
     const root = this.#root();
+
     if (root.#warned.has(concrete)) return;
     const warnings = messages.map((message) => ({ className: describeKey(concrete), message }));
+
     root.#warned.set(concrete, warnings);
     for (const warning of warnings) for (const listener of root.#warningListeners) listener(warning);
   }
@@ -313,10 +356,17 @@ export class Container implements Resolver {
             make: (dependency) => {
               const active = container.#root().#active;
               const path = active.length > 0 || !pending ? active : chain;
+
               if (dependency === undefined) throw undefinedKey(path);
-              return container.#resolve(dependency, path, lifetime === 'singleton' && path.length === 0 ? chain : undefined) as never;
+
+              return container.#resolve(
+                dependency,
+                path,
+                lifetime === 'singleton' && path.length === 0 ? chain : undefined,
+              ) as never;
             },
           });
+
           if (value instanceof Promise) {
             pending = true;
             // A separate branch: the caller still sees the rejection.
@@ -325,17 +375,21 @@ export class Container implements Resolver {
               () => void (pending = false),
             );
           }
+
           return value;
         };
 
     const id = idOf(key);
+
     this.#instances.delete(id); // re-binding replaces a cached singleton
     this.#bindings.set(id, { key, lifetime, owner: this, create });
+
     return this;
   }
 
   #findBinding(id: unknown): Binding | undefined {
     const parent = this.#parent;
+
     return this.#bindings.get(id) ?? (parent ? parent.#findBinding(id) : undefined);
   }
 }
@@ -347,7 +401,10 @@ function idOf(key: Key): unknown {
 /** `make(undefined)`: the class passed in was not defined yet when it was imported — an import cycle. */
 function undefinedKey(path: readonly Key[]): ContainerError {
   return new ContainerError(
-    withCode('K16', `make() was given undefined${neededBy(path)}: the class was not defined yet when it was imported. Usually two modules import each other; let one read what the other exposes instead.`),
+    withCode(
+      'K16',
+      `make() was given undefined${neededBy(path)}: the class was not defined yet when it was imported. Usually two modules import each other; let one read what the other exposes instead.`,
+    ),
     { reason: 'undefined-dependency', key: 'undefined', path: path.map(describeKey), madeUndefined: true },
   );
 }

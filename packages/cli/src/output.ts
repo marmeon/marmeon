@@ -20,9 +20,13 @@ export interface JsonDocument {
 export function stdoutToStderr(): { readonly restore: () => void; readonly write: (text: string) => void } {
   const original = process.stdout.write;
   const methods = { log: console.log, info: console.info, debug: console.debug };
-  process.stdout.write = ((...args: Parameters<typeof process.stderr.write>) => process.stderr.write(...args)) as typeof process.stdout.write;
+
+  process.stdout.write = ((...args: Parameters<typeof process.stderr.write>) =>
+    process.stderr.write(...args)) as typeof process.stdout.write;
   const toStderr = (...args: unknown[]) => console.error(...args);
+
   console.log = console.info = console.debug = toStderr;
+
   return {
     write: (text) => void original.call(process.stdout, text),
     restore: () => {
@@ -51,13 +55,16 @@ export function rawWriter(output: Output): (text: string) => void {
 export function terminalText(text: string): string {
   // oxlint-disable-next-line no-control-regex -- control characters are exactly what it writes out
   return text.replace(/\x1b\[([0-9;]*)m|[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (match, parameters: string | undefined) => {
-    if (parameters !== undefined && !parameters.split(';').some((parameter) => parameter !== '' && Number(parameter) === 8)) return match;
+    if (parameters !== undefined && !parameters.split(';').some((parameter) => parameter !== '' && Number(parameter) === 8))
+      return match;
     // The joiners shape Persian, Indic and emoji text; every other format character (bidi controls included) is written out.
     if (match === '\n' || match === '\t' || match === '\u200c' || match === '\u200d') return match;
     // A concealing colour sequence loses only its escape: the rest reads as text.
     const [written, rest] = parameters === undefined ? [match, ''] : ['\x1b', match.slice(1)];
     let escaped = '';
+
     for (let i = 0; i < written.length; i++) escaped += `\\u${written.charCodeAt(i).toString(16).padStart(4, '0')}`;
+
     return escaped + rest;
   });
 }
@@ -74,33 +81,46 @@ export class Output {
 
   line(text = ''): void {
     const write = writers.get(this);
+
     if (write) write(`${terminalText(text)}\n`);
     else process.stdout.write(`${terminalText(text)}\n`);
   }
+
   info(text: string): void {
     this.line(`${style('cyan', 'ℹ')} ${text}`);
   }
+
   success(text: string): void {
     this.line(`${style('green', '✓')} ${text}`);
   }
+
   warn(text: string): void {
     process.stderr.write(`${style('yellow', '!')} ${terminalText(text)}\n`);
   }
+
   error(text: string): void {
     process.stderr.write(`${style('red', '✗')} ${terminalText(text)}\n`);
   }
+
   /** Prints `document` as the only thing on stdout, `format` first. The one way a command writes `--json`. */
   json(document: JsonDocument): void {
     const { format, ...rest } = document;
+
     this.line(JSON.stringify({ format, ...rest }, null, 2));
   }
+
   /** Aligned columns; the header row is dimmed. A row that is a string is a note: printed as it is under the row before, outside the column widths. */
   table(header: readonly string[], rows: readonly (readonly string[] | string)[]): void {
     header = header.map(terminalText);
     rows = rows.map((row) => (typeof row === 'string' ? row : row.map(terminalText)));
     const cells = rows.filter((row): row is readonly string[] => typeof row !== 'string');
     const widths = header.map((cell, i) => Math.max(cell.length, ...cells.map((row) => row[i] ?? '').map((cell) => cell.length)));
-    const format = (row: readonly string[]) => row.map((cell, i) => cell.padEnd(widths[i]!)).join('  ').trimEnd();
+    const format = (row: readonly string[]) =>
+      row
+        .map((cell, i) => cell.padEnd(widths[i]!))
+        .join('  ')
+        .trimEnd();
+
     this.line(style('dim', format(header)));
     for (const row of rows) this.line(typeof row === 'string' ? row : format(row));
   }
@@ -117,15 +137,20 @@ export function style(format: Style, text: string): string {
 export function printError(output: Output, error: unknown, redactor: Redactor): void {
   if (!(error instanceof Error)) {
     output.error(redactor.text(String(error)));
+
     return;
   }
+
   // A refusal that names its own fix (a configuration or a path to change): the message, no frames.
   if (error instanceof ConfigError) {
     output.error(redactor.text(error.message));
+
     return;
   }
+
   const frames = (error.stack ?? '').split('\n').filter((line) => /^\s+at /.test(line) && !line.includes('node:internal'));
   // Continuation lines of the message are indented: a line break in it cannot start a line that looks like another message.
   const message = `${error.name}: ${error.message}`.replaceAll('\n', '\n  ');
+
   output.error(redactor.text([message, ...frames.slice(0, 5).map((frame) => `  ${frame.trim()}`)].join('\n')));
 }

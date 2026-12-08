@@ -30,6 +30,7 @@ export const isFramework = (name: string): boolean => name === 'marmeon' || name
 export function readManifest(file: string): Manifest | undefined {
   try {
     const manifest = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+
     return typeof manifest === 'object' && manifest !== null ? (manifest as Manifest) : undefined;
   } catch (error) {
     if (error instanceof SyntaxError || (error instanceof Error && 'code' in error)) return undefined;
@@ -38,21 +39,30 @@ export function readManifest(file: string): Manifest | undefined {
 }
 
 /** The places `node_modules/<name>` is looked for from `dir`. pnpm keeps the dependencies of a package beside it (`…/node_modules/@marmeon/core` next to `…/node_modules/@marmeon/storage`). */
-const candidatesAt = (dir: string, name: string): string[] => [join(dir, 'node_modules', name), ...(basename(dir) === 'node_modules' ? [join(dir, name)] : [])];
+const candidatesAt = (dir: string, name: string): string[] => [
+  join(dir, 'node_modules', name),
+  ...(basename(dir) === 'node_modules' ? [join(dir, name)] : []),
+];
 
 /**
  * The installed package `name` as `from` (the app's root or a package's real directory) resolves it: `node_modules/<name>` there or in a parent.
  * A copy whose `package.json` has no readable version is passed over (what `check` has always done); {@link resolveFirst} is the strict form.
  * With `within`, the search ends at that directory (the app's own packages are never taken from above the app).
  */
-export function resolveInstalled(from: string, name: string, within?: string): { readonly dir: string; readonly manifest: Manifest } | undefined {
+export function resolveInstalled(
+  from: string,
+  name: string,
+  within?: string,
+): { readonly dir: string; readonly manifest: Manifest } | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
     for (const candidate of candidatesAt(dir, name)) {
       if (!existsSync(join(candidate, 'package.json'))) continue;
       const real = realpathSync.native(candidate);
       const manifest = readManifest(join(real, 'package.json'));
+
       if (manifest?.version !== undefined) return { dir: real, manifest };
     }
+
     if (dir === within || dirname(dir) === dir) return undefined;
   }
 }
@@ -62,16 +72,25 @@ export function resolveInstalled(from: string, name: string, within?: string): {
  * `manifest` is `undefined` when it cannot be parsed, and its `version` is whatever it says. The caller refuses what it cannot judge.
  * With `within`, the search ends at that directory. With `cache`, a manifest is read once per real directory.
  */
-export function resolveFirst(from: string, name: string, within?: string, cache?: Map<string, Manifest | undefined>): { readonly dir: string; readonly manifest: Manifest | undefined } | undefined {
+export function resolveFirst(
+  from: string,
+  name: string,
+  within?: string,
+  cache?: Map<string, Manifest | undefined>,
+): { readonly dir: string; readonly manifest: Manifest | undefined } | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
     for (const candidate of candidatesAt(dir, name)) {
       if (!existsSync(join(candidate, 'package.json'))) continue;
       const real = realpathSync.native(candidate);
+
       if (cache?.has(real)) return { dir: real, manifest: cache.get(real) };
       const manifest = readManifest(join(real, 'package.json'));
+
       cache?.set(real, manifest);
+
       return { dir: real, manifest };
     }
+
     if (dir === within || dirname(dir) === dir) return undefined;
   }
 }

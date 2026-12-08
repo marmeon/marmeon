@@ -32,6 +32,7 @@ export function LayerDialog({ layer, variant, children, closeLabel = 'Close', cl
   // document (before showModal()), and the browser scrolls it into view — to the end of the page. Put back below. Read in the
   // commit itself (insertion effects run before the layout phase that autofocuses), not while rendering: a transition renders earlier.
   const scroll = useRef<{ x: number; y: number } | null>(null);
+
   // The field React focuses for `autoFocus` is noted from the same moment: over an open modal dialog this one is inert, the
   // focus is refused and nothing else shows which field the view chose.
   useInsertionEffect(() => {
@@ -41,9 +42,11 @@ export function LayerDialog({ layer, variant, children, closeLabel = 'Close', cl
   // The `style` prop only once mounted: React writes it through the CSSOM then — never as a server-rendered attribute.
   const [mounted, setMounted] = useState(false);
   const chosen = useRef<HTMLElement | null>(null);
+
   useLayoutEffect(() => {
     setMounted(true);
     const element = dialog.current;
+
     if (!element) return undefined;
     if (typeof element.showModal === 'function' && !isModal(element)) {
       // React focused an `autoFocus` field already (it never writes the attribute): showModal() would move the focus to
@@ -61,6 +64,7 @@ export function LayerDialog({ layer, variant, children, closeLabel = 'Close', cl
             : remembered?.isConnected && element.contains(remembered)
               ? remembered
               : null;
+
       chosen.current = chosenNow instanceof HTMLElement ? chosenNow : null;
       // Server-rendered (a deep link) it is open, but not modal yet.
       if (element.open) element.close();
@@ -71,14 +75,17 @@ export function LayerDialog({ layer, variant, children, closeLabel = 'Close', cl
       // scroll has not moved yet, and an instant one cancels it.
       if (scroll.current) window.scrollTo({ left: scroll.current.x, top: scroll.current.y, behavior: 'instant' });
     }
+
     // Modal now (not before: a server-rendered, not yet modal dialog must not hide the page from screen readers).
     element.setAttribute('aria-modal', 'true');
+
     return () => {
       // Out of the modal state first: while it is modal, everything outside is inert and refuses the focus. A task later:
       // when two layers close at once, the one over this is gone by then (its opener inside this one, disconnected).
       if (element.open) element.close();
       queueMicrotask(() => {
-        if (opener instanceof HTMLElement && opener.isConnected && opener !== opener.ownerDocument.body) opener.focus({ preventScroll: true });
+        if (opener instanceof HTMLElement && opener.isConnected && opener !== opener.ownerDocument.body)
+          opener.focus({ preventScroll: true });
       });
     };
   }, []);
@@ -88,6 +95,7 @@ export function LayerDialog({ layer, variant, children, closeLabel = 'Close', cl
   });
   /** Where a press on the dialog began — a click on the backdrop closes only when it began there too (not a text selection). */
   const pressed = useRef<EventTarget | null>(null);
+
   return (
     <dialog
       ref={dialog}
@@ -138,10 +146,13 @@ function watchFocus(): void {
   const native = HTMLElement.prototype.focus;
   const own = (wrapper = function focus(this: HTMLElement, options?: FocusOptions) {
     const owner = this.closest('dialog');
+
     // Outside the install window (another wrapper sits on top of ours now) it only passes through.
     if (owner && wrapper === own) focused.set(owner, this);
+
     return native.call(this, options);
   });
+
   HTMLElement.prototype.focus = own;
   queueMicrotask(() => {
     // Only our own: something else may have wrapped it since.
@@ -155,19 +166,26 @@ function watchFocus(): void {
  * named it itself. Development warns when there is no heading: a dialog without a name.
  */
 function name(element: HTMLDialogElement, id: string): void {
-  const own = (attribute: string) => element.hasAttribute(attribute) && element.getAttribute(`data-marmeon-${attribute}`) === null;
+  const own = (attribute: string) =>
+    element.hasAttribute(attribute) && element.getAttribute(`data-marmeon-${attribute}`) === null;
+
   if (!own('aria-labelledby') && !element.hasAttribute('aria-label')) {
     const heading = element.querySelector('h1, h2, h3');
+
     if (heading) {
       if (!heading.id) heading.id = `${id}-title`;
       element.setAttribute('aria-labelledby', heading.id);
       element.setAttribute('data-marmeon-aria-labelledby', '');
     } else if (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
-      console.warn(`[marmeon] The layer [${element.dataset.marmeonLayer}] has no heading (h1–h3) to name its dialog — add one, or wrap LayerDialog with an aria-label.`);
+      console.warn(
+        `[marmeon] The layer [${element.dataset.marmeonLayer}] has no heading (h1–h3) to name its dialog — add one, or wrap LayerDialog with an aria-label.`,
+      );
     }
   }
+
   if (!own('aria-describedby')) {
     const description = element.querySelector('[data-layer-description]');
+
     if (description) {
       if (!description.id) description.id = `${id}-description`;
       element.setAttribute('aria-describedby', description.id);

@@ -38,24 +38,32 @@ export class ScheduleWorker {
     const sleep = options.sleep ?? realSleep;
     // The minute of the start counts as ticked: a timer firing early must not tick it, or the next minute would be skipped.
     let last = minuteOf(this.#clock.now());
+
     while (!options.signal.aborted) {
       const now = this.#clock.now();
+
       await sleep(minuteOf(now) + MINUTE - now, options.signal);
       if (options.signal.aborted) break;
       const minute = minuteOf(this.#clock.now());
+
       // A timer that fired a little early: the same minute again — wait on.
       if (minute <= last) continue;
       last = minute;
       try {
         const runs = await this.#scheduler.tick(minute);
+
         for (const run of runs) {
           const done = run.done.finally(() => this.#running.delete(done));
+
           this.#running.add(done);
         }
+
         options.onTick?.(minute, runs);
       } catch (error) {
         // The cache is down, say: this minute is lost, the next one is tried again.
-        this.#logger.error('The scheduler could not tick', { exception: this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error)) });
+        this.#logger.error('The scheduler could not tick', {
+          exception: this.#redactor.text(error instanceof Error ? `${error.name}: ${error.message}` : String(error)),
+        });
       }
     }
   }
@@ -68,6 +76,7 @@ export class ScheduleWorker {
     if (this.#running.size === 0) return true;
     const ended = Promise.all(this.#running).then(() => true);
     const timer = new AbortController();
+
     try {
       return await Promise.race([ended, delay(seconds * 1000, false, { signal: timer.signal }).catch(() => false)]);
     } finally {

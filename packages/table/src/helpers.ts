@@ -11,14 +11,22 @@ export function normalizeOptions(label: string, options: unknown): { readonly va
   const values: string[] = [];
   const labels: string[] = [];
   const fail = () => new TypeError(`${label}: strings, or { value, label } objects, of 1 to 100 characters.`);
+
   if (!Array.isArray(options)) throw fail();
   for (const option of options as unknown[]) {
-    const value = typeof option === 'string' ? option : typeof option === 'object' && option !== null ? (option as FilterOption).value : undefined;
+    const value =
+      typeof option === 'string'
+        ? option
+        : typeof option === 'object' && option !== null
+          ? (option as FilterOption).value
+          : undefined;
     const text = typeof option === 'string' ? option : (option as FilterOption).label;
+
     if (typeof value !== 'string' || value.length === 0 || value.length > 100 || typeof text !== 'string') throw fail();
     values.push(value);
     labels.push(text);
   }
+
   return { values, labels };
 }
 

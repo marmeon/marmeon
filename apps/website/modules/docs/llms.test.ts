@@ -11,7 +11,9 @@ import { markdownParser } from './markdown.ts';
 let app: TestApp;
 beforeAll(async () => {
   // Without lines, whatever the repository pins: their /llms.txt section and files are checked in docs-lines*.test.ts.
-  app = await createTestApp(application, { env: { DOCS_LINES: '/nonexistent/lines', DOCS_LINE_PINS: '/nonexistent/docs-lines.json' } });
+  app = await createTestApp(application, {
+    env: { DOCS_LINES: '/nonexistent/lines', DOCS_LINE_PINS: '/nonexistent/docs-lines.json' },
+  });
 });
 
 const SECTIONS = docsConfig.sections;
@@ -27,7 +29,9 @@ describe('/llms.txt', () => {
     const text = response.body;
     expect(text.startsWith('# Marmeon\n\n> Marmeon is')).toBe(true);
     expect([...text.matchAll(/^## (.+)$/gm)].map((match) => match[1])).toEqual(SECTIONS.map((section) => section.title));
-    expect([...text.matchAll(/^- \[.*\]\((.+)\)$/gm)].map((match) => match[1])).toEqual(SLUGS.map((slug) => `http://localhost/docs/${slug}.md`));
+    expect([...text.matchAll(/^- \[.*\]\((.+)\)$/gm)].map((match) => match[1])).toEqual(
+      SLUGS.map((slug) => `http://localhost/docs/${slug}.md`),
+    );
     expect(text).toContain('- [Database: Getting Started]');
     expect(text).toContain('- [A Resource With Its Policy](http://localhost/docs/recipe-resource.md)');
     expect(text).toContain('- [A Public Page and Form](http://localhost/docs/recipe-public-form.md)');
@@ -36,16 +40,26 @@ describe('/llms.txt', () => {
   });
 
   it('links pages that answer as Markdown', async () => {
-    const urls = [...(await app.get('/llms.txt').assertOk()).body.matchAll(/^- \[.*\]\((.+)\)$/gm)].map((match) => new URL(match[1]!).pathname);
-    for (const path of urls) expect((await app.get(path).assertOk()).headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    const urls = [...(await app.get('/llms.txt').assertOk()).body.matchAll(/^- \[.*\]\((.+)\)$/gm)].map(
+      (match) => new URL(match[1]!).pathname,
+    );
+    for (const path of urls)
+      expect((await app.get(path).assertOk()).headers.get('content-type')).toBe('text/markdown; charset=utf-8');
   }, 60_000); // requests every page that llms.txt lists
 
   it('takes its origin from APP_URL, not from the request', async () => {
-    await expectOriginFromAppUrl('/llms.txt', (response) => /\((https[^)]*)\)/.exec(response.body)?.[1] ?? null, 'https://docs.example/docs/why-marmeon.md');
+    await expectOriginFromAppUrl(
+      '/llms.txt',
+      (response) => /\((https[^)]*)\)/.exec(response.body)?.[1] ?? null,
+      'https://docs.example/docs/why-marmeon.md',
+    );
   });
 
   it('leaves an empty section out and escapes brackets in a title', () => {
-    const text = llmsIndex('H\n', [{ title: 'Empty', pages: [] }, { title: 'S', pages: [{ title: 'A [b]', url: 'http://x/y.md' }] }]);
+    const text = llmsIndex('H\n', [
+      { title: 'Empty', pages: [] },
+      { title: 'S', pages: [{ title: 'A [b]', url: 'http://x/y.md' }] },
+    ]);
     expect(text).not.toContain('Empty');
     expect(text).toContain('- [A \\[b\\]](http://x/y.md)');
   });
@@ -86,7 +100,11 @@ describe('/llms-full.txt', () => {
   });
 
   it('takes its origin from APP_URL, not from the request', async () => {
-    await expectOriginFromAppUrl('/llms-full.txt', (response) => /^<!-- Source: (.*) -->$/m.exec(response.body)?.[1] ?? null, 'https://docs.example/docs/why-marmeon.md');
+    await expectOriginFromAppUrl(
+      '/llms-full.txt',
+      (response) => /^<!-- Source: (.*) -->$/m.exec(response.body)?.[1] ?? null,
+      'https://docs.example/docs/why-marmeon.md',
+    );
   });
 });
 

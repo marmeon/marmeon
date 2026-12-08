@@ -31,6 +31,7 @@ describe('a read-only query on SQLite', () => {
   const run = (sql: string, more: Partial<ReadOnlyQueryOptions> = {}) => queryReadOnlySqlite(file, sql, { ...options, ...more });
   const count = () => {
     const db = new DatabaseSync(file, { readOnly: true });
+
     try {
       return (db.prepare('select count(*) as n from users').get() as { n: number }).n;
     } finally {
@@ -41,6 +42,7 @@ describe('a read-only query on SQLite', () => {
 
   beforeAll(() => {
     const db = new DatabaseSync(file);
+
     db.exec(`
       pragma journal_mode = wal;
       create table users (id integer primary key, email text, password text);
@@ -85,22 +87,29 @@ describe('a read-only query on SQLite', () => {
 
   const refused = (sql: string) => {
     const result = run(sql);
+
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.kind).toBe('refused');
+
     return result.ok ? '' : result.error.message;
   };
 
-  it.each(['insert into users (email) values (1)', "update users set email = 'x'", 'delete from users', 'create table t (a)', 'drop table users', 'alter table users add column x'])(
-    'refuses %s',
-    (sql) => {
-      refused(sql);
-      expect(count()).toBe(2);
-    },
-  );
+  it.each([
+    'insert into users (email) values (1)',
+    "update users set email = 'x'",
+    'delete from users',
+    'create table t (a)',
+    'drop table users',
+    'alter table users add column x',
+  ])('refuses %s', (sql) => {
+    refused(sql);
+    expect(count()).toBe(2);
+  });
 
   it('withholds a table whatever the case its name is written in', () => {
     for (const query of ['select * from users', 'select * from USERS', 'select id from "Users"']) {
       const result = run(query, { withheld: new Set(['Users']) });
+
       expect(result.ok, query).toBe(false);
       if (!result.ok) expect(result.error.message).toContain('cannot be read');
     }
@@ -118,12 +127,14 @@ describe('a read-only query on SQLite', () => {
 
   it('refuses VACUUM INTO and writes no file', () => {
     const copy = join(directory, 'copy.db');
+
     expect(refused(`vacuum into '${copy}'`)).toBe('Only a single SELECT that returns columns can run here.');
     expect(existsSync(copy)).toBe(false);
   });
 
   it('refuses ATTACH DATABASE', () => {
     const other = join(directory, 'other.db');
+
     refused(`attach database '${other}' as o`);
     expect(existsSync(other)).toBe(false);
   });
@@ -132,7 +143,7 @@ describe('a read-only query on SQLite', () => {
     refused(sql);
   });
 
-  it("refuses load_extension() and fts3_tokenizer()", () => {
+  it('refuses load_extension() and fts3_tokenizer()', () => {
     refused("select load_extension('x')");
     refused("select fts3_tokenizer('simple')");
   });
@@ -182,12 +193,14 @@ describe('a read-only query on SQLite', () => {
 
   it('refuses the shadow tables of a text index with a secret column', () => {
     expect(refused('select note, secret_note from notebook')).toContain('notebook.secret_note');
-    for (const shadow of ['content', 'data', 'idx', 'docsize', 'config']) expect(refused(`select * from notebook_${shadow}`)).toContain(`notebook_${shadow}`);
+    for (const shadow of ['content', 'data', 'idx', 'docsize', 'config'])
+      expect(refused(`select * from notebook_${shadow}`)).toContain(`notebook_${shadow}`);
   });
 
   it('refuses a MATCH on an FTS4 index over a secret column, and its tables', () => {
     refused("select count(*) from f4 where f4 match 'tops*'");
-    for (const shadow of ['content', 'docsize', 'segments', 'segdir', 'stat']) expect(refused(`select * from f4_${shadow}`)).toContain(`f4_${shadow}`);
+    for (const shadow of ['content', 'docsize', 'segments', 'segdir', 'stat'])
+      expect(refused(`select * from f4_${shadow}`)).toContain(`f4_${shadow}`);
   });
 
   it('refuses a MATCH on an index whose content is a table with a secret column', () => {
@@ -195,17 +208,23 @@ describe('a read-only query on SQLite', () => {
     refused('select rowid from ext');
   });
 
-  it.each(['e_bracket', 'e_tick', 'e_double', 'e_bare'])('refuses a MATCH on %s, an index over a table with secrets however its name is quoted', (name) => {
-    refused(`select rowid from ${name} where ${name} match 'abc'`);
-  });
+  it.each(['e_bracket', 'e_tick', 'e_double', 'e_bare'])(
+    'refuses a MATCH on %s, an index over a table with secrets however its name is quoted',
+    (name) => {
+      refused(`select rowid from ${name} where ${name} match 'abc'`);
+    },
+  );
 
   it('reads the content= of the arguments, not one in the name of the table', () => {
     refused(`select rowid from "x content=notes" where "x content=notes" match 'abc'`);
   });
 
-  it.each(['e_view', 'e_plain_view', 'e_missing'])('withholds %s: a content= that is a view or names no table is not followed, even over harmless columns', (name) => {
-    refused(`select rowid from ${name} where ${name} match 'abc'`);
-  });
+  it.each(['e_view', 'e_plain_view', 'e_missing'])(
+    'withholds %s: a content= that is a view or names no table is not followed, even over harmless columns',
+    (name) => {
+      refused(`select rowid from ${name} where ${name} match 'abc'`);
+    },
+  );
 
   it('withholds an index whose content= is a table an FTS index keeps its text in', () => {
     refused("select rowid from viashadow where viashadow match 'topsecret'");
@@ -220,14 +239,23 @@ describe('a read-only query on SQLite', () => {
   });
 
   it('fails the row limit before it picks a driver', async () => {
-    const connections = new Connections({ connections: { default: { driver: 'pgsql', url: 'postgres://localhost/none' } }, root: directory, logger: silent });
-    expect(await readOnlyQuery(connections, 'default', 'select 1', { ...options, limit: 0 })).toMatchObject({ ok: false, error: { message: expect.stringContaining('row limit') } });
+    const connections = new Connections({
+      connections: { default: { driver: 'pgsql', url: 'postgres://localhost/none' } },
+      root: directory,
+      logger: silent,
+    });
+
+    expect(await readOnlyQuery(connections, 'default', 'select 1', { ...options, limit: 0 })).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining('row limit') },
+    });
     await connections.destroy();
   });
 
   it('withholds an index whose content= it cannot read', () => {
     const odd = join(directory, 'odd.db');
     const writer = new DatabaseSync(odd);
+
     writer.exec('create table users (id integer primary key, password text)');
     writer.exec('create virtual table e using fts5(password, content=)');
     writer.close();
@@ -235,7 +263,10 @@ describe('a read-only query on SQLite', () => {
   });
 
   it('reads a text index without a secret column', () => {
-    expect(run("select title, body from docs where docs match 'hello'")).toMatchObject({ ok: true, value: { rows: [['hello', 'world']] } });
+    expect(run("select title, body from docs where docs match 'hello'")).toMatchObject({
+      ok: true,
+      value: { rows: [['hello', 'world']] },
+    });
     expect(run('select * from docs')).toMatchObject({ ok: true });
   });
 
@@ -248,7 +279,10 @@ describe('a read-only query on SQLite', () => {
   it('reads a database with a table of 150 columns', () => {
     const wide = join(directory, 'wide.db');
     const writer = new DatabaseSync(wide);
-    writer.exec(`create table users (id integer primary key, password text, ${Array.from({ length: 150 }, (_, i) => `c${i} integer`).join(', ')})`);
+
+    writer.exec(
+      `create table users (id integer primary key, password text, ${Array.from({ length: 150 }, (_, i) => `c${i} integer`).join(', ')})`,
+    );
     writer.exec('insert into users (id, c149) values (1, 7)');
     writer.close();
     expect(queryReadOnlySqlite(wide, 'select 1', options)).toMatchObject({ ok: true });
@@ -258,21 +292,33 @@ describe('a read-only query on SQLite', () => {
   it('works on a database with a rollback journal, and always ends its transaction', () => {
     const journal = join(directory, 'journal.db');
     const writer = new DatabaseSync(journal);
-    writer.exec('create table users (id integer primary key, password text, email text); insert into users (email) values (\'a\')');
+
+    writer.exec("create table users (id integer primary key, password text, email text); insert into users (email) values ('a')");
     const writes = () => {
       // An open read transaction would hold the shared lock and make this wait out its timeout.
       const other = new DatabaseSync(journal, { timeout: 100 });
+
       try {
         other.exec('begin exclusive; rollback');
       } finally {
         other.close();
       }
     };
-    expect(queryReadOnlySqlite(journal, 'select email from users', options)).toMatchObject({ ok: true, value: { rows: [['a']] } });
+
+    expect(queryReadOnlySqlite(journal, 'select email from users', options)).toMatchObject({
+      ok: true,
+      value: { rows: [['a']] },
+    });
     writes();
-    expect(queryReadOnlySqlite(journal, 'select password from users', options)).toMatchObject({ ok: false, error: { kind: 'refused' } });
+    expect(queryReadOnlySqlite(journal, 'select password from users', options)).toMatchObject({
+      ok: false,
+      error: { kind: 'refused' },
+    });
     writes();
-    expect(queryReadOnlySqlite(journal, 'select 1; delete from users', options)).toMatchObject({ ok: false, error: { kind: 'refused' } });
+    expect(queryReadOnlySqlite(journal, 'select 1; delete from users', options)).toMatchObject({
+      ok: false,
+      error: { kind: 'refused' },
+    });
     writes();
     expect(queryReadOnlySqlite(journal, 'select * from', options)).toMatchObject({ ok: false, error: { kind: 'failed' } });
     writes();
@@ -281,10 +327,12 @@ describe('a read-only query on SQLite', () => {
 
   it('fails, and does not throw, for a file that is no database or one that is locked', () => {
     const garbage = join(directory, 'garbage.db');
+
     writeFileSync(garbage, 'this is not a database'.repeat(100));
     expect(queryReadOnlySqlite(garbage, 'select 1', options)).toMatchObject({ ok: false, error: { kind: 'failed' } });
     const locked = join(directory, 'locked.db');
     const writer = new DatabaseSync(locked);
+
     writer.exec('create table users (id, password); begin exclusive');
     try {
       expect(queryReadOnlySqlite(locked, 'select 1', options)).toMatchObject({ ok: false, error: { kind: 'failed' } });
@@ -295,21 +343,50 @@ describe('a read-only query on SQLite', () => {
 
   it('reads the columns that are not secret', () => {
     const result = run('select id, email from users order by id');
-    expect(result).toMatchObject({ ok: true, value: { rows: [[1, 'a@example.test'], [2, 'b@example.test']], truncated: false, cut: 0 } });
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        rows: [
+          [1, 'a@example.test'],
+          [2, 'b@example.test'],
+        ],
+        truncated: false,
+        cut: 0,
+      },
+    });
   });
 
   it('answers a join, a recursive CTE, an aggregate and VALUES', () => {
-    expect(run('select u.email, n.body from users u join notes n on n.id = u.id order by u.id')).toMatchObject({ ok: true, value: { rows: [['a@example.test', 'x'], ['b@example.test', 'y']] } });
-    expect(run('with recursive c(n) as (select 1 union all select n + 1 from c where n < 5) select sum(n) from c')).toMatchObject({ ok: true, value: { rows: [[15]] } });
+    expect(run('select u.email, n.body from users u join notes n on n.id = u.id order by u.id')).toMatchObject({
+      ok: true,
+      value: {
+        rows: [
+          ['a@example.test', 'x'],
+          ['b@example.test', 'y'],
+        ],
+      },
+    });
+    expect(run('with recursive c(n) as (select 1 union all select n + 1 from c where n < 5) select sum(n) from c')).toMatchObject(
+      { ok: true, value: { rows: [[15]] } },
+    );
     expect(run('select count(*), max(id) from users')).toMatchObject({ ok: true, value: { rows: [[2, 2]] } });
     expect(run('values (1)')).toMatchObject({ ok: true, value: { rows: [[1]] } });
   });
 
   it('keeps two columns of one name apart, and says the declared types', () => {
     const result = run('select u.id, n.id, u.email from users u join notes n on n.id = u.id order by u.id limit 1');
+
     expect(result).toMatchObject({
       ok: true,
-      value: { columns: [{ name: 'id', type: 'INTEGER' }, { name: 'id', type: 'INTEGER' }, { name: 'email', type: 'TEXT' }], rows: [[1, 1, 'a@example.test']] },
+      value: {
+        columns: [
+          { name: 'id', type: 'INTEGER' },
+          { name: 'id', type: 'INTEGER' },
+          { name: 'email', type: 'TEXT' },
+        ],
+        rows: [[1, 1, 'a@example.test']],
+      },
     });
   });
 
@@ -329,7 +406,11 @@ describe('a read-only query on SQLite', () => {
 
   it('stops once the rows weigh 4 MiB as JSON, with truncated, instead of holding all of a wide result', () => {
     const wide = 'hex(zeroblob(2048))';
-    const result = run(`with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000) select i, ${wide}, ${wide}, ${wide} from n`, { limit: 1000 });
+    const result = run(
+      `with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000) select i, ${wide}, ${wide}, ${wide} from n`,
+      { limit: 1000 },
+    );
+
     if (!result.ok) throw new Error(result.error.message);
     expect(result.value.truncated).toBe(true);
     expect(result.value.rows.length).toBeGreaterThan(100);
@@ -337,16 +418,20 @@ describe('a read-only query on SQLite', () => {
     expect(JSON.stringify(result.value.rows).length).toBeLessThanOrEqual(4 * 1024 * 1024 + result.value.rows.length * 2);
     // A single row past the cap is still answered.
     const first = run(`select ${Array.from({ length: 300 }, () => wide).join(', ')}`);
+
     expect(first).toMatchObject({ ok: true, value: { truncated: false } });
   });
 
   it('cuts long text, marks bytes and masks what the redactor knows', () => {
     const token = ['ghp_', 'a'.repeat(36)].join('');
+
     expect(redactor.text(token)).not.toContain(token);
     const result = run(`select '${'x'.repeat(10_000)}', x'0102', '${token}', 9007199254740993, 42`);
+
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const [long, bytes, masked, big, small] = result.value.rows[0] as [string, string, string, string, number];
+
     expect(long).toHaveLength(4096);
     expect(result.value.cut).toBe(1);
     expect(bytes).toBe('[binary 2 bytes]');
@@ -364,6 +449,7 @@ describe('a read-only query on SQLite', () => {
 
   it('refuses a database that does not exist and creates nothing', () => {
     const missing = join(directory, 'missing.db');
+
     expect(queryReadOnlySqlite(missing, 'select 1', options)).toMatchObject({ ok: false, error: { kind: 'failed' } });
     expect(existsSync(missing)).toBe(false);
   });
@@ -378,20 +464,47 @@ describe('a read-only query on SQLite', () => {
 
   describe('through the connections', () => {
     it('opens the file of a connection by its name, relative to the app root', async () => {
-      const connections = new Connections({ connections: { default: { driver: 'sqlite', database: 'app.db' } }, root: directory, logger: silent });
-      expect(await readOnlyQuery(connections, 'default', 'select email from users where id = 1', options)).toMatchObject({ ok: true, value: { rows: [['a@example.test']] } });
-      expect(await readOnlyQuery(connections, 'default', 'select * from users', options)).toMatchObject({ ok: false, error: { kind: 'refused' } });
-      expect(await readOnlyQuery(connections, 'other', 'select 1', options)).toMatchObject({ ok: false, error: { kind: 'failed' } });
+      const connections = new Connections({
+        connections: { default: { driver: 'sqlite', database: 'app.db' } },
+        root: directory,
+        logger: silent,
+      });
+
+      expect(await readOnlyQuery(connections, 'default', 'select email from users where id = 1', options)).toMatchObject({
+        ok: true,
+        value: { rows: [['a@example.test']] },
+      });
+      expect(await readOnlyQuery(connections, 'default', 'select * from users', options)).toMatchObject({
+        ok: false,
+        error: { kind: 'refused' },
+      });
+      expect(await readOnlyQuery(connections, 'other', 'select 1', options)).toMatchObject({
+        ok: false,
+        error: { kind: 'failed' },
+      });
       await connections.destroy();
     });
 
     it('refuses an in-memory connection and fails a Postgres one it cannot yet run', async () => {
-      const memory = new Connections({ connections: { default: { driver: 'sqlite', database: ':memory:' } }, root: directory, logger: silent });
-      expect(await readOnlyQuery(memory, 'default', 'select 1', options)).toMatchObject({ ok: false, error: { kind: 'refused' } });
+      const memory = new Connections({
+        connections: { default: { driver: 'sqlite', database: ':memory:' } },
+        root: directory,
+        logger: silent,
+      });
+
+      expect(await readOnlyQuery(memory, 'default', 'select 1', options)).toMatchObject({
+        ok: false,
+        error: { kind: 'refused' },
+      });
       await memory.destroy();
       // Port 1 answers nobody: the Postgres driver is picked, and it fails to connect without a word about the host.
-      const pgsql = new Connections({ connections: { default: { driver: 'pgsql', url: 'postgres://user:pw@127.0.0.1:1/none' } }, root: directory, logger: silent });
+      const pgsql = new Connections({
+        connections: { default: { driver: 'pgsql', url: 'postgres://user:pw@127.0.0.1:1/none' } },
+        root: directory,
+        logger: silent,
+      });
       const result = await readOnlyQuery(pgsql, 'default', 'select 1', options);
+
       expect(result).toMatchObject({ ok: false, error: { kind: 'failed' } });
       expect(JSON.stringify(result)).not.toContain('127.0.0.1');
       await pgsql.destroy();

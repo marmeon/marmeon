@@ -44,15 +44,25 @@ describe('response copies per request', () => {
     const guest = app.withCookie('marmeon_session', failed.cookie('marmeon_session')!);
     expect(await copies(() => guest.navigating().get('/login').assertOk())).toBe(0);
     let document: Awaited<ReturnType<TestApp['get']>> | undefined;
-    expect(await copies(async () => (document = await guest.get('/login', { headers: { accept: 'text/html' } }).assertOk()))).toBe(0);
-    for (const header of ['content-security-policy', 'x-frame-options', 'content-language', 'x-request-id']) expect(document!.headers.get(header)).toBeTruthy();
+    expect(
+      await copies(async () => (document = await guest.get('/login', { headers: { accept: 'text/html' } }).assertOk())),
+    ).toBe(0);
+    for (const header of ['content-security-policy', 'x-frame-options', 'content-language', 'x-request-id'])
+      expect(document!.headers.get(header)).toBeTruthy();
     expect(document!.headers.getSetCookie().length).toBeGreaterThan(0);
   });
 
   it('none for a signed-in page (no-store) and for the redirects of signing in and out', async () => {
     await app.factory(UserFactory).create({ email: 'ada@example.com' });
     let login: Awaited<ReturnType<TestApp['post']>> | undefined;
-    expect(await copies(async () => (login = await app.post('/login', { form: { email: 'ada@example.com', password: 'password' }, headers: referer }).assertRedirect()))).toBe(0);
+    expect(
+      await copies(
+        async () =>
+          (login = await app
+            .post('/login', { form: { email: 'ada@example.com', password: 'password' }, headers: referer })
+            .assertRedirect()),
+      ),
+    ).toBe(0);
     const ada = app.withCookie('marmeon_session', login!.cookie('marmeon_session')!);
     let people: Awaited<ReturnType<TestApp['get']>> | undefined;
     expect(await copies(async () => (people = await ada.navigating().get('/people').assertOk()))).toBe(0);

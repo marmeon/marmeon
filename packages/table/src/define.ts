@@ -1,5 +1,13 @@
 import type { AbilityOf, PolicyClass, ResourcelessAbility, ResourceOf } from '@marmeon/auth';
-import type { ColumnReference, Database, ReferencedType, RelationName, Relations, SecretReference, SelectQuery } from '@marmeon/database';
+import type {
+  ColumnReference,
+  Database,
+  ReferencedType,
+  RelationName,
+  Relations,
+  SecretReference,
+  SelectQuery,
+} from '@marmeon/database';
 import type { ClassResolver, HttpContext, InferInput, InferOutput, JoinNames, StandardSchemaV1 } from '@marmeon/router';
 import type { Rule } from '@marmeon/validation';
 import type { Translator } from '@marmeon/core';
@@ -53,9 +61,13 @@ export type CheckRowAbility<P, K extends string> = string extends K
 
 function visibility(args: readonly unknown[], where: string): TableVisibility {
   const [first, second] = args;
-  if (typeof first === 'function' && typeof second === 'string') return { kind: 'policy', policy: first as PolicyClass, ability: second };
+
+  if (typeof first === 'function' && typeof second === 'string')
+    return { kind: 'policy', policy: first as PolicyClass, ability: second };
   if (typeof first === 'function' && second === undefined) return { kind: 'check', check: first as TableVisibilityCheck };
-  throw new TypeError(`${where}.visible() takes a policy and one of its abilities — visible(MemberPolicy, 'viewEmails') — or a check, visible((ctx) => …).`);
+  throw new TypeError(
+    `${where}.visible() takes a policy and one of its abilities — visible(MemberPolicy, 'viewEmails') — or a check, visible((ctx) => …).`,
+  );
 }
 
 // --- Columns ---------------------------------------------------------------------------------------------------------------
@@ -64,7 +76,13 @@ function visibility(args: readonly unknown[], where: string): TableVisibility {
  * A column of a table — built by {@link column}. `R` is the column it reads (`'name'`, `'users.created_at'`); its name in URLs and
  * props is its key in `columns` (an alias — the database column never leaves the server).
  */
-export class ColumnDefinition<R extends string = string, S extends boolean = boolean, Q extends boolean = boolean, V extends boolean = boolean, E extends boolean = boolean> {
+export class ColumnDefinition<
+  R extends string = string,
+  S extends boolean = boolean,
+  Q extends boolean = boolean,
+  V extends boolean = boolean,
+  E extends boolean = boolean,
+> {
   declare readonly '~sortable': S;
   declare readonly '~searchable': Q;
   /** `true` once `visible(…)` decides: the column may be missing — optional in the row's type. */
@@ -84,10 +102,20 @@ export class ColumnDefinition<R extends string = string, S extends boolean = boo
   readonly isExportOnly: boolean;
 
   /** @internal */
-  constructor(ref: R, options: { sortable?: boolean; searchable?: boolean; label?: string | ((t: TableText) => string) | null; visibility?: TableVisibility | undefined; exportOnly?: boolean } = {}) {
+  constructor(
+    ref: R,
+    options: {
+      sortable?: boolean;
+      searchable?: boolean;
+      label?: string | ((t: TableText) => string) | null;
+      visibility?: TableVisibility | undefined;
+      exportOnly?: boolean;
+    } = {},
+  ) {
     if (typeof ref !== 'string' || !/^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)?$/.test(ref)) {
       throw new TypeError(`column(${JSON.stringify(ref)}): a column of the query, as "name" or "table.name".`);
     }
+
     this.ref = ref;
     this.isSortable = options.sortable ?? false;
     this.isSearchable = options.searchable ?? false;
@@ -95,7 +123,9 @@ export class ColumnDefinition<R extends string = string, S extends boolean = boo
     this.visibility = options.visibility;
     this.isExportOnly = options.exportOnly ?? false;
     if (this.isExportOnly && (this.isSortable || this.isSearchable)) {
-      throw new TypeError(`column('${ref}').exportOnly(): a column only the file has is on no page — it cannot be sortable() or searchable().`);
+      throw new TypeError(
+        `column('${ref}').exportOnly(): a column only the file has is on no page — it cannot be sortable() or searchable().`,
+      );
     }
   }
 
@@ -125,7 +155,9 @@ export class ColumnDefinition<R extends string = string, S extends boolean = boo
    * without one. See [columns](docs/tables.md#columns).
    */
   label(text: string | ((t: TableText) => string)): ColumnDefinition<R, S, Q, V, E> {
-    if (typeof text !== 'string' && typeof text !== 'function') throw new TypeError(`column('${this.ref}').label(…): a text, or a function of the translator.`);
+    if (typeof text !== 'string' && typeof text !== 'function')
+      throw new TypeError(`column('${this.ref}').label(…): a text, or a function of the translator.`);
+
     return new ColumnDefinition(this.ref, { ...this.#options(), label: text });
   }
 
@@ -133,14 +165,23 @@ export class ColumnDefinition<R extends string = string, S extends boolean = boo
    * Shows the column only when the policy says so — or the check: otherwise it is not selected (not in the SQL), not in the props, the
    * devtools, a cursor or an export, and sorting or searching by it is refused (400). In the row's type it becomes optional.
    */
-  visible<P extends object, const K extends string>(policy: PolicyClass<P>, ability: CheckRequestAbility<P, K>): ColumnDefinition<R, S, Q, true, E>;
+  visible<P extends object, const K extends string>(
+    policy: PolicyClass<P>,
+    ability: CheckRequestAbility<P, K>,
+  ): ColumnDefinition<R, S, Q, true, E>;
   visible(check: TableVisibilityCheck): ColumnDefinition<R, S, Q, true, E>;
   visible(...args: unknown[]): ColumnDefinition<R, S, Q, true, E> {
     return new ColumnDefinition(this.ref, { ...this.#options(), visibility: visibility(args, `column('${this.ref}')`) });
   }
 
   #options() {
-    return { sortable: this.isSortable, searchable: this.isSearchable, label: this.text, visibility: this.visibility, exportOnly: this.isExportOnly };
+    return {
+      sortable: this.isSortable,
+      searchable: this.isSearchable,
+      label: this.text,
+      visibility: this.visibility,
+      exportOnly: this.isExportOnly,
+    };
   }
 }
 
@@ -167,7 +208,12 @@ export type FilterOptions<O extends string = string> = readonly (O | FilterOptio
 export type FilterOptionsSource = (resolve: ClassResolver, ctx: any) => FilterOptions | Promise<FilterOptions>;
 
 /** A filter of the table — its key in `filters` is its name in the URL (`?filter[role]=admin`). */
-export class Filter<R extends string = string, T extends 'select' | 'dateRange' | 'has' = 'select' | 'dateRange' | 'has', O extends string = string, C extends string = string> {
+export class Filter<
+  R extends string = string,
+  T extends 'select' | 'dateRange' | 'has' = 'select' | 'dateRange' | 'has',
+  O extends string = string,
+  C extends string = string,
+> {
   readonly ref: R;
   readonly type: T;
   /** The values it allows — none for a date range, and none here when the options are computed for each request. */
@@ -184,12 +230,17 @@ export class Filter<R extends string = string, T extends 'select' | 'dateRange' 
   /** @internal */
   constructor(ref: R, type: T, options: FilterOptions<O> | FilterOptionsSource, visibility?: TableVisibility, column?: C) {
     const pattern = type === 'has' ? /^[A-Za-z_]\w*$/ : /^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)?$/;
+
     if (typeof ref !== 'string' || !pattern.test(ref)) {
-      throw new TypeError(`filter.${type}(${JSON.stringify(ref)}): ${type === 'has' ? 'a relation of the query\'s table' : 'a column of the query'}.`);
+      throw new TypeError(
+        `filter.${type}(${JSON.stringify(ref)}): ${type === 'has' ? "a relation of the query's table" : 'a column of the query'}.`,
+      );
     }
+
     if (column !== undefined && (type !== 'has' || typeof column !== 'string' || !/^[A-Za-z_]\w*$/.test(column))) {
       throw new TypeError(`filter.${type}('${ref}'): "column" is a column of the related table, for filter.has() only.`);
     }
+
     this.ref = ref;
     this.type = type;
     this.visibility = visibility;
@@ -204,6 +255,7 @@ export class Filter<R extends string = string, T extends 'select' | 'dateRange' 
       this.source = undefined;
     } else {
       const given = normalizeOptions(`filter.${type}('${ref}', options)`, options);
+
       if (given.values.length === 0) throw new TypeError(`filter.${type}('${ref}', options): one or more options.`);
       this.options = given.values as O[];
       this.labels = given.labels;
@@ -212,10 +264,20 @@ export class Filter<R extends string = string, T extends 'select' | 'dateRange' 
   }
 
   /** Offers the filter only when the policy (or the check) says so — otherwise using it is refused (400). */
-  visible<P extends object, const K extends string>(policy: PolicyClass<P>, ability: CheckRequestAbility<P, K>): Filter<R, T, O, C>;
+  visible<P extends object, const K extends string>(
+    policy: PolicyClass<P>,
+    ability: CheckRequestAbility<P, K>,
+  ): Filter<R, T, O, C>;
   visible(check: TableVisibilityCheck): Filter<R, T, O, C>;
   visible(...args: unknown[]): Filter<R, T, O, C> {
-    const copy = new Filter<R, T, O, C>(this.ref, this.type, this.source ?? this.#given(), visibility(args, `filter.${this.type}('${this.ref}')`), this.column);
+    const copy = new Filter<R, T, O, C>(
+      this.ref,
+      this.type,
+      this.source ?? this.#given(),
+      visibility(args, `filter.${this.type}('${this.ref}')`),
+      this.column,
+    );
+
     return copy;
   }
 
@@ -225,7 +287,10 @@ export class Filter<R extends string = string, T extends 'select' | 'dateRange' 
 }
 
 /** One of `options`: `?filter[role]=admin` → `role = 'admin'`. Anything else is a 400. */
-function selectFilter<const R extends string, const O extends string>(ref: R, options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]]): Filter<R, 'select', O>;
+function selectFilter<const R extends string, const O extends string>(
+  ref: R,
+  options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]],
+): Filter<R, 'select', O>;
 /** One of the options `options` computes for the request (`(resolve, ctx) => […]`): any other value is a 400. */
 function selectFilter<const R extends string>(ref: R, options: FilterOptionsSource): Filter<R, 'select', string>;
 function selectFilter(ref: string, options: FilterOptions | FilterOptionsSource): Filter<string, 'select', string> {
@@ -237,11 +302,26 @@ function selectFilter(ref: string, options: FilterOptions | FilterOptionsSource)
  * is a relation of the query's table and `column` one of the related table's (both checked against the schema); the value must be one
  * of `options` (a list, or a function computing it for the request), so the URL never reaches a related row the request may not choose.
  */
-function hasFilter<const R extends string, const O extends string>(relation: R, options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]]): Filter<R, 'has', O, 'id'>;
-function hasFilter<const R extends string, const O extends string, const C extends string>(relation: R, options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]], settings: { readonly column: C }): Filter<R, 'has', O, C>;
+function hasFilter<const R extends string, const O extends string>(
+  relation: R,
+  options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]],
+): Filter<R, 'has', O, 'id'>;
+function hasFilter<const R extends string, const O extends string, const C extends string>(
+  relation: R,
+  options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]],
+  settings: { readonly column: C },
+): Filter<R, 'has', O, C>;
 function hasFilter<const R extends string>(relation: R, options: FilterOptionsSource): Filter<R, 'has', string, 'id'>;
-function hasFilter<const R extends string, const C extends string>(relation: R, options: FilterOptionsSource, settings: { readonly column: C }): Filter<R, 'has', string, C>;
-function hasFilter(relation: string, options: FilterOptions | FilterOptionsSource, settings: { readonly column?: string } = {}): Filter<string, 'has', string, string> {
+function hasFilter<const R extends string, const C extends string>(
+  relation: R,
+  options: FilterOptionsSource,
+  settings: { readonly column: C },
+): Filter<R, 'has', string, C>;
+function hasFilter(
+  relation: string,
+  options: FilterOptions | FilterOptionsSource,
+  settings: { readonly column?: string } = {},
+): Filter<string, 'has', string, string> {
   return new Filter(relation, 'has', options, undefined, settings.column);
 }
 
@@ -261,13 +341,21 @@ export const filter = {
 export type RowActionClass<R = any, C = any> = new (...args: any[]) => { handle(row: R, ctx: C, input: any): unknown };
 
 /** A bulk action's class: `handle(rows, ctx)` — the rows the user may act on, never more than the action's `max`. */
-export type BulkActionClass<R = any, C = any> = new (...args: any[]) => { handle(rows: readonly R[], ctx: C, input: any): unknown };
+export type BulkActionClass<R = any, C = any> = new (...args: any[]) => {
+  handle(rows: readonly R[], ctx: C, input: any): unknown;
+};
 
 /** The schema of an action's input — or a function that builds it per request (its `resolve` and the request's `ctx`), for rules like `exists`. */
-export type ActionInputSource<S extends StandardSchemaV1 = StandardSchemaV1> = S | ((resolve: ClassResolver, ctx: any) => S | Promise<S>);
+export type ActionInputSource<S extends StandardSchemaV1 = StandardSchemaV1> =
+  | S
+  | ((resolve: ClassResolver, ctx: any) => S | Promise<S>);
 
 /** What an action's input schema is, whether given as a schema or as a function building one. */
-export type InputSchemaOf<I> = (I extends StandardSchemaV1 ? I : I extends (...args: any[]) => infer R ? Awaited<R> : never) extends infer S extends StandardSchemaV1 ? S : never;
+export type InputSchemaOf<I> = (
+  I extends StandardSchemaV1 ? I : I extends (...args: any[]) => infer R ? Awaited<R> : never
+) extends infer S extends StandardSchemaV1
+  ? S
+  : never;
 
 interface ActionOptions {
   readonly authorization?: RowAuthorization | undefined;
@@ -278,11 +366,19 @@ interface ActionOptions {
 }
 
 function checkInput(source: unknown, where: string): void {
-  if (!isSchema(source) && typeof source !== 'function') throw new TypeError(`${where}.input(…): a Standard Schema (rules of @marmeon/validation, Valibot, Zod …) or a function that builds one.`);
+  if (!isSchema(source) && typeof source !== 'function')
+    throw new TypeError(
+      `${where}.input(…): a Standard Schema (rules of @marmeon/validation, Valibot, Zod …) or a function that builds one.`,
+    );
 }
 
 /** A row action — built by {@link action}. */
-export class RowAction<H extends RowActionClass = RowActionClass, P = unknown, K extends string = string, S extends StandardSchemaV1 = never> {
+export class RowAction<
+  H extends RowActionClass = RowActionClass,
+  P = unknown,
+  K extends string = string,
+  S extends StandardSchemaV1 = never,
+> {
   declare readonly '~policy': P;
   declare readonly '~ability': K;
   declare readonly '~input': S;
@@ -298,7 +394,8 @@ export class RowAction<H extends RowActionClass = RowActionClass, P = unknown, K
 
   /** @internal */
   constructor(handler: H, options: ActionOptions = {}) {
-    if (typeof handler !== 'function' || typeof handler.prototype?.handle !== 'function') throw new TypeError('action(Handler): a class with handle(row, ctx).');
+    if (typeof handler !== 'function' || typeof handler.prototype?.handle !== 'function')
+      throw new TypeError('action(Handler): a class with handle(row, ctx).');
     this.handler = handler;
     this.authorization = options.authorization;
     this.visibility = options.visibility;
@@ -310,12 +407,18 @@ export class RowAction<H extends RowActionClass = RowActionClass, P = unknown, K
    * The policy decides per row: `authorize(MemberPolicy, 'deactivate')` asks `deactivate(user, row)` for each row — on the page (the
    * row's `can.deactivate`, all rows of the page at once) and again when the action runs (a 403 when it says no).
    */
-  authorize<P2 extends object, const K2 extends string>(policy: PolicyClass<P2>, ability: CheckRowAbility<P2, K2>): RowAction<H, P2, K2, S> {
+  authorize<P2 extends object, const K2 extends string>(
+    policy: PolicyClass<P2>,
+    ability: CheckRowAbility<P2, K2>,
+  ): RowAction<H, P2, K2, S> {
     return new RowAction(this.handler, { ...this.#options(), authorization: { policy, ability } });
   }
 
   /** Offers the action only when the policy (or the check) says so, for the whole request — hidden, it is not in the props and its endpoint answers 403. */
-  visible<P2 extends object, const K2 extends string>(policy: PolicyClass<P2>, ability: CheckRequestAbility<P2, K2>): RowAction<H, P, K, S>;
+  visible<P2 extends object, const K2 extends string>(
+    policy: PolicyClass<P2>,
+    ability: CheckRequestAbility<P2, K2>,
+  ): RowAction<H, P, K, S>;
   visible(check: TableVisibilityCheck): RowAction<H, P, K, S>;
   visible(...args: unknown[]): RowAction<H, P, K, S> {
     return new RowAction(this.handler, { ...this.#options(), visibility: visibility(args, 'action(…)') });
@@ -333,6 +436,7 @@ export class RowAction<H extends RowActionClass = RowActionClass, P = unknown, K
    */
   input<I extends ActionInputSource>(schema: I): RowAction<H, P, K, InputSchemaOf<I>> {
     checkInput(schema, 'action(…)');
+
     return new RowAction(this.handler, { ...this.#options(), input: schema });
   }
 
@@ -350,7 +454,12 @@ export function action<H extends RowActionClass>(handler: H): RowAction<H, unkno
 export const DEFAULT_BULK_MAX = 1000;
 
 /** A bulk action — built by {@link bulk}. */
-export class BulkAction<H extends BulkActionClass = BulkActionClass, P = unknown, K extends string = string, S extends StandardSchemaV1 = never> {
+export class BulkAction<
+  H extends BulkActionClass = BulkActionClass,
+  P = unknown,
+  K extends string = string,
+  S extends StandardSchemaV1 = never,
+> {
   declare readonly '~policy': P;
   declare readonly '~ability': K;
   declare readonly '~input': S;
@@ -368,8 +477,10 @@ export class BulkAction<H extends BulkActionClass = BulkActionClass, P = unknown
 
   /** @internal */
   constructor(handler: H, options: ActionOptions = {}) {
-    if (typeof handler !== 'function' || typeof handler.prototype?.handle !== 'function') throw new TypeError('bulk(Handler): a class with handle(rows, ctx).');
+    if (typeof handler !== 'function' || typeof handler.prototype?.handle !== 'function')
+      throw new TypeError('bulk(Handler): a class with handle(rows, ctx).');
     const max = options.max ?? DEFAULT_BULK_MAX;
+
     if (!Number.isSafeInteger(max) || max < 1) throw new RangeError(`bulk(…).max(${max}): a whole number ≥ 1.`);
     this.handler = handler;
     this.authorization = options.authorization;
@@ -380,12 +491,18 @@ export class BulkAction<H extends BulkActionClass = BulkActionClass, P = unknown
   }
 
   /** The policy decides per row: rows it refuses are left out — and counted (`skipped` in the answer). */
-  authorize<P2 extends object, const K2 extends string>(policy: PolicyClass<P2>, ability: CheckRowAbility<P2, K2>): BulkAction<H, P2, K2, S> {
+  authorize<P2 extends object, const K2 extends string>(
+    policy: PolicyClass<P2>,
+    ability: CheckRowAbility<P2, K2>,
+  ): BulkAction<H, P2, K2, S> {
     return new BulkAction(this.handler, { ...this.#options(), authorization: { policy, ability } });
   }
 
   /** Offers the bulk action only when the policy (or the check) says so — hidden, its endpoint answers 403. */
-  visible<P2 extends object, const K2 extends string>(policy: PolicyClass<P2>, ability: CheckRequestAbility<P2, K2>): BulkAction<H, P, K, S>;
+  visible<P2 extends object, const K2 extends string>(
+    policy: PolicyClass<P2>,
+    ability: CheckRequestAbility<P2, K2>,
+  ): BulkAction<H, P, K, S>;
   visible(check: TableVisibilityCheck): BulkAction<H, P, K, S>;
   visible(...args: unknown[]): BulkAction<H, P, K, S> {
     return new BulkAction(this.handler, { ...this.#options(), visibility: visibility(args, 'bulk(…)') });
@@ -407,11 +524,18 @@ export class BulkAction<H extends BulkActionClass = BulkActionClass, P = unknown
    */
   input<I extends ActionInputSource>(schema: I): BulkAction<H, P, K, InputSchemaOf<I>> {
     checkInput(schema, 'bulk(…)');
+
     return new BulkAction(this.handler, { ...this.#options(), input: schema });
   }
 
   #options(): ActionOptions {
-    return { authorization: this.authorization, visibility: this.visibility, confirm: this.confirms, max: this.limit, input: this.inputSource };
+    return {
+      authorization: this.authorization,
+      visibility: this.visibility,
+      confirm: this.confirms,
+      max: this.limit,
+      input: this.inputSource,
+    };
   }
 }
 
@@ -448,13 +572,21 @@ export const DEFAULT_EXPORT_MAX = 10_000;
  * What an export's `delimiter(…)` function decides from: the request's `ctx`, the resolver, and the request's translator (`undefined`
  * without `@marmeon/i18n`) — `(ctx, resolve, translator) => (translator?.locale === 'de' ? ';' : ',')`.
  */
-export type TableDelimiterChoice = (ctx: any, resolve: ClassResolver, translator: Translator | undefined) => CsvDelimiter | Promise<CsvDelimiter>;
+export type TableDelimiterChoice = (
+  ctx: any,
+  resolve: ClassResolver,
+  translator: Translator | undefined,
+) => CsvDelimiter | Promise<CsvDelimiter>;
 
 /**
  * What an export's `filename(…)` function decides from: the request's `ctx`, the resolver (`resolve(Clock)` for the app's day) and the
  * request's translator (`undefined` without `@marmeon/i18n`) — the name without its extension.
  */
-export type TableFilenameChoice = (ctx: any, resolve: ClassResolver, translator: Translator | undefined) => string | Promise<string>;
+export type TableFilenameChoice = (
+  ctx: any,
+  resolve: ClassResolver,
+  translator: Translator | undefined,
+) => string | Promise<string>;
 
 /** An export — built by {@link exportCsv}. `N` is the column names its `columns()` chose (`never` without). */
 export class TableExport<N extends string = never> {
@@ -474,7 +606,14 @@ export class TableExport<N extends string = never> {
   readonly chosen: readonly string[] | undefined;
 
   /** @internal */
-  constructor(visibility?: TableVisibility, max: number = DEFAULT_EXPORT_MAX, recorder?: ExportRecorderClass, separator: CsvDelimiter | TableDelimiterChoice = ',', stem?: string | TableFilenameChoice, chosen?: readonly string[]) {
+  constructor(
+    visibility?: TableVisibility,
+    max: number = DEFAULT_EXPORT_MAX,
+    recorder?: ExportRecorderClass,
+    separator: CsvDelimiter | TableDelimiterChoice = ',',
+    stem?: string | TableFilenameChoice,
+    chosen?: readonly string[],
+  ) {
     if (!Number.isSafeInteger(max) || max < 1) throw new RangeError(`exportCsv().max(${max}): a whole number ≥ 1.`);
     this.visibility = visibility;
     this.limit = max;
@@ -509,7 +648,9 @@ export class TableExport<N extends string = never> {
    * entry stays though the file was not delivered in full. See [exports](docs/tables.md#exports).
    */
   onExport(Recorder: ExportRecorderClass): TableExport<N> {
-    if (typeof Recorder !== 'function' || typeof Recorder.prototype?.handle !== 'function') throw new TypeError('exportCsv().onExport(Recorder): a class with handle(info, ctx).');
+    if (typeof Recorder !== 'function' || typeof Recorder.prototype?.handle !== 'function')
+      throw new TypeError('exportCsv().onExport(Recorder): a class with handle(info, ctx).');
+
     return new TableExport(this.visibility, this.limit, Recorder, this.separator, this.stem, this.chosen);
   }
 
@@ -520,7 +661,9 @@ export class TableExport<N extends string = never> {
    * break, a formula sign or more than one character. Every cell stays quoted and escaped. See [exports](docs/tables.md#exports).
    */
   delimiter(choice: CsvDelimiter | TableDelimiterChoice): TableExport<N> {
-    if (typeof choice !== 'function' && !isCsvDelimiter(choice)) throw new TypeError(`exportCsv().delimiter(${JSON.stringify(choice)}): "," ";" or a tab, or a function of the request.`);
+    if (typeof choice !== 'function' && !isCsvDelimiter(choice))
+      throw new TypeError(`exportCsv().delimiter(${JSON.stringify(choice)}): "," ";" or a tab, or a function of the request.`);
+
     return new TableExport(this.visibility, this.limit, this.recorder, choice, this.stem, this.chosen);
   }
 
@@ -531,7 +674,9 @@ export class TableExport<N extends string = never> {
    * nothing left means the default), appends `.csv` and encodes the header. See [exports](docs/tables.md#exports).
    */
   filename(choice: string | TableFilenameChoice): TableExport<N> {
-    if (typeof choice !== 'string' && typeof choice !== 'function') throw new TypeError('exportCsv().filename(name): a string, or a function of the request.');
+    if (typeof choice !== 'string' && typeof choice !== 'function')
+      throw new TypeError('exportCsv().filename(name): a string, or a function of the request.');
+
     return new TableExport(this.visibility, this.limit, this.recorder, this.separator, choice, this.chosen);
   }
 
@@ -542,9 +687,12 @@ export class TableExport<N extends string = never> {
    * columns whether or not the file holds them. The names are the app's, never the request's. See [exports](docs/tables.md#exports).
    */
   columns<const C extends string>(names: readonly C[]): TableExport<C> {
-    if (!Array.isArray(names) || names.length === 0 || names.some((name) => typeof name !== 'string')) throw new TypeError("exportCsv().columns(names): a list of the table's column names, such as ['name', 'email'].");
+    if (!Array.isArray(names) || names.length === 0 || names.some((name) => typeof name !== 'string'))
+      throw new TypeError("exportCsv().columns(names): a list of the table's column names, such as ['name', 'email'].");
     const twice = names.find((name, index) => names.indexOf(name) !== index);
+
     if (twice !== undefined) throw new TypeError(`exportCsv().columns(): '${twice}' is named twice.`);
+
     return new TableExport(this.visibility, this.limit, this.recorder, this.separator, this.stem, [...names]);
   }
 }
@@ -657,13 +805,18 @@ export type TableQueryValues = { readonly [key: string]: string | number | undef
  * The table's query schema — an object rule of @marmeon/validation (spread its `entries` into another `r.query()`). `entries` has
  * a rule for every key; a filter or cursor the URL leaves out parses to `undefined`.
  */
-export interface TableQuerySchema<QV extends object = TableQueryValues> extends StandardSchemaV1<{ readonly [K in keyof QV]?: string | readonly string[] }, QV> {
+export interface TableQuerySchema<QV extends object = TableQueryValues> extends StandardSchemaV1<
+  { readonly [K in keyof QV]?: string | readonly string[] },
+  QV
+> {
   readonly entries: { readonly [K in keyof QV]-?: Rule<QV[K], string | readonly string[] | undefined> };
 }
 
 type KeyPrefix<P extends string> = P extends '' ? '' : `${P}_`;
 type SizesOf<Pg> = Pg extends { readonly perPage: infer S } ? (S extends readonly (infer N)[] ? N : S) : 25 | 50 | 100;
-type SearchableNames<Cols> = { [A in keyof Cols]: Cols[A] extends ColumnDefinition<string, boolean, true> ? A : never }[keyof Cols];
+type SearchableNames<Cols> = {
+  [A in keyof Cols]: Cols[A] extends ColumnDefinition<string, boolean, true> ? A : never;
+}[keyof Cols];
 type FilterValue<F> = F extends Filter<string, 'select' | 'has', infer O> ? O : string;
 
 /** The parsed query of a table — what `ctx.query` and `useQueryState` hold for its keys. */
@@ -673,16 +826,35 @@ export type QueryValuesOf<P extends string, Cols, Filters, Pg> = Simplify<
     : [SortableForEveryone<Cols>] extends [never]
       ? { readonly [K in `${KeyPrefix<P>}sort`]?: SortableNames<Cols> | `-${SortableNames<Cols>}` }
       : { readonly [K in `${KeyPrefix<P>}sort`]: SortableNames<Cols> | `-${SortableNames<Cols>}` }) &
-  (Pg extends { readonly cursor: true } ? { readonly [K in `${KeyPrefix<P>}cursor`]?: string } : { readonly [K in `${KeyPrefix<P>}page`]: number }) & {
-    readonly [K in `${KeyPrefix<P>}per_page`]: SizesOf<Pg>;
-  } & ([SearchableNames<Cols>] extends [never] ? {} : { readonly [K in `${KeyPrefix<P>}search`]: string }) & {
-    readonly [N in keyof Filters & string as `${KeyPrefix<P>}filter[${N}]`]?: FilterValue<Filters[N]>;
-  }
+    (Pg extends { readonly cursor: true }
+      ? { readonly [K in `${KeyPrefix<P>}cursor`]?: string }
+      : { readonly [K in `${KeyPrefix<P>}page`]: number }) & {
+      readonly [K in `${KeyPrefix<P>}per_page`]: SizesOf<Pg>;
+    } & ([SearchableNames<Cols>] extends [never] ? {} : { readonly [K in `${KeyPrefix<P>}search`]: string }) & {
+      readonly [N in keyof Filters & string as `${KeyPrefix<P>}filter[${N}]`]?: FilterValue<Filters[N]>;
+    }
 >;
 
 /** What the browser gets for table `T`: the page prop `tables.resolve(T, ctx)` resolves to. */
 export type TableProps<T> =
-  T extends DataTable<infer Row, any, infer C, infer F, infer A, infer B, infer E, any, infer S, infer AI, infer BI, infer FK, infer AR, infer BR> ? TableData<Row, C, F, A, B, E, S, AI, BI, FK, AR, BR> : never;
+  T extends DataTable<
+    infer Row,
+    any,
+    infer C,
+    infer F,
+    infer A,
+    infer B,
+    infer E,
+    any,
+    infer S,
+    infer AI,
+    infer BI,
+    infer FK,
+    infer AR,
+    infer BR
+  >
+    ? TableData<Row, C, F, A, B, E, S, AI, BI, FK, AR, BR>
+    : never;
 
 /** A row of table `T` as the server hands it to actions and policies: the key and the visible columns (by name). */
 export type DataTableRow<T> = T extends DataTable<infer Row> ? Row : never;
@@ -692,7 +864,10 @@ export type DataTableRow<T> = T extends DataTable<infer Row> ? Row : never;
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
 /** The plain column names of the query's tables — for "it has …" in messages. */
-type PlainColumns<DB, TB extends keyof DB> = Extract<ColumnReference<DB, TB>, `${string}`> extends infer All extends string ? Exclude<All, `${string}.${string}` | SecretReference<DB, TB>> : never;
+type PlainColumns<DB, TB extends keyof DB> =
+  Extract<ColumnReference<DB, TB>, `${string}`> extends infer All extends string
+    ? Exclude<All, `${string}.${string}` | SecretReference<DB, TB>>
+    : never;
 
 type ColumnProblem<DB, TB extends keyof DB, R extends string, O = {}> =
   R extends SecretReference<DB, TB>
@@ -705,9 +880,10 @@ type ColumnProblem<DB, TB extends keyof DB, R extends string, O = {}> =
 type Selected<DB, TB extends keyof DB, O> = Exclude<keyof O & string, PlainColumns<DB, TB>>;
 
 /** A key that names a value the base query selects: not a column of a table of the query, so the query must be a derived table. */
-type KeyProblem<DB, TB extends keyof DB, K extends string, O> = K extends Selected<DB, TB, O>
-  ? `'${K}' is a value the query selects — a key is a column of a table of the query: select from the query as a derived table, db.selectFrom(query.as('rows')), and name 'rows.${K}'`
-  : ColumnProblem<DB, TB, K>;
+type KeyProblem<DB, TB extends keyof DB, K extends string, O> =
+  K extends Selected<DB, TB, O>
+    ? `'${K}' is a value the query selects — a key is a column of a table of the query: select from the query as a derived table, db.selectFrom(query.as('rows')), and name 'rows.${K}'`
+    : ColumnProblem<DB, TB, K>;
 
 /** A column that reads a value the base query selects: under that name, and not searched (the search runs in WHERE). */
 type SelectedProblem<DB, TB extends keyof DB, O, A, C> =
@@ -740,29 +916,36 @@ export type CheckColumns<DB, TB extends keyof DB, Cols, O = {}> = {
 
 /** The table a relation of the query's tables leads to. */
 type RelatedTable<DB, TB extends keyof DB, R extends string> = {
-  [T in TB]: T extends keyof Relations ? (R extends keyof Relations[T] ? (Relations[T][R] extends { readonly table: infer X extends keyof DB } ? X : never) : never) : never;
+  [T in TB]: T extends keyof Relations
+    ? R extends keyof Relations[T]
+      ? Relations[T][R] extends { readonly table: infer X extends keyof DB }
+        ? X
+        : never
+      : never
+    : never;
 }[TB];
 
 /** `filter.has()` names a relation of the query's tables and a column of the related table (a secret one is refused, in the types and when the table is loaded). */
-type HasProblem<DB, TB extends keyof DB, R extends string, C extends string> = R extends RelationName<DB, TB>
-  ? C extends keyof DB[RelatedTable<DB, TB, R>] & string
-    ? C extends SecretReference<DB, RelatedTable<DB, TB, R>>
-      ? Problem<`'${C}' is a secret column of '${RelatedTable<DB, TB, R> & string}' — a table never reads it (its migration marked it .secret())`>
-      : unknown
-    : Problem<`'${C}' is no column of the table '${RelatedTable<DB, TB, R> & string}' that '${R}' leads to — name one: filter.has('${R}', options, { column: … })`>
-  : Problem<`'${R}' is no relation of the query's tables — it has ${RelationName<DB, TB>}`>;
+type HasProblem<DB, TB extends keyof DB, R extends string, C extends string> =
+  R extends RelationName<DB, TB>
+    ? C extends keyof DB[RelatedTable<DB, TB, R>] & string
+      ? C extends SecretReference<DB, RelatedTable<DB, TB, R>>
+        ? Problem<`'${C}' is a secret column of '${RelatedTable<DB, TB, R> & string}' — a table never reads it (its migration marked it .secret())`>
+        : unknown
+      : Problem<`'${C}' is no column of the table '${RelatedTable<DB, TB, R> & string}' that '${R}' leads to — name one: filter.has('${R}', options, { column: … })`>
+    : Problem<`'${R}' is no relation of the query's tables — it has ${RelationName<DB, TB>}`>;
 
 /** Every filter must read a column of the query's tables — not a value the query selects, which its `WHERE` cannot see. */
 export type CheckFilters<DB, TB extends keyof DB, Filters, O = {}> = {
   [N in keyof Filters]: Filters[N] extends Filter<infer R extends string, 'has', string, infer C extends string>
     ? HasProblem<DB, TB, R, C>
     : Filters[N] extends Filter<infer R extends string>
-    ? R extends Selected<DB, TB, O>
-      ? Problem<`'${R}' is a value the query selects — it can be shown and sorted by, not filtered by (a filter runs in the query's WHERE) — or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be filtered by`>
-      : [ColumnProblem<DB, TB, R>] extends [never]
-        ? unknown
-        : Problem<ColumnProblem<DB, TB, R>>
-    : unknown;
+      ? R extends Selected<DB, TB, O>
+        ? Problem<`'${R}' is a value the query selects — it can be shown and sorted by, not filtered by (a filter runs in the query's WHERE) — or select from the query as a derived table, db.selectFrom(query.as('rows')), whose columns can be filtered by`>
+        : [ColumnProblem<DB, TB, R>] extends [never]
+          ? unknown
+          : Problem<ColumnProblem<DB, TB, R>>
+      : unknown;
 };
 
 type ScalarKey = string | number;
@@ -803,7 +986,10 @@ export type CheckKeyColumn<DB, TB extends keyof DB, K extends string, O = {}> = 
 /** The sortable columns' names. */
 type SortableNames<Cols> = { [A in keyof Cols]: Cols[A] extends ColumnDefinition<string, true> ? A : never }[keyof Cols] & string;
 /** Sortable columns every user sees (no `.visible()`) — what a default sort may name. */
-type SortableForEveryone<Cols> = { [A in keyof Cols]: Cols[A] extends ColumnDefinition<string, true, boolean, false> ? A : never }[keyof Cols] & string;
+type SortableForEveryone<Cols> = {
+  [A in keyof Cols]: Cols[A] extends ColumnDefinition<string, true, boolean, false> ? A : never;
+}[keyof Cols] &
+  string;
 
 /** `name` or `-name` of a sortable column. */
 export type CheckSort<Cols, S extends string> = string extends S
@@ -820,15 +1006,27 @@ export type CheckSort<Cols, S extends string> = string extends S
 type KeyName<K extends string> = K extends `${string}.${infer C}` ? KeyName<C> : K;
 
 type ValueOf<DB, TB extends keyof DB, O, C> =
-  C extends ColumnDefinition<infer R extends string> ? (R extends Selected<DB, TB, O> ? O[R & keyof O] : ReferencedType<DB, TB, R>) : never;
+  C extends ColumnDefinition<infer R extends string>
+    ? R extends Selected<DB, TB, O>
+      ? O[R & keyof O]
+      : ReferencedType<DB, TB, R>
+    : never;
 
 /** The columns of the page: all but the ones only the file has. */
-type PageColumns<Cols> = { [A in keyof Cols as Cols[A] extends ColumnDefinition<string, boolean, boolean, boolean, true> ? never : A]: Cols[A] };
+type PageColumns<Cols> = {
+  [A in keyof Cols as Cols[A] extends ColumnDefinition<string, boolean, boolean, boolean, true> ? never : A]: Cols[A];
+};
 
 /** A row as the table sends it (and hands it to actions and policies): the visible columns of the page by name, plus the key. */
 type RowOf<DB, TB extends keyof DB, Cols, K extends string, O = {}> = Simplify<
-  { readonly [A in keyof PageColumns<Cols> as Cols[A] extends ColumnDefinition<string, boolean, boolean, true> ? never : A]: ValueOf<DB, TB, O, Cols[A]> } & {
-    readonly [A in keyof PageColumns<Cols> as Cols[A] extends ColumnDefinition<string, boolean, boolean, true> ? A : never]?: ValueOf<DB, TB, O, Cols[A]>;
+  {
+    readonly [
+      A in keyof PageColumns<Cols> as Cols[A] extends ColumnDefinition<string, boolean, boolean, true> ? never : A
+    ]: ValueOf<DB, TB, O, Cols[A]>;
+  } & {
+    readonly [
+      A in keyof PageColumns<Cols> as Cols[A] extends ColumnDefinition<string, boolean, boolean, true> ? A : never
+    ]?: ValueOf<DB, TB, O, Cols[A]>;
   } & { readonly [P in KeyName<K>]: ReferencedType<DB, TB, K> }
 >;
 
@@ -851,7 +1049,9 @@ type PolicyProblem<P, K extends string, Row, Name extends string> = [P] extends 
       : `'${Name}': '${K}' is not an ability of its policy — it has ${JoinNames<AbilityOf<P>>}`
   : never;
 
-type HandlerProblem<H, Row, Name extends string, Bulk extends boolean> = H extends new (...args: any[]) => { handle(first: infer First, ...rest: any[]): unknown }
+type HandlerProblem<H, Row, Name extends string, Bulk extends boolean> = H extends new (...args: any[]) => {
+  handle(first: infer First, ...rest: any[]): unknown;
+}
   ? (Bulk extends true ? readonly Row[] : Row) extends First
     ? never
     : `'${Name}': its handler's handle(${Bulk extends true ? 'rows' : 'row'}, ctx) takes other rows than the table's — they have ${JoinNames<keyof Row & string>}`
@@ -868,7 +1068,9 @@ type ConflictProblem<H, Name extends string> = H extends new (...args: any[]) =>
   : never;
 
 /** `handle(row, ctx, input)`: the third parameter is what `.input()` validates — without a schema there is none to take. */
-type InputProblem<H, S, Name extends string, Bulk extends boolean> = H extends new (...args: any[]) => { handle: (...args: infer Args) => unknown }
+type InputProblem<H, S, Name extends string, Bulk extends boolean> = H extends new (...args: any[]) => {
+  handle: (...args: infer Args) => unknown;
+}
   ? [S] extends [never]
     ? Args extends [any, any, ...infer Rest]
       ? [Rest] extends [[]]
@@ -885,18 +1087,38 @@ type InputProblem<H, S, Name extends string, Bulk extends boolean> = H extends n
 /** Row actions: their handler takes the table's row; their ability is one of the policy's and takes that row. */
 export type CheckActions<Row, Actions> = {
   [N in keyof Actions]: Actions[N] extends RowAction<infer H, infer P, infer K, infer S>
-    ? [HandlerProblem<H, Row, N & string, false> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, false> | ConflictProblem<H, N & string>] extends [never]
+    ? [
+        | HandlerProblem<H, Row, N & string, false>
+        | PolicyProblem<P, K, Row, N & string>
+        | InputProblem<H, S, N & string, false>
+        | ConflictProblem<H, N & string>,
+      ] extends [never]
       ? unknown
-      : Problem<HandlerProblem<H, Row, N & string, false> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, false> | ConflictProblem<H, N & string>>
+      : Problem<
+          | HandlerProblem<H, Row, N & string, false>
+          | PolicyProblem<P, K, Row, N & string>
+          | InputProblem<H, S, N & string, false>
+          | ConflictProblem<H, N & string>
+        >
     : unknown;
 };
 
 /** Bulk actions: like row actions, with `handle(rows, ctx)`. */
 export type CheckBulk<Row, Bulk> = {
   [N in keyof Bulk]: Bulk[N] extends BulkAction<infer H, infer P, infer K, infer S>
-    ? [HandlerProblem<H, Row, N & string, true> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, true> | ConflictProblem<H, N & string>] extends [never]
+    ? [
+        | HandlerProblem<H, Row, N & string, true>
+        | PolicyProblem<P, K, Row, N & string>
+        | InputProblem<H, S, N & string, true>
+        | ConflictProblem<H, N & string>,
+      ] extends [never]
       ? unknown
-      : Problem<HandlerProblem<H, Row, N & string, true> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, true> | ConflictProblem<H, N & string>>
+      : Problem<
+          | HandlerProblem<H, Row, N & string, true>
+          | PolicyProblem<P, K, Row, N & string>
+          | InputProblem<H, S, N & string, true>
+          | ConflictProblem<H, N & string>
+        >
     : unknown;
 };
 
@@ -917,10 +1139,25 @@ export type TableQuery = { bivariance(db: never, ctx: any, resolve: ClassResolve
 type DbOf<Q> = Q extends (...args: any[]) => SelectQuery<infer DB, any, any> ? DB : never;
 type TbOf<Q> = Q extends (...args: any[]) => SelectQuery<infer DB, infer TB, any> ? Extract<TB, keyof DB> : never;
 type OutOf<Q> = Q extends (...args: any[]) => SelectQuery<any, any, infer O> ? O : {};
-type CtxOf<Q> = Q extends (db: any, ctx: infer C, resolve: ClassResolver) => unknown ? (unknown extends C ? TableContext : C) : TableContext;
+type CtxOf<Q> = Q extends (db: any, ctx: infer C, resolve: ClassResolver) => unknown
+  ? unknown extends C
+    ? TableContext
+    : C
+  : TableContext;
 
 /** The input of {@link defineTable}. */
-export interface TableInput<Q extends TableQuery, Cols, K extends string, Filters, Sort extends string, Actions, Bulk, Exports, P extends string = string, Pg extends TablePagination = TablePagination> {
+export interface TableInput<
+  Q extends TableQuery,
+  Cols,
+  K extends string,
+  Filters,
+  Sort extends string,
+  Actions,
+  Bulk,
+  Exports,
+  P extends string = string,
+  Pg extends TablePagination = TablePagination,
+> {
   /** Unique among the app's tables on a page — part of its endpoints' paths (`/_tables/members/…`). Letters, digits, `-` and `_`. */
   readonly name: string;
   /** Prefix of its URL keys (`members_sort`, `members_filter[role]`) — for more than one table on a page. */
@@ -941,7 +1178,9 @@ export interface TableInput<Q extends TableQuery, Cols, K extends string, Filter
    * The column that identifies a row — what actions send: a number column by name (`'users.id'`, read as an integer), or with its
    * type (`{ column: 'uuid', type: 'uuid' }`, see {@link KeyType}) — every key the browser sends is parsed by it first.
    */
-  readonly key: CheckColumnKey<DbOf<Q>, TbOf<Q>, K, OutOf<Q>> | { readonly column: CheckKeyColumn<DbOf<Q>, TbOf<Q>, K, OutOf<Q>>; readonly type: KeyType };
+  readonly key:
+    | CheckColumnKey<DbOf<Q>, TbOf<Q>, K, OutOf<Q>>
+    | { readonly column: CheckKeyColumn<DbOf<Q>, TbOf<Q>, K, OutOf<Q>>; readonly type: KeyType };
   readonly columns: Cols & NoInfer<CheckColumns<DbOf<Q>, TbOf<Q>, Cols, OutOf<Q>>>;
   readonly filters?: Filters & NoInfer<CheckFilters<DbOf<Q>, TbOf<Q>, Filters, OutOf<Q>>>;
   /** The sort without `?sort=` — `'-joined'`; default: the first sortable column. The key is always the last order. */
@@ -954,16 +1193,23 @@ export interface TableInput<Q extends TableQuery, Cols, K extends string, Filter
 
 /** What the browser sends along per action that takes input — the schema's input type; actions without one are left out. */
 type InputsOf<Actions> = {
-  [N in keyof Actions as Actions[N] extends { readonly '~input': infer S } ? ([S] extends [never] ? never : N) : never]: Actions[N] extends { readonly '~input': infer S extends StandardSchemaV1 }
-    ? InferInput<S>
-    : never;
+  [
+    N in keyof Actions as Actions[N] extends { readonly '~input': infer S } ? ([S] extends [never] ? never : N) : never
+  ]: Actions[N] extends { readonly '~input': infer S extends StandardSchemaV1 } ? InferInput<S> : never;
 };
 
 /** The kind of each filter, by name — what makes `table.filter('status')` an entry with its kind's fields. */
-type FilterKinds<Filters> = { [N in keyof Filters & string]: Filters[N] extends Filter<string, infer T> ? T : 'select' | 'has' | 'dateRange' };
+type FilterKinds<Filters> = {
+  [N in keyof Filters & string]: Filters[N] extends Filter<string, infer T> ? T : 'select' | 'has' | 'dateRange';
+};
 
 /** What a handler that answers for itself sends, as the browser reads it: a `json()` body; a `Response` could be anything; a redirect is no data. */
-type OwnOf<R> = R extends JsonResult<infer J> ? Serialize<Exclude<J, undefined>> | (undefined extends J ? undefined : never) : R extends Response ? unknown : never;
+type OwnOf<R> =
+  R extends JsonResult<infer J>
+    ? Serialize<Exclude<J, undefined>> | (undefined extends J ? undefined : never)
+    : R extends Response
+      ? unknown
+      : never;
 
 /**
  * What a handler answers, as the browser reads it. The table adds its counts and the handler's value as JSON (`Response`, redirect and
@@ -976,7 +1222,9 @@ type AnswerOf<H> = H extends abstract new (...args: any[]) => { handle(...args: 
   : unknown;
 
 /** What the handler of each action answers, by name. */
-type AnswersOf<Actions> = { [N in keyof Actions & string]: Actions[N] extends { readonly handler: infer H } ? AnswerOf<H> : unknown };
+type AnswersOf<Actions> = {
+  [N in keyof Actions & string]: Actions[N] extends { readonly handler: infer H } ? AnswerOf<H> : unknown;
+};
 
 /** The table `defineTable` makes of its input. */
 type TableOf<Q, Cols, K extends string, Filters, Actions, Bulk, Exports, P extends string, Pg> = DataTable<
@@ -1014,9 +1262,16 @@ export function defineTable<
   D extends { readonly selectFrom: (...args: never) => unknown } = Database,
   C extends TableContext = TableContext,
   R extends SelectQuery<any, any, any> = SelectQuery<any, any, any>,
->(input: TableInput<(db: D, ctx: C, resolve: ClassResolver) => R, Cols, K, Filters, Sort, Actions, Bulk, Exports, P, Pg>): TableOf<(db: D, ctx: C, resolve: ClassResolver) => R, Cols, K, Filters, Actions, Bulk, Exports, P, Pg> {
+>(
+  input: TableInput<(db: D, ctx: C, resolve: ClassResolver) => R, Cols, K, Filters, Sort, Actions, Bulk, Exports, P, Pg>,
+): TableOf<(db: D, ctx: C, resolve: ClassResolver) => R, Cols, K, Filters, Actions, Bulk, Exports, P, Pg> {
   const definition = normalize(input as unknown as RawInput);
-  return { definition, query: querySchema(definition), endpoints: (options?: TableEndpointsOptions) => tableAttachment(definition, options) } as unknown as TableOf<(db: D, ctx: C, resolve: ClassResolver) => R, Cols, K, Filters, Actions, Bulk, Exports, P, Pg>;
+
+  return {
+    definition,
+    query: querySchema(definition),
+    endpoints: (options?: TableEndpointsOptions) => tableAttachment(definition, options),
+  } as unknown as TableOf<(db: D, ctx: C, resolve: ClassResolver) => R, Cols, K, Filters, Actions, Bulk, Exports, P, Pg>;
 }
 
 interface RawInput {
@@ -1036,64 +1291,116 @@ interface RawInput {
 
 const NAME = /^[a-z][a-z0-9_-]{0,63}$/i;
 
-function entries<T>(value: unknown, what: string, Kind: abstract new (...args: any[]) => T, table: string): Readonly<Record<string, T>> {
+function entries<T>(
+  value: unknown,
+  what: string,
+  Kind: abstract new (...args: any[]) => T,
+  table: string,
+): Readonly<Record<string, T>> {
   if (value === undefined) return Object.freeze({});
-  if (typeof value !== 'object' || value === null) throw new TypeError(`defineTable('${table}'): ${what} is an object of named entries.`);
+  if (typeof value !== 'object' || value === null)
+    throw new TypeError(`defineTable('${table}'): ${what} is an object of named entries.`);
   const out: Record<string, T> = {};
+
   for (const [name, entry] of Object.entries(value)) {
-    if (!NAME.test(name)) throw new TypeError(`defineTable('${table}'): ${what} '${name}' — names are letters, digits, '-' and '_' (they go into URLs).`);
-    if (!(entry instanceof Kind)) throw new TypeError(`defineTable('${table}'): ${what} '${name}' is not built by the package's helper.`);
+    if (!NAME.test(name))
+      throw new TypeError(
+        `defineTable('${table}'): ${what} '${name}' — names are letters, digits, '-' and '_' (they go into URLs).`,
+      );
+    if (!(entry instanceof Kind))
+      throw new TypeError(`defineTable('${table}'): ${what} '${name}' is not built by the package's helper.`);
     out[name] = entry;
   }
+
   return Object.freeze(out);
 }
 
 function normalize(input: RawInput): TableDefinition {
   const name = input.name;
-  if (typeof name !== 'string' || !NAME.test(name)) throw new TypeError(`defineTable({ name: ${JSON.stringify(name)} }): letters, digits, '-' and '_' (it is part of the table's URLs).`);
+
+  if (typeof name !== 'string' || !NAME.test(name))
+    throw new TypeError(
+      `defineTable({ name: ${JSON.stringify(name)} }): letters, digits, '-' and '_' (it is part of the table's URLs).`,
+    );
   if (input.prefix !== undefined && (typeof input.prefix !== 'string' || !/^[a-z][a-z0-9]{0,31}$/i.test(input.prefix))) {
     throw new TypeError(`defineTable('${name}'): prefix ${JSON.stringify(input.prefix)} — letters and digits.`);
   }
+
   if (typeof input.query !== 'function') throw new TypeError(`defineTable('${name}'): query is (db, ctx) => db.selectFrom(…).`);
-  if (input.authorize !== undefined && typeof input.authorize !== 'function') throw new TypeError(`defineTable('${name}'): authorize is (ctx, resolve) => boolean.`);
+  if (input.authorize !== undefined && typeof input.authorize !== 'function')
+    throw new TypeError(`defineTable('${name}'): authorize is (ctx, resolve) => boolean.`);
   const keyInput = input.key as KeyInput;
   const key = typeof keyInput === 'string' ? keyInput : keyInput?.column;
   const keyType: KeyType = typeof keyInput === 'string' ? 'integer' : keyInput?.type;
-  if (typeof key !== 'string' || !/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?$/.test(key)) throw new TypeError(`defineTable('${name}'): key is a column of the query.`);
-  if (!['integer', 'bigint', 'string', 'uuid'].includes(keyType)) throw new TypeError(`defineTable('${name}'): key type ${JSON.stringify(keyType)} — 'integer', 'bigint', 'string' or 'uuid'.`);
+
+  if (typeof key !== 'string' || !/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)?$/.test(key))
+    throw new TypeError(`defineTable('${name}'): key is a column of the query.`);
+  if (!['integer', 'bigint', 'string', 'uuid'].includes(keyType))
+    throw new TypeError(`defineTable('${name}'): key type ${JSON.stringify(keyType)} — 'integer', 'bigint', 'string' or 'uuid'.`);
   const columns = entries(input.columns, 'column', ColumnDefinition, name);
+
   if (Object.keys(columns).length === 0) throw new TypeError(`defineTable('${name}'): a table needs a column.`);
   if ('can' in columns) throw new TypeError(`defineTable('${name}'): the name 'can' is taken — a row's abilities are its 'can'.`);
   const keyName = key.slice(key.lastIndexOf('.') + 1);
-  const clash = Object.entries(columns).find(([alias, col]) => alias === keyName && col.ref !== key && col.ref.slice(col.ref.lastIndexOf('.') + 1) !== keyName);
-  if (clash) throw new TypeError(`defineTable('${name}'): the column '${keyName}' reads ${clash[1].ref}, but the key '${key}' has that name in every row — rename the column.`);
+  const clash = Object.entries(columns).find(
+    ([alias, col]) => alias === keyName && col.ref !== key && col.ref.slice(col.ref.lastIndexOf('.') + 1) !== keyName,
+  );
+
+  if (clash)
+    throw new TypeError(
+      `defineTable('${name}'): the column '${keyName}' reads ${clash[1].ref}, but the key '${key}' has that name in every row — rename the column.`,
+    );
   const filters = entries(input.filters, 'filter', Filter, name);
   const actions = entries(input.actions, 'action', RowAction, name);
   const bulkActions = entries(input.bulk, 'bulk action', BulkAction, name);
   const exports = entries(input.export, 'export', TableExport, name);
+
   for (const [exportName, entry] of Object.entries(exports)) {
     const unknown = entry.chosen?.find((alias) => !Object.hasOwn(columns, alias));
-    if (unknown !== undefined) throw new TypeError(`defineTable('${name}'): export '${exportName}' names the column '${unknown}', which is no column of the table (${Object.keys(columns).join(', ')}).`);
+
+    if (unknown !== undefined)
+      throw new TypeError(
+        `defineTable('${name}'): export '${exportName}' names the column '${unknown}', which is no column of the table (${Object.keys(columns).join(', ')}).`,
+      );
   }
-  const sortable = Object.entries(columns).filter(([, col]) => col.isSortable).map(([alias]) => alias);
+
+  const sortable = Object.entries(columns)
+    .filter(([, col]) => col.isSortable)
+    .map(([alias]) => alias);
   // The default sort is every user's: a column only some may see (`.visible()`) would answer 400 to the others on the page itself.
   const forEveryone = sortable.filter((alias) => columns[alias]!.visibility === undefined);
   const defaultSort = input.defaultSort ?? forEveryone[0];
+
   if (defaultSort !== undefined && (typeof defaultSort !== 'string' || !sortable.includes(defaultSort.replace(/^-/, '')))) {
-    throw new TypeError(`defineTable('${name}'): defaultSort ${JSON.stringify(defaultSort)} is not a sortable column (${sortable.join(', ') || 'none is .sortable()'}).`);
+    throw new TypeError(
+      `defineTable('${name}'): defaultSort ${JSON.stringify(defaultSort)} is not a sortable column (${sortable.join(', ') || 'none is .sortable()'}).`,
+    );
   }
+
   if (typeof defaultSort === 'string' && !forEveryone.includes(defaultSort.replace(/^-/, ''))) {
     throw new TypeError(
       `defineTable('${name}'): defaultSort ${JSON.stringify(defaultSort)} is a column with .visible() — whoever may not see it would get a 400 on the page itself; sort by a column everyone sees (${forEveryone.join(', ') || 'mark one without .visible() as .sortable()'}).`,
     );
   }
+
   const perPageOption = input.pagination?.perPage ?? [25, 50, 100];
   const perPage = (Array.isArray(perPageOption) ? perPageOption : [perPageOption]) as unknown as readonly [number, ...number[]];
-  if (perPage.length === 0 || !perPage.every((size) => Number.isSafeInteger(size) && size >= 1 && size <= 1000) || new Set(perPage).size !== perPage.length) {
-    throw new RangeError(`defineTable('${name}'): pagination.perPage takes different whole numbers from 1 to 1000, got ${JSON.stringify(perPageOption)}.`);
+
+  if (
+    perPage.length === 0 ||
+    !perPage.every((size) => Number.isSafeInteger(size) && size >= 1 && size <= 1000) ||
+    new Set(perPage).size !== perPage.length
+  ) {
+    throw new RangeError(
+      `defineTable('${name}'): pagination.perPage takes different whole numbers from 1 to 1000, got ${JSON.stringify(perPageOption)}.`,
+    );
   }
+
   const cursor = input.pagination?.cursor === true;
-  if (cursor && defaultSort === undefined) throw new TypeError(`defineTable('${name}'): a cursor pages along a sort — mark a column .sortable().`);
+
+  if (cursor && defaultSort === undefined)
+    throw new TypeError(`defineTable('${name}'): a cursor pages along a sort — mark a column .sortable().`);
+
   return Object.freeze({
     name,
     prefix: input.prefix as string | undefined,

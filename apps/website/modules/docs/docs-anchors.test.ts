@@ -14,7 +14,10 @@ describe('the anchors that marmeon mcp reports', () => {
     for (const name of pages) {
       const source = readFileSync(new URL(name, docs), 'utf8');
       const rendered = renderMarkdown(source, { file: `docs/${name}`, pageOf, highlight: (code) => code });
-      expect(headingsOf(source).map((heading) => heading.anchor), name).toEqual(rendered.anchors);
+      expect(
+        headingsOf(source).map((heading) => heading.anchor),
+        name,
+      ).toEqual(rendered.anchors);
     }
   });
 });

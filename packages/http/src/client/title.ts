@@ -37,6 +37,7 @@ export class TitleRegistry {
 
   #apply(): void {
     let last: number | undefined;
+
     for (const order of this.#titles.keys()) if (last === undefined || order > last) last = order;
     this.#document.title = this.#template(last === undefined ? '' : this.#titles.get(last)!);
   }

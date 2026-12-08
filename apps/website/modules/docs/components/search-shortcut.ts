@@ -8,7 +8,9 @@ const SEARCH_FIELD = 'input[data-search-field]';
 
 /** The trigger that is showing: one is hidden on a phone, the other on a desktop. */
 function visibleTrigger(): HTMLElement | undefined {
-  return Array.from(document.querySelectorAll<HTMLElement>('[data-search-trigger]')).find((element) => element.offsetParent !== null);
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-search-trigger]')).find(
+    (element) => element.offsetParent !== null,
+  );
 }
 
 function focusField(field: HTMLInputElement): void {

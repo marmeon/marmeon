@@ -12,7 +12,11 @@ interface OfficeUser {
 declare class OfficeUsers implements UserProvider<OfficeUser> {
   findById(id: string): Promise<Credentials<OfficeUser> | undefined>;
   findForSignIn(identifier: string): Promise<Credentials<OfficeUser> | undefined>;
-  updatePasswordHash(id: string, hash: never, options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null }): Promise<boolean>;
+  updatePasswordHash(
+    id: string,
+    hash: never,
+    options?: { readonly expected?: never; readonly sessionKey?: string; readonly expectedSessionKey?: string | null },
+  ): Promise<boolean>;
   updateSessionKey(id: string, key: string, expected: string | null | undefined): Promise<boolean>;
   updateEverySessionKey(key: string): Promise<{ readonly accounts: number; readonly sampleId: string | undefined }>;
 }
@@ -37,19 +41,23 @@ listen(Signed, (event) => void event.via);
 declare const own: InstanceType<typeof Signed>;
 // @ts-expect-error not a SignedIn
 const asApp: SignedIn = own;
+
 declare const app: SignedIn;
 // @ts-expect-error not an event of the guard
 const asGuard: InstanceType<typeof Signed> = app;
+
 void asApp;
 void asGuard;
 declare const ownOut: InstanceType<typeof OfficeGuard.events.SignedOut>;
 // @ts-expect-error SignedOut of the guard is not the app's SignedOut
 const outAsApp: SignedOut = ownOut;
+
 void outAsApp;
 
 // The name is the guard's: not the app's literal.
 // @ts-expect-error `office.auth.signed-in` is not 'auth.signed-in'
 const appName: 'auth.signed-in' = Signed.event;
+
 void appName;
 expectTypeOf(Signed.event).toEqualTypeOf<`${string}.auth.signed-in`>();
 
@@ -106,5 +114,14 @@ listen(PasskeyCloneSuspected, AppQueued);
 
 // The guard's payload has no `slot`, which is what keeps a slot's queued listener off a guard's class; an object literal without it type-checks.
 expectTypeOf<EventPayload<typeof Signed>['slot']>().toEqualTypeOf<undefined>();
-const payload: EventPayload<typeof Signed> = { userId: '1', remember: false, via: 'attempt', at: '', ip: null, userAgent: null, guard: 'office' };
+const payload: EventPayload<typeof Signed> = {
+  userId: '1',
+  remember: false,
+  via: 'attempt',
+  at: '',
+  ip: null,
+  userAgent: null,
+  guard: 'office',
+};
+
 void payload;

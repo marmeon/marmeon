@@ -32,20 +32,27 @@ export class MemoryStore implements CacheStore, LockStore {
 
   async add(key: string, entry: CacheEntry): Promise<boolean> {
     const raw = encodeValue(entry.value, key);
+
     if (this.#alive(key)) return false;
     this.#set(key, raw, entry.expires);
+
     return true;
   }
 
   async increment(key: string, by: number, expires: number | null): Promise<number> {
     const entry = this.#alive(key);
+
     if (entry && Number.isSafeInteger(entry.value)) {
       const value = (entry.value as number) + by;
+
       if (!Number.isSafeInteger(value)) return value; // refused: nothing written
       this.#set(key, JSON.stringify(value), entry.expires);
+
       return value;
     }
+
     this.#set(key, JSON.stringify(by), expires);
+
     return by;
   }
 
@@ -61,15 +68,18 @@ export class MemoryStore implements CacheStore, LockStore {
 
   async lock(name: string, owner: string, expires: number): Promise<boolean> {
     const held = this.#lockHeld(name);
+
     if (held && held.owner !== owner) return false;
     this.#sweepOnWrite();
     this.#locks.set(name, { owner, expires });
+
     return true;
   }
 
   async unlock(name: string, owner: string): Promise<boolean> {
     if (this.#lockHeld(name)?.owner !== owner) return false;
     this.#locks.delete(name);
+
     return true;
   }
 
@@ -84,8 +94,11 @@ export class MemoryStore implements CacheStore, LockStore {
   async prune(): Promise<number> {
     const now = this.#clock.now();
     let removed = 0;
-    for (const [key, entry] of this.#entries) if (entry.expires !== null && entry.expires <= now && this.#entries.delete(key)) removed++;
+
+    for (const [key, entry] of this.#entries)
+      if (entry.expires !== null && entry.expires <= now && this.#entries.delete(key)) removed++;
     for (const [name, lock] of this.#locks) if (lock.expires <= now && this.#locks.delete(name)) removed++;
+
     return removed;
   }
 
@@ -102,6 +115,7 @@ export class MemoryStore implements CacheStore, LockStore {
   #sweepOnWrite(): void {
     if (++this.#writes % SWEEP_EVERY !== 0) return;
     const now = this.#clock.now();
+
     this.#entryCursor = this.#sweep(this.#entries, this.#entryCursor, now);
     this.#lockCursor = this.#sweep(this.#locks, this.#lockCursor, now);
   }
@@ -114,25 +128,32 @@ export class MemoryStore implements CacheStore, LockStore {
     cursor ??= map.entries();
     for (let i = 0; i < SWEEP_BATCH; i++) {
       const next = cursor.next();
+
       if (next.done) return undefined;
       const [key, value] = next.value;
+
       if (value.expires !== null && value.expires <= now) map.delete(key);
     }
+
     return cursor;
   }
 
   #alive(key: string): CacheEntry | undefined {
     const stored = this.#entries.get(key);
+
     if (!stored) return undefined;
     if (stored.expires !== null && stored.expires <= this.#clock.now()) {
       this.#entries.delete(key);
+
       return undefined;
     }
+
     return { value: decodeValue(stored.raw), expires: stored.expires };
   }
 
   #lockHeld(name: string): { owner: string; expires: number } | undefined {
     const lock = this.#locks.get(name);
+
     return lock && lock.expires > this.#clock.now() ? lock : undefined;
   }
 }

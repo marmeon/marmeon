@@ -7,7 +7,15 @@ import { Controller, HttpServiceProvider } from '@marmeon/http';
 import { createHttpKernel, ServerServiceProvider } from '@marmeon/server';
 import { CsrfProtection, SessionServiceProvider } from '@marmeon/session';
 import { describe, expect, it } from 'vitest';
-import { AccountSessions, Auth, authenticate, AuthServiceProvider, UserProvider, type AuthUser, type Credentials } from './index.ts';
+import {
+  AccountSessions,
+  Auth,
+  authenticate,
+  AuthServiceProvider,
+  UserProvider,
+  type AuthUser,
+  type Credentials,
+} from './index.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 import { MemoryUsers } from './test-helpers/users.ts';
 import { workspaceTempDir } from '../../../scripts/test/temp-dir.js';
@@ -30,9 +38,12 @@ class SignInController extends Controller {
     this.#auth = auth;
     this.#users = users;
   }
+
   async handle(ctx: { params: { id: string } }) {
     const found = await this.#users.findById(Number(ctx.params.id) as never);
+
     await this.#auth.signIn(found!.user, { remember: true });
+
     return { ok: true };
   }
 }
@@ -43,6 +54,7 @@ class EndOtherSessionsController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     return { done: await this.#auth.updateSessionKey() };
   }
@@ -54,6 +66,7 @@ class WhoController extends Controller {
     super();
     this.#auth = auth;
   }
+
   async handle() {
     return { id: (await this.#auth.user())?.id ?? null };
   }
@@ -70,39 +83,77 @@ const routes = openRoutes((Route) => {
 const ada: AuthUser = { id: 1, name: 'Ada', email: 'ada@example.com' };
 
 async function boot(users: UserProvider, driver: 'memory' | 'database' = 'memory') {
-  const application = await createApplication({
-    root: workspaceTempDir('marmeon-account-sessions-'),
-    discover: false,
-    providers: [EncryptionServiceProvider, HttpServiceProvider, ServerServiceProvider, SessionServiceProvider, DatabaseServiceProvider, CacheServiceProvider, AuthServiceProvider],
-    modules: [defineModule({ name: 'account-sessions-test', routes, migrations: new URL('./__fixtures__/migrations/', import.meta.url) })],
-  }, {
-    env: { NODE_ENV: 'test', APP_KEY: generateKey(), SESSION_DRIVER: driver, SESSION_LOTTERY: '0/1', LOG_LEVEL: 'silent', CACHE_DRIVER: 'memory', DB_DATABASE: ':memory:', HASH_ARGON_MEMORY_KB: '1024', HASH_ARGON_TIME: '1' },
-    override: (container: Container) => {
-      container.make(CsrfProtection).disable();
-      container.instance(UserProvider, users);
+  const application = await createApplication(
+    {
+      root: workspaceTempDir('marmeon-account-sessions-'),
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ServerServiceProvider,
+        SessionServiceProvider,
+        DatabaseServiceProvider,
+        CacheServiceProvider,
+        AuthServiceProvider,
+      ],
+      modules: [
+        defineModule({
+          name: 'account-sessions-test',
+          routes,
+          migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+        }),
+      ],
     },
-  });
+    {
+      env: {
+        NODE_ENV: 'test',
+        APP_KEY: generateKey(),
+        SESSION_DRIVER: driver,
+        SESSION_LOTTERY: '0/1',
+        LOG_LEVEL: 'silent',
+        CACHE_DRIVER: 'memory',
+        DB_DATABASE: ':memory:',
+        HASH_ARGON_MEMORY_KB: '1024',
+        HASH_ARGON_TIME: '1',
+      },
+      override: (container: Container) => {
+        container.make(CsrfProtection).disable();
+        container.instance(UserProvider, users);
+      },
+    },
+  );
+
   await application.container.make(Migrator).migrate();
   if (driver === 'database') {
     const connections = application.container.make(Connections);
     const migration = ((await import(SESSIONS_MIGRATION.href)) as { default: Migration }).default;
+
     await runMigration(connections, migration);
   }
+
   const kernel = createHttpKernel(application);
   const browser = (jar: Map<string, string> = new Map()) => {
     const send = async (path: string, init: { method?: string } = {}) => {
       const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join('; ');
-      const response = await kernel.request(path, { method: init.method ?? 'GET', headers: { cookie, accept: 'application/json' } });
+      const response = await kernel.request(path, {
+        method: init.method ?? 'GET',
+        headers: { cookie, accept: 'application/json' },
+      });
+
       for (const header of response.headers.getSetCookie()) {
         const [pair, ...attributes] = header.split(';');
         const [name, value] = pair!.split('=') as [string, string];
+
         if (value === '' || attributes.some((attribute) => /max-age=0\b/i.test(attribute.trim()))) jar.delete(name);
         else jar.set(name, value);
       }
+
       return response;
     };
+
     return { send, jar };
   };
+
   return { browser, accounts: application.container.make(AccountSessions), connections: application.container.make(Connections) };
 }
 
@@ -112,17 +163,20 @@ const rememberWho = async (browser: Awaited<ReturnType<typeof boot>>['browser'],
 describe('AccountSessions.end()', () => {
   it('ends every session of the account and its remember-me cookies, and spares other accounts', async () => {
     const users = new Users();
+
     users.add(ada);
     users.add({ id: 2, name: 'Bob', email: 'bob@example.com' });
     const { browser, accounts } = await boot(users);
     const laptop = browser();
     const phone = browser();
     const bob = browser();
+
     await laptop.send('/as/1', { method: 'POST' });
     await phone.send('/as/1', { method: 'POST' });
     await bob.send('/as/2', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
     const other = phone.jar.get('marmeon_remember')!;
+
     expect(cookie).toBeDefined();
     expect((await laptop.send('/me')).status, 'before').toBe(200);
 
@@ -136,8 +190,10 @@ describe('AccountSessions.end()', () => {
 
   it('deletes the rows at once with the database driver', async () => {
     const users = new Users();
+
     users.add(ada);
     const { browser, accounts } = await boot(users, 'database');
+
     await browser().send('/as/1', { method: 'POST' });
     await browser().send('/as/1', { method: 'POST' });
     expect(await accounts.end(1)).toEqual(ok({ removed: 2, accessTokens: 0 }));
@@ -145,14 +201,18 @@ describe('AccountSessions.end()', () => {
 
   it('answers missing for an id that is no account, and writes nothing', async () => {
     const users = new Users();
+
     users.add(ada);
     const { browser, accounts } = await boot(users);
     const laptop = browser();
+
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+
     for (const id of [Number.NaN, '', Number.MAX_SAFE_INTEGER + 2, 1.5, 99]) {
       expect(await accounts.end(id as never), String(id)).toEqual(err({ kind: 'missing' }));
     }
+
     expect(users.rows.get(1)!.key, 'no key written').toBeNull();
     expect((await laptop.send('/me')).status).toBe(200);
     expect(await rememberWho(browser, cookie), 'the tokens stay').toEqual({ id: 1 });
@@ -160,11 +220,14 @@ describe('AccountSessions.end()', () => {
 
   it('throws inside a database transaction, before it writes anything', async () => {
     const users = new Users();
+
     users.add(ada);
     const { browser, accounts, connections } = await boot(users);
     const laptop = browser();
+
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+
     await expect(connections.transaction(() => accounts.end(1))).rejects.toThrow(/outside a database transaction/);
     expect(users.rows.get(1)!.key).toBeNull();
     expect(await rememberWho(browser, cookie), 'the tokens stay').toEqual({ id: 1 });
@@ -172,14 +235,17 @@ describe('AccountSessions.end()', () => {
 
   it('is not starved by a request that replaces the key at the same moment: that request is signed out, end() succeeds', async () => {
     const users = new Users();
+
     users.add(ada);
     const { browser, accounts } = await boot(users);
     const attacker = browser();
+
     await attacker.send('/as/1', { method: 'POST' });
     // The attacker's own key rotation lands while end() has just read the account — before end() writes.
     users.after = async () => {
       expect((await attacker.send('/end-other-sessions', { method: 'POST' })).status).toBe(200);
     };
+
     expect(await accounts.end(1)).toEqual(ok({ removed: 0, accessTokens: 0 }));
     expect((await attacker.send('/me')).status).toBe(401);
     expect(await rememberWho(browser, attacker.jar.get('marmeon_remember') ?? 'none')).toEqual({ id: null });
@@ -187,11 +253,14 @@ describe('AccountSessions.end()', () => {
 
   it('throws before it writes anything when the provider cannot store a session key', async () => {
     const users = new KeylessUsers();
+
     users.add(ada);
     const { browser, accounts } = await boot(users as never, 'database');
     const laptop = browser();
+
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+
     await expect(accounts.end(1)).rejects.toThrow(/\[marmeon:A5\].*updateSessionKey\(id, key, expected\).*session_key/s);
     expect((await laptop.send('/me')).status, 'the session stays').toBe(200);
     expect(await rememberWho(browser, cookie), 'the tokens stay').toEqual({ id: 1 });
@@ -201,29 +270,37 @@ describe('AccountSessions.end()', () => {
     class ForgetfulUsers extends Users {
       override async findById(id: number): Promise<Credentials | undefined> {
         const found = await super.findById(id);
+
         return found && { ...found, sessionKey: null };
       }
     }
     const users = new ForgetfulUsers();
+
     users.add(ada);
     const { browser, accounts } = await boot(users);
     const laptop = browser();
+
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+
     await expect(accounts.end(1)).rejects.toThrow(/does not hand it back as sessionKey/);
     expect(await rememberWho(browser, cookie)).toEqual({ id: null });
   });
 
   it('a remember-me sign-in that is running when the account is ended stays a guest', async () => {
     const users = new Users();
+
     users.add(ada);
     const { browser, accounts } = await boot(users);
     const laptop = browser();
+
     await laptop.send('/as/1', { method: 'POST' });
     const cookie = laptop.jar.get('marmeon_remember')!;
+
     // The sign-in has read the account (the old key) when another request ends everything.
     users.after = () => accounts.end(1);
     const reopened = browser(new Map([['marmeon_remember', cookie]]));
+
     expect(await (await reopened.send('/who')).json()).toEqual({ id: null });
     expect((await reopened.send('/me')).status).toBe(401);
     expect(reopened.jar.has('marmeon_remember')).toBe(false);

@@ -23,7 +23,8 @@ beforeEach(async () => {
 /** Two administrators of one workspace, and somebody who is no administrator. */
 const accounts = async () => {
   const created: User[] = [];
-  for (const name of ['first', 'second', 'other']) created.push((await app.factory(UserFactory).create({ email: `${name}@example.com` })) as User);
+  for (const name of ['first', 'second', 'other'])
+    created.push((await app.factory(UserFactory).create({ email: `${name}@example.com` })) as User);
   const [first, second, other] = created;
   return { first: first!, second: second!, other: other! };
 };
@@ -38,7 +39,12 @@ const keepLastAdministrator = (administrators: readonly number[], events: string
     events.push(`deleting:${event.user.email}`);
     if (!administrators.includes(event.user.id)) return;
     const connections = app.make(Connections);
-    const left = await connections.get<any>().selectFrom('users').select('id').where('id', 'in', [...administrators]).execute();
+    const left = await connections
+      .get<any>()
+      .selectFrom('users')
+      .select('id')
+      .where('id', 'in', [...administrators])
+      .execute();
     if (left.length === 1) event.refuse('This account is the last administrator of a workspace.');
   });
   app.make(EventRegistry).listen(AccountDeleted, (event: AccountDeleted) => {
@@ -53,7 +59,9 @@ describe('AccountDeletion asks about each account after the earlier ones of the 
     keepLastAdministrator([first.id, second.id]);
     const outcome = await app.make(AccountDeletion).delete([second.id, first.id]);
     expect(outcome.deleted.map((user) => user.id)).toEqual([first.id]);
-    expect(outcome.refused).toMatchObject([{ user: { id: second.id }, reasons: ['This account is the last administrator of a workspace.'] }]);
+    expect(outcome.refused).toMatchObject([
+      { user: { id: second.id }, reasons: ['This account is the last administrator of a workspace.'] },
+    ]);
     expect(await exists(first)).toBe(false);
     expect(await exists(second)).toBe(true);
   });
@@ -62,7 +70,13 @@ describe('AccountDeletion asks about each account after the earlier ones of the 
     const { first, second, other } = await accounts();
     const events = keepLastAdministrator([first.id, second.id]);
     await app.make(AccountDeletion).delete([other.id, second.id, first.id]);
-    expect(events).toEqual(['deleting:first@example.com', 'deleted:first@example.com', 'deleting:second@example.com', 'deleting:other@example.com', 'deleted:other@example.com']);
+    expect(events).toEqual([
+      'deleting:first@example.com',
+      'deleted:first@example.com',
+      'deleting:second@example.com',
+      'deleting:other@example.com',
+      'deleted:other@example.com',
+    ]);
   });
 
   it('rolls the deletion of the first account back when a listener throws at the second', async () => {

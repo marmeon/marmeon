@@ -45,23 +45,30 @@ export function useQueryState<const N extends BrowserRouteNameInput>(
   const router = useRouterContext();
   const manifest = useContext(RoutesContext);
   const { page } = router;
+
   // Only the route's pattern is needed: the URL to visit is the page's own, so parameters and locale are never filled in.
   assertQueryPage(name, routeEntry(manifest, name), page);
 
   const latest = useRef(options);
+
   latest.current = options;
   const state = useRef<QueryState | null>(null);
   // What was set before the state existed (a child's effect runs before this hook's): set once it does — never dropped.
   const early = useRef<QueryUpdate<Record<string, unknown>>[]>([]);
   const [draft, setDraft] = useState<Record<string, unknown> | undefined>(undefined);
+
   useEffect(() => {
     const navigator = router.navigator();
+
     if (!navigator) return undefined;
     // The feature attaches on first use — an app without query state carries none of it.
     const current = navigator.use(queryState).create(latest.current as QueryStateOptions, router.layer ?? undefined);
+
     state.current = current;
     const stop = current.subscribe(() => setDraft(current.draft));
+
     for (const update of early.current.splice(0)) current.set(update);
+
     return () => {
       stop();
       current.dispose();
@@ -74,5 +81,6 @@ export function useQueryState<const N extends BrowserRouteNameInput>(
     if (state.current) state.current.set(update);
     else early.current.push(update);
   }, []) as SetQueryState<QueryStateOf<N>>;
+
   return [(draft ?? pageQueryOf(page)) as QueryStateOf<N>, set];
 }

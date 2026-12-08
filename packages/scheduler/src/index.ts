@@ -8,10 +8,30 @@ export { ScheduleConfig } from './config.ts';
 export { CronExpression, ScheduleError } from './cron.ts';
 export { defineSchedule } from './schedule.ts';
 export type { JobPayloadArgument, Schedule, ScheduleDefinition } from './schedule.ts';
-export type { CallableTask, CallableTaskClass, CatchUp, CheckTime, Frequencies, ScheduledTask, TaskDefinition, TaskFilter, TaskKind, TaskOverlapOptions, TimeOfDay, UnscheduledTask, Weekday } from './task.ts';
+export type {
+  CallableTask,
+  CallableTaskClass,
+  CatchUp,
+  CheckTime,
+  Frequencies,
+  ScheduledTask,
+  TaskDefinition,
+  TaskFilter,
+  TaskKind,
+  TaskOverlapOptions,
+  TimeOfDay,
+  UnscheduledTask,
+  Weekday,
+} from './task.ts';
 export { Scheduler } from './scheduler.ts';
 export type { RunReason, SkipReason, Task, TaskResult } from './scheduler.ts';
-export { ScheduledTaskEvent, ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting } from './events.ts';
+export {
+  ScheduledTaskEvent,
+  ScheduledTaskFailed,
+  ScheduledTaskFinished,
+  ScheduledTaskSkipped,
+  ScheduledTaskStarting,
+} from './events.ts';
 
 /**
  * Registers the `Scheduler` and the `schedule:*` commands; `marmeon dev` runs `schedule:work` next to the server when
@@ -22,7 +42,10 @@ export class SchedulerServiceProvider implements ServiceProvider {
   static commands: readonly CommandClass[] = [ScheduleWorkCommand, ScheduleRunCommand, ScheduleListCommand, ScheduleTestCommand];
 
   register(container: Container): void {
-    container.singleton(Scheduler, (c) => new Scheduler(container, c.make(Application), c.make(ScheduleConfig), c.make(Clock), c.make(Logger)));
+    container.singleton(
+      Scheduler,
+      (c) => new Scheduler(container, c.make(Application), c.make(ScheduleConfig), c.make(Clock), c.make(Logger)),
+    );
   }
 
   async boot(app: Application): Promise<void> {
@@ -30,6 +53,7 @@ export class SchedulerServiceProvider implements ServiceProvider {
     const tasks = app.container.make(Scheduler).tasks;
 
     const cli = await import('marmeon').catch(() => undefined);
+
     if (cli && app.container.has(cli.DevProcesses) && tasks.length > 0) {
       app.container.make(cli.DevProcesses).add({ name: 'schedule', args: ['schedule:work', '--stop-timeout=5'] });
     }

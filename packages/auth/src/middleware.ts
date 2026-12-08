@@ -1,6 +1,15 @@
 import { durationToSeconds, type Duration, type Key } from '@marmeon/core';
 import { isPrefetch } from '@marmeon/http';
-import { addVary, EXPECTS_JSON_VARY, Router, type CheckRouteName, type HttpContext, type MiddlewareClass, type Next, type RouteNameInput } from '@marmeon/router';
+import {
+  addVary,
+  EXPECTS_JSON_VARY,
+  Router,
+  type CheckRouteName,
+  type HttpContext,
+  type MiddlewareClass,
+  type Next,
+  type RouteNameInput,
+} from '@marmeon/router';
 import { urlFor } from '@marmeon/router/url';
 import { Session } from '@marmeon/session';
 import { GuardContext } from './guard-context.ts';
@@ -27,9 +36,14 @@ export interface AuthenticateOptions<N extends string = string> {
  * Anything else is a 401 — a session cookie included.
  */
 export function authenticate(guard: 'api'): MiddlewareClass<{}, Authenticated & WithToken>;
-export function authenticate<const N extends RouteNameInput = never>(options?: AuthenticateOptions<N>): MiddlewareClass<{}, Authenticated>;
-export function authenticate(options: AuthenticateOptions | 'api' = {}): MiddlewareClass<{}, Authenticated> | MiddlewareClass<{}, Authenticated & WithToken> {
+export function authenticate<const N extends RouteNameInput = never>(
+  options?: AuthenticateOptions<N>,
+): MiddlewareClass<{}, Authenticated>;
+export function authenticate(
+  options: AuthenticateOptions | 'api' = {},
+): MiddlewareClass<{}, Authenticated> | MiddlewareClass<{}, Authenticated & WithToken> {
   if (options === 'api') return tokenGuard();
+
   return authenticateFor(APP_MIDDLEWARE_GUARD, options.loginRoute ?? 'auth.login');
 }
 
@@ -73,24 +87,33 @@ export function authenticateFor(whose: MiddlewareGuard, loginRoute: string): Mid
     async handle(ctx: HttpContext, next: Next<Authenticated>): Promise<Response> {
       this.#request.claim(whose.name ?? 'web', 'authenticate()');
       const user = await this.#guard.auth().user();
+
       if (user) {
         this.#request.authenticated(whose.name ?? 'web');
         if (whose.name !== undefined) markPackageUser(user, whose.name);
+
         return next({ user });
       }
+
       if (ctx.expectsJson()) return Response.json({ message: 'Unauthenticated.' }, { status: 401, headers: VARY });
       // A prefetch (a hovered link) is not where the guest wanted to go — only a visit is remembered (an island's request,
       // read-only, is no visit either: it gets its `unauthorized` fallback).
       if (ctx.request.method === 'GET' && this.#session.started && !this.#session.readOnly && !isPrefetch(ctx.request)) {
         const url = new URL(ctx.request.url);
+
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
       }
+
       return new Response(null, { status: 302, headers: { location: urlFor(this.#router, loginRoute), ...VARY } });
     }
   };
-  Object.defineProperty(Authenticate, 'name', { value: whose.name === undefined ? 'authenticate' : `authenticate:${whose.name}` });
+
+  Object.defineProperty(Authenticate, 'name', {
+    value: whose.name === undefined ? 'authenticate' : `authenticate:${whose.name}`,
+  });
   // Names the route's guard before its first middleware runs (see `markNamingMiddleware`).
   markNamingMiddleware(Authenticate, () => whose.name ?? 'web');
+
   return Authenticate as unknown as MiddlewareClass<{}, Authenticated>;
 }
 
@@ -131,12 +154,15 @@ export function guestFor(whose: MiddlewareGuard, home: string, isPath: boolean):
       if (whose.name !== undefined) this.#request.claim(whose.name, 'guest()');
       if (!(await this.#guard.auth().check())) return next();
       const location = isPath ? home : urlFor(this.#router, home);
+
       return new Response(null, { status: 302, headers: { location } });
     }
   };
+
   Object.defineProperty(RedirectIfAuthenticated, 'name', { value: whose.name === undefined ? 'guest' : `guest:${whose.name}` });
   // The app's `guest()` names no guard: a public page may carry it next to a package guard's routes.
   if (whose.name !== undefined) markNamingMiddleware(RedirectIfAuthenticated, () => whose.name!);
+
   return RedirectIfAuthenticated as unknown as MiddlewareClass<{}, {}>;
 }
 
@@ -152,16 +178,27 @@ export interface ConfirmedPasswordOptions<N extends string = string> {
  * `Route.middleware(authenticate()).middleware(confirmedPassword())`. Without a recent confirmation,
  * JSON clients get 423, browsers the confirmation page (and come back afterwards).
  */
-export function confirmedPassword<const N extends RouteNameInput = never>(options: ConfirmedPasswordOptions<N> = {}): MiddlewareClass<Authenticated, {}> {
+export function confirmedPassword<const N extends RouteNameInput = never>(
+  options: ConfirmedPasswordOptions<N> = {},
+): MiddlewareClass<Authenticated, {}> {
   return confirmedPasswordFor(APP_MIDDLEWARE_GUARD, options.confirmRoute ?? 'auth.password.confirm', options);
 }
 
 /** `confirmedPassword()` for `whose`: the password window of the guard's own `Auth`, and A9 on a route that belongs to another guard. @internal */
-export function confirmedPasswordFor(whose: MiddlewareGuard, confirmRoute: string, options: { readonly maxAge?: Duration }): MiddlewareClass<Authenticated, {}> {
+export function confirmedPasswordFor(
+  whose: MiddlewareGuard,
+  confirmRoute: string,
+  options: { readonly maxAge?: Duration },
+): MiddlewareClass<Authenticated, {}> {
   // An untyped caller passing `seconds` would silently get the default window.
-  if (Object.hasOwn(options, 'seconds')) throw new TypeError('confirmedPassword(): `seconds` was renamed `maxAge`, a Duration where a number is seconds — `{ seconds: 60 }` is `{ maxAge: { minutes: 1 } }`.');
+  if (Object.hasOwn(options, 'seconds'))
+    throw new TypeError(
+      'confirmedPassword(): `seconds` was renamed `maxAge`, a Duration where a number is seconds — `{ seconds: 60 }` is `{ maxAge: { minutes: 1 } }`.',
+    );
   const maxAgeSeconds = options.maxAge === undefined ? undefined : durationToSeconds(options.maxAge);
-  if (maxAgeSeconds !== undefined && !(Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0)) throw new TypeError('confirmedPassword({ maxAge }) takes a Duration above zero.');
+
+  if (maxAgeSeconds !== undefined && !(Number.isFinite(maxAgeSeconds) && maxAgeSeconds > 0))
+    throw new TypeError('confirmedPassword({ maxAge }) takes a Duration above zero.');
   const RequirePassword = class {
     static readonly inject = [whose.context, Session, Router, RequestGuard] as const;
 
@@ -185,12 +222,18 @@ export function confirmedPasswordFor(whose: MiddlewareGuard, confirmRoute: strin
       if (ctx.expectsJson()) return Response.json({ message: 'Password confirmation required.' }, { status: 423, headers: VARY });
       if (ctx.request.method === 'GET' && !this.#session.readOnly && !isPrefetch(ctx.request)) {
         const url = new URL(ctx.request.url);
+
         this.#session.put(this.#guard.names.session.intended, url.pathname + url.search);
       }
+
       return new Response(null, { status: 302, headers: { location: urlFor(this.#router, confirmRoute), ...VARY } });
     }
   };
-  Object.defineProperty(RequirePassword, 'name', { value: whose.name === undefined ? 'confirmedPassword' : `confirmedPassword:${whose.name}` });
+
+  Object.defineProperty(RequirePassword, 'name', {
+    value: whose.name === undefined ? 'confirmedPassword' : `confirmedPassword:${whose.name}`,
+  });
+
   return RequirePassword as unknown as MiddlewareClass<Authenticated, {}>;
 }
 
@@ -217,17 +260,22 @@ function tokenGuard(): MiddlewareClass<{}, Authenticated & WithToken> {
       const presented = /^Bearer\s+(\S+)$/i.exec(header)?.[1];
       const token = presented === undefined ? undefined : await this.#tokens.find(presented);
       const found = token && (await this.#users.findById(token.userId as never));
+
       if (!token || !found) {
         return Response.json({ message: 'Unauthenticated.' }, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
       }
+
       await this.#tokens.touch(token);
       // The policies of this request see the token's user — the api group has no session to ask (`abilities()` still checks the token).
       authenticatedByToken(this.#gate, found.user);
+
       return next({ user: found.user, token });
     }
   };
+
   Object.defineProperty(AuthenticateToken, 'name', { value: 'authenticate:api' });
   markNamingMiddleware(AuthenticateToken, () => 'api');
+
   return AuthenticateToken;
 }
 
@@ -237,16 +285,23 @@ function tokenGuard(): MiddlewareClass<{}, Authenticated & WithToken> {
  */
 export function abilities(first: string, ...more: string[]): MiddlewareClass<WithToken, {}> {
   const required = [first, ...more];
+
   // Fail closed: without a name nothing would be checked and every token would pass.
   if (required.some((ability) => typeof ability !== 'string' || ability === '')) {
     throw new TypeError('abilities(): name at least one ability; a route every token may call needs no abilities().');
   }
+
   const CheckAbilities = class {
     handle(ctx: HttpContext<WithToken>, next: Next<{}>): Promise<Response> | Response {
       const missing = required.filter((ability) => !tokenCan(ctx.token, ability));
-      return missing.length === 0 ? next() : Response.json({ message: `This token may not: ${missing.join(', ')}.` }, { status: 403 });
+
+      return missing.length === 0
+        ? next()
+        : Response.json({ message: `This token may not: ${missing.join(', ')}.` }, { status: 403 });
     }
   };
+
   Object.defineProperty(CheckAbilities, 'name', { value: `abilities:${required.join(',')}` });
+
   return CheckAbilities;
 }

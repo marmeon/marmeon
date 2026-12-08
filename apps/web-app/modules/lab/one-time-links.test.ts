@@ -69,7 +69,11 @@ describe('a link that is used once', () => {
 
   it('keeps no token in the table — only the hash, which is no token', async () => {
     const token = (await create()).split('/').pop()!;
-    const rows = await app.make(Database).selectFrom('lab_one_time_links').select([(eb) => secret(eb, 'token_hash')]).execute();
+    const rows = await app
+      .make(Database)
+      .selectFrom('lab_one_time_links')
+      .select([(eb) => secret(eb, 'token_hash')])
+      .execute();
     expect(rows).toEqual([{ token_hash: hashLinkToken(token) }]);
     expect(rows[0]!.token_hash).not.toContain(token);
   });
@@ -97,7 +101,12 @@ describe('a link that is used once', () => {
     const connections = app.make(Connections);
     const token = (await create()).split('/').pop()!;
     const row = (await links.resolveRouteBinding(token))!;
-    expect(await connections.get<any>().transaction().execute((trx) => links.using(trx).redeem(row.id))).toBe(true);
+    expect(
+      await connections
+        .get<any>()
+        .transaction()
+        .execute((trx) => links.using(trx).redeem(row.id)),
+    ).toBe(true);
     expect(await links.redeem(row.id)).toBe(false);
   });
 
@@ -145,7 +154,10 @@ describe('a link that is used once', () => {
     // A stored session of the attacker's, planted in the visitor's browser: it already holds an invitation of the attacker's own link.
     const other = (await create()).split('/').pop()!;
     const planted = (await app.get(`/lab/invitations/${other}`, { headers: { accept: 'text/html' } })).cookie('marmeon_session')!;
-    const claimed = await app.withCookie('marmeon_session', planted).get(`/lab/invitations/${token}`, { headers: { accept: 'text/html' } }).assertRedirect('/lab/invitation');
+    const claimed = await app
+      .withCookie('marmeon_session', planted)
+      .get(`/lab/invitations/${token}`, { headers: { accept: 'text/html' } })
+      .assertRedirect('/lab/invitation');
     expect(claimed.headers.get('referrer-policy')).toBe('no-referrer');
     // A new id after the trade: the planted one is gone, so whoever planted it reads nothing of the visitor's. The session keeps an id, never the token.
     expect(claimed.cookie('marmeon_session')).not.toBe(planted);
@@ -154,7 +166,10 @@ describe('a link that is used once', () => {
     expect(JSON.stringify(claimed.session())).not.toContain(token);
     const session = claimed.cookie('marmeon_session')!;
 
-    const form = await app.withCookie('marmeon_session', session).get('/lab/invitation', { headers: { accept: 'text/html' } }).assertOk();
+    const form = await app
+      .withCookie('marmeon_session', session)
+      .get('/lab/invitation', { headers: { accept: 'text/html' } })
+      .assertOk();
     expect(form.headers.get('referrer-policy')).toBe('same-origin');
     expect(form.headers.get('cache-control')).toBe('no-store, private');
     expect(form.body).not.toContain(token);
@@ -172,7 +187,10 @@ describe('a link that is used once', () => {
 
   it('shows the form and takes it only for a session that holds an unused invitation, once', async () => {
     const token = (await create()).split('/').pop()!;
-    const claim = async () => (await app.get(`/lab/invitations/${token}`, { headers: { accept: 'text/html' } }).assertRedirect('/lab/invitation')).cookie('marmeon_session')!;
+    const claim = async () =>
+      (await app.get(`/lab/invitations/${token}`, { headers: { accept: 'text/html' } }).assertRedirect('/lab/invitation')).cookie(
+        'marmeon_session',
+      )!;
     const [one, two] = [await claim(), await claim()];
     const as = (cookie: string) => app.withCookie('marmeon_session', cookie);
 
@@ -180,23 +198,35 @@ describe('a link that is used once', () => {
     await app.post('/lab/invitation', { json: { name: 'Ada' }, headers: json }).assertNotFound();
     await app.post('/lab/invitation', { json: { name: '' }, headers: json }).assertNotFound();
 
-    const used = await as(one).post('/lab/invitation', { json: { name: 'Ada' }, headers: json }).assertOk();
+    const used = await as(one)
+      .post('/lab/invitation', { json: { name: 'Ada' }, headers: json })
+      .assertOk();
     used.assertSessionMissing('lab.invitation');
     // Used up: the session that used it, and the other that held the same invitation, are shut out.
     await as(one).get('/lab/invitation', { headers: json }).assertNotFound();
-    await as(one).post('/lab/invitation', { json: { name: 'Ada' }, headers: json }).assertNotFound();
+    await as(one)
+      .post('/lab/invitation', { json: { name: 'Ada' }, headers: json })
+      .assertNotFound();
     await as(two).get('/lab/invitation', { headers: json }).assertNotFound();
-    await as(two).post('/lab/invitation', { json: { name: 'Ada' }, headers: json }).assertNotFound();
+    await as(two)
+      .post('/lab/invitation', { json: { name: 'Ada' }, headers: json })
+      .assertNotFound();
   });
 });
 
 describe('a public page that carries a token only sometimes', () => {
   it('is cacheable without ?invite= and a credential with it', async () => {
     const plain = await app.get('/lab/announcement').assertOk();
-    expect([plain.headers.get('cache-control'), plain.headers.has('x-robots-tag'), plain.headers.get('referrer-policy')]).toEqual(['public, max-age=60', false, 'strict-origin-when-cross-origin']);
+    expect([plain.headers.get('cache-control'), plain.headers.has('x-robots-tag'), plain.headers.get('referrer-policy')]).toEqual(
+      ['public, max-age=60', false, 'strict-origin-when-cross-origin'],
+    );
     for (const search of ['?invite=abc', '?invite=']) {
       const credential = await app.get(`/lab/announcement${search}`).assertOk();
-      expect([credential.headers.get('cache-control'), credential.headers.get('x-robots-tag'), credential.headers.get('referrer-policy')]).toEqual(['no-store, private', 'noindex, nofollow', 'no-referrer']);
+      expect([
+        credential.headers.get('cache-control'),
+        credential.headers.get('x-robots-tag'),
+        credential.headers.get('referrer-policy'),
+      ]).toEqual(['no-store, private', 'noindex, nofollow', 'no-referrer']);
     }
   });
 });

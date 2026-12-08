@@ -12,13 +12,18 @@ export function pageQueryOf(page: Pick<PageObject, 'query' | 'queryDefaults'>): 
 }
 
 /** `values` without the fields that are just their default (and without `undefined`) — what a URL needs to carry. */
-export function withoutDefaults(values: Readonly<Record<string, unknown>>, defaults: Readonly<Record<string, unknown>> = {}): Query {
+export function withoutDefaults(
+  values: Readonly<Record<string, unknown>>,
+  defaults: Readonly<Record<string, unknown>> = {},
+): Query {
   const query: Record<string, unknown> = {};
+
   for (const [key, value] of Object.entries(values)) {
     if (value === undefined || value === null) continue;
     if (Object.hasOwn(defaults, key) && JSON.stringify(value) === JSON.stringify(defaults[key])) continue;
     query[key] = value;
   }
+
   return query as Query;
 }
 
@@ -26,6 +31,7 @@ export function withoutDefaults(values: Readonly<Record<string, unknown>>, defau
 export function queryUrl(page: Pick<PageObject, 'url' | 'queryDefaults'>, values: Readonly<Record<string, unknown>>): string {
   const pathname = new URL(page.url, 'http://marmeon.invalid').pathname;
   const search = toSearchParams(withoutDefaults(values, page.queryDefaults)).toString();
+
   return search ? `${pathname}?${search}` : pathname;
 }
 
@@ -36,5 +42,6 @@ export function queryUrl(page: Pick<PageObject, 'url' | 'queryDefaults'>, values
 export function linkQuery(page: Pick<PageObject, 'url' | 'queryDefaults'>, url: string, query: Query): Query {
   if (!page.queryDefaults) return query;
   const base = 'http://marmeon.invalid';
+
   return new URL(url, base).pathname === new URL(page.url, base).pathname ? withoutDefaults(query, page.queryDefaults) : query;
 }

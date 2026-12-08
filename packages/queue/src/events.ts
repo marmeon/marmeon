@@ -82,7 +82,14 @@ export class JobReleased extends JobEvent {
   readonly ms: number | undefined;
 
   /** @internal Built by the worker and the queue. */
-  constructor(data: ConstructorParameters<typeof JobEvent>[0] & { attempt: number; delaySeconds: number; reason: JobReleased['reason']; ms?: number }) {
+  constructor(
+    data: ConstructorParameters<typeof JobEvent>[0] & {
+      attempt: number;
+      delaySeconds: number;
+      reason: JobReleased['reason'];
+      ms?: number;
+    },
+  ) {
     super(data);
     this.attempt = data.attempt;
     this.delaySeconds = data.delaySeconds;

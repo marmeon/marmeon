@@ -36,7 +36,9 @@ export function serverTypes(ctx: ContextOf<typeof UpdateAvatarRequest>) {
   });
   upload<'image/avif', { maxPixels: 40_000_000 }>({
     maxBytes: 1_000_000,
-    mime: ["'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes image/gif, image/jpeg, image/png, image/webp)"],
+    mime: [
+      "'image/avif' is not measured — its header holds the container's size, not the decoded image's (dimensions takes image/gif, image/jpeg, image/png, image/webp)",
+    ],
     dimensions: { maxPixels: 40_000_000 },
   });
   // @ts-expect-error — at least one limit

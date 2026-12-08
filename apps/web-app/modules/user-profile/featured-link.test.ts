@@ -17,14 +17,16 @@ beforeEach(async () => {
 
 const verified = () => app.factory(UserFactory).create({ email_verified_at: new Date() });
 const links = () => app.make(ProfileLinkRepository);
-const link = (user_id: number, label: string, featured = false) => links().insert({ user_id, label, url: 'https://example.com', featured });
+const link = (user_id: number, label: string, featured = false) =>
+  links().insert({ user_id, label, url: 'https://example.com', featured });
 const path = (user: { public_id: string }, id: string) => `/users/${user.public_id}/links/${id}/feature`;
 
 describe('the featured link of a profile', () => {
   it('refuses a second featured link of one user, but not unfeatured ones or the feature of another user', async () => {
     const ada = await verified();
     const bob = await verified();
-    const row = (user_id: number, label: string, featured?: boolean) => links().tryInsert({ user_id, label, url: 'https://example.com', ...(featured === undefined ? {} : { featured }) });
+    const row = (user_id: number, label: string, featured?: boolean) =>
+      links().tryInsert({ user_id, label, url: 'https://example.com', ...(featured === undefined ? {} : { featured }) });
     expect((await row(ada.id, 'First', true)).ok).toBe(true);
     expect(await row(ada.id, 'Second', true)).toEqual({ ok: false, error: { kind: 'duplicate', columns: ['user_id'] } });
     expect((await row(ada.id, 'Third')).ok).toBe(true);
@@ -66,12 +68,21 @@ describe('the featured link of a profile', () => {
     const at = (day: number) => new Date(Date.UTC(2026, 0, day)).toISOString();
     await links().insert({ user_id: ada.id, label: 'Oldest', url: 'https://example.com', created_at: at(1) });
     await links().insert({ user_id: ada.id, label: 'Newer', url: 'https://example.com', created_at: at(2) });
-    const newest = await links().insert({ user_id: ada.id, label: 'Newest, featured', url: 'https://example.com', created_at: at(3) });
-    await app.actingAs(ada).put(path(ada, newest.id)).assertRedirect();
-    await app.actingAs(ada).navigating().get(`/users/${ada.public_id}/links`).assertPage<SearchProfileLinksController>('user-profile/Links', (props) => {
-      expect(props.links.map((each) => each.label)).toEqual(['Newest, featured', 'Oldest', 'Newer']);
-      expect(props.links[0]).toMatchObject({ featured: true });
+    const newest = await links().insert({
+      user_id: ada.id,
+      label: 'Newest, featured',
+      url: 'https://example.com',
+      created_at: at(3),
     });
+    await app.actingAs(ada).put(path(ada, newest.id)).assertRedirect();
+    await app
+      .actingAs(ada)
+      .navigating()
+      .get(`/users/${ada.public_id}/links`)
+      .assertPage<SearchProfileLinksController>('user-profile/Links', (props) => {
+        expect(props.links.map((each) => each.label)).toEqual(['Newest, featured', 'Oldest', 'Newer']);
+        expect(props.links[0]).toMatchObject({ featured: true });
+      });
   });
 
   it('hints the profile when a link is featured or unfeatured, and not for a refused request', async () => {
@@ -93,7 +104,8 @@ describe('the featured link of a profile', () => {
     const second = await link(ada.id, 'Second');
     const seenFirst = new Date(first.updated_at);
     const seenSecond = new Date(second.updated_at);
-    const rename = (id: string, seen: Date) => links().renameIfCurrent(id, 'Renamed', seen, new Date(seenSecond.getTime() + 1000));
+    const rename = (id: string, seen: Date) =>
+      links().renameIfCurrent(id, 'Renamed', seen, new Date(seenSecond.getTime() + 1000));
     // Featuring the second unfeatures the first; neither version moves.
     expect((await links().feature(second)).ok).toBe(true);
     expect(new Date((await links().find(first.id))!.updated_at)).toEqual(seenFirst);

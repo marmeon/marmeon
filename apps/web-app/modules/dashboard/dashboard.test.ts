@@ -86,7 +86,11 @@ function integerKeys(value: unknown, path = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item, index) => integerKeys(item, `${path}[${index}]`));
   if (value === null || typeof value !== 'object') return [];
   return Object.entries(value).flatMap(([key, item]) =>
-    path === '' && key === 'auth' ? [] : (key === 'id' || key === 'user_id') && typeof item === 'number' ? [`${path}.${key}`] : integerKeys(item, `${path}.${key}`),
+    path === '' && key === 'auth'
+      ? []
+      : (key === 'id' || key === 'user_id') && typeof item === 'number'
+        ? [`${path}.${key}`]
+        : integerKeys(item, `${path}.${key}`),
   );
 }
 
@@ -112,7 +116,9 @@ describe('the dashboard: a page of islands', () => {
       .actingAs(ada)
       .island('dashboard.sign-ins', {}, { range: '7d' })
       .assertOk()
-      .assertIsland<ShowRecentSignInsController>('dashboard/RecentSignIns', { entries: [{ publicId: alan.public_id, name: 'Alan Turing' }] });
+      .assertIsland<ShowRecentSignInsController>('dashboard/RecentSignIns', {
+        entries: [{ publicId: alan.public_id, name: 'Alan Turing' }],
+      });
     const region = response.island()!;
     expect(Object.keys(region.props).sort()).toEqual(['entries', 'now']);
     expect(region).not.toHaveProperty('locale');
@@ -123,18 +129,27 @@ describe('the dashboard: a page of islands', () => {
     await app
       .actingAs(ada)
       .island('dashboard.sign-ins', {}, { range: 'all' })
-      .assertIsland<ShowRecentSignInsController>('dashboard/RecentSignIns', (props) => expect(props.entries.map((entry) => entry.name)).toEqual(['Alan Turing', 'Ada Lovelace']));
+      .assertIsland<ShowRecentSignInsController>('dashboard/RecentSignIns', (props) =>
+        expect(props.entries.map((entry) => entry.name)).toEqual(['Alan Turing', 'Ada Lovelace']),
+      );
     await app.actingAs(ada).islanding().get('/dashboard/islands/sign-ins?limit=999').assertIsland('dashboard/RecentSignIns');
   });
 
   it('a direct hit is a 404 — the browser never shows an island as a page', async () => {
-    await app.actingAs(ada).get('/dashboard/islands/sign-ins', { headers: { accept: 'text/html' } }).assertNotFound();
+    await app
+      .actingAs(ada)
+      .get('/dashboard/islands/sign-ins', { headers: { accept: 'text/html' } })
+      .assertNotFound();
     await app.actingAs(ada).navigating().get('/dashboard/islands/sign-ins').assertNotFound();
     await app.actingAs(ada).prefetching().get('/dashboard/islands/sign-ins').assertNotFound();
   });
 
   it('a guest who opens an island’s URL directly gets a 404, not the login — and nothing is remembered for after it', async () => {
-    for (const request of [app.get('/dashboard/islands/sign-ins', { headers: { accept: 'text/html' } }), app.navigating().get('/dashboard/islands/sign-ins'), app.prefetching().get('/dashboard/islands/sign-ins')]) {
+    for (const request of [
+      app.get('/dashboard/islands/sign-ins', { headers: { accept: 'text/html' } }),
+      app.navigating().get('/dashboard/islands/sign-ins'),
+      app.prefetching().get('/dashboard/islands/sign-ins'),
+    ]) {
       const response = await request.assertNotFound();
       expect(response.headers.get('location')).toBeNull();
       expect(response.headers.getSetCookie()).toEqual([]);
@@ -160,14 +175,19 @@ describe('the dashboard: a page of islands', () => {
   it('the island’s own authorization holds — not an administrator: `forbidden`, and no number of it reaches the browser', async () => {
     const response = await app.actingAs(alan).island('dashboard.members').assertStatus(204).assertIslandStatus('forbidden');
     expect(response.body).toBe('');
-    await app.actingAs(ada).island('dashboard.members').assertIsland<ShowMemberStatsController>('dashboard/MemberStats', { stats: { members: 3, verified: 3 } });
+    await app
+      .actingAs(ada)
+      .island('dashboard.members')
+      .assertIsland<ShowMemberStatsController>('dashboard/MemberStats', { stats: { members: 3, verified: 3 } });
     // Its route's middleware too: an unverified administrator is redirected by verified() — the island's `unauthorized`.
     const unverified = await app.factory(UserFactory).state('unverified').create({ email: 'kj@example.com' });
     await app.actingAs(unverified).island('dashboard.members').assertStatus(204).assertIslandStatus('unauthorized');
   });
 
   it('a failing island is its own `exception` — the page answers as always', async () => {
-    app.container.instance(ProfileDirectory, { memberStats: () => Promise.reject(new Error('database down')) } as unknown as ProfileDirectory);
+    app.container.instance(ProfileDirectory, {
+      memberStats: () => Promise.reject(new Error('database down')),
+    } as unknown as ProfileDirectory);
     await app.actingAs(ada).island('dashboard.members').assertStatus(500).assertIslandStatus('exception');
     await app.actingAs(ada).navigating().get('/dashboard').assertOk().assertPage('dashboard/Show');
   });
@@ -175,7 +195,11 @@ describe('the dashboard: a page of islands', () => {
   it('an island is read-only — writing the session, flashing or deferring work throws in development', async () => {
     const login = await app.actingAs(ada).navigating().get('/dashboard').assertOk();
     const browser = app.withCookie('marmeon_session', login.cookie('marmeon_session')!);
-    const wrote = await browser.islanding().get('/fixtures/islands/writes-session').assertStatus(500).assertIslandStatus('exception');
+    const wrote = await browser
+      .islanding()
+      .get('/fixtures/islands/writes-session')
+      .assertStatus(500)
+      .assertIslandStatus('exception');
     expect(wrote.headers.getSetCookie()).toEqual([]);
     await browser.islanding().get('/fixtures/islands/flashes').assertStatus(500).assertIslandStatus('exception');
     await browser.islanding().get('/fixtures/islands/defers').assertStatus(500).assertIslandStatus('exception');

@@ -41,11 +41,13 @@ const UNSTORABLE = new RegExp(`[\\x00${MARK_START}${MARK_END}]`, 'g');
 function cut(text: string, max: number): string {
   let end = 0;
   let count = 0;
+
   for (const char of text) {
     if (count === max) return text.slice(0, end);
     end += char.length;
     count += 1;
   }
+
   return text;
 }
 
@@ -61,10 +63,12 @@ export function searchText(term: string): string {
 /** The tokens of a term: at most {@link MAX_TOKENS}, each at most {@link MAX_TOKEN_LENGTH} characters. Empty: search nothing. */
 export function tokens(term: string): readonly string[] {
   const found: string[] = [];
+
   for (const [token] of searchText(term).matchAll(TOKEN)) {
     found.push(cut(token, MAX_TOKEN_LENGTH));
     if (found.length === MAX_TOKENS) break;
   }
+
   return Object.freeze(found);
 }
 
@@ -74,11 +78,15 @@ function requireTokens(list: readonly string[], caller: string): readonly string
   if (list.length > MAX_TOKENS) throw new TypeError(`${caller}() takes at most ${MAX_TOKENS} tokens, not ${list.length}.`);
   // Only strings of token shape within the limits of `tokens()` reach the query strings: anything else could carry operators.
   const copy = Array.from(list);
+
   for (const token of copy) {
     if (typeof token !== 'string' || token.match(TOKEN)?.[0] !== token || cut(token, MAX_TOKEN_LENGTH) !== token) {
-      throw new TypeError(`${caller}() takes only tokens from tokens(); ${JSON.stringify(cut(String(token), MAX_TOKEN_LENGTH))} is not one.`);
+      throw new TypeError(
+        `${caller}() takes only tokens from tokens(); ${JSON.stringify(cut(String(token), MAX_TOKEN_LENGTH))} is not one.`,
+      );
     }
   }
+
   return Object.freeze(copy);
 }
 
@@ -89,7 +97,11 @@ export function postgresPrefixQuery(list: readonly string[]): string {
 
 /** The FTS5 `MATCH` text: every token as a quoted phrase, the last one as a prefix when `prefix` (`"t1" "t2"*`). Bind it. */
 export function fts5Match(list: readonly string[], prefix: boolean): string {
-  return requireTokens(list, 'fts5Match').map((token) => `"${token}"`).join(' ') + (prefix ? '*' : '');
+  return (
+    requireTokens(list, 'fts5Match')
+      .map((token) => `"${token}"`)
+      .join(' ') + (prefix ? '*' : '')
+  );
 }
 
 function quote(value: string): string {
@@ -107,6 +119,7 @@ function quote(value: string): string {
 export function meilisearchFilterValue(value: FilterScalar, name?: string): string {
   const what = name === undefined ? 'A search filter value' : `The search filter "${name}"`;
   let canonical: string;
+
   // JSON keeps a lone surrogate as an escape; UTF-8 would turn it into U+FFFD and make two strings one.
   if (typeof value === 'string') canonical = `s:${JSON.stringify(value)}`;
   else if (typeof value === 'boolean') canonical = value ? 'b:true' : 'b:false';
@@ -118,8 +131,10 @@ export function meilisearchFilterValue(value: FilterScalar, name?: string): stri
     // undefined and null never mean "no filter": a missing tenant must not show every tenant.
     const actual: unknown = value;
     const kind = actual === null ? 'null' : Array.isArray(actual) ? 'a list' : typeof actual;
+
     throw new TypeError(`${what} must be a string, a finite number or a boolean, not ${kind}.`);
   }
+
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
@@ -134,27 +149,35 @@ export function meilisearchFilter(filters: Readonly<Record<string, FilterValue>>
   // Only own enumerable string keys are read: an inherited, hidden, symbol-keyed or Map-held filter would silently drop out, so
   // anything but a plain object of such keys is refused.
   const prototype: unknown = typeof filters === 'object' && filters !== null ? Object.getPrototypeOf(filters) : undefined;
+
   if ((prototype !== Object.prototype && prototype !== null) || Reflect.ownKeys(filters).length !== Object.keys(filters).length) {
     throw new TypeError('The search filters must be a plain object with enumerable string keys.');
   }
+
   const parts: string[] = [];
+
   for (const [name, value] of Object.entries(filters)) {
     if (!FILTER_NAME.test(name)) throw new TypeError(`${JSON.stringify(name)} is not a search filter name.`);
     if (Array.isArray(value)) {
       if (value.length === 0) throw new TypeError(`The search filter "${name}" got an empty list, which would match nothing.`);
       // Array.from hands a hole to the encoder as undefined; map() would skip it.
-      parts.push(`f_${name} IN [${Array.from(value, (item: FilterScalar) => `"${meilisearchFilterValue(item, name)}"`).join(', ')}]`);
+      parts.push(
+        `f_${name} IN [${Array.from(value, (item: FilterScalar) => `"${meilisearchFilterValue(item, name)}"`).join(', ')}]`,
+      );
     } else {
       parts.push(`f_${name} = "${meilisearchFilterValue(value as FilterScalar, name)}"`);
     }
   }
+
   if (locale !== undefined) {
     // A lone surrogate would leave as an escape that Meilisearch's JSON parser refuses.
     if (typeof locale !== 'string' || locale === '' || !locale.isWellFormed()) {
       throw new TypeError('The search locale must be a non-empty, well-formed string.');
     }
+
     parts.push(`locale = ${quote(locale)}`);
   }
+
   return parts.join(' AND ');
 }
 
@@ -169,10 +192,12 @@ export function excerptSegments(text: string): readonly ExcerptSegment[] {
   const close = () => {
     if (run === '') return;
     const last = segments.at(-1);
+
     if (last?.match === match) last.text += run;
     else segments.push({ text: run, match });
     run = '';
   };
+
   for (const char of text) {
     if (char === MARK_START || char === MARK_END) {
       close();
@@ -181,7 +206,9 @@ export function excerptSegments(text: string): readonly ExcerptSegment[] {
       run += char;
     }
   }
+
   close();
+
   return Object.freeze(segments.map((segment) => Object.freeze(segment)));
 }
 
@@ -206,6 +233,7 @@ const UNSETTLED = 2 * (MAX_MARK_RUN + 1);
 /** The first `max` code points of `text`, and whether that was all of it. */
 function prefix(text: string, max: number): { readonly text: string; readonly whole: boolean } {
   const head = cut(text, max);
+
   return { text: head, whole: head.length === text.length };
 }
 
@@ -220,9 +248,11 @@ export function normalizedText(text: string, max: number): string {
   const safe = cleanText(text).replace(MARK_RUN, '$1');
   const settled = max + NFKC_GROWTH * UNSETTLED;
   const most = NFKC_SHRINK * settled;
+
   for (let read = settled; ; read = Math.min(read + settled, most)) {
     const raw = prefix(safe, read);
     const normalized = raw.text.normalize('NFKC');
+
     // The end of a cut prefix may normalize differently once the text after it follows: only what lies before it is final.
     if (raw.whole || read === most || !prefix(normalized, settled - 1).whole) return cut(normalized, max);
   }

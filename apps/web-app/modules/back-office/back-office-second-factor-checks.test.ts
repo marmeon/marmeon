@@ -1,5 +1,11 @@
 import { UserRepository, type User } from '#modules/auth';
-import { NotifyEditorOfSignIn, NotifyEditorOfTwoFactorDisabled, OfficeGuard, OfficeSecurityMail, type OfficeUser } from '@fixtures/back-office';
+import {
+  NotifyEditorOfSignIn,
+  NotifyEditorOfTwoFactorDisabled,
+  OfficeGuard,
+  OfficeSecurityMail,
+  type OfficeUser,
+} from '@fixtures/back-office';
 import { softAuthenticator, twoFactorCode } from '@marmeon/auth/testing';
 import { Connections } from '@marmeon/database';
 import { createTestApp, type TestApp } from '@marmeon/testing';
@@ -19,30 +25,47 @@ beforeEach(async () => {
   app = await createTestApp(application, { database: 'refresh', seed: true });
   const customers: User[] = await app.make(UserRepository).query().selectAll().orderBy('id').execute();
   [ada] = customers as [User, ...User[]];
-  [eve, victor] = (await app.make(Connections).get().selectFrom('office_users').select(['id', 'name', 'email', 'role']).orderBy('id').execute()) as [OfficeUser, OfficeUser];
+  [eve, victor] = (await app
+    .make(Connections)
+    .get()
+    .selectFrom('office_users')
+    .select(['id', 'name', 'email', 'role'])
+    .orderBy('id')
+    .execute()) as [OfficeUser, OfficeUser];
 }, 30_000);
 afterEach(() => app.close());
 
 const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0';
 const DEVICE = 'marmeon_device.office.device';
 const browser = () => app.keepingCookies().withHeaders({ 'user-agent': FIREFOX });
-const editorSignsIn = (as: TestApp, who: { email: string }, password = 'password') => as.post('/office/login', { form: { email: who.email, password } });
+const editorSignsIn = (as: TestApp, who: { email: string }, password = 'password') =>
+  as.post('/office/login', { form: { email: who.email, password } });
 const propsOf = async (as: TestApp, path: string) => (await as.navigating().get(path)).page()!.props as Record<string, any>;
 const device = () => softAuthenticator({ origin: 'http://localhost', rpId: 'localhost' });
 const inSeconds = (seconds: number) => new Date(app.clock.now() + seconds * 1000);
 const FAILED = { error: 'That did not work.' };
-const answers = (response: { status: number; json(): unknown }, status: number, body: unknown) => expect([response.status, response.json()]).toEqual([status, body]);
+const answers = (response: { status: number; json(): unknown }, status: number, body: unknown) =>
+  expect([response.status, response.json()]).toEqual([status, body]);
 
 async function enable(as: TestApp) {
   await as.post('/office/security/two-factor/setup').assertRedirect('/office/security');
   const { secret } = (await propsOf(as, '/office/security')).setup as { secret: string };
-  const done = await as.layering().post('/office/security/two-factor/confirm', { form: { code: twoFactorCode(secret, new Date(app.clock.now())), password: 'password' } }).assertLayer('office::RecoveryCodes');
+  const done = await as
+    .layering()
+    .post('/office/security/two-factor/confirm', {
+      form: { code: twoFactorCode(secret, new Date(app.clock.now())), password: 'password' },
+    })
+    .assertLayer('office::RecoveryCodes');
   return { secret, recoveryCodes: done.page()!.props.codes as string[] };
 }
 
 async function enrol(as: TestApp, authenticator = device()) {
   const options = await as.post('/office/security/passkeys/options', { json: {} }).assertOk();
-  await as.post('/office/security/passkeys', { json: { response: authenticator.register(options.json() as never), name: 'Laptop', password: 'password' } }).assertOk();
+  await as
+    .post('/office/security/passkeys', {
+      json: { response: authenticator.register(options.json() as never), name: 'Laptop', password: 'password' },
+    })
+    .assertOk();
   return authenticator;
 }
 
@@ -63,24 +86,32 @@ describe('proving a factor again, after the sudo window', () => {
 
   it('takes the right code, goes on to the security page, and has it open', async () => {
     const { editor, secret } = await stale();
-    await editor.post('/office/two-factor-verify', { form: { code: twoFactorCode(secret, inSeconds(0)) } }).assertRedirect('/office/security');
+    await editor
+      .post('/office/two-factor-verify', { form: { code: twoFactorCode(secret, inSeconds(0)) } })
+      .assertRedirect('/office/security');
     await editor.navigating().get('/office/security').assertOk().assertPage('office::Security', { enabled: true });
   });
 
   it('takes a recovery code once, and the second use is refused', async () => {
     const { editor, recoveryCodes } = await stale();
-    await editor.post('/office/two-factor-verify', { form: { recovery_code: recoveryCodes[0]! } }).assertRedirect('/office/security');
+    await editor
+      .post('/office/two-factor-verify', { form: { recovery_code: recoveryCodes[0]! } })
+      .assertRedirect('/office/security');
     await editor.navigating().get('/office/security').assertOk().assertPage('office::Security');
     app.travel({ minutes: 20 });
     await editor.post('/office/confirm-password', { form: { password: 'password' } }).assertRedirect();
-    await editor.post('/office/two-factor-verify', { form: { recovery_code: recoveryCodes[0]! }, headers: { referer: verify } }).assertInvalid({ recovery_code: 'That recovery code did not work.' });
+    await editor
+      .post('/office/two-factor-verify', { form: { recovery_code: recoveryCodes[0]! }, headers: { referer: verify } })
+      .assertInvalid({ recovery_code: 'That recovery code did not work.' });
     await editor.get('/office/security').assertRedirect('/office/two-factor-verify');
   });
 
   it('takes the editor’s passkey', async () => {
     const { editor, authenticator } = await stale();
     const options = await editor.post('/office/two-factor-verify/passkey/options', { json: {} }).assertOk();
-    await editor.post('/office/two-factor-verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/office/security');
+    await editor
+      .post('/office/two-factor-verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect('/office/security');
     await editor.navigating().get('/office/security').assertOk().assertPage('office::Security');
   });
 
@@ -88,18 +119,24 @@ describe('proving a factor again, after the sudo window', () => {
     const { editor, secret, recoveryCodes, authenticator } = await stale();
     // A signed-in editor is a guest of the app: this stores the app's page as the one to go back to.
     await editor.get('/dashboard').assertRedirect('/login');
-    await editor.post('/office/two-factor-verify', { form: { code: twoFactorCode(secret, inSeconds(0)) } }).assertRedirect('/office/security');
+    await editor
+      .post('/office/two-factor-verify', { form: { code: twoFactorCode(secret, inSeconds(0)) } })
+      .assertRedirect('/office/security');
     app.travel({ minutes: 20 });
     await editor.post('/office/confirm-password', { form: { password: 'password' } }).assertRedirect();
     await editor.get('/office/security').assertRedirect('/office/two-factor-verify');
-    await editor.post('/office/two-factor-verify', { form: { recovery_code: recoveryCodes[0]! } }).assertRedirect('/office/security');
+    await editor
+      .post('/office/two-factor-verify', { form: { recovery_code: recoveryCodes[0]! } })
+      .assertRedirect('/office/security');
     // The same for a passkey.
     app.travel({ minutes: 20 });
     await editor.post('/office/confirm-password', { form: { password: 'password' } }).assertRedirect();
     await editor.get('/office/security').assertRedirect('/office/two-factor-verify');
     await editor.get('/dashboard').assertRedirect('/login');
     const options = await editor.post('/office/two-factor-verify/passkey/options', { json: {} }).assertOk();
-    await editor.post('/office/two-factor-verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/office/security');
+    await editor
+      .post('/office/two-factor-verify/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect('/office/security');
   });
 
   it('refuses another editor’s passkey, with the answer for every failure, and the page stays closed', async () => {
@@ -109,11 +146,23 @@ describe('proving a factor again, after the sudo window', () => {
     const victors = await enrol(viewer);
     // Fresh options before each attempt: a failed answer spends the challenge.
     const options = await editor.post('/office/two-factor-verify/passkey/options', { json: {} }).assertOk();
-    answers(await editor.post('/office/two-factor-verify/passkey', { json: { response: victors.authenticate({ challenge: (options.json() as { challenge: string }).challenge }) } }), 422, FAILED);
+    answers(
+      await editor.post('/office/two-factor-verify/passkey', {
+        json: { response: victors.authenticate({ challenge: (options.json() as { challenge: string }).challenge }) },
+      }),
+      422,
+      FAILED,
+    );
     const again = await editor.post('/office/two-factor-verify/passkey/options', { json: {} }).assertOk();
     const stranger = device();
     stranger.register({ challenge: 'AAAA', user: { id: 'AAAA' } });
-    answers(await editor.post('/office/two-factor-verify/passkey', { json: { response: stranger.authenticate({ challenge: (again.json() as { challenge: string }).challenge }) } }), 422, FAILED);
+    answers(
+      await editor.post('/office/two-factor-verify/passkey', {
+        json: { response: stranger.authenticate({ challenge: (again.json() as { challenge: string }).challenge }) },
+      }),
+      422,
+      FAILED,
+    );
     await editor.get('/office/security').assertRedirect('/office/two-factor-verify');
   });
 
@@ -123,12 +172,26 @@ describe('proving a factor again, after the sudo window', () => {
     await editorSignsIn(viewer, victor);
     await viewer.post('/office/security/two-factor/setup').assertRedirect('/office/security');
     const { secret: victorsSecret } = (await propsOf(viewer, '/office/security')).setup as { secret: string };
-    const victors = await viewer.layering().post('/office/security/two-factor/confirm', { form: { code: twoFactorCode(victorsSecret, new Date(app.clock.now())), password: 'password' } }).assertLayer('office::RecoveryCodes');
+    const victors = await viewer
+      .layering()
+      .post('/office/security/two-factor/confirm', {
+        form: { code: twoFactorCode(victorsSecret, new Date(app.clock.now())), password: 'password' },
+      })
+      .assertLayer('office::RecoveryCodes');
     const codes = victors.page()!.props.codes as string[];
-    await editor.post('/office/two-factor-verify', { form: { recovery_code: codes[0]! }, headers: { referer: verify } }).assertInvalid({ recovery_code: 'That recovery code did not work.' });
-    await editor.post('/office/two-factor-verify', { form: { code: twoFactorCode(victorsSecret, inSeconds(30)) }, headers: { referer: verify } }).assertInvalid({ code: 'That code did not work.' });
+    await editor
+      .post('/office/two-factor-verify', { form: { recovery_code: codes[0]! }, headers: { referer: verify } })
+      .assertInvalid({ recovery_code: 'That recovery code did not work.' });
+    await editor
+      .post('/office/two-factor-verify', {
+        form: { code: twoFactorCode(victorsSecret, inSeconds(30)) },
+        headers: { referer: verify },
+      })
+      .assertInvalid({ code: 'That code did not work.' });
     await editor.get('/office/security').assertRedirect('/office/two-factor-verify');
-    await editor.post('/office/security/two-factor/disable', { form: { password: 'password' } }).assertRedirect('/office/two-factor-verify');
+    await editor
+      .post('/office/security/two-factor/disable', { form: { password: 'password' } })
+      .assertRedirect('/office/two-factor-verify');
   });
 });
 
@@ -142,7 +205,11 @@ describe('what Eve waits for while another editor’s factors are offered', () =
     await enrol(editor);
     const waiting = browser();
     await editorSignsIn(waiting, eve).assertRedirect('/office/two-factor-challenge');
-    await waiting.navigating().get('/office/two-factor-challenge').assertOk().assertPage('office::Challenge', { step: 'sign-in', totp: true, passkey: true });
+    await waiting
+      .navigating()
+      .get('/office/two-factor-challenge')
+      .assertOk()
+      .assertPage('office::Challenge', { step: 'sign-in', totp: true, passkey: true });
   });
 
   it('refuses Victor’s code and passkey at the second step of Eve’s sign-in', async () => {
@@ -154,14 +221,30 @@ describe('what Eve waits for while another editor’s factors are offered', () =
     await editorSignsIn(viewer, victor);
     await viewer.post('/office/security/two-factor/setup').assertRedirect('/office/security');
     const { secret } = (await propsOf(viewer, '/office/security')).setup as { secret: string };
-    await viewer.layering().post('/office/security/two-factor/confirm', { form: { code: twoFactorCode(secret, new Date(app.clock.now())), password: 'password' } }).assertLayer('office::RecoveryCodes');
+    await viewer
+      .layering()
+      .post('/office/security/two-factor/confirm', {
+        form: { code: twoFactorCode(secret, new Date(app.clock.now())), password: 'password' },
+      })
+      .assertLayer('office::RecoveryCodes');
     const victors = await enrol(viewer);
 
     const waiting = browser();
     await editorSignsIn(waiting, eve).assertRedirect('/office/two-factor-challenge');
-    await waiting.post('/office/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) }, headers: { referer: challenge } }).assertInvalid({ code: 'That code did not work.' });
+    await waiting
+      .post('/office/two-factor-challenge', {
+        form: { code: twoFactorCode(secret, inSeconds(30)) },
+        headers: { referer: challenge },
+      })
+      .assertInvalid({ code: 'That code did not work.' });
     const options = await waiting.post('/office/two-factor-challenge/passkey/options', { json: {} }).assertOk();
-    answers(await waiting.post('/office/two-factor-challenge/passkey', { json: { response: victors.authenticate({ challenge: (options.json() as { challenge: string }).challenge }) } }), 422, FAILED);
+    answers(
+      await waiting.post('/office/two-factor-challenge/passkey', {
+        json: { response: victors.authenticate({ challenge: (options.json() as { challenge: string }).challenge }) },
+      }),
+      422,
+      FAILED,
+    );
     await waiting.get('/office').assertRedirect('/office/login');
   });
 
@@ -170,10 +253,19 @@ describe('what Eve waits for while another editor’s factors are offered', () =
     await editorSignsIn(editor, eve);
     const authenticator = await enrol(editor);
     await editor.post('/office/logout');
-    await app.make(Connections).get<any>().updateTable('office_passkeys').set({ suspended_at: new Date(app.clock.now()).toISOString() }).execute();
+    await app
+      .make(Connections)
+      .get<any>()
+      .updateTable('office_passkeys')
+      .set({ suspended_at: new Date(app.clock.now()).toISOString() })
+      .execute();
     const guest = browser();
     const options = await guest.post('/office/passkeys/sign-in/options', { json: {} }).assertOk();
-    answers(await guest.post('/office/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }), 422, FAILED);
+    answers(
+      await guest.post('/office/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }),
+      422,
+      FAILED,
+    );
     await guest.get('/office').assertRedirect('/office/login');
   });
 });
@@ -198,8 +290,16 @@ describe('an editor whose role is gone', () => {
     const editor = browser();
     await editorSignsIn(editor, eve).assertRedirect('/office');
     await app.make(Connections).get().updateTable('office_users').set({ role: 'suspended' }).where('id', '=', eve.id).execute();
-    for (const path of ['/office/security', '/office/two-factor-verify', '/office/security/two-factor/confirm']) await editor.get(path).assertForbidden();
-    for (const path of ['/office/security/two-factor/setup', '/office/security/passkeys/options', '/office/security/passkeys', '/office/confirm-password/passkey/options', '/office/two-factor-verify/passkey/options', '/office/two-factor-verify']) {
+    for (const path of ['/office/security', '/office/two-factor-verify', '/office/security/two-factor/confirm'])
+      await editor.get(path).assertForbidden();
+    for (const path of [
+      '/office/security/two-factor/setup',
+      '/office/security/passkeys/options',
+      '/office/security/passkeys',
+      '/office/confirm-password/passkey/options',
+      '/office/two-factor-verify/passkey/options',
+      '/office/two-factor-verify',
+    ]) {
       await editor.post(path, { json: {} }).assertForbidden();
     }
   });
@@ -207,31 +307,59 @@ describe('an editor whose role is gone', () => {
 
 describe('the limits of the routes', () => {
   // Each limit is the guard's own copy: the same client or user is not counted at the app's route of the same job.
-  const guest = (officePath: string, appPath: string, limit: number, json: object = {}): [string, string, number, object, boolean] => [officePath, appPath, limit, json, false];
-  const signedIn = (officePath: string, appPath: string, limit: number): [string, string, number, object, boolean] => [officePath, appPath, limit, {}, true];
+  const guest = (
+    officePath: string,
+    appPath: string,
+    limit: number,
+    json: object = {},
+  ): [string, string, number, object, boolean] => [officePath, appPath, limit, json, false];
+  const signedIn = (officePath: string, appPath: string, limit: number): [string, string, number, object, boolean] => [
+    officePath,
+    appPath,
+    limit,
+    {},
+    true,
+  ];
   it.each([
     ['two-factor-challenge', ...guest('/office/two-factor-challenge', '/two-factor-challenge', 10, { code: '000000' })],
     ['passkey-sign-in-options', ...guest('/office/passkeys/sign-in/options', '/passkeys/sign-in/options', 30)],
     ['passkey-sign-in', ...guest('/office/passkeys/sign-in', '/passkeys/sign-in', 10, { response: {} })],
-    ['passkey-challenge-options', ...guest('/office/two-factor-challenge/passkey/options', '/two-factor-challenge/passkey/options', 10)],
-    ['passkey-challenge', ...guest('/office/two-factor-challenge/passkey', '/two-factor-challenge/passkey', 10, { response: {} })],
+    [
+      'passkey-challenge-options',
+      ...guest('/office/two-factor-challenge/passkey/options', '/two-factor-challenge/passkey/options', 10),
+    ],
+    [
+      'passkey-challenge',
+      ...guest('/office/two-factor-challenge/passkey', '/two-factor-challenge/passkey', 10, { response: {} }),
+    ],
     ['passkey-confirm-options', ...signedIn('/office/confirm-password/passkey/options', '/confirm-password/passkey/options', 10)],
-    ['passkey-step-up-options', ...signedIn('/office/two-factor-verify/passkey/options', '/settings/two-factor/verify/passkey/options', 10)],
-  ])('%s: the request after the limit is 429 at the back office, and the app’s own count of the same client and user id is untouched', async (_, officePath, appPath, limit, body, authenticated) => {
-    // Eve and Ada have one id: a per-user limit would share its key if the names did not differ.
-    const office = authenticated ? browser() : app;
-    const customer = authenticated ? browser() : app;
-    if (authenticated) {
-      await editorSignsIn(office, eve).assertRedirect('/office');
-      await customer.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect();
-    }
-    const statuses: number[] = [];
-    for (let n = 0; n <= limit; n++) statuses.push((await office.post(officePath, { [body && 'response' in body ? 'json' : 'form']: body } as never)).status);
-    expect(statuses.slice(0, limit)).not.toContain(429);
-    expect(statuses[limit]).toBe(429);
-    // The app's route of the same job still has its whole count.
-    for (let n = 0; n < limit; n++) expect((await customer.post(appPath, { [body && 'response' in body ? 'json' : 'form']: body } as never)).status, `the app's request ${n + 1}`).not.toBe(429);
-  });
+    [
+      'passkey-step-up-options',
+      ...signedIn('/office/two-factor-verify/passkey/options', '/settings/two-factor/verify/passkey/options', 10),
+    ],
+  ])(
+    '%s: the request after the limit is 429 at the back office, and the app’s own count of the same client and user id is untouched',
+    async (_, officePath, appPath, limit, body, authenticated) => {
+      // Eve and Ada have one id: a per-user limit would share its key if the names did not differ.
+      const office = authenticated ? browser() : app;
+      const customer = authenticated ? browser() : app;
+      if (authenticated) {
+        await editorSignsIn(office, eve).assertRedirect('/office');
+        await customer.post('/login', { form: { email: ada.email, password: 'password' } }).assertRedirect();
+      }
+      const statuses: number[] = [];
+      for (let n = 0; n <= limit; n++)
+        statuses.push((await office.post(officePath, { [body && 'response' in body ? 'json' : 'form']: body } as never)).status);
+      expect(statuses.slice(0, limit)).not.toContain(429);
+      expect(statuses[limit]).toBe(429);
+      // The app's route of the same job still has its whole count.
+      for (let n = 0; n < limit; n++)
+        expect(
+          (await customer.post(appPath, { [body && 'response' in body ? 'json' : 'form']: body } as never)).status,
+          `the app's request ${n + 1}`,
+        ).not.toBe(429);
+    },
+  );
 });
 
 describe('requests of one session at a time', () => {
@@ -241,12 +369,21 @@ describe('requests of one session at a time', () => {
     const { recoveryCodes } = await enable(editor);
     const waiting = browser();
     await editorSignsIn(waiting, eve).assertRedirect('/office/two-factor-challenge');
-    const responses = await Promise.all([1, 2].map(() => waiting.post('/office/two-factor-challenge', { form: { recovery_code: recoveryCodes[0]! }, headers: { referer: 'http://localhost/office/two-factor-challenge' } })));
+    const responses = await Promise.all(
+      [1, 2].map(() =>
+        waiting.post('/office/two-factor-challenge', {
+          form: { recovery_code: recoveryCodes[0]! },
+          headers: { referer: 'http://localhost/office/two-factor-challenge' },
+        }),
+      ),
+    );
     expect(responses.map((response) => response.headers.get('location')).toSorted()).toEqual(['/office', '/office/login']);
     const [winner] = responses.filter((response) => response.headers.get('location') === '/office');
     expect(winner).toBeDefined();
     const db = app.make(Connections).get<any>();
-    expect((await db.selectFrom('office_two_factor_recovery_codes').select('id').where('used_at', 'is not', null).execute()).length).toBe(1);
+    expect(
+      (await db.selectFrom('office_two_factor_recovery_codes').select('id').where('used_at', 'is not', null).execute()).length,
+    ).toBe(1);
   });
 
   // The block of `/office/passkeys/sign-in` and `office.passkeys.challenge` is defence in depth: the one-time challenge already refuses the second answer, so
@@ -256,7 +393,14 @@ describe('requests of one session at a time', () => {
   it('proves a code once at the step-up page: the same code in parallel passes once', async () => {
     const { editor, secret } = await stale();
     const code = twoFactorCode(secret, inSeconds(0));
-    const responses = await Promise.all([1, 2].map(() => editor.post('/office/two-factor-verify', { form: { code }, headers: { referer: 'http://localhost/office/two-factor-verify' } })));
+    const responses = await Promise.all(
+      [1, 2].map(() =>
+        editor.post('/office/two-factor-verify', {
+          form: { code },
+          headers: { referer: 'http://localhost/office/two-factor-verify' },
+        }),
+      ),
+    );
     expect(statuses(responses)).toEqual([302, 303]);
   });
 
@@ -264,7 +408,9 @@ describe('requests of one session at a time', () => {
     const { editor, authenticator } = await stale();
     const options = await editor.post('/office/two-factor-verify/passkey/options', { json: {} }).assertOk();
     const response = authenticator.authenticate(options.json() as never);
-    expect(statuses(await Promise.all([1, 2].map(() => editor.post('/office/two-factor-verify/passkey', { json: { response } }))))).toEqual([302, 303]);
+    expect(
+      statuses(await Promise.all([1, 2].map(() => editor.post('/office/two-factor-verify/passkey', { json: { response } })))),
+    ).toEqual([302, 303]);
   });
 
   it('opens the sudo window with one passkey answer once', async () => {
@@ -274,7 +420,9 @@ describe('requests of one session at a time', () => {
     app.travel({ minutes: 20 });
     const options = await editor.post('/office/confirm-password/passkey/options', { json: {} }).assertOk();
     const response = authenticator.authenticate(options.json() as never);
-    expect(statuses(await Promise.all([1, 2].map(() => editor.post('/office/confirm-password/passkey', { json: { response } }))))).toEqual([302, 303]);
+    expect(
+      statuses(await Promise.all([1, 2].map(() => editor.post('/office/confirm-password/passkey', { json: { response } })))),
+    ).toEqual([302, 303]);
   });
 
   it('adds one passkey for one registration, however often it is posted at once', async () => {
@@ -282,7 +430,9 @@ describe('requests of one session at a time', () => {
     await editorSignsIn(editor, eve);
     const options = await editor.post('/office/security/passkeys/options', { json: {} }).assertOk();
     const response = device().register(options.json() as never);
-    const responses = await Promise.all([1, 2].map(() => editor.post('/office/security/passkeys', { json: { response, name: 'Laptop', password: 'password' } })));
+    const responses = await Promise.all(
+      [1, 2].map(() => editor.post('/office/security/passkeys', { json: { response, name: 'Laptop', password: 'password' } })),
+    );
     expect(statuses(responses)).toEqual([200, 302]);
     expect(await app.make(Connections).get<any>().selectFrom('office_passkeys').select('id').execute()).toHaveLength(1);
   });
@@ -293,9 +443,13 @@ describe('requests of one session at a time', () => {
     await enrol(editor);
     await enrol(editor);
     const db = app.make(Connections).get<any>();
-    const ids = ((await db.selectFrom('office_passkeys').select('id').orderBy('id').execute()) as { id: number }[]).map((row) => row.id);
+    const ids = ((await db.selectFrom('office_passkeys').select('id').orderBy('id').execute()) as { id: number }[]).map(
+      (row) => row.id,
+    );
     expect(ids).toHaveLength(2);
-    const responses = await Promise.all(ids.map((id) => editor.post(`/office/security/passkeys/${id}/remove`, { json: { password: 'password' } })));
+    const responses = await Promise.all(
+      ids.map((id) => editor.post(`/office/security/passkeys/${id}/remove`, { json: { password: 'password' } })),
+    );
     expect(statuses(responses)).toEqual([200, 302]);
     expect(await db.selectFrom('office_passkeys').select('id').execute()).toHaveLength(1);
     expect(await db.selectFrom('office_two_factor_recovery_codes').select('id').execute()).toHaveLength(10);
@@ -324,19 +478,25 @@ describe('the device cookie', () => {
 
     const withCode = browser();
     await editorSignsIn(withCode, eve).assertRedirect('/office/two-factor-challenge');
-    const coded = await withCode.post('/office/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } }).assertRedirect('/office');
+    const coded = await withCode
+      .post('/office/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } })
+      .assertRedirect('/office');
     expect(coded.cookie(DEVICE)).toBeTruthy();
 
     const withPasskey = browser();
     await editorSignsIn(withPasskey, eve).assertRedirect('/office/two-factor-challenge');
     const challenge = await withPasskey.post('/office/two-factor-challenge/passkey/options', { json: {} }).assertOk();
-    const proven = await withPasskey.post('/office/two-factor-challenge/passkey', { json: { response: authenticator.authenticate(challenge.json() as never) } }).assertRedirect('/office');
+    const proven = await withPasskey
+      .post('/office/two-factor-challenge/passkey', { json: { response: authenticator.authenticate(challenge.json() as never) } })
+      .assertRedirect('/office');
     expect(proven.cookie(DEVICE)).toBeTruthy();
 
     // A passkey alone proves no password: this browser gets no cookie that keeps it signing in after the account's daily count is used up.
     const passwordless = browser();
     const options = await passwordless.post('/office/passkeys/sign-in/options', { json: {} }).assertOk();
-    const signedIn = await passwordless.post('/office/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/office');
+    const signedIn = await passwordless
+      .post('/office/passkeys/sign-in', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect('/office');
     signedIn.assertCookieMissing(DEVICE);
   });
 });
@@ -349,7 +509,9 @@ describe('the sudo window with a passkey', () => {
     app.travel({ minutes: 20 });
     await editor.get('/dashboard').assertRedirect('/login');
     const options = await editor.post('/office/confirm-password/passkey/options', { json: {} }).assertOk();
-    await editor.post('/office/confirm-password/passkey', { json: { response: authenticator.authenticate(options.json() as never) } }).assertRedirect('/office/secure');
+    await editor
+      .post('/office/confirm-password/passkey', { json: { response: authenticator.authenticate(options.json() as never) } })
+      .assertRedirect('/office/secure');
   });
 });
 
@@ -361,7 +523,14 @@ describe('the mails', () => {
 
   it('mail nobody for a payload of another guard, though the id is an editor’s: Eve has the id of Ada', async () => {
     const listener = app.make(NotifyEditorOfSignIn);
-    const payload = { userId: eve.id, remember: false, via: 'attempt', at: new Date(app.clock.now()).toISOString(), ip: null, userAgent: null } as const;
+    const payload = {
+      userId: eve.id,
+      remember: false,
+      via: 'attempt',
+      at: new Date(app.clock.now()).toISOString(),
+      ip: null,
+      userAgent: null,
+    } as const;
     await listener.handle({ ...payload, guard: 'web' } as never);
     await listener.handle(payload as never);
     expect(await sent()).toEqual([]);
@@ -372,16 +541,19 @@ describe('the mails', () => {
   it.each([
     ['operator', 'Two-factor authentication was removed by an operator'],
     ['reset', 'Two-factor authentication was reset'],
-  ])('tells the editor about the %s’s removal of the second factors in its own words, to the editor’s address, whatever passkeys are left', async (via, subject) => {
-    const editor = browser();
-    await editorSignsIn(editor, eve);
-    await enrol(editor);
-    const listener = app.make(NotifyEditorOfTwoFactorDisabled);
-    await listener.handle({ guard: OfficeGuard.name, userId: eve.id, via } as never);
-    const messages = (await sent()).filter((message) => message.subject === subject);
-    expect(messages.map((message) => message.to)).toEqual([[{ address: 'eve@office.example.com', name: 'Eve Editor' }]]);
-    expect((await sent()).map((message) => message.subject)).not.toContain('The authenticator app was removed');
-  });
+  ])(
+    'tells the editor about the %s’s removal of the second factors in its own words, to the editor’s address, whatever passkeys are left',
+    async (via, subject) => {
+      const editor = browser();
+      await editorSignsIn(editor, eve);
+      await enrol(editor);
+      const listener = app.make(NotifyEditorOfTwoFactorDisabled);
+      await listener.handle({ guard: OfficeGuard.name, userId: eve.id, via } as never);
+      const messages = (await sent()).filter((message) => message.subject === subject);
+      expect(messages.map((message) => message.to)).toEqual([[{ address: 'eve@office.example.com', name: 'Eve Editor' }]]);
+      expect((await sent()).map((message) => message.subject)).not.toContain('The authenticator app was removed');
+    },
+  );
 
   it('mails no sign-in while the sign-in only waits for its second factor, and one when it is done', async () => {
     const editor = browser();
@@ -391,14 +563,22 @@ describe('the mails', () => {
     const waiting = browser();
     await editorSignsIn(waiting, eve).assertRedirect('/office/two-factor-challenge');
     expect(await sent()).toHaveLength(before);
-    await waiting.post('/office/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } }).assertRedirect('/office');
+    await waiting
+      .post('/office/two-factor-challenge', { form: { code: twoFactorCode(secret, inSeconds(30)) } })
+      .assertRedirect('/office');
     const after = await sent();
     expect(after).toHaveLength(before + 1);
     expect(after.at(-1)!.subject).toBe('New sign-in to the back office');
   });
 
   it('escapes an editor’s name in the mail: no markup of it is in the message', async () => {
-    await app.make(Connections).get().updateTable('office_users').set({ name: '<b>Eve</b> & <script>x</script>' }).where('id', '=', eve.id).execute();
+    await app
+      .make(Connections)
+      .get()
+      .updateTable('office_users')
+      .set({ name: '<b>Eve</b> & <script>x</script>' })
+      .where('id', '=', eve.id)
+      .execute();
     await editorSignsIn(browser(), eve).assertRedirect('/office');
     const [message] = await sent();
     expect(message!.html).toContain('&lt;b&gt;Eve&lt;/b&gt;');

@@ -11,21 +11,28 @@ const isCount = (value: unknown): value is number => typeof value === 'number' &
  */
 export function checkRange(range: ByteRange): ByteRange {
   const value = range as unknown as Record<string, unknown> | null;
+
   if (typeof value !== 'object' || value === null) throw new RangeError('A range is { start, end? } or { last }.');
   for (const key of Reflect.ownKeys(value)) {
-    if (key !== 'start' && key !== 'end' && key !== 'last') throw new RangeError(`A range is { start, end? } or { last }: it has no "${String(key)}".`);
+    if (key !== 'start' && key !== 'end' && key !== 'last')
+      throw new RangeError(`A range is { start, end? } or { last }: it has no "${String(key)}".`);
   }
+
   const { start, end, last } = value;
+
   if (last !== undefined) {
     if (start !== undefined || end !== undefined) throw new RangeError('A range is { start, end? } or { last }, not both.');
     if (!isCount(last)) throw new RangeError(`A range's last must be a whole number from 0 up, not ${String(last)}.`);
+
     return Object.freeze({ last });
   }
+
   if (start === undefined) throw new RangeError('A range is { start, end? } or { last }: it has neither start nor last.');
   if (!isCount(start)) throw new RangeError(`A range's start must be a whole number from 0 up, not ${String(start)}.`);
   if (end === undefined) return Object.freeze({ start });
   if (!isCount(end)) throw new RangeError(`A range's end must be a whole number from 0 up, not ${String(end)}.`);
   if (end < start) throw new RangeError(`A range's end (${end}) lies before its start (${start}).`);
+
   return Object.freeze({ start, end });
 }
 
@@ -39,6 +46,7 @@ const saturated = (digits: string) => Math.min(Number(digits), Number.MAX_SAFE_I
 function isBefore(a: string, b: string): boolean {
   const x = a.replace(/^0+/, '');
   const y = b.replace(/^0+/, '');
+
   return x.length !== y.length ? x.length < y.length : x < y;
 }
 
@@ -49,11 +57,14 @@ function isBefore(a: string, b: string): boolean {
  */
 export function parseRange(header: string | null): ByteRange | undefined {
   const match = header === null ? null : RANGE_HEADER.exec(header);
+
   if (match === null) return undefined;
   const [, first = '', last = ''] = match;
+
   if (first === '') return last === '' ? undefined : Object.freeze({ last: saturated(last) });
   if (last === '') return Object.freeze({ start: saturated(first) });
   if (isBefore(last, first)) return undefined;
+
   return Object.freeze({ start: saturated(first), end: saturated(last) });
 }
 
@@ -66,9 +77,12 @@ export function resolveRange(range: ByteRange, size: number): Resolved | 'unsati
   if (range.last !== undefined) {
     if (range.last === 0) return 'unsatisfiable';
     if (size === 0) return undefined;
+
     return { start: Math.max(0, size - range.last), end: size - 1 };
   }
+
   if (range.start >= size) return 'unsatisfiable';
+
   return { start: range.start, end: Math.min(range.end ?? size - 1, size - 1) };
 }
 
@@ -83,12 +97,14 @@ export function withoutRange(file: OpenedFile, asked = false): OpenedFile {
   // A range was asked: always rebuilt, so a getter that answers later what it did not answer at first reaches nobody.
   if (!asked && file.range === undefined && file.acceptsRanges === undefined) return file;
   const { body, size, lastModified, contentType } = file;
+
   return { body, size, lastModified, contentType };
 }
 
 /** The whole file of a driver that opted in, when no range was asked: named fields read once, `acceptsRanges` the framework's, no `range`. */
 export function wholeFile(file: OpenedFile): OpenedFile {
   const { body, size, lastModified, contentType } = file;
+
   return { body, size, lastModified, contentType, acceptsRanges: true };
 }
 
@@ -101,19 +117,31 @@ export async function confirmedRange(requested: ByteRange, file: OpenedFile): Pr
   const { body, size, lastModified, contentType } = file;
   const answer = (file as { range?: unknown }).range;
   const acceptsRanges = true;
+
   if (answer === undefined) return { body, size, lastModified, contentType, acceptsRanges };
   const expected = Number.isSafeInteger(size) && size >= 0 ? resolveRange(requested, size) : null;
   const same =
     expected === 'unsatisfiable'
       ? answer === 'unsatisfiable'
-      : expected !== undefined && expected !== null && typeof answer === 'object' && answer !== null && (answer as Resolved).start === expected.start && (answer as Resolved).end === expected.end;
+      : expected !== undefined &&
+        expected !== null &&
+        typeof answer === 'object' &&
+        answer !== null &&
+        (answer as Resolved).start === expected.start &&
+        (answer as Resolved).end === expected.end;
+
   if (!same || expected === undefined || expected === null) {
     await Promise.resolve(body?.cancel()).catch(() => {});
-    throw new StorageError(`The disk's open() answered the range ${JSON.stringify(requested)} with ${JSON.stringify(answer)} for a file of ${String(size)} bytes — range must be the requested bytes of the file, or absent for the whole file.`);
+    throw new StorageError(
+      `The disk's open() answered the range ${JSON.stringify(requested)} with ${JSON.stringify(answer)} for a file of ${String(size)} bytes — range must be the requested bytes of the file, or absent for the whole file.`,
+    );
   }
+
   if (expected === 'unsatisfiable') {
     await Promise.resolve(body?.cancel()).catch(() => {});
+
     return { body: emptyBody(), size, lastModified, contentType, acceptsRanges, range: expected };
   }
+
   return { body, size, lastModified, contentType, acceptsRanges, range: { start: expected.start, end: expected.end } };
 }

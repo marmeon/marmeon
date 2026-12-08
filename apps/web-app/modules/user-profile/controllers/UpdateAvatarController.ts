@@ -17,7 +17,13 @@ import { profileChannel } from '../live.ts';
  * upload target was handed out by this route's `authorize` too.
  */
 export const UpdateAvatarRequest = defineRequest({
-  schema: r.object({ avatar: upload({ maxBytes: 2_000_000, mime: ['image/png', 'image/jpeg', 'image/webp'], dimensions: { maxPixels: 40_000_000 } }) }),
+  schema: r.object({
+    avatar: upload({
+      maxBytes: 2_000_000,
+      mime: ['image/png', 'image/jpeg', 'image/webp'],
+      dimensions: { maxPixels: 40_000_000 },
+    }),
+  }),
   authorize: can(ProfilePolicy, 'update', 'user'),
 });
 
@@ -45,7 +51,11 @@ export class UpdateAvatarController extends Controller {
     const size = await ctx.body.avatar.dimensions();
     // Uses the upload up (once — a second submit of the same token is a 422) and moves it: avatars/<random>.<its type>.
     const path = await ctx.body.avatar.store(disk, 'avatars');
-    await this.#users.update(user.id, { avatar_path: path, avatar_width: size?.width ?? null, avatar_height: size?.height ?? null });
+    await this.#users.update(user.id, {
+      avatar_path: path,
+      avatar_width: size?.width ?? null,
+      avatar_height: size?.height ?? null,
+    });
     // Live: the profile's other tabs reload it — not this one (x-marmeon-connection), it shows its own answer.
     await this.#broadcast.refresh(profileChannel(user.public_id), { only: ['profile'] });
     // The picture it replaces goes (a failure here leaves a file nobody links to — nothing worse).

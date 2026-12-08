@@ -11,4 +11,11 @@ import type { NotificationRegistry } from './index.ts';
 // @ts-expect-error — `RecipientRegistry` is not exported
 import type { RecipientRegistry } from './index.ts';
 
-export type Moved = [NotificationError, NotificationDeliverer, DelivererDependencies, PendingDelivery, NotificationRegistry, RecipientRegistry];
+export type Moved = [
+  NotificationError,
+  NotificationDeliverer,
+  DelivererDependencies,
+  PendingDelivery,
+  NotificationRegistry,
+  RecipientRegistry,
+];

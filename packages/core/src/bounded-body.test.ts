@@ -11,6 +11,7 @@ function stream(chunks: Uint8Array[], events: string[] = []): Response {
       pull(controller) {
         events.push('pull');
         const chunk = chunks[index++];
+
         if (chunk === undefined) controller.close();
         else controller.enqueue(chunk);
       },
@@ -18,6 +19,7 @@ function stream(chunks: Uint8Array[], events: string[] = []): Response {
     },
     { highWaterMark: 0 },
   );
+
   return new Response(body);
 }
 
@@ -32,6 +34,7 @@ describe('readBoundedText', () => {
 
   it('reads a body of one byte more than the limit as no text and cancels it', async () => {
     const events: string[] = [];
+
     expect(await readBoundedText(stream([encoder.encode('x'.repeat(17))], events), 16)).toBe('');
     expect(events).toContain('cancel');
   });
@@ -52,6 +55,7 @@ describe('readBoundedText', () => {
       },
       { highWaterMark: 0 },
     );
+
     onTestFinished(() => void body.cancel().catch(() => {}));
     expect(await readBoundedText(new Response(body), 4096)).toBe('');
     expect(events).toContain('cancel');
@@ -64,12 +68,14 @@ describe('readBoundedText', () => {
 
   it('reads a stream that throws as no text', async () => {
     const body = new ReadableStream<Uint8Array>({ pull: (controller) => controller.error(new Error('broken')) });
+
     expect(await readBoundedText(new Response(body), 16)).toBe('');
   });
 
   it('decodes a character split over two chunks', async () => {
     const bytes = encoder.encode('grüß');
     const split = bytes.indexOf(0xc3) + 1;
+
     expect(await readBoundedText(stream([bytes.slice(0, split), bytes.slice(split)]), 64)).toBe('grüß');
   });
 
@@ -77,17 +83,20 @@ describe('readBoundedText', () => {
     for (const limit of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
       await expect(readBoundedText(new Response('x'), limit), String(limit)).rejects.toThrow(TypeError);
     }
+
     expect(await readBoundedText(new Response(''), 0)).toBe('');
   });
 
   it('reads a body that was read before as no text', async () => {
     const response = new Response('hello');
+
     await response.text();
     expect(await readBoundedText(response, 16)).toBe('');
   });
 
   it('reads a body that is locked as no text', async () => {
     const response = new Response('hello');
+
     response.body!.getReader();
     expect(await readBoundedText(response, 16)).toBe('');
   });
@@ -106,6 +115,7 @@ describe('readBoundedText', () => {
       },
       { highWaterMark: 0 },
     );
+
     expect(await readBoundedText(new Response(body as ReadableStream<Uint8Array>), 64)).toBe('');
     expect(events.filter((event) => event === 'pull')).toHaveLength(1);
     expect(events).toContain('cancel');

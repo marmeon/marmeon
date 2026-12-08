@@ -69,6 +69,7 @@ class RecentEnds {
 
   remember(scope: string): void {
     const now = monotonicNow();
+
     this.#ends.delete(scope);
     this.#ends.set(scope, now);
     for (const [oldest, at] of this.#ends) {
@@ -81,7 +82,9 @@ class RecentEnds {
   /** `ended` when one of `scopes` ended at or after `moment`, `unknown` when entries from after it are already forgotten. */
   since(scopes: readonly string[], moment: number): 'ended' | 'unknown' | 'none' {
     const ended = Math.max(...scopes.map((scope) => this.#ends.get(scope) ?? Number.NEGATIVE_INFINITY));
+
     if (ended >= moment) return 'ended';
+
     return moment <= this.#forgotten ? 'unknown' : 'none';
   }
 }
@@ -99,19 +102,23 @@ export const STREAM_HEADERS: Readonly<Record<string, string>> = {
 const encoder = new TextEncoder();
 
 /** An event of the stream: `event:`, `id:`, `data:` (one line — JSON) and the blank line that ends it. */
-const event = (name: string, data: unknown, id?: string) => `event: ${name}\n${id === undefined ? '' : `id: ${id}\n`}data: ${JSON.stringify(data)}\n\n`;
+const event = (name: string, data: unknown, id?: string) =>
+  `event: ${name}\n${id === undefined ? '' : `id: ${id}\n`}data: ${JSON.stringify(data)}\n\n`;
 
 /** The frame that tells a tab its sign-in is over: it stops and does not connect again. */
 export const END_FRAME = event('end', {});
 
 /** The sequences a stream saw, as its event id: `users.7=4&dashboard.sign-ins=12` — what the browser sends back as `Last-Event-ID`. */
-const eventId = (seqs: ReadonlyMap<string, number>) => new URLSearchParams([...seqs].map(([channel, seq]) => [channel, String(seq)])).toString();
+const eventId = (seqs: ReadonlyMap<string, number>) =>
+  new URLSearchParams([...seqs].map(([channel, seq]) => [channel, String(seq)])).toString();
 
 /** The sequences of a `Last-Event-ID` — only well-formed ones. */
 function seenIn(lastEventId: string | null | undefined): Map<string, number> {
   const seen = new Map<string, number>();
+
   if (!lastEventId || lastEventId.length > 8192) return seen;
   for (const [channel, seq] of new URLSearchParams(lastEventId)) if (/^\d{1,15}$/.test(seq)) seen.set(channel, Number(seq));
+
   return seen;
 }
 
@@ -153,15 +160,33 @@ export class OpenStream {
   }
 
   /** Opens with `retry:` and `hello` (the channels' sequences), then the hints that came meanwhile; heartbeats from now on. */
-  hello(seqs: readonly number[], lastEventId: string | null | undefined, { retryMs, heartbeatSeconds, maxStreamSeconds = MAX_STREAM_SECONDS }: Pick<LiveHubOptions, 'retryMs' | 'heartbeatSeconds' | 'maxStreamSeconds'>): void {
+  hello(
+    seqs: readonly number[],
+    lastEventId: string | null | undefined,
+    {
+      retryMs,
+      heartbeatSeconds,
+      maxStreamSeconds = MAX_STREAM_SECONDS,
+    }: Pick<LiveHubOptions, 'retryMs' | 'heartbeatSeconds' | 'maxStreamSeconds'>,
+  ): void {
     // Closed while `hello` was prepared (the tab went away, the server closes): no heartbeat for a stream nobody reads.
     if (this.#closed) return;
     const channels = [...this.channels];
+
     channels.forEach((channel, index) => this.#seqs.set(channel, seqs[index] ?? 0));
     const seen = seenIn(lastEventId);
     const missed = channels.filter((channel) => seen.has(channel) && seen.get(channel) !== this.#seqs.get(channel));
-    this.#write(`retry: ${retryMs}\n\n` + event('hello', { seq: Object.fromEntries(this.#seqs), ...(seen.size > 0 ? { missed } : {}) } satisfies LiveHello, eventId(this.#seqs)));
+
+    this.#write(
+      `retry: ${retryMs}\n\n` +
+        event(
+          'hello',
+          { seq: Object.fromEntries(this.#seqs), ...(seen.size > 0 ? { missed } : {}) } satisfies LiveHello,
+          eventId(this.#seqs),
+        ),
+    );
     const waiting = this.#waiting ?? [];
+
     this.#waiting = undefined;
     // Hints that came while `hello` was prepared: those it counted already are not told again (their sequence is at most its).
     for (const message of waiting) if (message.seq > (this.#seqs.get(message.channel) ?? 0)) this.hint(message);
@@ -182,7 +207,12 @@ export class OpenStream {
     // sequence than the stream saw means the channel's counter started again (its key expired after a day without hints, was
     // evicted or flushed; the memory backend forgot it) — told, never dropped as "old".
     this.#seqs.set(message.channel, message.seq);
-    const hint: LiveHint = { channel: message.channel, only: message.except === this.connection ? [] : message.only, seq: message.seq };
+    const hint: LiveHint = {
+      channel: message.channel,
+      only: message.except === this.connection ? [] : message.only,
+      seq: message.seq,
+    };
+
     this.#write(event('refresh', hint, eventId(this.#seqs)));
   }
 
@@ -211,6 +241,7 @@ export class OpenStream {
     } catch {
       // Cancelled by the client already.
     }
+
     this.#stop();
   }
 
@@ -226,11 +257,15 @@ export class OpenStream {
 
 /** A refusal as plain text (`EventSource` reads nothing of it): the status, why, and when to try again. */
 const refuse = (status: number, message: string, retryAfterSeconds: string) =>
-  new Response(message, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': retryAfterSeconds } });
+  new Response(message, {
+    status,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'retry-after': retryAfterSeconds },
+  });
 
 /** Adds `stream` to the set under `key` — the index of a channel or a session. */
 function index(map: Map<string, Set<OpenStream>>, key: string, stream: OpenStream): void {
   let streams = map.get(key);
+
   if (!streams) map.set(key, (streams = new Set()));
   streams.add(stream);
 }
@@ -238,6 +273,7 @@ function index(map: Map<string, Set<OpenStream>>, key: string, stream: OpenStrea
 /** Takes `stream` out of the set under `key` — and the set, once it is empty. */
 function unindex(map: Map<string, Set<OpenStream>>, key: string, stream: OpenStream): void {
   const streams = map.get(key);
+
   if (streams?.delete(stream) && streams.size === 0) map.delete(key);
 }
 
@@ -273,7 +309,13 @@ export class LiveHub {
   readonly #onLost = () => outsideTransaction(() => this.#lost());
 
   /** `redactor` masks a failure's text in the log — the app's, so the names and patterns it adds count. */
-  constructor(backend: LiveBackend, options: LiveHubOptions, logger: Logger, closing: AbortSignal | undefined, redactor: Redactor) {
+  constructor(
+    backend: LiveBackend,
+    options: LiveHubOptions,
+    logger: Logger,
+    closing: AbortSignal | undefined,
+    redactor: Redactor,
+  ) {
     this.#backend = backend;
     this.#options = options;
     this.#perSession = options.maxStreamsPerSession ?? MAX_STREAMS_PER_SESSION;
@@ -285,6 +327,7 @@ export class LiveHub {
       this.#closed = true;
       this.closeStreams();
     };
+
     if (closing?.aborted) close();
     else closing?.addEventListener('abort', close, { once: true });
   }
@@ -315,13 +358,19 @@ export class LiveHub {
     // Everything up to the first `await` runs at once: the checks and the stream's place in the indexes are one step.
     if (this.#closed) return refuse(503, 'The server is closing.', '1');
     if ((this.#sessions.get(request.scope)?.size ?? 0) >= this.#perSession) {
-      this.#logger.warn('A session asked for more live streams than it may hold in this process (LIVE_MAX_STREAMS_PER_SESSION); refused with 429', {
-        limit: this.#perSession,
-      });
+      this.#logger.warn(
+        'A session asked for more live streams than it may hold in this process (LIVE_MAX_STREAMS_PER_SESSION); refused with 429',
+        {
+          limit: this.#perSession,
+        },
+      );
+
       return refuse(429, 'Too many live streams for this session.', '30');
     }
+
     if (this.#streams.size >= this.#options.maxStreams) return refuse(503, 'Too many live streams on this server.', '10');
     const stream = new OpenStream(request, () => this.#forget(stream));
+
     this.#streams.add(stream);
     index(this.#sessions, stream.scope, stream);
     for (const account of stream.accounts ?? []) index(this.#accounts, account, stream);
@@ -329,11 +378,14 @@ export class LiveHub {
     try {
       await this.#listen();
       const seqs = await this.#backend.seqs([...stream.channels]);
+
       // The server began closing meanwhile: the stream is closed already (or would never be) — the browser asks the next one.
       if (this.#closed) {
         stream.close();
+
         return refuse(503, 'The server is closing.', '1');
       }
+
       stream.hello(seqs, request.lastEventId, this.#options);
       if (request.checkedAt !== undefined) {
         // An end before the hub listened was neither delivered nor remembered: it cannot be ruled out, whatever the memory says.
@@ -341,16 +393,22 @@ export class LiveHub {
         // The session ended after it was read: nothing is left to reconnect to, so the stream ends, as any stream of that session did.
         // An end older than the memory cannot be ruled out: the browser asks again, and its next request reads the session anew.
         const session = this.#recentSessionEnds.since([stream.scope], request.checkedAt);
+
         if (session === 'ended') stream.end();
         else if (session === 'unknown' || blind) stream.reconnect();
         // The sign-in was asked about before an end of this account arrived: the answer may be stale, so ask again after a pause.
-        else if (stream.accounts !== undefined && this.#recentEnds.since(['*', ...stream.accounts], request.checkedAt) !== 'none') stream.reconnect();
+        else if (stream.accounts !== undefined && this.#recentEnds.since(['*', ...stream.accounts], request.checkedAt) !== 'none')
+          stream.reconnect();
       }
     } catch (error) {
       stream.close();
-      this.#logger.error('A live stream could not start (the live backend failed)', { exception: this.#redactor.text(String(error)) });
+      this.#logger.error('A live stream could not start (the live backend failed)', {
+        exception: this.#redactor.text(String(error)),
+      });
+
       return refuse(503, 'Live updates are unavailable.', '5');
     }
+
     return new Response(stream.readable, { status: 200, headers: STREAM_HEADERS });
   }
 
@@ -396,6 +454,7 @@ export class LiveHub {
       .listen((message) => outsideTransaction(() => this.#deliver(message)), this.#onLost)
       .then((value) => {
         this.#listeningSince = monotonicNow();
+
         return value;
       })
       .catch((error: unknown) => {
@@ -403,6 +462,7 @@ export class LiveHub {
         this.#listeningSince = Number.POSITIVE_INFINITY;
         throw error;
       });
+
     return this.#listening;
   }
 
@@ -412,8 +472,11 @@ export class LiveHub {
     if (this.#closed) return;
     // Reconnecting comes first: a logger that throws must not hold it back.
     const streams = [...this.#streams];
+
     for (const stream of streams) stream.reconnect();
-    this.#logger.warn('The live backend may have missed messages; every live stream of this process connects again', { streams: streams.length });
+    this.#logger.warn('The live backend may have missed messages; every live stream of this process connects again', {
+      streams: streams.length,
+    });
   }
 
   #deliver(message: LiveMessage): void {
@@ -425,10 +488,16 @@ export class LiveHub {
       // `'*'` is every account's streams, guests' stay.
       for (const stream of [...(this.#sessions.get(message.scope) ?? [])]) stream.end();
       // A stream stands under every key's scope, so `'*'` meets it once per scope: a Set keeps it to once.
-      const accounts = message.scope === '*' ? new Set([...this.#accounts.values()].flatMap((set) => [...set])) : [...(this.#accounts.get(message.scope) ?? [])];
+      const accounts =
+        message.scope === '*'
+          ? new Set([...this.#accounts.values()].flatMap((set) => [...set]))
+          : [...(this.#accounts.get(message.scope) ?? [])];
+
       for (const stream of accounts) stream.reconnect();
+
       return;
     }
+
     // A stream that breaks while written to leaves the set meanwhile — a Set goes on with the next one.
     for (const stream of this.#channels.get(message.channel) ?? []) stream.hint(message);
   }

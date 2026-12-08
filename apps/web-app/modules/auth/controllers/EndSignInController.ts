@@ -20,10 +20,9 @@ export class EndSignInController extends Controller {
     const ended = await this.#auth.endSignIn(ctx.params.signIn);
     // An id that is gone and one that is somebody else's get the same answer: it tells nothing about other accounts.
     const current = !ended.ok && ended.error.kind === 'current';
-    const message =
-      current
-        ? this.#translator.get('auth.security.sign_ins_use_logout')
-        : this.#translator.get('auth.security.sign_ins_ended');
+    const message = current
+      ? this.#translator.get('auth.security.sign_ins_use_logout')
+      : this.#translator.get('auth.security.sign_ins_ended');
     return this.back('/settings/security').flash('toast', { kind: current ? 'info' : 'success', message });
   }
 }

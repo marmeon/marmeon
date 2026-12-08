@@ -48,10 +48,13 @@ const definition: ApplicationDefinition = {
 };
 
 const env = { DB_MANAGED: 'false', DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
-const databaseMessage = "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
-const realMessage = "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used.";
+const databaseMessage =
+  "app.search has no fake: with SEARCH_DRIVER=database the test searches its own database with the real driver. For the fake: createTestApp(…, { search: 'fake' }).";
+const realMessage =
+  "app.search has no fake: the test chose createTestApp(…, { search: 'real' }), so the configured search driver is used.";
 const overrideMessage = "app.search has no fake: the test's override binds a SearchDriver of its own.";
-const providerMessage = 'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
+const providerMessage =
+  'app.search needs the provider of @marmeon/search, which the app does not register: marmeon add search (or add SearchServiceProvider to its providers).';
 
 /** Keeps the database driver out of a test that only asks which driver the test app chose: `override` runs after the choice. */
 const standIn = (container: Container) => container.instance(SearchDriver, configured);
@@ -65,6 +68,7 @@ function standInAfter(seen: { binding?: unknown }) {
       // The database driver of this version refuses to be built; what counts is that no fake was bound.
       seen.binding = error;
     }
+
     standIn(container);
   };
 }
@@ -81,6 +85,7 @@ describe('app.search', () => {
     ['no SEARCH_DRIVER, whose default is database', { SEARCH_DRIVER: undefined }],
   ])('is not in place by default with %s: the real driver stays and app.search says why', async (_name, driver) => {
     const seen: { binding?: unknown } = {};
+
     await using app = await createTestApp(definition, { env: { ...env, ...driver }, override: standInAfter(seen) });
     expect(seen).toHaveProperty('binding');
     expect(seen.binding).not.toBeInstanceOf(SearchFake);
@@ -107,15 +112,23 @@ describe('app.search', () => {
 
   it('refuses an option that is neither fake nor real', async () => {
     // @ts-expect-error — the option takes only 'fake' or 'real'; a JS caller reaches the check below.
-    await expect(createTestApp(definition, { env, search: 'memory' })).rejects.toThrow(new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not "memory".`));
+    await expect(createTestApp(definition, { env, search: 'memory' })).rejects.toThrow(
+      new Error(`createTestApp(…, { search }) takes 'fake' or 'real', not "memory".`),
+    );
   });
 
   it('still stops the start for a SEARCH_DRIVER nobody brought, with the fake in place', async () => {
-    await expect(createTestApp(definition, { env: { ...env, SEARCH_DRIVER: 'nobody' } })).rejects.toThrow('SEARCH_DRIVER=nobody is not a search driver.');
+    await expect(createTestApp(definition, { env: { ...env, SEARCH_DRIVER: 'nobody' } })).rejects.toThrow(
+      'SEARCH_DRIVER=nobody is not a search driver.',
+    );
   });
 
   it('is absent from an app without the provider, which still starts', async () => {
-    await using app = await createTestApp({ root: tempDir('marmeon-testing-search-none-'), discover: false, modules: [defineModule({ name: 'no-search' })] });
+    await using app = await createTestApp({
+      root: tempDir('marmeon-testing-search-none-'),
+      discover: false,
+      modules: [defineModule({ name: 'no-search' })],
+    });
     expect(app.container.has(SearchDriver)).toBe(false);
     expect(() => app.search).toThrow(new Error(providerMessage));
   });
@@ -126,7 +139,13 @@ describe('app.search with the database of a test', () => {
     root: workspaceTempDir('marmeon-testing-search-db-'),
     discover: false,
     providers: [DatabaseServiceProvider, SearchServiceProvider],
-    modules: [defineModule({ name: 'search-refresh', migrations: new URL('./__fixtures__/migrations/', import.meta.url), searchIndexes: [NoteIndex] })],
+    modules: [
+      defineModule({
+        name: 'search-refresh',
+        migrations: new URL('./__fixtures__/migrations/', import.meta.url),
+        searchIndexes: [NoteIndex],
+      }),
+    ],
   };
   const refreshEnv = { DB_DRIVER: 'sqlite', DB_URL: undefined, DB_DATABASE: ':memory:' };
 
@@ -134,6 +153,7 @@ describe('app.search with the database of a test', () => {
     await using app = await createTestApp(refreshDefinition, { env: refreshEnv, database: 'refresh', search: 'fake' });
     const connections = app.make(Connections);
     const search = app.make(Search);
+
     await sql`insert into notes (id, title) values (1, 'Whale songs'), (2, 'Garden plans')`.execute(connections.get());
 
     await search.index(NoteIndex, 1);
@@ -147,6 +167,7 @@ describe('app.search with the database of a test', () => {
     expect(app.search.documents(NoteIndex).map((document) => document.key)).toEqual([1]);
 
     const result = await search.query({ in: NoteIndex, term: 'whale' });
+
     expect(result.ok && result.value.data).toEqual([{ index: 'notes', key: 1, score: 4 }]);
   });
 });
@@ -156,6 +177,7 @@ describe('importSearch', () => {
 
   it('loads both entries of the package', async () => {
     const modules = await importSearch();
+
     expect(modules?.SearchDriver).toBe(SearchDriver);
     expect(modules?.SearchFake).toBe(SearchFake);
   });
@@ -166,6 +188,7 @@ describe('importSearch', () => {
     ['the code does not parse'],
   ])('throws the error when the package is installed: %s', async (message) => {
     const error = message.startsWith('Cannot') ? notFound(message) : new SyntaxError(message);
+
     await expect(importSearch(() => Promise.reject(error))).rejects.toBe(error);
   });
 });

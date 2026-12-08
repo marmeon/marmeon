@@ -20,7 +20,8 @@ beforeEach(async () => {
 
 const profile = (user: User) => `/users/${user.public_id}`;
 /** A tab of `user` — its requests name its document (x-marmeon-connection), as the client core's do. */
-const tab = (user: User, connection: string) => app.actingAs(user).withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-connection': connection });
+const tab = (user: User, connection: string) =>
+  app.actingAs(user).withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-connection': connection });
 
 describe('live props in the web app', () => {
   it('the profile follows users.<id> (profile, activity) and the bell its notifications — signed for the session', async () => {
@@ -37,7 +38,9 @@ describe('live props in the web app', () => {
     const tabA = await app.actingAs(ada).live(profile(ada), { connection: 'tab-a-ada-0001' });
     const tabB = await app.actingAs(ada).live(profile(ada), { connection: 'tab-b-ada-0001' });
     await Promise.all([tabA.hello(), tabB.hello()]);
-    await tab(ada, 'tab-a-ada-0001').post(`${profile(ada)}/links`, { json: { label: 'Blog', url: 'https://ada.example' } }).assertRedirect(profile(ada));
+    await tab(ada, 'tab-a-ada-0001')
+      .post(`${profile(ada)}/links`, { json: { label: 'Blog', url: 'https://ada.example' } })
+      .assertRedirect(profile(ada));
     await Promise.all([tabA.waitFor(1), tabB.waitFor(1)]);
     expect(tabB.hints).toEqual([{ channel: `users.${ada.public_id}`, only: ['profile'], seq: 1 }]);
     expect(tabA.hints).toEqual([{ channel: `users.${ada.public_id}`, only: [], seq: 1 }]);
@@ -47,7 +50,9 @@ describe('live props in the web app', () => {
       .actingAs(ada)
       .reloading<ShowUserProfileController>('user-profile/Show', { only: ['profile'] })
       .get(profile(ada))
-      .assertPage<ShowUserProfileController>('user-profile/Show', (props) => expect(props.profile.links.map((link) => link.label)).toContain('Blog'));
+      .assertPage<ShowUserProfileController>('user-profile/Show', (props) =>
+        expect(props.profile.links.map((link) => link.label)).toContain('Blog'),
+      );
   });
 
   it('removing a link, saving the profile or the picture hints the profile too; another user’s profile hears nothing', async () => {
@@ -55,8 +60,14 @@ describe('live props in the web app', () => {
     const alans = await app.actingAs(ada).live(profile(alan));
     const adas = await app.actingAs(ada).live(profile(ada));
     await Promise.all([alans.hello(), adas.hello()]);
-    await app.actingAs(alan).delete(`${profile(alan)}/links/${link.id}`).assertRedirect(profile(alan));
-    await app.actingAs(alan).put(profile(alan), { json: { name: 'Alan M. Turing', bio: '' } }).assertRedirect(profile(alan));
+    await app
+      .actingAs(alan)
+      .delete(`${profile(alan)}/links/${link.id}`)
+      .assertRedirect(profile(alan));
+    await app
+      .actingAs(alan)
+      .put(profile(alan), { json: { name: 'Alan M. Turing', bio: '' } })
+      .assertRedirect(profile(alan));
     await alans.waitFor(2);
     expect(alans.hints.map((hint) => hint.channel)).toEqual([`users.${alan.public_id}`, `users.${alan.public_id}`]);
     expect(adas.hints).toEqual([]);
@@ -83,7 +94,11 @@ describe('live props in the web app', () => {
     await page.waitFor(1);
     expect(page.hints).toEqual([{ channel: notificationsChannel({ type: 'user', id: ada.id }), only: null, seq: 1 }]);
     // Read in another tab: this tab's bell hears it too.
-    const [row] = ((await app.actingAs(ada).navigating().get('/notifications').assertOk()).page()!.props.notifications as { data: { id: string }[] }).data;
+    const [row] = (
+      (await app.actingAs(ada).navigating().get('/notifications').assertOk()).page()!.props.notifications as {
+        data: { id: string }[];
+      }
+    ).data;
     await tab(ada, 'tab-other-0001').acting().post(`/notifications/${row!.id}/read`).assertOk();
     await page.waitFor(2);
   });
@@ -91,7 +106,9 @@ describe('live props in the web app', () => {
   it('a token rewritten from Ada’s profile to Alan’s opens no stream (403) — the channel is signed, not just named', async () => {
     const ada$ = app.actingAs(ada); // one browser, one session
     const live = (await ada$.navigating().get(profile(ada))).page()!.live!;
-    const forged = live.map((subscription) => (subscription.channel === `users.${ada.public_id}` ? { ...subscription, channel: `users.${alan.public_id}` } : subscription));
+    const forged = live.map((subscription) =>
+      subscription.channel === `users.${ada.public_id}` ? { ...subscription, channel: `users.${alan.public_id}` } : subscription,
+    );
     expect((await ada$.live(forged)).status).toBe(403);
     // Alan's session cannot use Ada's tokens either — nor can Ada's other browser (another session).
     expect((await app.actingAs(alan).live(live)).status).toBe(403);
@@ -111,7 +128,10 @@ describe('live props in the web app', () => {
     const alans = await app.actingAs(alan).live(profile(ada));
     expect(alans.status).toBe(200);
     await Promise.all([...tabs, alans].map((stream) => stream.hello()));
-    await app.actingAs(ada).post(`${profile(ada)}/links`, { json: { label: 'Blog', url: 'https://ada.example' } }).assertRedirect(profile(ada));
+    await app
+      .actingAs(ada)
+      .post(`${profile(ada)}/links`, { json: { label: 'Blog', url: 'https://ada.example' } })
+      .assertRedirect(profile(ada));
     await Promise.all([tabs[15]!.waitFor(1), alans.waitFor(1)]);
   });
 
@@ -119,7 +139,10 @@ describe('live props in the web app', () => {
     const ada$ = app.actingAs(ada); // both tabs in one browser — one session
     const tabB = await ada$.live(profile(ada), { connection: 'tab-b-ada-0001' });
     await tabB.hello();
-    await ada$.withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-connection': 'tab-a-ada-0001' }).post('/logout').assertStatus(409); // a visit that signs out: the tab loads the page fully
+    await ada$
+      .withHeaders({ [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-connection': 'tab-a-ada-0001' })
+      .post('/logout')
+      .assertStatus(409); // a visit that signs out: the tab loads the page fully
     await tabB.closed;
     expect(tabB.events.map((each) => each.event)).toEqual(['hello', 'end']);
     await app.actingAs(ada).post(`${profile(ada)}/links`, { json: { label: 'After', url: 'https://after.example' } });
@@ -131,7 +154,10 @@ describe('live props in the web app', () => {
     await stream.hello();
     const grace = await app.factory(UserFactory).create();
     await app.post('/login', { form: { email: grace.email, password: 'password' } }).assertRedirect('/users/me');
-    await app.actingAs(alan).post(`${profile(ada)}/links`, { json: { label: 'x', url: 'https://x.example' } }).assertForbidden();
+    await app
+      .actingAs(alan)
+      .post(`${profile(ada)}/links`, { json: { label: 'x', url: 'https://x.example' } })
+      .assertForbidden();
     await app.actingAs(ada).post(`${profile(ada)}/links`, { json: { label: 'Mine', url: 'https://mine.example' } });
     await stream.waitFor(1);
     expect(stream.ended).toBe(false);

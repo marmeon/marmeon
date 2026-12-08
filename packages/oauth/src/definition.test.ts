@@ -13,6 +13,7 @@ describe('defineOAuthProvider', () => {
     const seen: OAuthProviderContext[] = [];
     const create = defineOAuthProvider((given) => (seen.push(given), definition({ label: given.name })));
     const first = context('one');
+
     expect(create(first).label).toBe('one');
     expect(create(context('two')).label).toBe('two');
     expect(seen[0]).toBe(first);
@@ -21,6 +22,7 @@ describe('defineOAuthProvider', () => {
   it('gives the object form to every context unchanged', () => {
     const fixed = definition();
     const create = defineOAuthProvider(fixed);
+
     expect(create(context('one'))).toBe(fixed);
     expect(create(context('two'))).toBe(fixed);
   });

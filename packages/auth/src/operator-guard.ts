@@ -34,7 +34,12 @@ export class OperatorGuards {
 
   /** The names of the package guards registered. */
   names(): string[] {
-    return this.#registry.has(GuardRegistry) ? this.#resolver.make(GuardRegistry).all().map((guard) => guard.name) : [];
+    return this.#registry.has(GuardRegistry)
+      ? this.#resolver
+          .make(GuardRegistry)
+          .all()
+          .map((guard) => guard.name)
+      : [];
   }
 
   /**
@@ -46,12 +51,22 @@ export class OperatorGuards {
     const list = `The guards are: ${[APP_GUARD_NAMES.name, ...this.names()].join(', ')}.`;
     const refuse = (message: string) => err({ kind: 'refused' as const, message: `${message} ${list}` });
     const values = option === undefined ? [] : Array.isArray(option) ? option : [option];
+
     if (values.length > 1) return refuse(`--guard is given once, not ${values.length} times.`);
     const name = values[0];
-    if (name === undefined || name === APP_GUARD_NAMES.name) return ok({ name: undefined, context: () => this.#resolver.make(GuardContext) });
+
+    if (name === undefined || name === APP_GUARD_NAMES.name)
+      return ok({ name: undefined, context: () => this.#resolver.make(GuardContext) });
     if (typeof name !== 'string') return refuse('--guard names a guard, it is not a flag.');
-    const guard = this.#registry.has(GuardRegistry) ? this.#resolver.make(GuardRegistry).all().find((candidate) => candidate.name === name) : undefined;
+    const guard = this.#registry.has(GuardRegistry)
+      ? this.#resolver
+          .make(GuardRegistry)
+          .all()
+          .find((candidate) => candidate.name === name)
+      : undefined;
+
     if (guard === undefined) return refuse(`No guard is named ${JSON.stringify(name)}.`);
+
     return ok({ name: guard.name, context: () => this.#resolver.make(guard.tokens.context) });
   }
 }

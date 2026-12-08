@@ -26,8 +26,10 @@ export class SearchIndexesCheck implements AppCheck {
       this.#indexes.all().map((Index) => this.#indexes.info(Index)),
       context === undefined ? undefined : { signal: context.signal },
     );
+
     // A driver in JavaScript can return anything: say what is wrong rather than fail on it.
     if (!Array.isArray(found)) throw new TypeError('inspect() of the search driver must return a list of SearchProblem objects.');
+
     return (found as readonly SearchProblem[]).map(({ index, message, fix }): CheckProblem => ({
       severity: 'error',
       code: 'Q9',

@@ -15,6 +15,7 @@ class Old implements DiskDriver {
   open(_key: string): Promise<OpenedFile> {
     throw new Error('type test');
   }
+
   exists = base.exists;
   delete = base.delete;
   move = base.move;

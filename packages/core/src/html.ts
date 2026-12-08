@@ -25,7 +25,10 @@ export class Html {
    * @internal
    */
   protected constructor(html: string, key: symbol) {
-    if (key !== HTML_KEY) throw new TypeError('An Html is made by the html template or raw() — new Html(markup) is raw(markup), for markup you trust.');
+    if (key !== HTML_KEY)
+      throw new TypeError(
+        'An Html is made by the html template or raw() — new Html(markup) is raw(markup), for markup you trust.',
+      );
     this.#html = html;
   }
 
@@ -46,6 +49,7 @@ export function interpolateHtml(value: unknown): string {
   if (value === null || value === undefined || value === false) return '';
   if (value instanceof Html) return Html.prototype.toString.call(value);
   if (Array.isArray(value)) return value.map(interpolateHtml).join('');
+
   return escapeHtml(String(value));
 }
 
@@ -62,7 +66,9 @@ export function interpolateHtml(value: unknown): string {
  */
 export function html(strings: TemplateStringsArray, ...values: unknown[]): Html {
   let out = strings[0]!;
+
   for (let i = 0; i < values.length; i++) out += interpolateHtml(values[i]) + strings[i + 1]!;
+
   return makeHtml(out);
 }
 

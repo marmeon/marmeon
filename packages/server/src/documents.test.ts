@@ -27,10 +27,15 @@ describe('documentFor', () => {
 });
 
 describe('packageTemplate', () => {
-  const html = packageTemplate({ script: '/assets/pkg-status-a.js', preloads: ['/assets/shared-b.js'], stylesheets: ['/assets/pkg-status-c.css'] });
+  const html = packageTemplate({
+    script: '/assets/pkg-status-a.js',
+    preloads: ['/assets/shared-b.js'],
+    stylesheets: ['/assets/pkg-status-c.css'],
+  });
 
   it('carries the entry script, stylesheets and preloads, each with the nonce — and the mark that keeps the app client out', () => {
     const nonced = withNonce(html, 'N0NCE');
+
     expect(nonced).toContain('<script type="module" async crossorigin src="/assets/pkg-status-a.js" nonce="N0NCE"></script>');
     expect(nonced).toContain('<link rel="stylesheet" crossorigin href="/assets/pkg-status-c.css" nonce="N0NCE">');
     expect(nonced).toContain('<link rel="modulepreload" crossorigin href="/assets/shared-b.js" nonce="N0NCE">');

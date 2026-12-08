@@ -26,7 +26,14 @@ declare module '../types.ts' {
     };
     categories: {
       categories: { kind: 'hasMany'; table: 'categories'; foreignKey: 'parent_id'; localKey: 'id'; targetKey: 'parent_id' };
-      parent: { kind: 'belongsTo'; table: 'categories'; foreignKey: 'parent_id'; localKey: 'parent_id'; targetKey: 'id'; nullable: true };
+      parent: {
+        kind: 'belongsTo';
+        table: 'categories';
+        foreignKey: 'parent_id';
+        localKey: 'parent_id';
+        targetKey: 'id';
+        nullable: true;
+      };
     };
     comments: {
       post: { kind: 'belongsTo'; table: 'posts'; foreignKey: 'post_id'; localKey: 'post_id'; targetKey: 'id'; nullable: false };
@@ -44,18 +51,63 @@ declare module '../types.ts' {
       user: { kind: 'belongsTo'; table: 'users'; foreignKey: 'user_id'; localKey: 'user_id'; targetKey: 'id'; nullable: true };
     };
     posts: {
-      author: { kind: 'belongsTo'; table: 'users'; foreignKey: 'author_id'; localKey: 'author_id'; targetKey: 'id'; nullable: true };
+      author: {
+        kind: 'belongsTo';
+        table: 'users';
+        foreignKey: 'author_id';
+        localKey: 'author_id';
+        targetKey: 'id';
+        nullable: true;
+      };
       comments: { kind: 'hasMany'; table: 'comments'; foreignKey: 'post_id'; localKey: 'id'; targetKey: 'post_id' };
-      editor: { kind: 'belongsTo'; table: 'users'; foreignKey: 'editor_id'; localKey: 'editor_id'; targetKey: 'id'; nullable: true };
-      post_stats: { kind: 'hasOne'; table: 'post_stats'; foreignKey: 'post_id'; localKey: 'id'; targetKey: 'post_id'; nullable: true };
+      editor: {
+        kind: 'belongsTo';
+        table: 'users';
+        foreignKey: 'editor_id';
+        localKey: 'editor_id';
+        targetKey: 'id';
+        nullable: true;
+      };
+      post_stats: {
+        kind: 'hasOne';
+        table: 'post_stats';
+        foreignKey: 'post_id';
+        localKey: 'id';
+        targetKey: 'post_id';
+        nullable: true;
+      };
       post_tag: { kind: 'hasMany'; table: 'post_tag'; foreignKey: 'post_id'; localKey: 'id'; targetKey: 'post_id' };
       post_user: { kind: 'hasMany'; table: 'post_user'; foreignKey: 'post_id'; localKey: 'id'; targetKey: 'post_id' };
-      tags: { kind: 'belongsToMany'; table: 'tags'; pivot: 'post_tag'; foreignKey: 'post_id'; relatedKey: 'tag_id'; localKey: 'id'; targetKey: 'id' };
-      users: { kind: 'belongsToMany'; table: 'users'; pivot: 'post_user'; foreignKey: 'post_id'; relatedKey: 'user_id'; localKey: 'id'; targetKey: 'id' };
+      tags: {
+        kind: 'belongsToMany';
+        table: 'tags';
+        pivot: 'post_tag';
+        foreignKey: 'post_id';
+        relatedKey: 'tag_id';
+        localKey: 'id';
+        targetKey: 'id';
+      };
+      users: {
+        kind: 'belongsToMany';
+        table: 'users';
+        pivot: 'post_user';
+        foreignKey: 'post_id';
+        relatedKey: 'user_id';
+        localKey: 'id';
+        targetKey: 'id';
+      };
     };
     tags: {
       post_tag: { kind: 'hasMany'; table: 'post_tag'; foreignKey: 'tag_id'; localKey: 'id'; targetKey: 'tag_id' };
-      posts: { kind: 'belongsToMany'; table: 'posts'; pivot: 'post_tag'; foreignKey: 'tag_id'; relatedKey: 'post_id'; localKey: 'id'; targetKey: 'id' };
+      posts: {
+        kind: 'belongsToMany';
+        table: 'posts';
+        pivot: 'post_tag';
+        foreignKey: 'tag_id';
+        relatedKey: 'post_id';
+        localKey: 'id';
+        targetKey: 'id';
+      };
     };
     users: {
       api_keys: { kind: 'hasMany'; table: 'api_keys'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
@@ -63,7 +115,15 @@ declare module '../types.ts' {
       comments: { kind: 'hasMany'; table: 'comments'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
       edited_posts: { kind: 'hasMany'; table: 'posts'; foreignKey: 'editor_id'; localKey: 'id'; targetKey: 'editor_id' };
       post_user: { kind: 'hasMany'; table: 'post_user'; foreignKey: 'user_id'; localKey: 'id'; targetKey: 'user_id' };
-      posts: { kind: 'belongsToMany'; table: 'posts'; pivot: 'post_user'; foreignKey: 'user_id'; relatedKey: 'post_id'; localKey: 'id'; targetKey: 'id' };
+      posts: {
+        kind: 'belongsToMany';
+        table: 'posts';
+        pivot: 'post_user';
+        foreignKey: 'user_id';
+        relatedKey: 'post_id';
+        localKey: 'id';
+        targetKey: 'id';
+      };
     };
   }
 }

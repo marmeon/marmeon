@@ -23,7 +23,15 @@ export class ShareSite {
   }
 
   handle(_ctx: HttpContext, next: Next<{}>) {
-    this.#shared.share('site', once(() => ({ version: this.#info.version, license: this.#info.license, origin: this.#info.origin, menu: this.#info.menu })));
+    this.#shared.share(
+      'site',
+      once(() => ({
+        version: this.#info.version,
+        license: this.#info.license,
+        origin: this.#info.origin,
+        menu: this.#info.menu,
+      })),
+    );
     return next();
   }
 }

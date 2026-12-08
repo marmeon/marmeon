@@ -18,13 +18,20 @@ describe('the cost of reading a large CSV file', () => {
     const bytes = utf8(`a,b,c,d\r\n${body}`);
     const started = performance.now();
     const result = readCsv(bytes, { maxRows: 200_000, delimiter: ',' });
+
     expect(performance.now() - started).toBeLessThan(2000);
     expect(result.ok).toBe(true);
   });
 
   it('reads the biggest hostile shapes without a quadratic cost', () => {
-    for (const bytes of [utf8('"'.repeat(5 * MB)), utf8(','.repeat(5 * MB)), utf8('\n'.repeat(5 * MB)), utf8('a\n"' + 'x'.repeat(5 * MB - 3))]) {
+    for (const bytes of [
+      utf8('"'.repeat(5 * MB)),
+      utf8(','.repeat(5 * MB)),
+      utf8('\n'.repeat(5 * MB)),
+      utf8('a\n"' + 'x'.repeat(5 * MB - 3)),
+    ]) {
       const started = performance.now();
+
       readCsv(bytes);
       expect(performance.now() - started).toBeLessThan(5000);
     }
@@ -37,13 +44,17 @@ describe('the cost of reading a large CSV file', () => {
       [('"' + 'x'.repeat(518) + '"\n').repeat(10_000), 20],
       [('ab,'.repeat(99) + 'ab\n').repeat(Math.floor((5 * MB) / 300)), 150],
     ];
+
     for (const [shape, limit] of shapes) {
       const bytes = utf8(shape);
+
       collect();
       const before = process.memoryUsage().heapUsed;
       const result = readCsv(bytes, { maxRows: 100_000 });
+
       collect();
       const kept = (process.memoryUsage().heapUsed - before) / MB;
+
       expect(result.ok).toBe(true);
       expect(kept).toBeLessThan(limit);
     }

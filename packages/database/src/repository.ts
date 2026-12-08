@@ -10,7 +10,20 @@ import { shielded, unshielded } from './driver.ts';
 import { canonicalDecimal, decimalBound } from './mysql-decimal.ts';
 import { keyClassOf, type KeyClass } from './mysql-key-class.ts';
 import { mysqlDuplicateKey, uniqueIndexColumns } from './mysql-duplicates.ts';
-import { checkNames, checkOnIdentity, checkPlainKeyValue, insertAndRead, insertKeyed, keyedRow, readBackKey, readByKey, refuseUnmanagedOn, skipsDuplicate, uniqueIndexNames, type ReadBackKey } from './mysql-returning.ts';
+import {
+  checkNames,
+  checkOnIdentity,
+  checkPlainKeyValue,
+  insertAndRead,
+  insertKeyed,
+  keyedRow,
+  readBackKey,
+  readByKey,
+  refuseUnmanagedOn,
+  skipsDuplicate,
+  uniqueIndexNames,
+  type ReadBackKey,
+} from './mysql-returning.ts';
 import { isUniqueViolation, uniqueViolationColumns } from './errors.ts';
 import type { RelationName, WithRelations } from './chain.ts';
 import { keyset, paginate, type CheckPageRequest, type Paginated, type PageRequest } from './pagination.ts';
@@ -85,14 +98,19 @@ export function parameterLimit(driver: Driver | undefined): number {
 function noMatchingIndex(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { code, message } = error as { code?: unknown; message?: unknown };
+
   // Exact: a MySQL duplicate's message carries the caller's value, which could imitate the text.
-  return code === '42P10' || (code === 'ERR_SQLITE_ERROR' && message === 'ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint');
+  return (
+    code === '42P10' ||
+    (code === 'ERR_SQLITE_ERROR' && message === 'ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint')
+  );
 }
 
 /** One text per value, equal for `1`, `'1'` and `1n`, so rows sort the same whichever type a caller hands in. */
 function keyText(value: unknown): string {
   if (value instanceof Date) return value.toISOString();
   if (value instanceof Uint8Array) return Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('');
+
   return String(value);
 }
 
@@ -100,9 +118,11 @@ function keyText(value: unknown): string {
 export function compareKeys(a: readonly unknown[], b: readonly unknown[]): number {
   for (let at = 0; at < a.length; at++) {
     const [left, right] = [keyText(a[at]), keyText(b[at])];
+
     if (left < right) return -1;
     if (left > right) return 1;
   }
+
   return 0;
 }
 
@@ -115,6 +135,7 @@ const DATE_TEXT = /^\d{4}-\d\d-\d\d$/;
 /** Whether `YYYY-MM-DD` is a day of the calendar: `Date` turns `2026-02-30` into March 2, so the text must survive the round trip. */
 const isCalendarDate = (text: string): boolean => {
   const at = new Date(`${text}T00:00:00.000Z`);
+
   return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === text;
 };
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/;
@@ -128,12 +149,15 @@ function mysqlKey(kind: KeyClass, value: unknown): unknown {
   switch (kind) {
     case 'integer':
       if (typeof value === 'number') return Number.isSafeInteger(value) ? value : undefined;
-      if (typeof value === 'string' && /^(?:0|[1-9]\d{0,15})$/.test(value)) return Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+      if (typeof value === 'string' && /^(?:0|[1-9]\d{0,15})$/.test(value))
+        return Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+
       return undefined;
     case 'uuid':
       return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : undefined;
     case 'text':
       if (typeof value === 'string') return value;
+
       return typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : undefined;
     case 'boolean':
       return typeof value === 'boolean' ? value : undefined;
@@ -141,20 +165,34 @@ function mysqlKey(kind: KeyClass, value: unknown): unknown {
       return value instanceof Uint8Array ? value : undefined;
     case 'number': {
       const number = typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
+
       return typeof number === 'number' && Number.isFinite(number) ? number : undefined;
     }
+
     case 'decimal': {
       if (typeof value === 'string') return canonicalDecimal(value);
-      return typeof value === 'number' && Number.isFinite(value) && !/e/i.test(String(value)) ? canonicalDecimal(String(value)) : undefined;
+
+      return typeof value === 'number' && Number.isFinite(value) && !/e/i.test(String(value))
+        ? canonicalDecimal(String(value))
+        : undefined;
     }
+
     case 'timestamp': {
       // Text beyond a millisecond is refused: `Date` would cut it and the key would find the row of the millisecond before. So is a day or
       // hour that does not exist (`02-30`, `T24:00`): `Date` would move it to another instant.
       const exact = typeof value === 'string' && ISO_UTC.test(value) && /^0*$/.test(/\.(\d+)/.exec(value)?.[1]?.slice(3) ?? '');
       const at = exact ? new Date(value as string) : typeof value === 'string' ? undefined : value;
-      if (typeof value === 'string' && at instanceof Date && !(!Number.isNaN(at.getTime()) && at.toISOString().slice(0, 19) === value.slice(0, 19))) return undefined;
+
+      if (
+        typeof value === 'string' &&
+        at instanceof Date &&
+        !(!Number.isNaN(at.getTime()) && at.toISOString().slice(0, 19) === value.slice(0, 19))
+      )
+        return undefined;
+
       return at instanceof Date && !Number.isNaN(at.getTime()) ? at : undefined;
     }
+
     case 'date':
       return typeof value === 'string' && DATE_TEXT.test(value) && isCalendarDate(value) ? value : undefined;
     default:
@@ -166,23 +204,33 @@ function mysqlKey(kind: KeyClass, value: unknown): unknown {
 function sameMysqlKey(kind: KeyClass, requested: unknown, stored: unknown): boolean {
   switch (kind) {
     case 'integer':
-      return (typeof stored === 'number' || typeof stored === 'string' || typeof stored === 'bigint') && Number(stored) === requested;
+      return (
+        (typeof stored === 'number' || typeof stored === 'string' || typeof stored === 'bigint') && Number(stored) === requested
+      );
     case 'number':
       return (typeof stored === 'number' || typeof stored === 'string') && Number(stored) === requested;
     case 'boolean':
       return typeof stored === 'number' ? stored === Number(requested) : stored === requested;
     case 'binary':
-      return stored instanceof Uint8Array && requested instanceof Uint8Array && stored.length === requested.length && stored.every((byte, i) => byte === (requested as Uint8Array)[i]);
+      return (
+        stored instanceof Uint8Array &&
+        requested instanceof Uint8Array &&
+        stored.length === requested.length &&
+        stored.every((byte, i) => byte === (requested as Uint8Array)[i])
+      );
     case 'date':
       return stored === requested;
     case 'decimal':
       return (typeof stored === 'string' || typeof stored === 'number') && canonicalDecimal(String(stored)) === requested;
     case 'timestamp': {
       const at = stored instanceof Date ? stored.getTime() : typeof stored === 'string' ? Date.parse(stored) : Number.NaN;
+
       return at === (requested as Date).getTime();
     }
+
     default:
       if (stored instanceof Date && requested instanceof Date) return stored.getTime() === requested.getTime();
+
       return stored === requested;
   }
 }
@@ -191,7 +239,10 @@ function sameMysqlKey(kind: KeyClass, requested: unknown, stored: unknown): bool
 const KEY_ALIAS = '__marmeon_key';
 
 /** The key column to read under {@link KEY_ALIAS}: through the mark of `secret()`, so a key that is a secret column can be compared too. */
-const keyRead = (column: string, alias: string = KEY_ALIAS) => (eb: ExpressionBuilder<any, any>) => readAs(eb, column, alias);
+const keyRead =
+  (column: string, alias: string = KEY_ALIAS) =>
+  (eb: ExpressionBuilder<any, any>) =>
+    readAs(eb, column, alias);
 
 /** The key column of a lookup and the value to compare it with; on MySQL also whether a stored key is the requested one. */
 interface Key {
@@ -234,9 +285,11 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
 
   constructor(connections: Connections) {
     const statics = this.#statics();
+
     if (typeof statics.table !== 'string') {
       throw new TypeError(`${new.target.name} needs its table as a runtime value: static table = '…' as const;`);
     }
+
     this.#db = connections.get<DB>(statics.connection);
     // Absent for a repository bound with `using(…)` (its stand-in only hands out the transaction).
     this.#connections = typeof (connections as Partial<Connections>).transaction === 'function' ? connections : undefined;
@@ -270,18 +323,22 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     // A real instance (a copy via Object.create would lack the private fields and methods of its class),
     // built with connections that hand out `trx`.
     const Class = this.constructor as new (connections: Connections) => this;
+
     if (Class.length > 1) {
       throw new TypeError(
         `${Class.name}.using() builds the repository with the transaction as its only dependency, but its constructor takes ${Class.length}. ` +
           'Keep repositories to data access (the connection); give other dependencies to the service that uses them.',
       );
     }
+
     return new Class({ get: () => trx } as unknown as Connections);
   }
 
   /** Whether a call now runs inside a transaction: the repository's own (`using(trx)`), or one of `connections.transaction()` around the call. */
   #inTransaction(): boolean {
-    return this.db.isTransaction || (this.#connections ? this.#connections.inTransaction(this.#statics().connection) : inTransaction());
+    return (
+      this.db.isTransaction || (this.#connections ? this.#connections.inTransaction(this.#statics().connection) : inTransaction())
+    );
   }
 
   /**
@@ -292,26 +349,39 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async transaction<R>(callback: (repository: this) => Promise<R>): Promise<R> {
     const db = this.db;
+
     if (!db.isTransaction) {
-      if (this.#connections) return this.#connections.transaction(() => callback(this), this.#statics().connection ? { connection: this.#statics().connection! } : {});
+      if (this.#connections)
+        return this.#connections.transaction(
+          () => callback(this),
+          this.#statics().connection ? { connection: this.#statics().connection! } : {},
+        );
       try {
-        return await db.transaction().execute(async (trx) => rollBackOnErr(await shielded(async () => callback(this.using(trx)))));
+        return await db
+          .transaction()
+          .execute(async (trx) => rollBackOnErr(await shielded(async () => callback(this.using(trx)))));
       } catch (error) {
         const original = unshielded(error);
         const result = errOfRollback(original);
+
         if (result) return result as R;
         throw original;
       }
     }
+
     const name = sql.raw(`repository_savepoint_${++savepoints}`);
+
     await sql`savepoint ${name}`.execute(db);
     try {
       const result = rollBackOnErr(await callback(this));
+
       await sql`release savepoint ${name}`.execute(db);
+
       return result;
     } catch (error) {
       await sql`rollback to savepoint ${name}`.execute(db);
       const result = errOfRollback(error);
+
       if (result) return result as R;
       throw error;
     }
@@ -329,7 +399,10 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    * One page of a query on this repository's connection — which page: the route's parsed query (`ctx.query`, with `pageQuery()` in
    * its schema) or `{ page, perPage }`: `this.paginate(this.query().selectAll().orderBy('id'), ctx.query)`.
    */
-  paginate<TB extends keyof DB, O, const Q = PageRequest>(query: SelectQuery<DB, TB, O>, request?: CheckPageRequest<Q>): Promise<Paginated<O>> {
+  paginate<TB extends keyof DB, O, const Q = PageRequest>(
+    query: SelectQuery<DB, TB, O>,
+    request?: CheckPageRequest<Q>,
+  ): Promise<Paginated<O>> {
     return paginate(this.db, query, request as PageRequest | undefined);
   }
 
@@ -339,24 +412,58 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async find(id: PrimaryKeyOf<T, DB>): Promise<RowOf<DB[T]> | undefined> {
     const key = await this.#lookup(id);
+
     if (key === undefined) return undefined;
-    const query = this.query().selectAll().where(key.column as never, '=', key.value as never);
+    const query = this.query()
+      .selectAll()
+      .where(key.column as never, '=', key.value as never);
+
     if (key.matches === undefined) return (await query.executeTakeFirst()) as RowOf<DB[T]> | undefined;
-    return this.#exactRow('find()', key, await query.select(keyRead(key.column) as never).limit(2).execute()) as RowOf<DB[T]> | undefined;
+
+    return this.#exactRow(
+      'find()',
+      key,
+      await query
+        .select(keyRead(key.column) as never)
+        .limit(2)
+        .execute(),
+    ) as RowOf<DB[T]> | undefined;
   }
 
   /**
    * The row, or a 404 (`RecordNotFoundError`) — with the relations `with` names loaded in the same query, as `with()` loads them.
    * See `docs/queries.md#reading`.
    */
-  async findOrFail<const W extends readonly RelationName<DB, T>[] = []>(id: PrimaryKeyOf<T, DB>, options: { readonly with?: W } = {}): Promise<WithRelations<DB, T, W[number]>> {
+  async findOrFail<const W extends readonly RelationName<DB, T>[] = []>(
+    id: PrimaryKeyOf<T, DB>,
+    options: { readonly with?: W } = {},
+  ): Promise<WithRelations<DB, T, W[number]>> {
     const key = await this.#lookup(id);
     let row: unknown;
+
     if (key !== undefined) {
-      const query = this.#loading(this.query().selectAll().where(key.column as never, '=', key.value as never), options.with);
-      row = key.matches === undefined ? await query.executeTakeFirst() : this.#exactRow('findOrFail()', key, await query.select(keyRead(key.column) as never).limit(2).execute());
+      const query = this.#loading(
+        this.query()
+          .selectAll()
+          .where(key.column as never, '=', key.value as never),
+        options.with,
+      );
+
+      row =
+        key.matches === undefined
+          ? await query.executeTakeFirst()
+          : this.#exactRow(
+              'findOrFail()',
+              key,
+              await query
+                .select(keyRead(key.column) as never)
+                .limit(2)
+                .execute(),
+            );
     }
+
     if (!row) throw new RecordNotFoundError(this.table, id);
+
     return row as WithRelations<DB, T, W[number]>;
   }
 
@@ -375,7 +482,10 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
 
   /** One column of every row, without the soft-deleted ones. A secret column is refused. See `docs/queries.md#reading`. */
   async pluck<C extends keyof RowOf<DB[T]> & string>(column: C): Promise<RowOf<DB[T]>[C][]> {
-    const rows = await this.query().select(column as never).execute();
+    const rows = await this.query()
+      .select(column as never)
+      .execute();
+
     return rows.map((row) => (row as Record<string, unknown>)[column]) as RowOf<DB[T]>[C][];
   }
 
@@ -391,17 +501,25 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     size: number,
     query?: (query: SelectQuery<DB, T, RowOf<DB[T]>>) => SelectQuery<DB, T, O>,
   ): AsyncGenerator<O[], void, undefined> {
-    if (!Number.isSafeInteger(size) || size < 1) throw new RangeError(`chunk() takes a size that is a whole number ≥ 1, got ${size}.`);
+    if (!Number.isSafeInteger(size) || size < 1)
+      throw new RangeError(`chunk() takes a size that is a whole number ≥ 1, got ${size}.`);
     const all = this.query().selectAll() as unknown as SelectQuery<DB, T, RowOf<DB[T]>>;
     const base = query ? query(all) : (all as unknown as SelectQuery<DB, T, O>);
     const column = await this.#keyColumn();
+
     // The batches go by key: another order would be dropped without a word.
-    if (base.toOperationNode().orderBy) throw new TypeError('chunk() reads the rows in the order of their primary key — leave orderBy() out of its callback.');
+    if (base.toOperationNode().orderBy)
+      throw new TypeError('chunk() reads the rows in the order of their primary key — leave orderBy() out of its callback.');
     let after: unknown[] | undefined;
+
     for (;;) {
       const rows = await keyset(base, [`${this.#name}.${column}`], after, 'asc', size).execute();
       const last = rows.at(-1) as Record<string, unknown> | undefined;
-      if (last && !Object.hasOwn(last, column)) throw new TypeError(`chunk() reads the rows by their key "${column}", but the query does not select it — keep it in the selection.`);
+
+      if (last && !Object.hasOwn(last, column))
+        throw new TypeError(
+          `chunk() reads the rows by their key "${column}", but the query does not select it — keep it in the selection.`,
+        );
       if (rows.length > 0) yield rows;
       if (!last || rows.length < size) return;
       after = [last[column]];
@@ -414,35 +532,77 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    * check of what a row stores; `none` when no stored value can be `value`; `unsupported` (the column's type) when the column's type
    * cannot be compared exactly. `column` is the name a row comes back under; `value` is what to ask the server for in every case.
    */
-  async exactComparison(name: string, value: unknown): Promise<{ readonly column: string; readonly value: unknown; readonly matches?: (stored: unknown) => boolean; readonly none?: true; readonly unsupported?: string } | undefined> {
+  async exactComparison(
+    name: string,
+    value: unknown,
+  ): Promise<
+    | {
+        readonly column: string;
+        readonly value: unknown;
+        readonly matches?: (stored: unknown) => boolean;
+        readonly none?: true;
+        readonly unsupported?: string;
+      }
+    | undefined
+  > {
     if (metadataOf(this.#db)?.driver !== 'mysql') return undefined;
     // `users.id` names the column of this table: the kind and the key a row comes back under are those of `id`.
     const dot = name.indexOf('.');
     const column = dot < 0 ? name : name.slice(dot + 1);
+
     if (dot >= 0 && name.slice(0, dot) !== this.#name) {
-      throw new TypeError(`${name} names a column of another table than ${this.#name}, which a MySQL comparison of ${this.#name} cannot judge exactly — name a column of ${this.#name}.`);
+      throw new TypeError(
+        `${name} names a column of another table than ${this.#name}, which a MySQL comparison of ${this.#name} cannot judge exactly — name a column of ${this.#name}.`,
+      );
     }
+
     const kind = await this.#kind(column);
     const type = metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '';
     const keyClass = keyClassOf(kind, type);
+
     if (keyClass === undefined) return { column, value, unsupported: type };
     // A number on a text column is its canonical string, as `String()` writes it.
     const given = keyClass === 'text' && typeof value === 'number' && Number.isFinite(value) ? String(value) : value;
     const key = mysqlKey(keyClass, given);
+
     if (key === undefined) return { column, value, none: true };
-    return { column, value: keyClass === 'decimal' ? this.#decimalBound(column)(key) : key, matches: (stored) => sameMysqlKey(keyClass, key, stored) };
+
+    return {
+      column,
+      value: keyClass === 'decimal' ? this.#decimalBound(column)(key) : key,
+      matches: (stored) => sameMysqlKey(keyClass, key, stored),
+    };
   }
 
   async exists(id: PrimaryKeyOf<T, DB>): Promise<boolean> {
     const key = await this.#lookup(id);
+
     if (key === undefined) return false;
-    if (key.matches !== undefined) return this.#exactRow('exists()', key, await this.query().select(keyRead(key.column) as never).where(key.column as never, '=', key.value as never).limit(2).execute()) !== undefined;
-    const row = await this.query().select(sql<number>`1`.as('found')).where(key.column as never, '=', key.value as never).executeTakeFirst();
+    if (key.matches !== undefined)
+      return (
+        this.#exactRow(
+          'exists()',
+          key,
+          await this.query()
+            .select(keyRead(key.column) as never)
+            .where(key.column as never, '=', key.value as never)
+            .limit(2)
+            .execute(),
+        ) !== undefined
+      );
+    const row = await this.query()
+      .select(sql<number>`1`.as('found'))
+      .where(key.column as never, '=', key.value as never)
+      .executeTakeFirst();
+
     return row !== undefined;
   }
 
   async count(): Promise<number> {
-    const row = await this.query().select(sql<number | string>`count(*)`.as('count')).executeTakeFirstOrThrow();
+    const row = await this.query()
+      .select(sql<number | string>`count(*)`.as('count'))
+      .executeTakeFirstOrThrow();
+
     return Number((row as { count: number | string }).count);
   }
 
@@ -452,12 +612,17 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async insert<V extends NewRowOf<DB[T]>>(values: Exact<V, NewRowOf<DB[T]>>): Promise<RowOf<DB[T]>> {
     const stamped = (await stampTimestamps(this.#untyped, this.#name, [values as Record<string, unknown>]))[0]!;
+
     if (metadataOf(this.#db)?.driver === 'mysql') {
       // Every refusal comes before the transaction: nothing is sent for a table whose row cannot be read back.
       const key = readBackKey(await this.#schema('insert()'), this.#name, 'insert');
       const row = keyedRow(key, stamped, 'insert');
-      return (await this.transaction((repository) => insertAndRead(repository.#untyped, key, row, 'all', 'insert'))) as RowOf<DB[T]>;
+
+      return (await this.transaction((repository) => insertAndRead(repository.#untyped, key, row, 'all', 'insert'))) as RowOf<
+        DB[T]
+      >;
     }
+
     return (await this.#untyped.insertInto(this.#name).values(stamped).returningAll().executeTakeFirstOrThrow()) as RowOf<DB[T]>;
   }
 
@@ -489,8 +654,12 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     rows: readonly Exact<V, NewRowOf<DB[T]>>[],
     options: { readonly returning: C },
   ): Promise<Pick<RowOf<DB[T]>, C[number]>[]>;
-  async insertMany(rows: readonly Record<string, unknown>[], options?: { readonly returning?: readonly string[] }): Promise<number | Record<string, unknown>[]> {
+  async insertMany(
+    rows: readonly Record<string, unknown>[],
+    options?: { readonly returning?: readonly string[] },
+  ): Promise<number | Record<string, unknown>[]> {
     const written = await this.#insertChunks('insertMany', rows, { returning: options?.returning });
+
     return options?.returning ? written.rows : written.count;
   }
 
@@ -510,6 +679,7 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
   ): Promise<Result<number | Record<string, unknown>[], DuplicateError>> {
     try {
       const written = await this.#insertChunks('tryInsertMany', rows, { returning: options?.returning });
+
       return ok(options?.returning ? written.rows : written.count);
     } catch (error) {
       if (isUniqueViolation(error)) return err({ kind: 'duplicate', columns: await this.#duplicateColumns(error) });
@@ -538,10 +708,15 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     options: { readonly on: readonly string[]; readonly returning?: readonly string[] },
   ): Promise<number | Record<string, unknown>[]> {
     const on = options?.on;
+
     if (!Array.isArray(on) || on.length === 0) {
-      throw new TypeError(`insertMissing() needs { on: [...] }, the columns of the unique index that decides which rows are there — it was given none.`);
+      throw new TypeError(
+        `insertMissing() needs { on: [...] }, the columns of the unique index that decides which rows are there — it was given none.`,
+      );
     }
+
     const written = await this.#insertChunks('insertMissing', rows, { on, returning: options.returning });
+
     return options.returning ? written.rows : written.count;
   }
 
@@ -551,83 +726,121 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     options: { readonly on?: readonly string[]; readonly returning?: readonly string[] } = {},
   ): Promise<{ count: number; rows: Record<string, unknown>[] }> {
     const { on, returning } = options;
+
     if (on !== undefined) await this.#checkColumns(method, 'matches', on);
     if (returning !== undefined) await this.#checkReturning(method, returning);
     if (rows.length === 0) return { count: 0, rows: [] };
-    const columnsOf = (row: object) => Object.entries(row).filter(([, value]) => value !== undefined).map(([column]) => column).sort();
+    const columnsOf = (row: object) =>
+      Object.entries(row)
+        .filter(([, value]) => value !== undefined)
+        .map(([column]) => column)
+        .sort();
     const columns = columnsOf(rows[0]!);
+
     if (columns.length === 0) throw new TypeError(`${method}() needs at least one column to write — the first row has none.`);
     rows.forEach((row, index) => {
       const own = columnsOf(row);
+
       if (own.length !== columns.length || own.some((column, at) => column !== columns[at])) {
-        throw new TypeError(`${method}() writes the columns of the first row (${columns.join(', ')}) in every row — row ${index} has ${own.join(', ') || 'none'}.`);
+        throw new TypeError(
+          `${method}() writes the columns of the first row (${columns.join(', ')}) in every row — row ${index} has ${own.join(', ') || 'none'}.`,
+        );
       }
     });
     const mysql = metadataOf(this.#db)?.driver === 'mysql';
     const limit = parameterLimit(metadataOf(this.#db)?.driver);
+
     if (on) {
       rows.forEach((row, index) => {
         const missing = on.find((column) => row[column] === null || row[column] === undefined);
-        if (missing !== undefined) throw new TypeError(`${method}() matches on ${missing}, but row ${index} has no value for it (${row[missing] === null ? 'null' : 'undefined'}) — a NULL never conflicts, so the row would be written again on every run.`);
+
+        if (missing !== undefined)
+          throw new TypeError(
+            `${method}() matches on ${missing}, but row ${index} has no value for it (${row[missing] === null ? 'null' : 'undefined'}) — a NULL never conflicts, so the row would be written again on every run.`,
+          );
       });
     }
+
     // MySQL: what row-by-row writing refuses (no index over `on`, an `on` id MySQL would replace, a table without a key to read back by) comes here, before a statement is sent.
     let names: ReadonlySet<string> = new Set();
     let key: ReadBackKey | undefined;
+
     if (mysql) {
       const metadata = await this.#schema(`${method}()`);
+
       if (on) {
         names = uniqueIndexNames(metadata, this.#name, on);
         if (names.size === 0) {
           if (metadata.managed) throw this.#noUniqueIndex(method, on);
           refuseUnmanagedOn(this.#name, method);
         }
+
         checkOnIdentity(metadata, this.#name, on, rows, method);
       }
+
       if (returning) key = readBackKey(metadata, this.#name, method);
     }
+
     // Stamped once: the rows of one call share their time, whatever chunk they are written in.
     const stamped = await stampTimestamps(this.#untyped, this.#name, rows);
+
     // In the order of the `on` values, so two calls with the same keys lock them in the same order and cannot deadlock on Postgres (on MySQL they can, see the retry below).
-    if (on) stamped.sort((a, b) => compareKeys(on.map((column) => a[column]), on.map((column) => b[column])));
+    if (on)
+      stamped.sort((a, b) =>
+        compareKeys(
+          on.map((column) => a[column]),
+          on.map((column) => b[column]),
+        ),
+      );
     const size = Math.floor(limit / columnsOf(stamped[0]!).length);
     const keyed = key ? stamped.map((row) => keyedRow(key, row, method)) : stamped;
+
     try {
       if (mysql && (on || returning)) {
-        const rowByRow = (): Promise<{ count: number; rows: Record<string, unknown>[] }> => this.transaction(async (repository) => {
-          const db = repository.#untyped;
-          let count = 0;
-          const written: Record<string, unknown>[] = [];
-          for (const row of keyed) {
-            if (!on) {
-              written.push(await insertAndRead(db, key!, row, returning!, method));
-              continue;
+        const rowByRow = (): Promise<{ count: number; rows: Record<string, unknown>[] }> =>
+          this.transaction(async (repository) => {
+            const db = repository.#untyped;
+            let count = 0;
+            const written: Record<string, unknown>[] = [];
+
+            for (const row of keyed) {
+              if (!on) {
+                written.push(await insertAndRead(db, key!, row, returning!, method));
+                continue;
+              }
+
+              // A row is skipped only for a duplicate on a unique index over exactly `on`, or when a row with its exact `on` values is there
+              // (`skipsDuplicate`). `INSERT IGNORE` and `ON DUPLICATE KEY UPDATE` would skip a duplicate of any index, a fault the caller has to see.
+              let values: Record<string, unknown> | undefined;
+
+              try {
+                if (key) values = await insertKeyed(db, key, row, method);
+                else await db.insertInto(repository.#name).values(row).execute();
+              } catch (error) {
+                if (await skipsDuplicate(db, error, repository.#name, names, on, row)) continue;
+                throw error;
+              }
+
+              count++;
+              if (key && values) written.push(await readByKey(db, key, values, returning!, method));
             }
-            // A row is skipped only for a duplicate on a unique index over exactly `on`, or when a row with its exact `on` values is there
-            // (`skipsDuplicate`). `INSERT IGNORE` and `ON DUPLICATE KEY UPDATE` would skip a duplicate of any index, a fault the caller has to see.
-            let values: Record<string, unknown> | undefined;
-            try {
-              if (key) values = await insertKeyed(db, key, row, method);
-              else await db.insertInto(repository.#name).values(row).execute();
-            } catch (error) {
-              if (await skipsDuplicate(db, error, repository.#name, names, on, row)) continue;
-              throw error;
-            }
-            count++;
-            if (key && values) written.push(await readByKey(db, key, values, returning!, method));
-          }
-          return { count: returning ? written.length : count, rows: written };
-        });
+
+            return { count: returning ? written.length : count, rows: written };
+          });
+
         // InnoDB's duplicate check locks index records, so two writers of the same keys can deadlock whatever the order. The victim's whole transaction is gone and
         // nothing of it applied: outside a transaction of the caller a run again is safe (rows another writer committed meanwhile are skipped as present). Inside
         // one, the transaction of the caller is gone, so the error reaches the caller.
         return await (on && !this.#inTransaction() ? retryDeadlock(rowByRow) : rowByRow());
       }
+
       return await this.transaction(async (repository) => {
         let count = 0;
         const written: Record<string, unknown>[] = [];
+
         for (let at = 0; at < stamped.length; at += size) {
           let insert = repository.#untyped.insertInto(repository.#name).values(stamped.slice(at, at + size));
+
           if (on) insert = insert.onConflict((conflict) => conflict.columns(on as string[]).doNothing());
           if (returning) {
             written.push(...((await insert.returning(returning as string[]).execute()) as Record<string, unknown>[]));
@@ -635,12 +848,14 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
             count += Number((await insert.executeTakeFirst()).numInsertedOrUpdatedRows ?? 0);
           }
         }
+
         return returning ? { count: written.length, rows: written } : { count: on ? count : rows.length, rows: written };
       });
     } catch (error) {
       if (on && noMatchingIndex(error)) {
         throw this.#noUniqueIndex(method, on, error);
       }
+
       throw error;
     }
   }
@@ -656,16 +871,20 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     if (!Array.isArray(returning) || returning.length === 0) {
       throw new TypeError(`${method}() needs at least one column in returning — it was given none.`);
     }
+
     await this.#checkColumns(method, 'returns', returning);
   }
 
   /** The columns a write names are columns of the table and none is secret — checked before a statement runs, for a cast or a list a request made. */
   async #checkColumns(method: string, verb: string, columns: readonly string[]): Promise<void> {
     const metadata = await this.#schema(`${method}()`);
+
     for (const column of columns) {
       const secret = metadata.secrets.get(this.#name)?.has(column) === true;
+
       if (secret || metadata.kinds.get(this.#name)?.has(column) !== true) {
         const message = `${method}() ${verb} columns of ${this.#name} that are not secret — ${column} is ${secret ? 'a secret column' : 'not a column of it'}.`;
+
         throw new TypeError(secret ? withCode('D9', message) : message);
       }
     }
@@ -681,6 +900,7 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
   ): Promise<Result<RowOf<DB[T]>, DuplicateError | { kind: 'missing' }>> {
     try {
       const row = await this.transaction((repository) => repository.update(id, values));
+
       return row ? ok(row) : err({ kind: 'missing' });
     } catch (error) {
       if (isUniqueViolation(error)) return err({ kind: 'duplicate', columns: await this.#duplicateColumns(error) });
@@ -705,17 +925,30 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
           // The row's key, locked (SQLite leaves the clause out): a concurrent soft delete of it waits until the links are written.
           const key = async (column: string) => {
             const idKey = await repository.#lookup(id);
+
             if (idKey === undefined) return undefined;
-            const query = repository.query().select(column as never).where(idKey.column as never, '=', idKey.value as never).forUpdate();
+            const query = repository
+              .query()
+              .select(column as never)
+              .where(idKey.column as never, '=', idKey.value as never)
+              .forUpdate();
+
             if (idKey.matches !== undefined) {
               // MySQL: the row whose stored key is the one asked for; another that the server matched loosely is no row.
-              const rows = (await query.select(keyRead(idKey.column) as never).limit(2).execute()) as Record<string, unknown>[];
+              const rows = (await query
+                .select(keyRead(idKey.column) as never)
+                .limit(2)
+                .execute()) as Record<string, unknown>[];
               const row = repository.#exactRow(`relation('${name}')`, idKey, rows) as Record<string, unknown> | undefined;
+
               return row && { value: row[column] };
             }
+
             const row = (await query.executeTakeFirst()) as Record<string, unknown> | undefined;
+
             return row && { value: row[column] };
           };
+
           return work(repository.#untyped, key, metadata);
         }),
     }) as unknown as RelationWriter<DB, T, N>;
@@ -726,26 +959,43 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    * table's migration called `timestamps()`, unless `values` set it. On MySQL the row is read back by its primary key, see
    * `docs/queries.md#writing-on-mysql`.
    */
-  async update<V extends RowUpdateOf<DB[T]>>(id: PrimaryKeyOf<T, DB>, values: Exact<V, RowUpdateOf<DB[T]>>): Promise<RowOf<DB[T]> | undefined> {
+  async update<V extends RowUpdateOf<DB[T]>>(
+    id: PrimaryKeyOf<T, DB>,
+    values: Exact<V, RowUpdateOf<DB[T]>>,
+  ): Promise<RowOf<DB[T]> | undefined> {
     const key = await this.#lookup(id);
+
     if (key === undefined) return undefined;
     const set = { ...(values as Record<string, unknown>), [TOUCH_COLUMN]: new Date(nowOf(this.#db)) };
+
     if (metadataOf(this.#db)?.driver === 'mysql') {
       const readBack = readBackKey(await this.#schema('update()'), this.#name, 'update');
+
       checkNames(readBack, Object.keys(values as object), 'update');
       const changesKey = readBack.columns.includes(key.column) && (values as Record<string, unknown>)[key.column] !== undefined;
+
       if (changesKey) checkPlainKeyValue(readBack, key.column, (values as Record<string, unknown>)[key.column], 'update');
+
       return (await this.transaction(async (repository) => {
         // The row is read and locked by its key and changed by the key it stores; two rows for one key throw, and the transaction rolls back.
         const locked = await repository.#lockedKey('update()', key, (select) => select.where(softDeleteFilter(this.#name)));
+
         if (locked === undefined) return undefined;
-        const result = await repository.#untyped.updateTable(this.#name).set(set).where(key.column, '=', bound(key, locked.stored)).where(softDeleteFilter(this.#name)).executeTakeFirst();
+        const result = await repository.#untyped
+          .updateTable(this.#name)
+          .set(set)
+          .where(key.column, '=', bound(key, locked.stored))
+          .where(softDeleteFilter(this.#name))
+          .executeTakeFirst();
+
         // FOUND_ROWS: an update that changes nothing still counts the row it matched.
         if (result.numUpdatedRows === 0n) return undefined;
         const value = changesKey ? (values as Record<string, unknown>)[key.column] : locked.stored;
+
         return readByKey(repository.#untyped, readBack, { [key.column]: bound(key, value) }, 'all', 'update');
       })) as RowOf<DB[T]> | undefined;
     }
+
     return (await this.#untyped
       .updateTable(this.#name)
       .set(set)
@@ -758,42 +1008,87 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
   /** Deletes a row — sets `deleted_at` instead when the table's migration called `softDeletes()`. Returns whether there was one. */
   async delete(id: PrimaryKeyOf<T, DB>): Promise<boolean> {
     const key = await this.#lookup(id);
+
     if (key === undefined) return false;
     if (key.matches !== undefined) {
-      return this.#lockedWrite('delete()', key, (select) => select.where(softDeleteFilter(this.#name)), async (db, stored) => {
-        const result = await db.deleteFrom(this.#name).where(key.column, '=', bound(key, stored)).where(softDelete(this.#name)).executeTakeFirst();
-        return result.numDeletedRows > 0n;
-      });
+      return this.#lockedWrite(
+        'delete()',
+        key,
+        (select) => select.where(softDeleteFilter(this.#name)),
+        async (db, stored) => {
+          const result = await db
+            .deleteFrom(this.#name)
+            .where(key.column, '=', bound(key, stored))
+            .where(softDelete(this.#name))
+            .executeTakeFirst();
+
+          return result.numDeletedRows > 0n;
+        },
+      );
     }
-    const result = await this.#untyped.deleteFrom(this.#name).where(key.column, '=', key.value).where(softDelete(this.#name)).executeTakeFirst();
+
+    const result = await this.#untyped
+      .deleteFrom(this.#name)
+      .where(key.column, '=', key.value)
+      .where(softDelete(this.#name))
+      .executeTakeFirst();
+
     return result.numDeletedRows > 0n;
   }
 
   /** Deletes a row for real, soft deletes or not. */
   async forceDelete(id: PrimaryKeyOf<T, DB>): Promise<boolean> {
     const key = await this.#lookup(id);
+
     if (key === undefined) return false;
     if (key.matches !== undefined) {
-      return this.#lockedWrite('forceDelete()', key, (select) => select, async (db, stored) => {
-        const result = await db.deleteFrom(this.#name).where(key.column, '=', bound(key, stored)).executeTakeFirst();
-        return result.numDeletedRows > 0n;
-      });
+      return this.#lockedWrite(
+        'forceDelete()',
+        key,
+        (select) => select,
+        async (db, stored) => {
+          const result = await db.deleteFrom(this.#name).where(key.column, '=', bound(key, stored)).executeTakeFirst();
+
+          return result.numDeletedRows > 0n;
+        },
+      );
     }
+
     const result = await this.#untyped.deleteFrom(this.#name).where(key.column, '=', key.value).executeTakeFirst();
+
     return result.numDeletedRows > 0n;
   }
 
   /** Brings a soft-deleted row back. Returns whether there was one: `false` for a row that is not deleted, or missing. */
   async restore(id: PrimaryKeyOf<T, DB>): Promise<boolean> {
     const key = await this.#lookup(id);
+
     if (key === undefined) return false;
     if (key.matches !== undefined) {
-      return this.#lockedWrite('restore()', key, (select) => select.where('deleted_at', 'is not', null), async (db, stored) => {
-        const result = await db.updateTable(this.#name).set({ deleted_at: null }).where(key.column, '=', bound(key, stored)).where('deleted_at', 'is not', null).executeTakeFirst();
-        return result.numUpdatedRows > 0n;
-      });
+      return this.#lockedWrite(
+        'restore()',
+        key,
+        (select) => select.where('deleted_at', 'is not', null),
+        async (db, stored) => {
+          const result = await db
+            .updateTable(this.#name)
+            .set({ deleted_at: null })
+            .where(key.column, '=', bound(key, stored))
+            .where('deleted_at', 'is not', null)
+            .executeTakeFirst();
+
+          return result.numUpdatedRows > 0n;
+        },
+      );
     }
-    const result = await this.#untyped.updateTable(this.#name).set({ deleted_at: null }).where(key.column, '=', key.value).where('deleted_at', 'is not', null).executeTakeFirst();
+
+    const result = await this.#untyped
+      .updateTable(this.#name)
+      .set({ deleted_at: null })
+      .where(key.column, '=', key.value)
+      .where('deleted_at', 'is not', null)
+      .executeTakeFirst();
+
     return result.numUpdatedRows > 0n;
   }
 
@@ -810,36 +1105,65 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     // The pattern follows the column, so a value that cannot be a key never reaches the database: Postgres would throw `22P02`
     // on text compared with a bigint or a uuid, and a string of any length would go into the index.
     const custom = this.#statics().routeKeyPattern;
+
     if (!custom && kind !== undefined && kind !== 'integer' && kind !== 'uuid' && kind !== 'other') {
-      throw new TypeError(`${this.#name}.${key} is a column that cannot be matched against text unchecked — set a static routeKeyPattern on ${this.constructor.name}.`);
+      throw new TypeError(
+        `${this.#name}.${key} is a column that cannot be matched against text unchecked — set a static routeKeyPattern on ${this.constructor.name}.`,
+      );
     }
+
     const pattern = custom ?? (kind === 'integer' ? /^\d{1,15}$/ : kind === 'uuid' ? UUID : /^[\s\S]{1,255}$/);
+
     if (!pattern.test(value)) return undefined;
     // An integer is compared as a number (Postgres refuses bigint = text); a uuid as the lower-case text SQLite stores.
     const mysql = metadataOf(this.#db)?.driver === 'mysql';
     const keyClass = mysql ? await this.#keyClass(key) : undefined;
     let compared: unknown = kind === 'integer' ? Number(value) : kind === 'uuid' ? value.toLowerCase() : value;
+
     if (typeof compared === 'number' && !Number.isSafeInteger(compared)) return undefined;
     // MySQL: the value in the form of the column, and the row's stored key is compared with it below.
     if (keyClass !== undefined) compared = mysqlKey(keyClass, compared);
     if (compared === undefined) return undefined;
-    let query = this.#loading(this.query().selectAll(), binding.with).where(key as never, '=', (keyClass === 'decimal' ? this.#decimalBound(key)(compared) : compared) as never);
+    let query = this.#loading(this.query().selectAll(), binding.with).where(
+      key as never,
+      '=',
+      (keyClass === 'decimal' ? this.#decimalBound(key)(compared) : compared) as never,
+    );
+
     if (binding.scope) {
       // The parent's column the foreign key references — its primary key as a rule, a slug for a table keyed by one.
       const column = binding.scope.column;
-      const relation = [...((await this.#schema('A scoped binding')).relations.get(this.#name)?.values() ?? [])].find((r) => r.kind === 'belongsTo' && r.foreignKey === column);
-      if (!relation) throw new TypeError(`${this.#name}.${column} is not a foreign key (or its relation could not be derived — see marmeon db:types), so a binding scoped by it has no parent column to compare with — scope by a column that references the parent's table.`);
+      const relation = [...((await this.#schema('A scoped binding')).relations.get(this.#name)?.values() ?? [])].find(
+        (r) => r.kind === 'belongsTo' && r.foreignKey === column,
+      );
+
+      if (!relation)
+        throw new TypeError(
+          `${this.#name}.${column} is not a foreign key (or its relation could not be derived — see marmeon db:types), so a binding scoped by it has no parent column to compare with — scope by a column that references the parent's table.`,
+        );
       const parent = (binding.scope.parent as Record<string, unknown> | undefined)?.[relation.targetKey];
+
       if (parent === undefined) return undefined;
       // A decimal parent key comes back as text: the cast makes the comparison independent of how the server types a parameter.
-      const scopeValue = mysql && keyClassOf(await this.#kind(column), metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '') === 'decimal' ? this.#decimalBound(column)(parent) : parent;
+      const scopeValue =
+        mysql &&
+        keyClassOf(await this.#kind(column), metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '') === 'decimal'
+          ? this.#decimalBound(column)(parent)
+          : parent;
+
       query = query.where(column as never, '=', scopeValue as never);
     }
+
     if (keyClass === undefined) return (await query.executeTakeFirst()) as RowOf<DB[T]> | undefined;
-    for (const record of (await query.select(keyRead(key) as never).limit(2).execute()) as Record<string, unknown>[]) {
+    for (const record of (await query
+      .select(keyRead(key) as never)
+      .limit(2)
+      .execute()) as Record<string, unknown>[]) {
       const { [KEY_ALIAS]: stored, ...row } = record;
+
       if (sameMysqlKey(keyClass, compared, stored)) return row as RowOf<DB[T]>;
     }
+
     return undefined;
   }
 
@@ -850,11 +1174,17 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   findByRouteKey(value: string): Promise<RowOf<DB[T]> | undefined> {
     const name = this.constructor.name;
-    const ctx = new Proxy({}, {
-      get() {
-        throw new TypeError(`${name}.findByRouteKey() has no request — ${name}.resolveRouteBinding reads binding.ctx; look the row up with find…, or bind it on a route`);
+    const ctx = new Proxy(
+      {},
+      {
+        get() {
+          throw new TypeError(
+            `${name}.findByRouteKey() has no request — ${name}.resolveRouteBinding reads binding.ctx; look the row up with find…, or bind it on a route`,
+          );
+        },
       },
-    }) as RouteBindingContext['ctx'];
+    ) as RouteBindingContext['ctx'];
+
     return this.resolveRouteBinding(value, { ctx });
   }
 
@@ -864,8 +1194,10 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async #kind(column: string): Promise<ColumnKind | undefined> {
     const metadata = metadataOf(this.#db);
+
     if (!metadata) return undefined;
     if (!metadata.fresh) await sql`select 1`.execute(this.#db);
+
     return metadata.kinds.get(this.#name)?.get(column);
   }
 
@@ -878,20 +1210,30 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async #duplicateColumns(error: unknown): Promise<readonly string[]> {
     const metadata = metadataOf(this.#db);
+
     if (!metadata) return [];
     if (!metadata.fresh) await sql`select 1`.execute(this.#db);
     if (metadata.driver === 'mysql') {
       const key = mysqlDuplicateKey(error);
+
       return key?.table === this.#name ? [...(uniqueIndexColumns(metadata, key.table, key.index) ?? [])] : [];
     }
+
     const named = (error as { constraint?: unknown }).constraint;
-    const name = typeof named === 'string' ? named : /UNIQUE constraint failed: index '(.+)'/.exec(String((error as Error).message))?.[1];
-    const indexed = name === undefined ? undefined : metadata.projection?.tables.get(this.#name)?.indexes.find((index) => index.unique && index.name === name);
+    const name =
+      typeof named === 'string' ? named : /UNIQUE constraint failed: index '(.+)'/.exec(String((error as Error).message))?.[1];
+    const indexed =
+      name === undefined
+        ? undefined
+        : metadata.projection?.tables.get(this.#name)?.indexes.find((index) => index.unique && index.name === name);
+
     // A copy: the projection's array is shared by every request, and the caller gets to change what it receives.
     if (indexed) return [...indexed.columns];
     const kinds = metadata.kinds.get(this.#name);
     const detailed = typeof (error as { detail?: unknown }).detail === 'string';
+
     if (name !== undefined && !detailed) return columnsInName(name, this.#name, [...(kinds?.keys() ?? [])]);
+
     return [...new Set(uniqueViolationColumns(error))].filter((word) => kinds?.has(word));
   }
 
@@ -901,11 +1243,17 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async #keyColumn(): Promise<string> {
     const metadata = await this.#schema('A lookup by primary key');
+
     if (!metadata.columns.has(this.#name)) {
-      throw new TypeError(`${this.#name} is not a table the migrations created with schema.create(), so its primary key is unknown — create it with schema.create() or use query() (docs/migrations.md#raw-sql).`);
+      throw new TypeError(
+        `${this.#name} is not a table the migrations created with schema.create(), so its primary key is unknown — create it with schema.create() or use query() (docs/migrations.md#raw-sql).`,
+      );
     }
+
     const key = metadata.primaryKeys.get(this.#name);
+
     if (key?.length !== 1) throw new TypeError(`${this.#name} has no single-column primary key — use query().`);
+
     return key[0]!;
   }
 
@@ -915,14 +1263,24 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async #lookup(value: unknown): Promise<Key | undefined> {
     const column = await this.#keyColumn();
+
     if (metadataOf(this.#db)?.driver === 'mysql') {
       const kind = await this.#keyClass(column);
       const key = mysqlKey(kind, value);
+
       if (key === undefined) return undefined;
       const bind = kind === 'decimal' ? this.#decimalBound(column) : undefined;
-      return { column, value: bind ? bind(key) : key, matches: (stored) => sameMysqlKey(kind, key, stored), ...(bind ? { bind } : {}) };
+
+      return {
+        column,
+        value: bind ? bind(key) : key,
+        matches: (stored) => sameMysqlKey(kind, key, stored),
+        ...(bind ? { bind } : {}),
+      };
     }
+
     const key = await this.#key(column, value);
+
     return key === undefined ? undefined : { column, value: key };
   }
 
@@ -936,9 +1294,13 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
     const kind = await this.#kind(column);
     const type = metadataOf(this.#db)?.types.get(this.#name)?.get(column) ?? '';
     const found = keyClassOf(kind, type);
+
     if (found === undefined) {
-      throw new TypeError(`${this.#name}.${column} is a ${type} column, and a key of that type cannot be compared exactly with a value from JavaScript on MySQL — read the row with query().`);
+      throw new TypeError(
+        `${this.#name}.${column} is a ${type} column, and a key of that type cannot be compared exactly with a value from JavaScript on MySQL — read the row with query().`,
+      );
     }
+
     return found;
   }
 
@@ -949,8 +1311,10 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
   #exactRow(method: string, key: Key, rows: readonly unknown[]): unknown {
     if (rows.length > 1) throw new TypeError(this.#looseMessage(method, key.column, rows.length));
     const record = rows[0] as Record<string, unknown> | undefined;
+
     if (record === undefined) return undefined;
     const { [KEY_ALIAS]: stored, ...row } = record;
+
     return key.matches!(stored) ? row : undefined;
   }
 
@@ -964,18 +1328,31 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    * matched loosely.
    */
   async #lockedKey(method: string, key: Key, filter: (select: any) => any): Promise<{ readonly stored: unknown } | undefined> {
-    const select = filter(this.#untyped.selectFrom(this.#name).select(keyRead(key.column) as never).where(key.column, '=', key.value));
+    const select = filter(
+      this.#untyped
+        .selectFrom(this.#name)
+        .select(keyRead(key.column) as never)
+        .where(key.column, '=', key.value),
+    );
     const rows = (await select.limit(2).forUpdate().execute()) as Record<string, unknown>[];
+
     if (rows.length === 0) return undefined;
     if (rows.length > 1) throw new TypeError(this.#looseMessage(method, key.column, rows.length));
     const stored = rows[0]![KEY_ALIAS];
+
     return key.matches!(stored) ? { stored } : undefined;
   }
 
   /** MySQL: {@link #lockedKey}, then `act` on the row by the stored key — all in one transaction. `false` when there is no such row. */
-  #lockedWrite(method: string, key: Key, filter: (select: any) => any, act: (db: Connection<any>, stored: unknown) => Promise<boolean>): Promise<boolean> {
+  #lockedWrite(
+    method: string,
+    key: Key,
+    filter: (select: any) => any,
+    act: (db: Connection<any>, stored: unknown) => Promise<boolean>,
+  ): Promise<boolean> {
     return this.transaction(async (repository) => {
       const locked = await repository.#lockedKey(method, key, filter);
+
       return locked === undefined ? false : act(repository.#untyped, locked.stored);
     });
   }
@@ -988,13 +1365,16 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
   async #key(column: string, value: unknown): Promise<unknown> {
     if (typeof value !== 'string') return value;
     if ((await this.#kind(column)) !== 'uuid') return value;
+
     return UUID.test(value) ? value.toLowerCase() : undefined;
   }
 
   /** `query` with the relations `names` loaded (`with()`) — names from the code's types, checked against the metadata when it runs. */
   #loading<O>(query: SelectQuery<DB, T, O>, names: readonly string[] | undefined): SelectQuery<DB, T, O> {
     let loading = query as unknown as SelectQuery<any, any, any>;
+
     for (const name of names ?? []) loading = loading.with(name as never);
+
     return loading as unknown as SelectQuery<DB, T, O>;
   }
 
@@ -1004,59 +1384,83 @@ export abstract class Repository<T extends keyof DB & string, DB = Tables> imple
    */
   async #schema(label: string): Promise<SchemaMetadata> {
     const metadata = metadataOf(this.#db);
-    if (!metadata) throw new Error(`${label} needs the app's connection, which knows the schema — this repository runs on one without Marmeon's plugins.`);
+
+    if (!metadata)
+      throw new Error(
+        `${label} needs the app's connection, which knows the schema — this repository runs on one without Marmeon's plugins.`,
+      );
     if (!metadata.fresh) await sql`select 1`.execute(this.#db);
+
     return metadata;
   }
 
   async #firstWhere(method: string, values: Record<string, unknown>): Promise<RowOf<DB[T]> | undefined> {
     const conditions = Object.entries(values);
+
     if (conditions.length === 0) throw new TypeError(`${method}() needs at least one column to match — it was given none.`);
     // The names come from the code's types — checked here too, for a cast or an object a request made: never a secret column.
     const metadata = await this.#schema(`${method}()`);
+
     for (const [column] of conditions) {
       const secret = metadata.secrets.get(this.#name)?.has(column) === true;
+
       if (secret || metadata.kinds.get(this.#name)?.has(column) !== true) {
         const message = `${method}() compares columns of ${this.#name} that are not secret — ${column} is ${secret ? 'a secret column' : 'not a column of it'}.`;
+
         throw new TypeError(secret ? withCode('D9', message) : message);
       }
     }
+
     const mysql = metadata.driver === 'mysql';
     // MySQL compares a number with text as numbers, and text by its collation: a value goes in the form of its column, a text column
     // is compared byte for byte as well, and the row it returns is checked here again. A value that cannot be of its column's class matches nothing.
     const exact: { column: string; kind: KeyClass; value: unknown }[] = [];
     let query = this.query().selectAll().limit(1) as unknown as SelectQuery<any, any, any>;
+
     for (const [column, value] of conditions) {
       // A missing value is a mistake (a field the request did not have), never "any value".
       if (value === undefined) {
-        throw new TypeError(`${method}() was given no value for ${column} (undefined) — a condition without a value would match any row. Pass null to find a NULL.`);
+        throw new TypeError(
+          `${method}() was given no value for ${column} (undefined) — a condition without a value would match any row. Pass null to find a NULL.`,
+        );
       }
+
       if (value === null) {
         query = query.where(column, 'is', null);
         continue;
       }
+
       if (!mysql) {
         query = query.where(column, '=', value);
         continue;
       }
+
       const kind = await this.#keyClass(column);
       const key = mysqlKey(kind, value);
+
       if (key === undefined) return undefined;
       exact.push({ column, kind, value: key });
       // The plain comparison stays for the index; the one on bytes (the column as utf8mb4, whatever its character set) makes it exact.
       query = query.where(column, '=', kind === 'decimal' ? this.#decimalBound(column)(key) : key);
-      if (kind === 'text') query = query.where(sql<boolean>`cast(convert(${sql.ref(`${this.#name}.${column}`)} using utf8mb4) as binary) = cast(${key} as binary)`);
+      if (kind === 'text')
+        query = query.where(
+          sql<boolean>`cast(convert(${sql.ref(`${this.#name}.${column}`)} using utf8mb4) as binary) = cast(${key} as binary)`,
+        );
     }
+
     if (!mysql) return (await query.executeTakeFirst()) as RowOf<DB[T]> | undefined;
     for (const [at, { column }] of exact.entries()) query = query.select(keyRead(column, `${KEY_ALIAS}${at}`) as never);
     const record = (await query.executeTakeFirst()) as Record<string, unknown> | undefined;
+
     if (record === undefined) return undefined;
     const row: Record<string, unknown> = {};
     const stored: unknown[] = [];
+
     for (const [name, field] of Object.entries(record)) {
       if (name.startsWith(KEY_ALIAS)) stored[Number(name.slice(KEY_ALIAS.length))] = field;
       else row[name] = field;
     }
+
     return exact.every(({ kind, value }, at) => sameMysqlKey(kind, value, stored[at])) ? (row as RowOf<DB[T]>) : undefined;
   }
 
@@ -1076,11 +1480,17 @@ function columnsInName(name: string, table: string, known: readonly string[]): s
   const rest = name.replace(new RegExp(`^${table}_`), '').replace(/_unique$/, '');
   const longestFirst = [...known].sort((a, b) => b.length - a.length);
   const found: string[] = [];
-  for (let at = 0; at < rest.length; ) {
-    const column = longestFirst.find((candidate) => rest.startsWith(candidate, at) && (rest[at + candidate.length] ?? '_') === '_');
+
+  for (let at = 0; at < rest.length;) {
+    const column = longestFirst.find(
+      (candidate) => rest.startsWith(candidate, at) && (rest[at + candidate.length] ?? '_') === '_',
+    );
+
     if (column && !found.includes(column)) found.push(column);
     const next = rest.indexOf('_', at + (column?.length ?? 0));
+
     at = next === -1 ? rest.length : next + 1;
   }
+
   return found;
 }

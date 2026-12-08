@@ -2,10 +2,24 @@ import { Clock, EnvironmentConfig } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { OAuthSetupError } from './config.ts';
 import { createDiscovery } from './discovery.ts';
-import type { OAuthProfileInput, OAuthProviderContext, OAuthProviderDefinition, OAuthProviderFactory, SocialProfile } from './definition.ts';
+import type {
+  OAuthProfileInput,
+  OAuthProviderContext,
+  OAuthProviderDefinition,
+  OAuthProviderFactory,
+  SocialProfile,
+} from './definition.ts';
 import { checkEndpoint } from './endpoints.ts';
 import { checkIdToken, type IdTokenClaims } from './id-token.ts';
-import { ACCEPTED_ISSUERS, ISSUER_PARAM, NO_CONFIRM, OIDC, recordBuilt, recordChecked, type OidcDefinition } from './oidc-marker.ts';
+import {
+  ACCEPTED_ISSUERS,
+  ISSUER_PARAM,
+  NO_CONFIRM,
+  OIDC,
+  recordBuilt,
+  recordChecked,
+  type OidcDefinition,
+} from './oidc-marker.ts';
 
 export type { IdTokenClaims } from './id-token.ts';
 export { OIDC, ISSUER_PARAM } from './oidc-marker.ts';
@@ -63,17 +77,33 @@ export type OidcOptions = OidcBaseOptions &
       }
   );
 
-const OPTION_KEYS = ['issuer', 'label', 'scopes', 'discoveryUrl', 'discoveryIssuer', 'acceptedIssuers', 'userinfo', 'clientAuth', 'authorizeParams', 'allowAddresses', 'mapUser'];
+const OPTION_KEYS = [
+  'issuer',
+  'label',
+  'scopes',
+  'discoveryUrl',
+  'discoveryIssuer',
+  'acceptedIssuers',
+  'userinfo',
+  'clientAuth',
+  'authorizeParams',
+  'allowAddresses',
+  'mapUser',
+];
 /** Claims that only the ID token may set: userinfo is a second answer, and must not change who the person is or when they signed in. */
 const FROM_ID_TOKEN = new Set(['sub', 'iss', 'aud', 'azp', 'exp', 'iat', 'nbf', 'nonce', 'auth_time', 'acr', 'amr']);
 /** A claim and the claim that says whether the provider vouches for it. They come from one answer: a flag from one and a value from the other would vouch for the wrong one. */
-const VERIFIED_PAIRS: readonly (readonly [string, string])[] = [['email', 'email_verified'], ['phone_number', 'phone_number_verified']];
+const VERIFIED_PAIRS: readonly (readonly [string, string])[] = [
+  ['email', 'email_verified'],
+  ['phone_number', 'phone_number_verified'],
+];
 
 function deepFreeze<T>(value: T): T {
   if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
     for (const entry of Object.values(value)) deepFreeze(entry);
     Object.freeze(value);
   }
+
   return value;
 }
 
@@ -81,6 +111,7 @@ const textOf = (value: unknown): string | null => (typeof value === 'string' ? v
 
 function mapClaims(claims: IdTokenClaims): SocialProfile {
   const email = textOf(claims.email);
+
   return {
     id: claims.sub,
     email,
@@ -94,16 +125,26 @@ function mapClaims(claims: IdTokenClaims): SocialProfile {
 function checkOptions(options: OidcOptions): void {
   if (typeof options !== 'object' || options === null) throw new TypeError('oidc() takes an options object.');
   const unknown = Object.keys(options).filter((key) => !OPTION_KEYS.includes(key));
-  if (unknown.length > 0) throw new TypeError(`oidc() does not take ${unknown.map((key) => `"${key}"`).join(', ')}. The options are ${OPTION_KEYS.join(', ')}.`);
+
+  if (unknown.length > 0)
+    throw new TypeError(
+      `oidc() does not take ${unknown.map((key) => `"${key}"`).join(', ')}. The options are ${OPTION_KEYS.join(', ')}.`,
+    );
   for (const key of ['issuer', 'discoveryUrl', 'discoveryIssuer'] as const) {
     if (options[key] !== undefined && typeof options[key] !== 'string') throw new TypeError(`oidc(): ${key} must be a string.`);
   }
-  if (options.userinfo !== undefined && typeof options.userinfo !== 'boolean') throw new TypeError('oidc(): userinfo must be true or false.');
-  if (options.acceptedIssuers !== undefined && typeof options.acceptedIssuers !== 'function') throw new TypeError('oidc(): acceptedIssuers must be a function.');
-  if (options.mapUser !== undefined && typeof options.mapUser !== 'function') throw new TypeError('oidc(): mapUser must be a function.');
+
+  if (options.userinfo !== undefined && typeof options.userinfo !== 'boolean')
+    throw new TypeError('oidc(): userinfo must be true or false.');
+  if (options.acceptedIssuers !== undefined && typeof options.acceptedIssuers !== 'function')
+    throw new TypeError('oidc(): acceptedIssuers must be a function.');
+  if (options.mapUser !== undefined && typeof options.mapUser !== 'function')
+    throw new TypeError('oidc(): mapUser must be a function.');
   // A `sub` is unique only within its issuer: with several issuers, two people of two issuers can share one.
   if (options.acceptedIssuers !== undefined && options.mapUser === undefined) {
-    throw new TypeError('oidc(): acceptedIssuers needs a mapUser that puts the issuer or the tenant into the id, as a sub is unique only within its issuer. For example: mapUser: (claims) => ({ id: `${claims.iss}|${claims.sub}`, … }).');
+    throw new TypeError(
+      'oidc(): acceptedIssuers needs a mapUser that puts the issuer or the tenant into the id, as a sub is unique only within its issuer. For example: mapUser: (claims) => ({ id: `${claims.iss}|${claims.sub}`, … }).',
+    );
   }
 }
 
@@ -133,23 +174,42 @@ export interface OidcInternals {
 
 export function oidcWith(options: OidcOptions, internals: OidcInternals): OAuthProviderFactory {
   checkOptions(options);
+
   return (context: OAuthProviderContext): OAuthProviderDefinition => {
     const variable = `OAUTH_${context.name.replaceAll('-', '_').toUpperCase()}_ISSUER`;
     const fromCredentials = context.credentials.issuer === '' ? undefined : context.credentials.issuer;
+
     if (options.issuer !== undefined && fromCredentials !== undefined) {
-      throw new OAuthSetupError(withCode('A11', `The OAuth provider "${context.name}" has an issuer in oidc() and in ${variable}: set the issuer in one place.`));
+      throw new OAuthSetupError(
+        withCode(
+          'A11',
+          `The OAuth provider "${context.name}" has an issuer in oidc() and in ${variable}: set the issuer in one place.`,
+        ),
+      );
     }
+
     const issuer = options.issuer ?? fromCredentials;
+
     if (issuer === undefined || issuer === '') {
-      throw new OAuthSetupError(withCode('A11', `The OAuth provider "${context.name}" is an OpenID Connect provider and needs an issuer: pass issuer to oidc(), or list oauthCredentials("${context.name}", { issuer: 'required' }) and set ${variable}.`));
+      throw new OAuthSetupError(
+        withCode(
+          'A11',
+          `The OAuth provider "${context.name}" is an OpenID Connect provider and needs an issuer: pass issuer to oidc(), or list oauthCredentials("${context.name}", { issuer: 'required' }) and set ${variable}.`,
+        ),
+      );
     }
+
     const node = context.container.make(EnvironmentConfig).node;
     const local = node === 'development' || node === 'test';
+
     checkEndpoint(issuer, `The issuer of the OAuth provider "${context.name}"`, 'A11', local);
     let base = issuer;
+
     while (base.endsWith('/')) base = base.slice(0, -1);
     const discoveryUrl = options.discoveryUrl ?? `${base}/.well-known/openid-configuration`;
-    if (options.discoveryUrl !== undefined) checkEndpoint(discoveryUrl, `The discoveryUrl of the OAuth provider "${context.name}"`, 'A11', local);
+
+    if (options.discoveryUrl !== undefined)
+      checkEndpoint(discoveryUrl, `The discoveryUrl of the OAuth provider "${context.name}"`, 'A11', local);
     const documentIssuer = options.discoveryIssuer ?? issuer;
     const userinfo = options.userinfo === true;
     const clock = (): number => context.container.make(Clock).now();
@@ -162,29 +222,43 @@ export function oidcWith(options: OidcOptions, internals: OidcInternals): OAuthP
       if (accepted === undefined) return [issuer, ...(internals.tokenIssuerAliases ?? [])];
       const listed: unknown = accepted(claims);
       const then = typeof listed === 'object' && listed !== null ? (listed as { then?: unknown }).then : undefined;
+
       if (typeof then === 'function') {
         try {
           then.call(listed, undefined, () => undefined);
         } catch {
           // Nothing more to do with a thenable that throws.
         }
+
         return [];
       }
+
       return Array.isArray(listed) ? (listed as readonly string[]) : [];
     };
 
-    const profile = async ({ http, tokens, nonce, clientId, now }: OAuthProfileInput): Promise<Readonly<Record<string, unknown>>> => {
+    const profile = async ({
+      http,
+      tokens,
+      nonce,
+      clientId,
+      now,
+    }: OAuthProfileInput): Promise<Readonly<Record<string, unknown>>> => {
       // Nothing was sent without a nonce, so a flow without one is not ours: refused before the token is looked at.
       if (nonce === undefined) throw new Error('The flow of an OpenID Connect provider has no nonce.');
       if (tokens.idToken === undefined) throw new Error('The token response has no id_token.');
       const claims = checkIdToken(tokens.idToken, { issuers: issuersFor, clientId, nonce, now });
+
       if (!claims.ok) throw new Error(`The ID token is not accepted: ${claims.error.kind}.`);
       const token = claims.value;
       let merged: Record<string, unknown> = { ...token };
+
       if (userinfo) {
         const answer = await http.json((await discover(http)).userinfoUrl!, { bearer: tokens.accessToken });
-        if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) throw new Error('The userinfo answer is not an object.');
+
+        if (typeof answer !== 'object' || answer === null || Array.isArray(answer))
+          throw new Error('The userinfo answer is not an object.');
         const info = answer as Record<string, unknown>;
+
         // A userinfo answer about another person than the one the ID token vouches for would put that person's data on this sign-in.
         if (info.sub !== token.sub) throw new Error('The sub of the userinfo answer is not the one of the ID token.');
         merged = { ...token, ...Object.fromEntries(Object.entries(info).filter(([key]) => !FROM_ID_TOKEN.has(key))) };
@@ -192,13 +266,17 @@ export function oidcWith(options: OidcOptions, internals: OidcInternals): OAuthP
         for (const [value, flag] of VERIFIED_PAIRS) {
           // Without the value in the userinfo answer, the pair is the ID token's: a flag alone from userinfo would vouch for the token's value.
           const from = info[value] === undefined ? token : info;
+
           if (from[flag] === undefined) delete merged[flag];
           else merged[flag] = from[flag];
         }
       }
+
       const raw = Object.freeze(merged);
+
       // A frozen copy of its own: what the app holds as `raw` cannot change what the reader answers.
       recordChecked(raw, deepFreeze(structuredClone({ ...token })) as IdTokenClaims);
+
       return raw;
     };
 
@@ -217,9 +295,11 @@ export function oidcWith(options: OidcOptions, internals: OidcInternals): OAuthP
       ...(accepted === undefined ? {} : { [ISSUER_PARAM]: true as const, [ACCEPTED_ISSUERS]: issuersFor }),
       ...(internals.noConfirmation === true ? { [NO_CONFIRM]: true as const } : {}),
     };
+
     // Frozen before it is recorded: a definition that `oidc()` built cannot gain an own `profile()` afterwards and still count as checked.
     Object.freeze(definition);
     recordBuilt(definition);
+
     return definition;
   };
 }

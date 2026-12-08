@@ -101,6 +101,7 @@ const OPTION_KEYS: readonly string[] = ['middleware', 'export', 'bulk', 'action'
 /** The routes with a list of middleware appended — after the page's own, so it adds to the page's protection and never replaces it. */
 function withMiddleware(routes: Route, list: readonly AnyMiddleware[] | undefined): Route {
   if (list === undefined) return routes;
+
   return list.reduce<Route>((chain, layer) => chain.middleware(layer as never) as unknown as Route, routes);
 }
 
@@ -108,54 +109,83 @@ function withMiddleware(routes: Route, list: readonly AnyMiddleware[] | undefine
 function middlewareList(table: string, option: string, value: unknown): readonly AnyMiddleware[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) throw new TypeError(`${table}.endpoints(): options.${option} must be a list of middleware.`);
+
   return [...(value as AnyMiddleware[])];
 }
 
 /** @internal — what a table's `endpoints()` returns. */
 export function tableAttachment(definition: TableDefinition, options: TableEndpointsOptions | undefined): TableEndpoints {
   const name = definition.name;
+
   for (const key of Object.keys(options ?? {})) {
-    if (!OPTION_KEYS.includes(key)) throw new TypeError(`${name}.endpoints(): unknown option '${key}' — the options are ${OPTION_KEYS.join(', ')}.`);
+    if (!OPTION_KEYS.includes(key))
+      throw new TypeError(`${name}.endpoints(): unknown option '${key}' — the options are ${OPTION_KEYS.join(', ')}.`);
   }
+
   const shared = middlewareList(name, 'middleware', options?.middleware);
   // A kind that is given has to carry a list: `export: {}` or a misspelt key would leave its endpoints without the middleware meant for them.
   const ownList = (kind: TableEndpointKind) => {
     const given: unknown = options?.[kind];
+
     if (given === undefined) return undefined;
-    return middlewareList(name, `${kind}.middleware`, typeof given === 'object' && given !== null ? (given as { middleware?: unknown }).middleware ?? null : null);
+
+    return middlewareList(
+      name,
+      `${kind}.middleware`,
+      typeof given === 'object' && given !== null ? ((given as { middleware?: unknown }).middleware ?? null) : null,
+    );
   };
-  const own: Record<TableEndpointKind, readonly AnyMiddleware[] | undefined> = { action: ownList('action'), bulk: ownList('bulk'), export: ownList('export') };
+  const own: Record<TableEndpointKind, readonly AnyMiddleware[] | undefined> = {
+    action: ownList('action'),
+    bulk: ownList('bulk'),
+    export: ownList('export'),
+  };
   const base = `/_tables/${name}`;
   const attachTo = (routes: Route<any, any, any>, page: RouteDefinition): void => {
     assertKeysFree(definition, page);
     const on = (kind: TableEndpointKind) => withMiddleware(withMiddleware(routes as Route, shared), own[kind]);
     const made: Partial<Record<TableEndpointKind, RouteDefinition>> = {};
+
     // Only the kinds the table has: a table without an export has no export route, and its URL is a 404.
-    if (Object.keys(definition.actions).length > 0) made.action = on('action').post(`${base}/actions/:tableAction`, TableActionController as never);
-    if (Object.keys(definition.bulk).length > 0) made.bulk = on('bulk').post(`${base}/bulk/:tableBulk`, TableBulkController as never);
-    if (Object.keys(definition.exports).length > 0) made.export = on('export').get(`${base}/export/:tableExport`, TableExportController as never);
+    if (Object.keys(definition.actions).length > 0)
+      made.action = on('action').post(`${base}/actions/:tableAction`, TableActionController as never);
+    if (Object.keys(definition.bulk).length > 0)
+      made.bulk = on('bulk').post(`${base}/bulk/:tableBulk`, TableBulkController as never);
+    if (Object.keys(definition.exports).length > 0)
+      made.export = on('export').get(`${base}/export/:tableExport`, TableExportController as never);
     for (const route of Object.values(made)) assertOnPage(route, page, name);
-    for (const [kind, route] of Object.entries(made) as [TableEndpointKind, RouteDefinition][]) recordEndpoint(route, definition, kind);
+    for (const [kind, route] of Object.entries(made) as [TableEndpointKind, RouteDefinition][])
+      recordEndpoint(route, definition, kind);
     recordPage(page, definition, made);
     const first = made.action ?? made.bulk ?? made.export;
+
     if (first) openAccess(first.checks, definition);
   };
+
   return Object.freeze({ attachTo });
 }
 
 /** Bindings are copied when a route is made, so they are compared by what they hold: the same keys, each value `===` (the `with` list element-wise). */
 function startsWithBindings(own: readonly object[], expected: readonly object[]): boolean {
-  const same = (a: unknown, b: unknown): boolean => (Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((entry, index) => entry === b[index]) : a === b);
+  const same = (a: unknown, b: unknown): boolean =>
+    Array.isArray(a) && Array.isArray(b) ? a.length === b.length && a.every((entry, index) => entry === b[index]) : a === b;
+
   return expected.every((binding, index) => {
     const mine = own[index] as Record<string, unknown> | undefined;
     const keys = Object.keys(binding);
-    return mine !== undefined && keys.length === Object.keys(mine).length && keys.every((key) => key in mine && same(mine[key], (binding as Record<string, unknown>)[key]));
+
+    return (
+      mine !== undefined &&
+      keys.length === Object.keys(mine).length &&
+      keys.every((key) => key in mine && same(mine[key], (binding as Record<string, unknown>)[key]))
+    );
   });
 }
 
 /** Why two tables share keys, for the message. */
 function because(a: TableDefinition, b: TableDefinition): string {
   if (a.prefix === b.prefix) return a.prefix === undefined ? 'with no prefix' : `with the prefix "${a.prefix}"`;
+
   return `with the prefixes ${a.prefix === undefined ? 'none' : `"${a.prefix}"`} and ${b.prefix === undefined ? 'none' : `"${b.prefix}"`}`;
 }
 
@@ -163,16 +193,20 @@ function because(a: TableDefinition, b: TableDefinition): string {
 function sharedKey(a: TableDefinition, b: TableDefinition): string | undefined {
   const keysOf = (definition: TableDefinition) => {
     const keys = queryKeys(definition);
+
     return { fixed: [keys.sort, keys.page, keys.perPage, keys.cursor, keys.search], filters: keys.filterPrefix };
   };
   const [one, other] = [keysOf(a), keysOf(b)];
   const same = one.fixed.find((key) => other.fixed.includes(key));
+
   if (same !== undefined) return same;
   if (one.filters === other.filters) return `${one.filters}…]`;
   // With today's prefix syntax (letters and digits) no key begins with another table's filter key; this keeps the check right if
   // the syntax ever allows more.
-  const inside = (filters: string, keys: { fixed: string[]; filters: string }) => [...keys.fixed, keys.filters].find((key) => key.startsWith(filters));
+  const inside = (filters: string, keys: { fixed: string[]; filters: string }) =>
+    [...keys.fixed, keys.filters].find((key) => key.startsWith(filters));
   const found = inside(one.filters, other) ?? inside(other.filters, one);
+
   return found === undefined ? undefined : found === one.filters || found === other.filters ? `${found}…]` : found;
 }
 
@@ -182,14 +216,20 @@ function sharedKey(a: TableDefinition, b: TableDefinition): string | undefined {
  */
 function assertKeysFree(definition: TableDefinition, page: RouteDefinition): void {
   const where = `${page.methods.join('|').toUpperCase()} ${page.path}`;
+
   for (const other of tablesOn(page)) {
     if (other === definition) {
       throw new Error(`Table "${definition.name}" is attached to ${where} twice — once serves the whole page.`);
     }
+
     if (other.name === definition.name) {
-      throw new Error(`${where} has two tables named "${definition.name}" — their endpoints would share /_tables/${definition.name}/…: give one another name.`);
+      throw new Error(
+        `${where} has two tables named "${definition.name}" — their endpoints would share /_tables/${definition.name}/…: give one another name.`,
+      );
     }
+
     const shared = sharedKey(other, definition);
+
     if (shared !== undefined) {
       throw new Error(
         `${where} shows tables "${other.name}" and "${definition.name}" ${because(other, definition)} — they would share the URL's key ${shared}. ` +
@@ -206,7 +246,9 @@ function assertKeysFree(definition: TableDefinition, page: RouteDefinition): voi
 function assertOnPage(route: RouteDefinition, page: RouteDefinition, table: string): void {
   const access = routeAccess(page);
   const prefix = page.path === '/' ? '/' : `${page.path}/`;
-  const starts = (own: readonly unknown[], expected: readonly unknown[]) => expected.every((entry, index) => own[index] === entry);
+  const starts = (own: readonly unknown[], expected: readonly unknown[]) =>
+    expected.every((entry, index) => own[index] === entry);
+
   if (
     route.group !== page.group ||
     !route.path.startsWith(prefix) ||
@@ -215,7 +257,9 @@ function assertOnPage(route: RouteDefinition, page: RouteDefinition, table: stri
     !startsWithBindings(route.bindings, page.bindings) ||
     !starts(route.afterAuthorize, page.afterAuthorize)
   ) {
-    throw new Error(`${table}.endpoints() hangs on a page with attach(): ${route.path} does not carry the middleware, bindings, checks, path and group of ${page.path}. See docs/tables.md#the-controller-and-the-routes.`);
+    throw new Error(
+      `${table}.endpoints() hangs on a page with attach(): ${route.path} does not carry the middleware, bindings, checks, path and group of ${page.path}. See docs/tables.md#the-controller-and-the-routes.`,
+    );
   }
 }
 
@@ -227,10 +271,17 @@ function assertOnPage(route: RouteDefinition, page: RouteDefinition, table: stri
 function openAccess(checks: readonly unknown[], definition: TableDefinition): void {
   if (checks.length === 0 || !checks.every((check) => isEveryone(check as never))) return;
   const open = [
-    ...Object.entries(definition.actions).filter(([, entry]) => entry.authorization === undefined).map(([name]) => `action '${name}'`),
-    ...Object.entries(definition.bulk).filter(([, entry]) => entry.authorization === undefined).map(([name]) => `bulk action '${name}'`),
-    ...Object.entries(definition.exports).filter(([, entry]) => entry.visibility === undefined).map(([name]) => `export '${name}'`),
+    ...Object.entries(definition.actions)
+      .filter(([, entry]) => entry.authorization === undefined)
+      .map(([name]) => `action '${name}'`),
+    ...Object.entries(definition.bulk)
+      .filter(([, entry]) => entry.authorization === undefined)
+      .map(([name]) => `bulk action '${name}'`),
+    ...Object.entries(definition.exports)
+      .filter(([, entry]) => entry.visibility === undefined)
+      .map(([name]) => `export '${name}'`),
   ];
+
   if (open.length === 0) return;
   throw new Error(
     `${definition.name}.endpoints(): the page lets everyone call it, and ${open.join(', ')} ${open.length === 1 ? 'has' : 'have'} no .authorize() — anyone who sees the table could act on any key they send. ` +

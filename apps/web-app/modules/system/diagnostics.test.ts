@@ -1,6 +1,15 @@
 import { UserRepository, type User } from '#modules/auth';
 import { EventDispatcher, Logger, type LogContext } from '@marmeon/core';
-import { channels, type ChannelName, type DbQueryMessage, type HttpRequestMessage, type LiveRefreshMessage, type MailSendMessage, type NotificationSendMessage, type QueueJobMessage } from '@marmeon/core/diagnostics';
+import {
+  channels,
+  type ChannelName,
+  type DbQueryMessage,
+  type HttpRequestMessage,
+  type LiveRefreshMessage,
+  type MailSendMessage,
+  type NotificationSendMessage,
+  type QueueJobMessage,
+} from '@marmeon/core/diagnostics';
 import { Database, sql } from '@marmeon/database';
 import { ScheduledTaskFailed } from '@marmeon/scheduler';
 import { createTestApp, type TestApp } from '@marmeon/testing';
@@ -16,8 +25,14 @@ function record(app: TestApp, names: readonly ChannelName[]) {
   const seen: { channel: ChannelName; message: Record<string, unknown> }[] = [];
   const offs = names.map((channel) =>
     channel === 'log' || channel === 'exception'
-      ? channels.subscribe(app.application, channel as 'log', (message: object) => void seen.push({ channel, message: message as never }))
-      : channels.subscribe(app.application, channel as 'db.query', { end: (message) => void seen.push({ channel, message: message as never }) }),
+      ? channels.subscribe(
+          app.application,
+          channel as 'log',
+          (message: object) => void seen.push({ channel, message: message as never }),
+        )
+      : channels.subscribe(app.application, channel as 'db.query', {
+          end: (message) => void seen.push({ channel, message: message as never }),
+        }),
   );
   return {
     of: <M>(channel: ChannelName) => seen.filter((entry) => entry.channel === channel).map((entry) => entry.message as M),
@@ -25,27 +40,44 @@ function record(app: TestApp, names: readonly ChannelName[]) {
   };
 }
 
-const registration = { name: 'Ada Lovelace', email: 'ada@example.com', password: 'correct horse', password_confirmation: 'correct horse' };
+const registration = {
+  name: 'Ada Lovelace',
+  email: 'ada@example.com',
+  password: 'correct horse',
+  password_confirmation: 'correct horse',
+};
 
 describe('the observation hooks in the web app', () => {
-  it('a registration: the request, its queries with its id, the welcome job dispatched from it, the job\'s queries with the job\'s id, its mail', async () => {
+  it("a registration: the request, its queries with its id, the welcome job dispatched from it, the job's queries with the job's id, its mail", async () => {
     const app = await createTestApp(application, { database: 'refresh', mail: 'real' });
     const recorded = record(app, ['http.request', 'db.query', 'queue.job', 'mail.send']);
     try {
-      await app.withHeaders({ 'x-request-id': 'req-register' }).post('/register', { form: registration, headers: { referer: 'http://localhost/register' } }).assertRedirect('/register/sent');
+      await app
+        .withHeaders({ 'x-request-id': 'req-register' })
+        .post('/register', { form: registration, headers: { referer: 'http://localhost/register' } })
+        .assertRedirect('/register/sent');
       await app.queue.work();
     } finally {
       recorded.stop();
     }
     const [request] = recorded.of<HttpRequestMessage>('http.request');
-    expect(request).toMatchObject({ requestId: 'req-register', method: 'POST', route: 'auth.register.store', routePath: '/register', controller: 'RegisterController', status: 303 });
+    expect(request).toMatchObject({
+      requestId: 'req-register',
+      method: 'POST',
+      route: 'auth.register.store',
+      routePath: '/register',
+      controller: 'RegisterController',
+      status: 303,
+    });
 
     const queries = recorded.of<DbQueryMessage>('db.query');
     const inRequest = queries.filter((query) => query.requestId === 'req-register');
     // The account is written in the request — a table with secret columns (the password hash): `secret`, its parameters raw.
     const insert = inRequest.find((query) => query.sql.startsWith('insert into "users"'));
     expect(insert).toMatchObject({ secret: true, connection: 'default' });
-    expect(insert!.parameters.some((parameter) => typeof parameter === 'string' && parameter.startsWith('$argon2id$'))).toBe(true);
+    expect(insert!.parameters.some((parameter) => typeof parameter === 'string' && parameter.startsWith('$argon2id$'))).toBe(
+      true,
+    );
 
     // The welcome job knows the request it came from — its queries carry its own id, not the request's.
     const welcome = recorded.of<QueueJobMessage>('queue.job').find((job) => job.job === 'auth.send-welcome-mail');
@@ -53,22 +85,35 @@ describe('the observation hooks in the web app', () => {
     const inJob = queries.filter((query) => query.jobId === welcome!.jobId);
     expect(inJob.length).toBeGreaterThan(0);
     expect(inJob.every((query) => query.requestId === undefined)).toBe(true);
-    expect(recorded.of<MailSendMessage>('mail.send')).toContainEqual(expect.objectContaining({ mailable: 'WelcomeMail', mode: 'send', to: ['ada@example.com'], jobId: welcome!.jobId }));
+    expect(recorded.of<MailSendMessage>('mail.send')).toContainEqual(
+      expect.objectContaining({ mailable: 'WelcomeMail', mode: 'send', to: ['ada@example.com'], jobId: welcome!.jobId }),
+    );
   });
 
   it('a sign-in: the live hint, the notification delivered in the worker (its channels), its mail queued — then sent by the worker', async () => {
     const app = await createTestApp(application, { database: 'refresh', seed: true, notifications: 'real', mail: 'real' });
     const recorded = record(app, ['live.refresh', 'notification.send', 'mail.send']);
     try {
-      await app.withHeaders({ 'x-request-id': 'req-login' }).post('/login', { form: { email: 'ada@example.com', password: 'password' } }).assertRedirect('/users/me');
+      await app
+        .withHeaders({ 'x-request-id': 'req-login' })
+        .post('/login', { form: { email: 'ada@example.com', password: 'password' } })
+        .assertRedirect('/users/me');
       await app.queue.work(); // the queued listener: delivers the notification here, queues its mail
       await app.queue.work(); // the mail
     } finally {
       recorded.stop();
     }
-    expect(recorded.of<LiveRefreshMessage>('live.refresh')).toContainEqual(expect.objectContaining({ channel: 'dashboard.sign-ins', only: null, requestId: 'req-login' }));
+    expect(recorded.of<LiveRefreshMessage>('live.refresh')).toContainEqual(
+      expect.objectContaining({ channel: 'dashboard.sign-ins', only: null, requestId: 'req-login' }),
+    );
     const [notification] = recorded.of<NotificationSendMessage>('notification.send');
-    expect(notification).toMatchObject({ notification: 'auth.new-sign-in', queued: false, recipient: { type: 'user' }, channels: ['database', 'live', 'mail'], outcome: 'delivered' });
+    expect(notification).toMatchObject({
+      notification: 'auth.new-sign-in',
+      queued: false,
+      recipient: { type: 'user' },
+      channels: ['database', 'live', 'mail'],
+      outcome: 'delivered',
+    });
     expect(notification!.jobId).toBeTypeOf('string');
     expect(recorded.of<MailSendMessage>('mail.send').map(({ mailable, mode, to }) => ({ mailable, mode, to }))).toEqual([
       { mailable: 'NewSignInMail', mode: 'queue', to: ['ada@example.com'] },
@@ -85,7 +130,11 @@ describe('the observation hooks in the web app', () => {
       await db.selectFrom('users').select('id').execute();
       await sql`select count(*) from users`.execute(db);
       await sql`select count(*) from profile_links`.execute(db);
-      await db.selectFrom('profile_links').where('user_id', 'in', db.selectFrom('sign_ins').select('user_id')).select('id').execute();
+      await db
+        .selectFrom('profile_links')
+        .where('user_id', 'in', db.selectFrom('sign_ins').select('user_id'))
+        .select('id')
+        .execute();
     } finally {
       recorded.stop();
     }
@@ -139,14 +188,27 @@ describe('a failed scheduled task', () => {
     const recording = recorder({});
     const app = await createTestApp(application, { override: (container) => container.instance(Logger, recording) });
     await app.make(EventDispatcher).dispatch(
-      new ScheduledTaskFailed({ task: 'user-profile.prune-data-exports', dueAt: Date.parse('2026-10-03T12:10:00Z'), reason: 'due', error: new Error('disk full, token=abc123, Cookie: a=1; marmeon_session=s3ss10nvalue'), ms: 12 }),
+      new ScheduledTaskFailed({
+        task: 'user-profile.prune-data-exports',
+        dueAt: Date.parse('2026-10-03T12:10:00Z'),
+        reason: 'due',
+        error: new Error('disk full, token=abc123, Cookie: a=1; marmeon_session=s3ss10nvalue'),
+        ms: 12,
+      }),
     );
     app.events.assertDispatched(ScheduledTaskFailed);
     expect(entries).toEqual([
       {
         // The app's Redactor: the session cookie's value after another cookie is masked too.
-        message: 'The scheduled task user-profile.prune-data-exports failed: Error: disk full, token=[redacted], Cookie: [redacted]; marmeon_session=[redacted]',
-        context: { channel: 'alerts', alert: true, task: 'user-profile.prune-data-exports', due: '2026-10-03T12:10:00.000Z', ms: 12 },
+        message:
+          'The scheduled task user-profile.prune-data-exports failed: Error: disk full, token=[redacted], Cookie: [redacted]; marmeon_session=[redacted]',
+        context: {
+          channel: 'alerts',
+          alert: true,
+          task: 'user-profile.prune-data-exports',
+          due: '2026-10-03T12:10:00.000Z',
+          ms: 12,
+        },
       },
     ]);
   });

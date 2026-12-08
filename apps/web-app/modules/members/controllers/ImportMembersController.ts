@@ -23,10 +23,16 @@ export const IMPORT_SCOPE = 'members-import';
 const CONFIRM_WITHIN_MINUTES = 30;
 
 /** What one row of the file has to be — the same rules as a form's. */
-const ROW = r.object({ name: r.string().trim().required().max(255), email: r.string().trim().lowercase().required().max(255).email() });
+const ROW = r.object({
+  name: r.string().trim().required().max(255),
+  email: r.string().trim().lowercase().required().max(255).email(),
+});
 
 /** The file's rows checked like a form's: how many were read, how many need correcting and the line of the first of them, or the message for the file's field. */
-async function checkRows(file: TemporaryUpload, translator: Translator): Promise<{ rows: number; invalid: number; firstInvalid: number | null } | { message: string }> {
+async function checkRows(
+  file: TemporaryUpload,
+  translator: Translator,
+): Promise<{ rows: number; invalid: number; firstInvalid: number | null } | { message: string }> {
   // bytes() reads the file without using the upload up: nothing is stored, and a failed import can be sent again.
   const csv = readCsv(await file.bytes(), { unescape: true });
   if (!csv.ok) return { message: csv.error.message };
@@ -60,7 +66,10 @@ export class ImportMembersController extends Controller {
 
   async handle(ctx: ContextOf<typeof ImportMembersRequest>) {
     const checked = await checkRows(ctx.body.file, this.#translator);
-    if ('message' in checked) return this.redirect().back().withErrors({ file: [checked.message] });
+    if ('message' in checked)
+      return this.redirect()
+        .back()
+        .withErrors({ file: [checked.message] });
     const id = await ctx.body.file.keep({ scope: IMPORT_SCOPE, minutes: CONFIRM_WITHIN_MINUTES });
     return this.redirect()
       .route('members.index')
@@ -100,9 +109,13 @@ export class ConfirmMemberImportController extends Controller {
     const checked = await checkRows(file, this.#translator);
     // Dropping the file is the claim: of two confirmations at once only one gets it, and the other finds nothing.
     if (!(await file.discard())) abort(404);
-    if ('message' in checked) return this.redirect().route('members.index').flash('toast', { kind: 'info', message: checked.message });
+    if ('message' in checked)
+      return this.redirect().route('members.index').flash('toast', { kind: 'info', message: checked.message });
     return this.redirect()
       .route('members.index')
-      .flash('toast', { kind: 'success', message: this.#translator.get('members.import_confirmed', { rows: checked.rows - checked.invalid }) });
+      .flash('toast', {
+        kind: 'success',
+        message: this.#translator.get('members.import_confirmed', { rows: checked.rows - checked.invalid }),
+      });
   }
 }

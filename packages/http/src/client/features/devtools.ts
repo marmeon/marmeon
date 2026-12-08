@@ -7,9 +7,7 @@
  * `__MARMEON_DEVTOOLS_HOOK__`, whose calls a production build drops. What it holds is the server's data — only in slots of the
  * document, emptied when the document is left, never in `history.state` or any storage.
  */
-import type {
-  ValidationErrors,
-} from '../../page.ts';
+import type { ValidationErrors } from '../../page.ts';
 import {
   ACTION_HEADER,
   LOCATION_HEADER,
@@ -225,7 +223,12 @@ export const TIMELINE_LIMIT = 300;
 const LIST_LIMIT = 100;
 
 /** A list in a slot of the document — emptied (its length 0) when the document is left. */
-const list = <T>(name: string) => slot(name, (): T[] => [], (items) => void (items.length = 0));
+const list = <T>(name: string) =>
+  slot(
+    name,
+    (): T[] => [],
+    (items) => void (items.length = 0),
+  );
 
 const SNAPSHOTS = list<PatchSnapshot>('devtools-snapshots');
 const HYDRATION = list<HydrationIssue>('devtools-hydration');
@@ -238,15 +241,27 @@ const CACHE = slot('devtools-cache', () => new Map<string, unknown>());
 /** The status the document came with — the browser's navigation timing (a 404 page is a 404); 200 where it does not say. */
 function documentStatus(): number {
   const [navigation] = (globalThis.performance?.getEntriesByType?.('navigation') ?? []) as { responseStatus?: number }[];
+
   return navigation?.responseStatus || 200;
 }
 
-const PAGE_KINDS: ReadonlySet<TimelineKind> = new Set(['document', 'visit', 'reload', 'partial', 'background', 'deferred', 'prefetch', 'restore', 'layer']);
+const PAGE_KINDS: ReadonlySet<TimelineKind> = new Set([
+  'document',
+  'visit',
+  'reload',
+  'partial',
+  'background',
+  'deferred',
+  'prefetch',
+  'restore',
+  'layer',
+]);
 
 /** Path and query of a URL (absolute or not). */
 function pathOf(url: string, base: string): string {
   try {
     const parsed = new URL(url, base);
+
     return parsed.pathname + parsed.search;
   } catch {
     return url;
@@ -255,13 +270,19 @@ function pathOf(url: string, base: string): string {
 
 /** A header list (`a,b`) as names. */
 function names(value: string | null): readonly string[] | undefined {
-  return value === null ? undefined : value.split(',').map((name) => name.trim()).filter(Boolean);
+  return value === null
+    ? undefined
+    : value
+        .split(',')
+        .map((name) => name.trim())
+        .filter(Boolean);
 }
 
 /** Pushes `item`, dropping the oldest beyond `limit`. */
 function keep<T>(items: T[], item: T, limit: number): T {
   items.push(item);
   if (items.length > limit) items.splice(0, items.length - limit);
+
   return item;
 }
 
@@ -270,6 +291,7 @@ function visitKind(visit: PendingVisit): TimelineKind {
   if (visit.options.async) return 'background';
   if (visit.layer) return 'layer';
   if (visit.partial) return 'partial';
+
   // A form sent to its own URL keeps the page too — but it is a visit (a write), not a reload.
   return visit.keeps && visit.method === 'get' ? 'reload' : 'visit';
 }
@@ -281,15 +303,22 @@ function requestKind(headers: Headers, url: string): TimelineKind | undefined {
   if (headers.has(UPLOAD_HEADER) || url.startsWith('/_marmeon/uploads')) return 'upload';
   if (headers.get(PURPOSE_HEADER) === 'prefetch') return 'prefetch';
   const region = headers.get(REGION_HEADER);
+
   if (region !== null) return region === 'layer' ? 'layer' : 'island';
   if (!speaksProtocol(headers)) return undefined;
+
   return headers.has(PARTIAL_COMPONENT_HEADER) ? 'deferred' : 'restore';
 }
 
 /** The errors of a page's `errors` prop, or of a 422's body — undefined when there are none. */
 function errorsOf(body: unknown): ValidationErrors | undefined {
-  const errors = (body as { errors?: unknown; props?: { errors?: unknown } } | null)?.props?.errors ?? (body as { errors?: unknown } | null)?.errors;
-  return typeof errors === 'object' && errors !== null && Object.keys(errors).length > 0 ? (errors as ValidationErrors) : undefined;
+  const errors =
+    (body as { errors?: unknown; props?: { errors?: unknown } } | null)?.props?.errors ??
+    (body as { errors?: unknown } | null)?.errors;
+
+  return typeof errors === 'object' && errors !== null && Object.keys(errors).length > 0
+    ? (errors as ValidationErrors)
+    : undefined;
 }
 
 /**
@@ -329,16 +358,19 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
   let waitingPatches: readonly number[] | undefined;
   const add = (entry: Omit<TimelineEntry, 'id' | 'at'>): TimelineEntry => {
     const made: TimelineEntry = keep(timeline(), { id: ++next, at: Date.now(), ...entry }, TIMELINE_LIMIT);
+
     if (waitingPatches) {
       made.patches = waitingPatches;
       for (const snapshot of snapshots()) if (waitingPatches.includes(snapshot.id)) snapshot.request = made.id;
       waitingPatches = undefined;
     }
+
     fresh = made;
     queueMicrotask(() => {
       if (fresh === made) fresh = undefined;
     });
     changed();
+
     return made;
   };
   const visits = () => host.document(VISITS);
@@ -353,7 +385,9 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       ...(visit.options.name !== undefined ? { name: visit.options.name } : {}),
     });
     const key = `${entry.method} ${visit.url}`;
+
     visits().set(key, entry);
+
     return {
       // Landed without a request of its own: it took a page fetched ahead.
       landed: () => {
@@ -375,16 +409,20 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
 
   // Every request goes through the window's `fetch` (the core's `send`, islands, actions, uploads): the timeline sees all of them.
   const fetch = win.fetch;
+
   win.fetch = (input: string, init: RequestInit = {}) => {
     const sent = fetch.call(host.window, input, init);
+
     if (stopped) return sent;
     const method = (init.method ?? 'GET').toUpperCase();
     const headers = new Headers(init.headers);
     // The core fetches `origin + path`; a visit is keyed by its path.
     const path = pathOf(input, host.window.location.href);
     const visit = visits().get(`${method} ${path}`);
+
     if (visit) visits().delete(`${method} ${path}`);
     const kind = visit ? undefined : requestKind(headers, path);
+
     if (!visit && !kind) return sent;
     const entry =
       visit ??
@@ -395,6 +433,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
         ...(headers.has(PARTIAL_DATA_HEADER) ? { only: names(headers.get(PARTIAL_DATA_HEADER))! } : {}),
         ...(headers.has(PARTIAL_EXCEPT_HEADER) ? { except: names(headers.get(PARTIAL_EXCEPT_HEADER))! } : {}),
       });
+
     void sent.then(
       (response) => answered(entry, response),
       () => {
@@ -404,6 +443,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
         changed();
       },
     );
+
     return sent;
   };
 
@@ -414,6 +454,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
     entry.requestId = response.headers.get('x-request-id') ?? undefined;
     entry.answered = response.url ? pathOf(response.url, host.window.location.href) : entry.url;
     const location = response.status === 409 ? response.headers.get(LOCATION_HEADER) : null;
+
     if (location !== null) {
       entry.outcome = 'reload';
       entry.location = location;
@@ -423,18 +464,22 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
     } else {
       entry.outcome = response.status === 422 ? 'invalid' : response.status >= 400 || response.status === 0 ? 'failed' : 'ok';
     }
+
     changed();
     // What it answered with: the view's name — and its validation errors (a page's `errors` prop, a 422's body). Nothing else of it is kept.
     if (!(response.headers.get('content-type') ?? '').includes('json') || response.status === 204) return;
     try {
       const body = (await response.clone().json()) as { component?: unknown } | null;
+
       if (host.left) return;
       if (typeof body?.component === 'string') entry.component = body.component;
       const errors = errorsOf(body);
+
       if (errors) {
         entry.errors = errors;
         entry.outcome = 'invalid';
       }
+
       changed();
     } catch {
       // Not JSON after all: nothing more to show.
@@ -443,6 +488,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
 
   // Live hints: the stream is the live feature's; a hint is seen where it arrives.
   const Source = win.EventSource;
+
   if (Source) {
     win.EventSource = class extends Source {
       constructor(url: string) {
@@ -451,8 +497,15 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
           if (host.left || stopped) return;
           try {
             const hint = JSON.parse((event as MessageEvent<string>).data) as { channel: string; only: readonly string[] | null };
+
             // The stream's path only: its query holds the channels signed for this session.
-            add({ kind: 'live', method: 'SSE', url: new URL(url, host.window.location.href).pathname, channel: hint.channel, hinted: hint.only });
+            add({
+              kind: 'live',
+              method: 'SSE',
+              url: new URL(url, host.window.location.href).pathname,
+              channel: hint.channel,
+              hinted: hint.only,
+            });
           } catch {
             // Not a hint: nothing to show.
           }
@@ -462,12 +515,15 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
   }
 
   // A patch is shown (`patched`) as it is added — before its action reports the patches it applied (`patches`): either comes first.
-  const snapshot = (id: number): PatchSnapshot => snapshots().find((item) => item.id === id) ?? keep(snapshots(), { id, at: Date.now(), state: 'shown' }, LIST_LIMIT);
+  const snapshot = (id: number): PatchSnapshot =>
+    snapshots().find((item) => item.id === id) ?? keep(snapshots(), { id, at: Date.now(), state: 'shown' }, LIST_LIMIT);
   const settled = (ids: Iterable<number>, state: PatchSnapshot['state']) => {
     for (const id of ids) {
       const found = snapshots().find((item) => item.id === id);
+
       if (found?.state === 'shown') found.state = state;
     }
+
     changed();
   };
 
@@ -488,19 +544,26 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       return host.document(CACHE);
     },
     answerFor: (url) => {
-      const answers = timeline().filter((entry) => entry.answered === url && entry.outcome === 'ok' && PAGE_KINDS.has(entry.kind));
+      const answers = timeline().filter(
+        (entry) => entry.answered === url && entry.outcome === 'ok' && PAGE_KINDS.has(entry.kind),
+      );
+
       return answers.findLast((entry) => !entry.only && !entry.except && entry.kind !== 'deferred') ?? answers.at(-1);
     },
     subscribe: (listener) => {
       listeners.add(listener);
+
       return () => void listeners.delete(listener);
     },
     onStarted: (listener) => {
       if (host.started) {
         listener();
+
         return () => {};
       }
+
       let once = true;
+
       return host.on('started', () => {
         if (once) listener();
         once = false;
@@ -518,28 +581,45 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
         // The document came first — before what its page loaded while it was rendered (islands).
         const items = timeline();
         const at = Math.min(Date.now(), items[0]?.at ?? Infinity);
-        items.unshift({ id: ++next, kind: 'document', method: 'GET', url, at, end: at, status: documentStatus(), outcome: 'ok', answered: url, ...(requestId ? { requestId } : {}) });
+
+        items.unshift({
+          id: ++next,
+          kind: 'document',
+          method: 'GET',
+          url,
+          at,
+          end: at,
+          status: documentStatus(),
+          outcome: 'ok',
+          answered: url,
+          ...(requestId ? { requestId } : {}),
+        });
         changed();
       },
       patches: (ids) => {
         if (host.left) return;
         for (const id of ids) {
           const found = snapshot(id);
+
           if (fresh) found.request = fresh.id;
         }
+
         if (fresh) fresh.patches = ids;
         else {
           // An action applies its patches before its request goes out: the next entry of this task takes them.
           waitingPatches = ids;
           queueMicrotask(() => void (waitingPatches = undefined));
         }
+
         changed();
       },
       patched: (id, beneath, changes) => {
         if (host.left) return;
         const found = snapshot(id);
+
         if (found.before) return;
         const keys = Object.keys(changes).filter((key) => changes[key] !== beneath[key]);
+
         found.before = Object.fromEntries(keys.map((key) => [key, beneath[key]]));
         found.after = Object.fromEntries(keys.map((key) => [key, changes[key]]));
         changed();
@@ -549,6 +629,7 @@ export const devtools = /* @__PURE__ */ defineFeature('devtools', (host: Feature
       recoverable: (error, component, server) => {
         if (host.left) return;
         const { message, stack } = error instanceof Error ? error : { message: String(error), stack: undefined };
+
         keep(host.document(HYDRATION), { at: Date.now(), component, server, message, ...(stack ? { stack } : {}) }, LIST_LIMIT);
         changed();
       },
@@ -570,9 +651,11 @@ export function devtoolsReports(api: () => DevtoolsFeature | undefined): Omit<De
     (...args: A) => {
       const target = api();
       const run = () => (api()?.record[name] as ((...args: A) => void) | undefined)?.(...args);
+
       if (target) run();
       else if (early.length < 20) early.push(run);
     };
+
   return {
     patches: report('patches'),
     patched: report('patched'),

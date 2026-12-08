@@ -20,7 +20,11 @@ export class ShareAnalytics {
 
   handle(_ctx: HttpContext, next: Next<{}>) {
     const site = this.#site;
-    if (site !== undefined) this.#shared.share('fathomSite', once(() => site));
+    if (site !== undefined)
+      this.#shared.share(
+        'fathomSite',
+        once(() => site),
+      );
     return next();
   }
 }

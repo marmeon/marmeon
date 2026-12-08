@@ -9,13 +9,17 @@ const ADA = 1; // an admin: sees e-mails and the last-seen column
 const ALAN = 2; // sees neither
 
 let open: TableTestApp | undefined;
+
 afterEach(async () => {
   await open?.close();
   open = undefined;
 });
 
 const file = async (application: TableTestApp, user: number, name: string, query = '') => {
-  const response = await application.request(`${endpoint(FileColumnsTable, 'export', name)}${query ? `?${query}` : ''}`, { user });
+  const response = await application.request(`${endpoint(FileColumnsTable, 'export', name)}${query ? `?${query}` : ''}`, {
+    user,
+  });
+
   return { response, lines: (await response.text()).replace(CSV_BOM, '').split('\r\n').filter(Boolean) };
 };
 
@@ -38,6 +42,7 @@ describe('column().exportOnly()', () => {
 
   it('keeps label() and visible() when chained after it', () => {
     const labelled = column('members.name').exportOnly().label('Full name');
+
     expect(labelled.isExportOnly).toBe(true);
     expect(labelled.text).toBe('Full name');
     expect(column('members.name').label('x').exportOnly().text).toBe('x');
@@ -54,6 +59,7 @@ describe('exportCsv().columns()', () => {
 
   it('keeps the other settings, whichever order they come in', () => {
     const made = exportCsv().columns(['name']).max(5).delimiter(';');
+
     expect(made.chosen).toEqual(['name']);
     expect(made.limit).toBe(5);
     expect(exportCsv().max(5).columns(['name']).limit).toBe(5);
@@ -76,7 +82,10 @@ describe('exportCsv().columns()', () => {
 describe.each(drivers)('an export that chooses its columns (%s)', (driver) => {
   it('leaves a column only the file has out of the page: props, columns and rows', async () => {
     open = await tableApp(driver);
-    const body = (await (await open.request('/teams/1/file-columns', { user: ADA })).json()) as { table: { columns: { name: string }[]; rows: Record<string, unknown>[] } };
+    const body = (await (await open.request('/teams/1/file-columns', { user: ADA })).json()) as {
+      table: { columns: { name: string }[]; rows: Record<string, unknown>[] };
+    };
+
     expect(body.table.columns.map((entry) => entry.name)).toEqual(['name', 'email', 'role']);
     for (const row of body.table.rows) expect(Object.keys(row).sort()).toEqual(['can', 'email', 'id', 'name', 'role']);
   });
@@ -91,6 +100,7 @@ describe.each(drivers)('an export that chooses its columns (%s)', (driver) => {
   it('writes exactly the named columns, in that order — the label of an exportOnly column is its heading', async () => {
     open = await tableApp(driver);
     const { response, lines } = await file(open, ADA, 'chosen');
+
     expect(response.status).toBe(200);
     expect(lines[0]).toBe('"Active","name","email","seen"');
     expect(lines[1]).toMatch(/^"","Ada","ada@example\.com","2026-10-01/);
@@ -99,16 +109,24 @@ describe.each(drivers)('an export that chooses its columns (%s)', (driver) => {
 
   it('hides a filter on a file-only column from whoever may not see that column — no filter in the props, 400 when used', async () => {
     open = await tableApp(driver);
-    const props = async (user: number) => ((await (await open!.request('/teams/1/file-columns', { user })).json()) as { table: { filters: { name: string }[] } }).table.filters.map((filter) => filter.name);
+    const props = async (user: number) =>
+      (
+        (await (await open!.request('/teams/1/file-columns', { user })).json()) as { table: { filters: { name: string }[] } }
+      ).table.filters.map((filter) => filter.name);
+
     expect(await props(ADA)).toEqual(['seen']);
     expect(await props(ALAN)).toEqual([]);
-    expect((await open.request('/teams/1/file-columns?filter[seen]=2026-10-01..', { user: ALAN })).status, 'a filter on a hidden file column was used').toBe(400);
+    expect(
+      (await open.request('/teams/1/file-columns?filter[seen]=2026-10-01..', { user: ALAN })).status,
+      'a filter on a hidden file column was used',
+    ).toBe(400);
     expect((await open.request('/teams/1/file-columns?filter[seen]=2026-10-01..', { user: ADA })).status).toBe(200);
   });
 
   it('writes every column the user sees, the file-only ones last, when it names none', async () => {
     open = await tableApp(driver);
     const { lines } = await file(open, ADA, 'all');
+
     expect(lines[0]).toBe('"name","email","role","Active","seen"');
     expect((await file(open, ALAN, 'all')).lines[0]).toBe('"name","role","Active"');
   });
@@ -117,12 +135,16 @@ describe.each(drivers)('an export that chooses its columns (%s)', (driver) => {
     open = await tableApp(driver);
     await file(open, ADA, 'chosen');
     await file(open, ALAN, 'chosen');
-    expect(open.recorder.exports.map(([info]) => info.columns)).toEqual([['active', 'name', 'email', 'seen'], ['active', 'name']]);
+    expect(open.recorder.exports.map(([info]) => info.columns)).toEqual([
+      ['active', 'name', 'email', 'seen'],
+      ['active', 'name'],
+    ]);
   });
 
   it('leaves a named column the user may not see out of the file: head and cells', async () => {
     open = await tableApp(driver);
     const { response, lines } = await file(open, ALAN, 'chosen');
+
     expect(response.status).toBe(200);
     expect(lines[0], 'a hidden column reached the file').toBe('"Active","name"');
     expect(lines.join('\n'), 'a hidden column reached the file').not.toContain('@example.com');
@@ -133,6 +155,7 @@ describe.each(drivers)('an export that chooses its columns (%s)', (driver) => {
     open = await tableApp(driver);
     open.queries.length = 0;
     const refused = await file(open, ALAN, 'admins');
+
     expect(refused.response.status).toBe(403);
     // A malformed state or a filter does not change the answer, and no option list is read first.
     open.queries.length = 0;
@@ -140,10 +163,15 @@ describe.each(drivers)('an export that chooses its columns (%s)', (driver) => {
     expect(open.queries, 'a query ran for a refused export').toEqual([]);
     expect(open.queries, 'a query ran for a refused export').toEqual([]);
     expect(open.recorder.exports).toEqual([]);
-    const page = (await (await open.request('/teams/1/file-columns', { user: ALAN })).json()) as { table: { exports: { name: string }[] }; listed: { name: string }[] };
+    const page = (await (await open.request('/teams/1/file-columns', { user: ALAN })).json()) as {
+      table: { exports: { name: string }[] };
+      listed: { name: string }[];
+    };
+
     expect(page.table.exports.map((entry) => entry.name)).toEqual(['all', 'chosen']);
     expect(page.listed.map((entry) => entry.name)).toEqual(['all', 'chosen']);
     const admin = (await (await open.request('/teams/1/file-columns', { user: ADA })).json()) as typeof page;
+
     expect(admin.table.exports.map((entry) => entry.name)).toEqual(['all', 'chosen', 'admins']);
     expect(admin.listed.map((entry) => entry.name)).toEqual(['all', 'chosen', 'admins']);
     expect((await file(open, ADA, 'admins')).response.status).toBe(200);
@@ -168,15 +196,33 @@ describe.each(drivers)('an export that chooses its columns (%s)', (driver) => {
   it('sorts by a column the file does not hold, over a batch boundary — and does not write it', async () => {
     open = await tableApp(driver);
     const roles = ['owner', 'guest', 'editor'];
-    const extra = Array.from({ length: 1203 }, (_, index) => ({ ...MEMBERS[1]!, id: 100 + index, name: `Bulk ${String(index).padStart(4, '0')}`, email: `b${index}@example.com`, role: roles[index % 3]! }));
+    const extra = Array.from({ length: 1203 }, (_, index) => ({
+      ...MEMBERS[1]!,
+      id: 100 + index,
+      name: `Bulk ${String(index).padStart(4, '0')}`,
+      email: `b${index}@example.com`,
+      role: roles[index % 3]!,
+    }));
+
     await open.insert(extra);
     const rows = [...MEMBERS.filter((member) => member.team_id === 1), ...extra];
-    for (const [query, direction] of [['sort=role', 1], ['sort=-role', -1]] as const) {
+
+    for (const [query, direction] of [
+      ['sort=role', 1],
+      ['sort=-role', -1],
+    ] as const) {
       const { response, lines } = await file(open, ADA, 'chosen', query);
+
       expect(response.status, query).toBe(200);
       expect(lines[0]).toBe('"Active","name","email","seen"');
-      const expected = rows.sort((a, b) => direction * a.role.localeCompare(b.role, 'en') || direction * (a.id - b.id)).map((member) => member.name);
-      expect(lines.slice(1).map((line) => /^"[^"]*","([^"]*)"/.exec(line)![1]), query).toEqual(expected);
+      const expected = rows
+        .sort((a, b) => direction * a.role.localeCompare(b.role, 'en') || direction * (a.id - b.id))
+        .map((member) => member.name);
+
+      expect(
+        lines.slice(1).map((line) => /^"[^"]*","([^"]*)"/.exec(line)![1]),
+        query,
+      ).toEqual(expected);
       expect(lines.join('\n'), 'the sort column was written').not.toContain('"guest"');
     }
   });

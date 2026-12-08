@@ -9,21 +9,27 @@ import { addressProblem, type ChatTargets, type PreparedChat, type Rendered, typ
 /** The error code a provider's answer names, in the short form of that provider and nothing else: the body is the provider's, not ours. */
 function providerCode(driver: string, text: string): string | undefined {
   const body = text.trim();
+
   if (driver === 'slack') return /^[a-z_]{1,64}$/.test(body) ? body : undefined;
   if (driver !== 'discord' && driver !== 'teams') return undefined;
   let parsed: unknown;
+
   try {
     parsed = JSON.parse(body);
   } catch {
     return undefined;
   }
+
   if (typeof parsed !== 'object' || parsed === null) return undefined;
   if (driver === 'discord') {
     const { code } = parsed as { code?: unknown };
+
     return typeof code === 'number' && Number.isSafeInteger(code) && code >= 0 ? String(code) : undefined;
   }
+
   const { error } = parsed as { error?: unknown };
   const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+
   return typeof code === 'string' && /^[A-Za-z0-9_.]{1,64}$/.test(code) ? code : undefined;
 }
 
@@ -59,19 +65,24 @@ export class ChatPoster {
    * these targets did not prepare, before any request or log. No message names a webhook address.
    */
   async deliver(prepared: PreparedChat, signal?: AbortSignal): Promise<void> {
-    if (!this.#options.targets.owns(prepared)) throw new ChatError('The chat message was not prepared by this chat configuration.');
+    if (!this.#options.targets.owns(prepared))
+      throw new ChatError('The chat message was not prepared by this chat configuration.');
     const { target, content, rendered } = prepared;
+
     if (target.sink) return this.#log(target, content);
     // prepare() never makes this state; the branch refuses if that changes
     if (target.driver === undefined || rendered === undefined) throw this.#refused(target, 'it has no driver');
     const checked = checkWebhook(target.url, target.driver, target.driverName);
+
     if (!checked.ok) throw this.#refused(target, checked.problem);
+
     return this.#post(checked.href, rendered, target, signal);
   }
 
   /** The `log` sink: the address is checked (its driver's rule when it names one, the basic rule otherwise) and never requested. */
   #log(target: Target, content: ChatContent): void {
     const problem = addressProblem(target);
+
     if (problem !== undefined) throw this.#refused(target, problem);
     this.#options.logger.info(`Chat message to ${target.label} (CHAT_DRIVER=log: not sent)`, {
       destination: target.label,
@@ -86,9 +97,11 @@ export class ChatPoster {
 
   async #post(href: WebhookHref, request: Rendered, target: Target, signal: AbortSignal | undefined): Promise<void> {
     const url = new URL(href);
+
     // the query of the address is left as written unless the driver adds to it
     for (const [key, value] of request.search) url.searchParams.set(key, value);
     let response: Response;
+
     try {
       response = await this.#options.http().fetch(url, {
         method: 'POST',
@@ -107,18 +120,23 @@ export class ChatPoster {
     } catch (error) {
       throw this.#failed(target, error);
     }
+
     if (response.status >= 200 && response.status < 300) {
       await response.body?.cancel().catch(() => undefined);
+
       return;
     }
+
     // an answer that cannot be read, or is longer than the limit, is no text: it still has its status
     const text = await readBoundedText(response, MAX_ANSWER_BYTES);
+
     throw this.#answered(target, response.status, providerCode(target.driverName, text), response.headers.get('retry-after'));
   }
 
   #answered(target: Target, status: number, code: string | undefined, retryAfter: string | null): ChatDeliveryError {
     let reason: ChatDeliveryReason;
     let seconds: number | undefined;
+
     if (status === 429) {
       reason = 'throttled';
       seconds = retryAfterSeconds(retryAfter, this.#options.clock.now());
@@ -130,9 +148,11 @@ export class ChatPoster {
     } else {
       reason = 'rejected';
     }
+
     const message =
       `The chat message to ${target.label} was not delivered: ${target.driverName} answered ${status}${code === undefined ? '' : ` (${code})`}.` +
       (reason === 'gone' ? ' The webhook was deleted or disabled; it is not tried again.' : '');
+
     return new ChatDeliveryError(reason, message, {
       status,
       ...(code === undefined ? {} : { providerCode: code }),
@@ -146,9 +166,15 @@ export class ChatPoster {
    */
   #failed(target: Target, error: unknown): ChatError {
     const base = `The chat message to ${target.label} was not delivered:`;
+
     if (!(error instanceof FetchError)) return new ChatDeliveryError('unavailable', `${base} the request failed.`);
     if (error.reason === 'refused') return new ChatDeliveryError('refused', `${base} the HTTP client refused the request.`);
-    if (error.reason === 'redirects') return new ChatDeliveryError('rejected', `${base} the webhook answered with a redirect, which is not followed.`);
-    return new ChatDeliveryError('unavailable', `${base} the request ${error.reason === 'timeout' ? 'timed out' : error.reason === 'aborted' ? 'was aborted' : 'failed'}.`);
+    if (error.reason === 'redirects')
+      return new ChatDeliveryError('rejected', `${base} the webhook answered with a redirect, which is not followed.`);
+
+    return new ChatDeliveryError(
+      'unavailable',
+      `${base} the request ${error.reason === 'timeout' ? 'timed out' : error.reason === 'aborted' ? 'was aborted' : 'failed'}.`,
+    );
   }
 }

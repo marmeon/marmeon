@@ -13,7 +13,11 @@ export const LoginRequest = defineRequest({
     // A checkbox: absent when unticked; `on` from an HTML form, `true` from JSON.
     remember: r.boolean().default(false),
   }),
-  messages: { 'email.required': 'auth.validation.email_required', 'email.email': 'auth.validation.email_invalid', 'password.required': 'auth.validation.password_required' },
+  messages: {
+    'email.required': 'auth.validation.email_required',
+    'email.email': 'auth.validation.email_invalid',
+    'password.required': 'auth.validation.password_required',
+  },
 });
 
 export class LoginController extends Controller {
@@ -45,7 +49,9 @@ export class LoginController extends Controller {
       case 'two-factor-required':
         return this.redirect().route('auth.two-factor.challenge');
       case 'throttled': {
-        const message = signedIn.error.account ? this.#translator.get('auth.login.locked') : this.#translator.get('auth.login.throttled', { seconds: signedIn.error.retryAfterSeconds });
+        const message = signedIn.error.account
+          ? this.#translator.get('auth.login.locked')
+          : this.#translator.get('auth.login.throttled', { seconds: signedIn.error.retryAfterSeconds });
         throw new ValidationError({ email: [message] }, { email });
       }
       case 'invalid-credentials':

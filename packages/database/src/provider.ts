@@ -4,7 +4,13 @@ import { PublishCommand } from './commands/publish.ts';
 import { DbTypesCheck, PackageMigrationsCheck } from './checks.ts';
 import { DbShowCommand } from './commands/db-show.ts';
 import { DbQueryCommand } from './commands/db-query.ts';
-import { MigrateCommand, MigrateFreshCommand, MigrateResetCommand, MigrateRollbackCommand, MigrateStatusCommand } from './commands/migrate.ts';
+import {
+  MigrateCommand,
+  MigrateFreshCommand,
+  MigrateResetCommand,
+  MigrateRollbackCommand,
+  MigrateStatusCommand,
+} from './commands/migrate.ts';
 import { DbSeedCommand } from './commands/db-seed.ts';
 import { DbTypesCommand } from './commands/db-types.ts';
 import type { ProviderPublishes } from './package-files.ts';
@@ -56,7 +62,18 @@ export class DatabaseServiceProvider implements ServiceProvider {
   static health = [DatabaseHealthCheck];
   /** `bootstrap/database.d.ts` matches the migrations, for `marmeon check`. */
   static checks: readonly AppCheckClass[] = [PackageMigrationsCheck, DbTypesCheck];
-  static commands: readonly CommandClass[] = [DbShowCommand, DbQueryCommand, DbTypesCommand, DbSeedCommand, MigrateCommand, MigrateRollbackCommand, MigrateResetCommand, MigrateFreshCommand, MigrateStatusCommand, PublishCommand];
+  static commands: readonly CommandClass[] = [
+    DbShowCommand,
+    DbQueryCommand,
+    DbTypesCommand,
+    DbSeedCommand,
+    MigrateCommand,
+    MigrateRollbackCommand,
+    MigrateResetCommand,
+    MigrateFreshCommand,
+    MigrateStatusCommand,
+    PublishCommand,
+  ];
 
   register(container: Container): void {
     container.singleton(SchemaRequirements);
@@ -65,20 +82,33 @@ export class DatabaseServiceProvider implements ServiceProvider {
       // Named connections are config definitions listed by the app or a module (`defineConnection`).
       const named = [
         ...(app.definition.config ?? []).map((definition) => ({ definition, source: 'the application' })),
-        ...app.modules.flatMap((module) => (module.config ?? []).map((definition) => ({ definition, source: `module "${module.name}"` }))),
-      ].filter((entry): entry is { definition: ConnectionDefinition; source: string } => isConnectionDefinition(entry.definition));
+        ...app.modules.flatMap((module) =>
+          (module.config ?? []).map((definition) => ({ definition, source: `module "${module.name}"` })),
+        ),
+      ].filter((entry): entry is { definition: ConnectionDefinition; source: string } =>
+        isConnectionDefinition(entry.definition),
+      );
       const connections: Record<string, ConnectionOptions> = { default: c.make(DatabaseConfig).default };
       const seen = new Map<string, { definition: ConnectionDefinition; source: string }>();
+
       for (const entry of named) {
         const first = seen.get(entry.definition.connection);
+
         // One definition listed by the app and by a module that needs it is one connection.
         if (first?.definition === entry.definition) continue;
         if (first !== undefined) {
-          throw new Error(withCode('D23', `The database connection "${entry.definition.connection}" is defined twice, by two different definitions: in ${first.source} and in ${entry.source}. Rename one of them.`));
+          throw new Error(
+            withCode(
+              'D23',
+              `The database connection "${entry.definition.connection}" is defined twice, by two different definitions: in ${first.source} and in ${entry.source}. Rename one of them.`,
+            ),
+          );
         }
+
         seen.set(entry.definition.connection, entry);
         connections[entry.definition.connection] = c.make(entry.definition);
       }
+
       return new Connections({ connections, root: app.root, logger: c.make(Logger), app, now: () => c.make(Clock).now() });
     });
     container.singleton(Database, (c) => c.make(Connections).get());

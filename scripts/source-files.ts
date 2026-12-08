@@ -13,7 +13,10 @@ export interface SourceFile {
 
 /** What the checks use of oxc-parser: an ESTree program, its comments and the errors of a file it cannot read. */
 export interface OxcParser {
-  parseSync(filename: string, text: string): {
+  parseSync(
+    filename: string,
+    text: string,
+  ): {
     program: unknown;
     comments: readonly { type: string; value: string; start: number; end: number }[];
     errors: readonly { message: string }[];

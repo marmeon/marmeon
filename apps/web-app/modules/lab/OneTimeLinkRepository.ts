@@ -17,7 +17,11 @@ export class OneTimeLinkRepository extends Repository<'lab_one_time_links'> {
 
   /** `/lab/one-time-links/:link` → the row, or `undefined` (a 404) for a token that is wrong in shape, unknown or used up: one query, one answer. */
   override resolveRouteBinding(value: string): Promise<Row<'lab_one_time_links'> | undefined> {
-    return this.query().selectAll().where((eb) => secretEquals(eb, 'token_hash', hashLinkToken(value))).where('used_at', 'is', null).executeTakeFirst();
+    return this.query()
+      .selectAll()
+      .where((eb) => secretEquals(eb, 'token_hash', hashLinkToken(value)))
+      .where('used_at', 'is', null)
+      .executeTakeFirst();
   }
 
   /** The link of a session's invitation, unless it is used up since: looked up on every request, never trusted from the session. */
@@ -27,7 +31,12 @@ export class OneTimeLinkRepository extends Repository<'lab_one_time_links'> {
 
   /** Marks the link used — true for exactly one caller, however many arrive at once: the update itself decides. */
   async redeem(id: Row<'lab_one_time_links'>['id']): Promise<boolean> {
-    const result = await this.db.updateTable('lab_one_time_links').set({ used_at: new Date() }).where('id', '=', id).where('used_at', 'is', null).executeTakeFirst();
+    const result = await this.db
+      .updateTable('lab_one_time_links')
+      .set({ used_at: new Date() })
+      .where('id', '=', id)
+      .where('used_at', 'is', null)
+      .executeTakeFirst();
     return Number(result.numUpdatedRows) === 1;
   }
 }

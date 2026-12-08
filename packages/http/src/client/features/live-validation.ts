@@ -8,7 +8,13 @@
  */
 import { actionHost } from '../action-host.ts';
 import { defineFeature } from '../feature.ts';
-import { LiveValidation, sendLiveValidation, type LiveValidationOptions, type LiveValidationOutcome, type LiveValidationRequest } from '../live-validation.ts';
+import {
+  LiveValidation,
+  sendLiveValidation,
+  type LiveValidationOptions,
+  type LiveValidationOutcome,
+  type LiveValidationRequest,
+} from '../live-validation.ts';
 
 /** What adapters use of live validation. */
 export interface LiveValidationFeature {
@@ -25,5 +31,6 @@ export interface LiveValidationFeature {
 export const liveValidation = /* @__PURE__ */ defineFeature('liveValidation', (host): LiveValidationFeature => {
   const actions = actionHost(host);
   const validate = (url: string, request: LiveValidationRequest) => sendLiveValidation(actions, url, request);
+
   return { validate, form: (url, options) => new LiveValidation({ ...options, send: (request) => validate(url, request) }) };
 });

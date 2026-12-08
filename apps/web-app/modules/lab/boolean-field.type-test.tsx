@@ -43,9 +43,9 @@ export function booleans(
   coming: Equal<typeof guest.data.coming, boolean>,
   partAgree: Equal<typeof part.data.agree, boolean>,
   given: Equal<typeof direct.data.x, BooleanInput>,
-  nested: Equal<typeof form.data.links[number]['public'], boolean>,
+  nested: Equal<(typeof form.data.links)[number]['public'], boolean>,
   object: Equal<typeof form.data.address.shown, boolean>,
-  untouched: Equal<typeof form.data.links[number]['url'], string>,
+  untouched: Equal<(typeof form.data.links)[number]['url'], string>,
   paths: Equal<Parameters<typeof form.isDirty>[0], FieldPath<FormOf<Settings>> | undefined>,
 ) {
   const checked: true[] = [rule, agree, news, beta, flag, terms, coming, partAgree, given, nested, object, untouched, paths];

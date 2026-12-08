@@ -37,6 +37,7 @@ export const SNIFF_BYTES = 1024;
 const ascii = (bytes: Uint8Array, at: number, text: string) => {
   if (bytes.length < at + text.length) return false;
   for (let i = 0; i < text.length; i++) if (bytes[at + i] !== text.charCodeAt(i)) return false;
+
   return true;
 };
 
@@ -47,7 +48,9 @@ function isoBrands(bytes: Uint8Array): string[] {
   if (!ascii(bytes, 4, 'ftyp') || bytes.length < 16) return [];
   const size = Math.min(bytes.length, ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0);
   const brands = [String.fromCharCode(...bytes.subarray(8, 12))];
+
   for (let at = 16; at + 4 <= size; at += 4) brands.push(String.fromCharCode(...bytes.subarray(at, at + 4)));
+
   return brands;
 }
 
@@ -56,6 +59,7 @@ function byteOrderMark(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be' | u
   if (startsWith(bytes, [0xef, 0xbb, 0xbf])) return 'utf-8';
   if (startsWith(bytes, [0xff, 0xfe])) return 'utf-16le';
   if (startsWith(bytes, [0xfe, 0xff])) return 'utf-16be';
+
   return undefined;
 }
 
@@ -66,12 +70,18 @@ function byteOrderMark(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be' | u
  */
 function markup(bytes: Uint8Array): ActiveType | undefined {
   let text = new TextDecoder(byteOrderMark(bytes) ?? 'utf-8', { fatal: false }).decode(bytes.subarray(0, SNIFF_BYTES));
-  text = text.replace(/^﻿/, '').replace(/^[\s\0]+/, '').toLowerCase();
+
+  text = text
+    .replace(/^﻿/, '')
+    .replace(/^[\s\0]+/, '')
+    .toLowerCase();
   if (/^<svg[\s>/]/.test(text)) return 'image/svg+xml';
-  if (text.startsWith('<?xml')) return /<svg[\s>/]/.test(text) ? 'image/svg+xml' : /<html[\s>/]|<script[\s>/]/.test(text) ? 'text/html' : 'application/xml';
+  if (text.startsWith('<?xml'))
+    return /<svg[\s>/]/.test(text) ? 'image/svg+xml' : /<html[\s>/]|<script[\s>/]/.test(text) ? 'text/html' : 'application/xml';
   if (/^<(!doctype|html|head|body|script|iframe|h1|div|font|table|a|style|title|b|br|p|img|object|embed|!--)[\s>/!]/.test(text)) {
     return /<svg[\s>/]/.test(text) && !/<html[\s>/]/.test(text) ? 'image/svg+xml' : 'text/html';
   }
+
   return undefined;
 }
 
@@ -83,18 +93,21 @@ function markup(bytes: Uint8Array): ActiveType | undefined {
  */
 function isMpegFrame(bytes: Uint8Array): boolean {
   const [b0, b1, b2] = bytes;
+
   if (b0 === undefined || b1 === undefined || b2 === undefined) return false;
   if (b0 !== 0xff || b1 === 0xfe || (b1 & 0xe0) !== 0xe0) return false;
   const version = (b1 >> 3) & 0x03;
   const layer = (b1 >> 1) & 0x03;
   const bitrate = b2 >> 4;
   const sampleRate = (b2 >> 2) & 0x03;
+
   return version !== 0b01 && layer !== 0b00 && bitrate !== 0b0000 && bitrate !== 0b1111 && sampleRate !== 0b11;
 }
 
 /** The type of a file by its first bytes ({@link SNIFF_BYTES} are enough). */
 export function sniff(bytes: Uint8Array): Sniffed {
   const found = (mime: UploadMime): Sniffed => ({ mime, extension: UPLOAD_TYPES[mime] });
+
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return found('image/png');
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return found('image/jpeg');
   if (ascii(bytes, 0, 'GIF87a') || ascii(bytes, 0, 'GIF89a')) return found('image/gif');
@@ -103,10 +116,13 @@ export function sniff(bytes: Uint8Array): Sniffed {
   if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]) || startsWith(bytes, [0x50, 0x4b, 0x05, 0x06])) return found('application/zip');
   if (ascii(bytes, 0, 'ID3') || isMpegFrame(bytes)) return found('audio/mpeg');
   const brands = isoBrands(bytes);
+
   if (brands.some((brand) => brand === 'avif' || brand === 'avis')) return found('image/avif');
   if (brands.some((brand) => ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V '].includes(brand))) return found('video/mp4');
   const active = markup(bytes);
+
   if (active) return { mime: active, extension: active === 'text/html' ? 'html' : active === 'image/svg+xml' ? 'svg' : 'xml' };
+
   return { mime: 'application/octet-stream', extension: 'bin' };
 }
 
@@ -121,14 +137,18 @@ export function isPlainText(bytes: Uint8Array, size = bytes.length): boolean {
   if (sniff(bytes).mime !== 'application/octet-stream') return false;
   const encoding = byteOrderMark(bytes);
   const start = encoding === undefined ? 0 : encoding === 'utf-8' ? 3 : 2;
+
   // A signature behind the mark is still that format for a reader that skips junk (a PDF reader does).
   if (start > 0 && sniff(bytes.subarray(start)).mime !== 'application/octet-stream') return false;
   const head = bytes.subarray(start, SNIFF_BYTES);
+
   if (size > SNIFF_BYTES && head.every((byte) => byte === 0 || (byte >= 0x09 && byte <= 0x0d) || byte === 0x20)) return false;
   if (encoding === 'utf-16le' || encoding === 'utf-16be') {
     for (let at = 0; at + 1 < head.length; at += 2) if (head[at] === 0 && head[at + 1] === 0) return false;
+
     return true;
   }
+
   return !head.includes(0x00);
 }
 

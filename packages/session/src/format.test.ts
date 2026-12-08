@@ -15,13 +15,17 @@ const FIXTURES = new URL('./__fixtures__/formats/session-payload/', import.meta.
 async function seed(store: SessionStore, json: string): Promise<{ id: string; key: string }> {
   const id = createSessionId();
   const key = sessionKey(id);
+
   expect(await store.write(key, json, NEW)).toBe('written');
+
   return { id, key };
 }
 
 async function load(store: SessionStore, id: string | undefined): Promise<Session> {
   const session = new Session(store, config, plainSessionCodec);
+
   await session.start(id);
+
   return session;
 }
 
@@ -42,6 +46,7 @@ describe('the session payload format', () => {
     const store = new MemorySessionStore();
     const { id, key } = await seed(store, text);
     const session = await load(store, id);
+
     expect(session.exists).toBe(true);
     expect(session.id).toBe(id);
     expect(session.has('_v')).toBe(false);
@@ -54,6 +59,7 @@ describe('the session payload format', () => {
   it('marks what it writes with the current format, whatever a key of that name holds', async () => {
     const store = new MemorySessionStore();
     const session = await load(store, undefined);
+
     session.put('theme', 'dark');
     session.put('_v', 99);
     await session.save();
@@ -64,6 +70,7 @@ describe('the session payload format', () => {
   it('does not keep a guest session for the mark alone', async () => {
     const store = new MemorySessionStore();
     const session = await load(store, undefined);
+
     expect(session.persists).toBe(false);
     expect(await session.save()).toBe(false);
     expect(await store.read(sessionKey(session.id))).toBeUndefined();
@@ -91,10 +98,12 @@ describe('the session payload format', () => {
       'null',
       'not json',
     ];
+
     for (const json of unusable) {
       const { id, key } = await seed(store, json);
       const before = await store.read(key);
       const session = await load(store, id);
+
       expect(session.id, json).not.toBe(id);
       expect(session.exists, json).toBe(false);
       expect(session.get('_auth_id'), json).toBeUndefined();
@@ -111,6 +120,7 @@ describe('the session payload format', () => {
     const before = await store.read(key);
 
     const guest = await load(store, id);
+
     expect(guest.exists).toBe(false);
     expect(guest.persists).toBe(false);
     expect(guest.all()).toEqual({});
@@ -122,7 +132,6 @@ describe('the session payload format', () => {
     expect(guest.persists).toBe(false);
     expect(await guest.save()).toBe(false);
     expect(await store.read(key)).toEqual(before);
-
   });
 
   it('ends a session of a newer format when the request signs in or out — a copy of its cookie does not outlive either', async () => {
@@ -130,6 +139,7 @@ describe('the session payload format', () => {
       const store = new MemorySessionStore();
       const { id, key } = await seed(store, JSON.stringify({ _auth_id: 1, theme: 'dark', _v: 3 }));
       const session = await load(store, id);
+
       end(session);
       session.put('_auth_id', 2);
       await session.save();
@@ -142,6 +152,7 @@ describe('the session payload format', () => {
     const store = new MemorySessionStore();
     const { id } = await seed(store, JSON.stringify({ _auth_id: 1, theme: 'dark', _v: 3 }));
     const session = await load(store, id);
+
     session.regenerate();
     session.put('_auth_id', 2);
     expect(await session.save()).toBe(true);
@@ -153,10 +164,12 @@ describe('the session payload format', () => {
     const store = new MemorySessionStore();
     const { id, key } = await seed(store, '{"visits":1,"_v":1}');
     const session = await load(store, id);
+
     session.put('visits', 2);
     // The newer process writes between this request's read and its save.
     await store.write(key, '{"visits":1,"restrict":"reauth","_v":3}', { expectedVersion: 1, lifetimeSeconds: 600 });
     const before = await store.read(key);
+
     expect(await session.save()).toBe(false);
     expect(await store.read(key)).toEqual(before);
   });
@@ -165,6 +178,7 @@ describe('the session payload format', () => {
     const store = new MemorySessionStore();
     const { id, key } = await seed(store, '{"visits":1,"_v":1}');
     const session = await load(store, id);
+
     session.put('visits', 2);
     await store.write(key, '{"visits":1,"theme":"dark","_v":1}', { expectedVersion: 1, lifetimeSeconds: 600 });
     expect(await session.save()).toBe(true);

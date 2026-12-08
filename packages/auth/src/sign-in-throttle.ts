@@ -26,7 +26,13 @@ export interface AccountHeld {
 export interface DeviceCookie {
   readonly name: string;
   readonly value: string;
-  readonly options: { readonly httpOnly: true; readonly secure: boolean; readonly sameSite: SessionConfig['sameSite']; readonly path: '/'; readonly maxAge: number };
+  readonly options: {
+    readonly httpOnly: true;
+    readonly secure: boolean;
+    readonly sameSite: SessionConfig['sameSite'];
+    readonly path: '/';
+    readonly maxAge: number;
+  };
 }
 
 /**
@@ -79,7 +85,9 @@ export class SignInThrottle {
    */
   async takeClient(identifier: string, ip: string | undefined): Promise<number | undefined> {
     const key = this.#clientKey(identifier, ip);
+
     if (await this.#limiter.attempt(key, { maxAttempts: this.#perMinute, decay: CLIENT_SECONDS })) return undefined;
+
     return Math.max(1, await this.#limiter.availableInSeconds(key));
   }
 
@@ -90,9 +98,11 @@ export class SignInThrottle {
    */
   async takeAccount(identifier: string, userId: string | number | undefined): Promise<AccountHeld | undefined> {
     const key = this.#accountKey(identifier, userId);
+
     if (await this.#limiter.attempt(key, { maxAttempts: this.#perDay, decay: ACCOUNT_SECONDS })) return undefined;
     // Once per window: the owner is told, the app can listen for the event.
     const first = await this.#limiter.attempt(`${key}|notice`, { maxAttempts: 1, decay: ACCOUNT_SECONDS });
+
     return { retryAfterSeconds: Math.max(1, await this.#limiter.availableInSeconds(key)), first };
   }
 
@@ -101,7 +111,10 @@ export class SignInThrottle {
    * then the cookie counts for nothing until the hour is over: the attempt goes against the account's shared ceiling like any other.
    */
   async takeDevice(nonce: string): Promise<boolean> {
-    return this.#limiter.attempt(this.#names.limiterKey(`login-device:${this.#digest(`device:${nonce}`)}`), { maxAttempts: DEVICE_ATTEMPTS, decay: DEVICE_SECONDS });
+    return this.#limiter.attempt(this.#names.limiterKey(`login-device:${this.#digest(`device:${nonce}`)}`), {
+      maxAttempts: DEVICE_ATTEMPTS,
+      decay: DEVICE_SECONDS,
+    });
   }
 
   /** The owner is in (a password, a passkey, a second factor): this client's minute starts over. Best effort, see {@link clearAccount}. */
@@ -115,6 +128,7 @@ export class SignInThrottle {
    */
   async clearAccount(userId: string | number): Promise<void> {
     const key = this.#accountKey('', userId);
+
     await this.#clear([key, `${key}|notice`]);
   }
 
@@ -131,9 +145,22 @@ export class SignInThrottle {
   issueDevice(credentials: Credentials): DeviceCookie | undefined {
     if (this.#deviceDays === 0) return undefined;
     const issued = Math.floor(this.#clock.now() / 1000);
-    const payload = Buffer.from(JSON.stringify([String(idOf(credentials.user)), randomBytes(16).toString('base64url'), issued])).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify([String(idOf(credentials.user)), randomBytes(16).toString('base64url'), issued]),
+    ).toString('base64url');
     const value = `${payload}.${this.#sign(this.#deviceKeys[0]!, payload, credentials)}`;
-    return { name: this.deviceCookieName, value, options: { httpOnly: true, secure: this.#session.secure, sameSite: this.#session.sameSite, path: '/', maxAge: this.#deviceDays * 86_400 } };
+
+    return {
+      name: this.deviceCookieName,
+      value,
+      options: {
+        httpOnly: true,
+        secure: this.#session.secure,
+        sameSite: this.#session.sameSite,
+        path: '/',
+        maxAge: this.#deviceDays * 86_400,
+      },
+    };
   }
 
   /**
@@ -143,19 +170,26 @@ export class SignInThrottle {
   deviceNonce(value: unknown, credentials: Credentials): string | undefined {
     if (this.#deviceDays === 0 || typeof value !== 'string') return undefined;
     const [payload, mac, ...rest] = value.split('.');
+
     if (payload === undefined || mac === undefined || rest.length > 0) return undefined;
     const given = Buffer.from(mac);
     let genuine = false;
+
     for (const key of this.#deviceKeys) {
       const expected = Buffer.from(this.#sign(key, payload, credentials));
+
       if (given.byteLength === expected.byteLength && timingSafeEqual(given, expected)) genuine = true;
     }
+
     if (!genuine) return undefined;
     try {
       const [id, nonce, issued] = JSON.parse(Buffer.from(payload, 'base64url').toString()) as [unknown, unknown, unknown];
+
       if (id !== String(idOf(credentials.user)) || typeof nonce !== 'string' || typeof issued !== 'number') return undefined;
       const now = this.#clock.now() / 1000;
+
       if (issued > now + CLOCK_SKEW_SECONDS || issued + this.#deviceDays * 86_400 <= now) return undefined;
+
       return nonce;
     } catch {
       return undefined;
@@ -163,7 +197,9 @@ export class SignInThrottle {
   }
 
   #sign(key: Uint8Array, payload: string, credentials: Credentials): string {
-    return createHmac('sha256', key).update(`marmeon-auth-device-v1:${JSON.stringify([payload, credentials.sessionKey ?? null])}`).digest('base64url');
+    return createHmac('sha256', key)
+      .update(`marmeon-auth-device-v1:${JSON.stringify([payload, credentials.sessionKey ?? null])}`)
+      .digest('base64url');
   }
 
   async #clear(keys: readonly string[]): Promise<void> {
@@ -180,7 +216,9 @@ export class SignInThrottle {
   }
 
   #accountKey(identifier: string, userId: string | number | undefined): string {
-    return this.#names.limiterKey(userId === undefined ? `login-account:identifier:${this.#digest(identifier)}` : `login-account:id:${String(userId)}`);
+    return this.#names.limiterKey(
+      userId === undefined ? `login-account:identifier:${this.#digest(identifier)}` : `login-account:id:${String(userId)}`,
+    );
   }
 
   // Trimmed and lower-cased, as the sign-in form normalizes it: spellings of one address share their counters.

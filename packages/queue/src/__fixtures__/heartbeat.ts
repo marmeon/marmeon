@@ -34,6 +34,7 @@ export class LongJob {
         { once: true },
       ),
     );
+
     try {
       await Promise.race([gate.latch(label).promise, aborted]);
     } finally {
@@ -112,10 +113,12 @@ export class ProbeJob {
     {
       handle(context: { holdSeconds?: number; retryAfterSeconds: number | undefined }, next: () => Promise<void>) {
         probes.push({ holdSeconds: context.holdSeconds, retryAfterSeconds: context.retryAfterSeconds });
+
         return next();
       },
     },
   ];
+
   handle(): void {}
 }
 
@@ -144,7 +147,9 @@ export class FinalJob {
 
   async handle({ label }: JobPayload<typeof FinalJob>, job: JobContext): Promise<void> {
     gate.enter(label, job.attempt);
-    await new Promise<never>((_, reject) => job.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true }));
+    await new Promise<never>((_, reject) =>
+      job.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true }),
+    );
   }
 
   failed(payload: JobPayload<typeof FinalJob>): void {
@@ -160,9 +165,11 @@ export class BusyJob {
 
   handle({ ms }: JobPayload<typeof BusyJob>): void {
     const end = performance.now() + ms;
+
     while (performance.now() < end) {
       // Nothing else runs meanwhile: no timer, no renewal.
     }
+
     throw new Error('busy job failed');
   }
 }
@@ -193,7 +200,8 @@ export class MonthFinalJob {
 
   async failed({ label }: JobPayload<typeof MonthFinalJob>, _error: Error, job: JobContext): Promise<void> {
     const aborted = new Promise<boolean>((resolve) => job.signal.addEventListener('abort', () => resolve(true), { once: true }));
-    reasons.set(label, await Promise.race([aborted, sleep(150).then(() => false)]) ? 'aborted' : 'alive');
+
+    reasons.set(label, (await Promise.race([aborted, sleep(150).then(() => false)])) ? 'aborted' : 'alive');
   }
 }
 
@@ -216,6 +224,7 @@ export class LockedLongJob {
         { once: true },
       ),
     );
+
     try {
       await Promise.race([gate.latch(label).promise, aborted]);
     } finally {
@@ -329,36 +338,69 @@ export class ClockCache {
 
   lock = (name: string, seconds: number, owner: string = crypto.randomUUID()) => {
     this.names.push(name);
+
     return {
       name,
       seconds,
       owner,
       get: async (): Promise<boolean> => {
         const n = ++this.gets;
+
         this.getAt.push(performance.now());
         const delay = this.getDelay?.(n) ?? 0;
+
         if (delay > 0) await sleep(delay);
         if (this.gate) await this.gate.promise;
         const hooked = this.getHook?.(n);
+
         if (hooked !== undefined) return hooked;
         const held = this.held.get(name);
+
         if (held && held.owner !== owner && held.expires > this.#now()) return false;
         this.held.set(name, { owner, expires: this.#now() + seconds * 1000 });
+
         return true;
       },
       release: async (): Promise<boolean> => {
         const held = this.held.get(name);
+
         if (!held || held.owner !== owner || held.expires <= this.#now()) return false;
         this.held.delete(name);
+
         return true;
       },
     };
   };
 }
 
-export const jobs = [SlowFailedJob, TimedJob, LockedLongJob, LockedExplicitJob, OnceThenWaitJob, CrashJob, QuickJob, MonthFinalJob, MonthJob, LongJob, DeafJob, SlowStuckJob, OverlapJob, OnceJob, OverlapExpiresJob, ProbeJob, LockedStuckJob, FinalJob, BusyJob];
+export const jobs = [
+  SlowFailedJob,
+  TimedJob,
+  LockedLongJob,
+  LockedExplicitJob,
+  OnceThenWaitJob,
+  CrashJob,
+  QuickJob,
+  MonthFinalJob,
+  MonthJob,
+  LongJob,
+  DeafJob,
+  SlowStuckJob,
+  OverlapJob,
+  OnceJob,
+  OverlapExpiresJob,
+  ProbeJob,
+  LockedStuckJob,
+  FinalJob,
+  BusyJob,
+];
 
-export type Call = { readonly kind: 'extend' | 'ack' | 'release' | 'fail'; readonly phase: 'start' | 'end'; readonly id: string; readonly at: number };
+export type Call = {
+  readonly kind: 'extend' | 'ack' | 'release' | 'fail';
+  readonly phase: 'start' | 'end';
+  readonly id: string;
+  readonly at: number;
+};
 
 /** A memory driver that logs its calls (start and end) and whose `extend` a test steers. */
 export class SpyDriver extends MemoryQueueDriver {
@@ -372,6 +414,7 @@ export class SpyDriver extends MemoryQueueDriver {
   /** Resolves once `count` renewals were asked for. */
   extended(count: number): Promise<void> {
     if (this.extendCalls >= count) return Promise.resolve();
+
     return new Promise((open) => this.#reaching.push({ count, open }));
   }
 
@@ -381,6 +424,7 @@ export class SpyDriver extends MemoryQueueDriver {
 
   override async extend(job: ReservedJob): Promise<boolean> {
     const n = ++this.extendCalls;
+
     this.perJob.set(job.id, (this.perJob.get(job.id) ?? 0) + 1);
     this.#log('extend', 'start', job);
     for (const waiting of this.#reaching.filter((one) => one.count <= n)) waiting.open();
@@ -391,7 +435,11 @@ export class SpyDriver extends MemoryQueueDriver {
     }
   }
 
-  override async ack(job: ReservedJob, next?: Parameters<MemoryQueueDriver['ack']>[1], settlement?: Parameters<MemoryQueueDriver['ack']>[2]): Promise<boolean> {
+  override async ack(
+    job: ReservedJob,
+    next?: Parameters<MemoryQueueDriver['ack']>[1],
+    settlement?: Parameters<MemoryQueueDriver['ack']>[2],
+  ): Promise<boolean> {
     this.#log('ack', 'start', job);
     try {
       return await super.ack(job, next, settlement);
@@ -405,7 +453,11 @@ export class SpyDriver extends MemoryQueueDriver {
   /** Every release takes this many milliseconds. */
   releaseDelayMs = 0;
 
-  override async release(job: ReservedJob, delaySeconds: number, options?: Parameters<MemoryQueueDriver['release']>[2]): Promise<boolean> {
+  override async release(
+    job: ReservedJob,
+    delaySeconds: number,
+    options?: Parameters<MemoryQueueDriver['release']>[2],
+  ): Promise<boolean> {
     this.#log('release', 'start', job);
     if (this.hangingRelease && job.payload.includes(`"label":"${this.hangingRelease}"`)) await never();
     if (this.releaseDelayMs > 0) await sleep(this.releaseDelayMs);
@@ -434,14 +486,28 @@ export class SpyDriver extends MemoryQueueDriver {
 export const never = () => new Promise<never>(() => {});
 
 /** A worker with renewals on, a log that keeps what it is told, and a spy driver of `retryAfterSeconds`. */
-export async function rig(retryAfterSeconds: number, options: { heartbeat?: boolean; wrap?: (driver: SpyDriver) => MemoryQueueDriver } = {}) {
+export async function rig(
+  retryAfterSeconds: number,
+  options: { heartbeat?: boolean; wrap?: (driver: SpyDriver) => MemoryQueueDriver } = {},
+) {
   const application = await app(jobs);
   const driver = new SpyDriver({ retryAfterSeconds });
   const warned: string[] = [];
   const debugged: string[] = [];
-  const capture: Logger = { ...silent, warn: (message: string) => void warned.push(message), debug: (message: string) => void debugged.push(message), child: () => capture };
+  const capture: Logger = {
+    ...silent,
+    warn: (message: string) => void warned.push(message),
+    debug: (message: string) => void debugged.push(message),
+    child: () => capture,
+  };
   const events: JobEvent[] = [];
-  const made = setup(application, options.wrap ? options.wrap(driver) : driver, { retryAfterSeconds, heartbeat: options.heartbeat ?? true, logger: capture, events: async (event) => void events.push(event) });
+  const made = setup(application, options.wrap ? options.wrap(driver) : driver, {
+    retryAfterSeconds,
+    heartbeat: options.heartbeat ?? true,
+    logger: capture,
+    events: async (event) => void events.push(event),
+  });
+
   return { ...made, application, driver, warned, debugged, events };
 }
 
@@ -451,6 +517,7 @@ class SlowRunner extends JobRunner {
 
   override async prepare(payload: string): Promise<Prepared> {
     if (this.prepareMs > 0) await sleep(this.prepareMs);
+
     return super.prepare(payload);
   }
 }
@@ -459,14 +526,36 @@ class SlowRunner extends JobRunner {
  * A worker built by hand (its own runner and cache), for tests that call `process()` on a claim: `driver`, a log that keeps what it is told, the events,
  * the failed jobs. `push` queues a record of one try, or any text for `raw`.
  */
-export async function manual(retryAfterSeconds: number, options: { heartbeat?: boolean; prepareMs?: number; cache?: unknown; logger?: (capture: Logger) => Logger; clock?: Clock; driver?: SpyDriver; events?: (event: JobEvent) => Promise<void> } = {}) {
+export async function manual(
+  retryAfterSeconds: number,
+  options: {
+    heartbeat?: boolean;
+    prepareMs?: number;
+    cache?: unknown;
+    logger?: (capture: Logger) => Logger;
+    clock?: Clock;
+    driver?: SpyDriver;
+    events?: (event: JobEvent) => Promise<void>;
+  } = {},
+) {
   const application = await app(jobs);
   const driver = options.driver ?? new SpyDriver({ retryAfterSeconds, ...(options.clock ? { clock: options.clock } : {}) });
   const warned: string[] = [];
   const capture: Logger = { ...silent, warn: (message: string) => void warned.push(message), child: () => capture };
   const events: JobEvent[] = [];
   const { container } = application;
-  const runner = new SlowRunner(container, container.make(JobRegistry), async () => undefined as never, async () => (options.cache ?? { has: async () => false, put: async () => {}, lock: () => ({ get: async () => true, release: async () => {} }) }) as never);
+  const runner = new SlowRunner(
+    container,
+    container.make(JobRegistry),
+    async () => undefined as never,
+    async () =>
+      (options.cache ?? {
+        has: async () => false,
+        put: async () => {},
+        lock: () => ({ get: async () => true, release: async () => {} }),
+      }) as never,
+  );
+
   runner.prepareMs = options.prepareMs ?? 0;
   const failed = new MemoryFailedJobStore();
   const worker = new Worker({
@@ -481,15 +570,20 @@ export async function manual(retryAfterSeconds: number, options: { heartbeat?: b
     events: options.events ?? (async (event) => void events.push(event)),
   });
   const push = async (job: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-    driver.push('default', JSON.stringify({ v: 1, uuid: crypto.randomUUID(), job, data, tries: 1, backoff: [], dispatchedAt: Date.now(), ...extra }), 0);
+    driver.push(
+      'default',
+      JSON.stringify({ v: 1, uuid: crypto.randomUUID(), job, data, tries: 1, backoff: [], dispatchedAt: Date.now(), ...extra }),
+      0,
+    );
+
   return { application, driver, worker, failed, events, warned, push };
 }
 
 export async function until(done: () => boolean, ms = 5000): Promise<void> {
   const end = performance.now() + ms;
+
   while (!done()) {
     if (performance.now() > end) throw new Error('timed out waiting for the condition');
     await sleep(10);
   }
 }
-

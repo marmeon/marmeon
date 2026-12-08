@@ -1,6 +1,16 @@
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Application, ConfigError, createApplication, defineConfig, env, Logger, Redactor, resolveConfig, type Resolver } from '@marmeon/core';
+import {
+  Application,
+  ConfigError,
+  createApplication,
+  defineConfig,
+  env,
+  Logger,
+  Redactor,
+  resolveConfig,
+  type Resolver,
+} from '@marmeon/core';
 import { describe, expect, it } from 'vitest';
 import { DATABASE_STORE_DRIVERS } from '../packages/cache/src/stores/database.ts';
 import { DbQueryCommand } from '../packages/database/src/commands/db-query.ts';
@@ -40,7 +50,21 @@ interface Token {
   readonly kind: 'id' | 'str' | 'tpl' | 're' | 'num' | 'p';
   readonly text: string;
 }
-const REGEX_AFTER = new Set(['return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'throw', 'new', 'else', 'do', 'yield', 'await']);
+const REGEX_AFTER = new Set([
+  'return',
+  'typeof',
+  'case',
+  'in',
+  'of',
+  'delete',
+  'void',
+  'throw',
+  'new',
+  'else',
+  'do',
+  'yield',
+  'await',
+]);
 
 function tokenize(source: string): Token[] {
   const tokens: Token[] = [];
@@ -48,57 +72,77 @@ function tokenize(source: string): Token[] {
   let i = 0;
   const regexAllowed = () => {
     const last = tokens.at(-1);
+
     if (last === undefined) return true;
     if (last.kind === 'id') return REGEX_AFTER.has(last.text);
     if (last.kind === 'p' && last.text === ')') {
       // `if (x) /re/.test(y)`: a regular expression after the parentheses of if, while, for or with.
       let depth = 0;
+
       for (let k = tokens.length - 1; k >= 0; k--) {
         if (tokens[k]!.kind !== 'p') continue;
         if (tokens[k]!.text === ')') depth++;
         if (tokens[k]!.text === '(' && --depth === 0) return ['if', 'while', 'for', 'with'].includes(tokens[k - 1]?.text ?? '');
       }
+
       return false;
     }
+
     // `value! / 2`: a non-null assertion after a name or a closing bracket is no operator.
-    if (last.kind === 'p' && last.text === '!' && ((tokens.at(-2)?.kind === 'id' && !REGEX_AFTER.has(tokens.at(-2)!.text)) || [')', ']'].includes(tokens.at(-2)?.text ?? ''))) return false;
+    if (
+      last.kind === 'p' &&
+      last.text === '!' &&
+      ((tokens.at(-2)?.kind === 'id' && !REGEX_AFTER.has(tokens.at(-2)!.text)) || [')', ']'].includes(tokens.at(-2)?.text ?? ''))
+    )
+      return false;
     if (last.kind === 'p') return !(last.text === ']' || last.text === '}');
+
     return false;
   };
   const template = () => {
     let j = i;
+
     while (j < source.length && source[j] !== '`') {
       if (source[j] === '\\') {
         j += 2;
         continue;
       }
+
       if (source[j] === '$' && source[j + 1] === '{') {
         tokens.push({ kind: 'tpl', text: source.slice(i, j) }, { kind: 'p', text: '${' });
         braces.push('${');
         i = j + 2;
+
         return;
       }
+
       j++;
     }
+
     tokens.push({ kind: 'tpl', text: source.slice(i, j) });
     i = j + 1;
   };
+
   while (i < source.length) {
     const c = source[i]!;
     const next = source[i + 1];
+
     if (/\s/.test(c)) {
       i++;
     } else if (c === '/' && next === '/') {
       while (i < source.length && source[i] !== '\n') i++;
     } else if (c === '/' && next === '*') {
       const end = source.indexOf('*/', i + 2);
+
       i = end === -1 ? source.length : end + 2;
     } else if (c === "'" || c === '"') {
       let j = i + 1;
+
       while (j < source.length && source[j] !== c) {
         if (source[j] === '\n') throw new Error(`the scan found a string that runs over a line end: ${source.slice(i, i + 40)}`);
         j += source[j] === '\\' ? 2 : 1;
       }
+
       tokens.push({ kind: 'str', text: source.slice(i + 1, j) });
       i = j + 1;
     } else if (c === '`') {
@@ -107,23 +151,27 @@ function tokenize(source: string): Token[] {
     } else if (c === '/' && regexAllowed()) {
       let j = i + 1;
       let inClass = false;
+
       while (j < source.length && (source[j] !== '/' || inClass)) {
         if (source[j] === '\\') j++;
         else if (source[j] === '[') inClass = true;
         else if (source[j] === ']') inClass = false;
         j++;
       }
+
       j++;
       while (/[a-z]/.test(source[j] ?? '')) j++;
       tokens.push({ kind: 're', text: source.slice(i, j) });
       i = j;
     } else if (/[A-Za-z_$#]/.test(c)) {
       let j = i + 1;
+
       while (/[\w$]/.test(source[j] ?? '')) j++;
       tokens.push({ kind: 'id', text: source.slice(i, j) });
       i = j;
     } else if (/\d/.test(c)) {
       let j = i + 1;
+
       while (/[\w.]/.test(source[j] ?? '')) j++;
       tokens.push({ kind: 'num', text: source.slice(i, j) });
       i = j;
@@ -135,19 +183,24 @@ function tokenize(source: string): Token[] {
         template();
         continue;
       }
+
       tokens.push({ kind: 'p', text: c });
       i++;
     }
   }
+
   return tokens;
 }
 
 const CLOSER: Record<string, string> = { '(': ')', '[': ']', '{': '}', '${': '}' };
+
 /** The index of the token that closes the bracket at `open`, or -1 when the brackets do not balance. */
 function closing(tokens: readonly Token[], open: number): number {
   const stack: string[] = [];
+
   for (let k = open; k < tokens.length; k++) {
     const token = tokens[k]!;
+
     if (token.kind !== 'p') continue;
     if (token.text in CLOSER) stack.push(CLOSER[token.text]!);
     else if (token.text === ')' || token.text === ']' || token.text === '}') {
@@ -155,8 +208,10 @@ function closing(tokens: readonly Token[], open: number): number {
       if (stack.length === 0) return k;
     }
   }
+
   return -1;
 }
+
 const spelled = (token: Token) => (token.kind === 'str' ? `'${token.text}'` : token.text);
 const isDriverWord = (token: Token) => (token.kind === 'str' || token.kind === 'tpl') && ALL.includes(token.text);
 
@@ -175,28 +230,40 @@ interface Scan {
 
 function scan(source: string): Scan {
   const tokens = tokenize(source);
-  const found: Scan = { calls: [], mentions: [], lists: [], refusals: { unsupported: 0, d29: 0, q9: 0 }, words: tokens.filter((t) => t.kind === 'id' || t.kind === 'str').map((t) => t.text) };
+  const found: Scan = {
+    calls: [],
+    mentions: [],
+    lists: [],
+    refusals: { unsupported: 0, d29: 0, q9: 0 },
+    words: tokens.filter((t) => t.kind === 'id' || t.kind === 'str').map((t) => t.text),
+  };
   const refusals = found.refusals as { unsupported: number; d29: number; q9: number };
+
   tokens.forEach((token, k) => {
     const before = tokens[k - 1];
     const after = tokens[k + 1];
+
     if (token.kind === 'id' && token.text === 'requireDriver') {
       if (after?.text === '(') {
         const end = closing(tokens, k + 1);
         const args: Token[][] = [[]];
         let depth = 0;
+
         for (let m = k + 2; m < end; m++) {
           const part = tokens[m]!;
+
           if (part.kind === 'p' && part.text in CLOSER) depth++;
           if (part.kind === 'p' && (part.text === ')' || part.text === ']' || part.text === '}')) depth--;
           if (part.kind === 'p' && part.text === ',' && depth === 0) args.push([]);
           else args.at(-1)!.push(part);
         }
+
         found.calls.push((args[1] ?? []).map(spelled).join(' '));
       } else {
         found.mentions.push(before?.text === 'function' ? 'definition' : after?.text === 'as' ? 'renamed' : 'name');
       }
     }
+
     if (token.kind === 'id' && token.text === 'UnsupportedDriverError' && before?.text === 'new') refusals.unsupported++;
     const code =
       token.kind === 'id' && token.text === 'withCode' && after?.text === '(' && tokens[k + 2]?.kind === 'str'
@@ -206,24 +273,33 @@ function scan(source: string): Scan {
           : (token.kind === 'str' || token.kind === 'tpl') && /\[marmeon:(?:D29|Q9)\]/.test(token.text)
             ? /\[marmeon:(D29|Q9)\]/.exec(token.text)![1]
             : undefined;
+
     if (code === 'D29') refusals.d29++;
     if (code === 'Q9') refusals.q9++;
     if (token.kind === 'str' && token.text === 'requireDriver') found.mentions.push('string');
     if (token.kind === 'p' && token.text === '[') {
       const end = closing(tokens, k);
+
       if (end === -1) {
         found.lists.push('unbalanced');
+
         return;
       }
+
       const own: Token[] = [];
+
       for (let m = k + 1; m < end; m++) {
         const part = tokens[m]!;
+
         if (part.kind === 'p' && part.text in CLOSER) m = closing(tokens, m);
         else own.push(part);
       }
-      if (new Set(own.filter(isDriverWord).map((part) => part.text)).size >= 2) found.lists.push(`[${own.map(spelled).join(' ')}]`);
+
+      if (new Set(own.filter(isDriverWord).map((part) => part.text)).size >= 2)
+        found.lists.push(`[${own.map(spelled).join(' ')}]`);
     }
   });
+
   return found;
 }
 
@@ -232,7 +308,8 @@ const SOURCES = globSync('packages/*/src/**/*.ts', { cwd: root, exclude: (name) 
   .filter((path) => !/\.(?:test|type-test)\.ts$/.test(path) && !/\/(?:__fixtures__|test-helpers)\//.test(path))
   .sort();
 const scans = new Map(SOURCES.map((path) => [path, scan(text(path))]));
-const where = <T>(pick: (found: Scan) => T, keep: (value: T) => boolean) => Object.fromEntries([...scans].map(([path, found]) => [path, pick(found)] as const).filter(([, value]) => keep(value)));
+const where = <T>(pick: (found: Scan) => T, keep: (value: T) => boolean) =>
+  Object.fromEntries([...scans].map(([path, found]) => [path, pick(found)] as const).filter(([, value]) => keep(value)));
 
 interface Feature {
   /** The constant the feature's `requireDriver` calls check against. */
@@ -255,7 +332,12 @@ const FEATURES: Readonly<Record<string, Feature>> = {
     constant: 'DATABASE_STORE_DRIVERS',
     declaredIn: 'packages/cache/src/stores/database.ts',
     drivers: DATABASE_STORE_DRIVERS,
-    store: ['packages/cache/src/provider-mysql.test.ts', 'packages/cache/src/stores/stores.test.ts', 'packages/cache/src/stores/mysql.test.ts', 'packages/cache/src/stores/atomic.test.ts'],
+    store: [
+      'packages/cache/src/provider-mysql.test.ts',
+      'packages/cache/src/stores/stores.test.ts',
+      'packages/cache/src/stores/mysql.test.ts',
+      'packages/cache/src/stores/atomic.test.ts',
+    ],
     migration: ['packages/cache/src/stores/mysql.test.ts'],
     shape: { source: 'packages/cache/src/stores/database.ts', test: 'packages/cache/src/stores/mysql-shape.test.ts' },
     docs: { page: 'docs/cache.md', anchor: 'mysql' },
@@ -264,7 +346,12 @@ const FEATURES: Readonly<Record<string, Feature>> = {
     constant: 'DATABASE_SESSION_DRIVERS',
     declaredIn: 'packages/session/src/stores/database.ts',
     drivers: DATABASE_SESSION_DRIVERS,
-    store: ['packages/session/src/provider-mysql.test.ts', 'packages/session/src/stores/stores.test.ts', 'packages/session/src/stores/mysql.test.ts', 'packages/session/src/stores/processes.test.ts'],
+    store: [
+      'packages/session/src/provider-mysql.test.ts',
+      'packages/session/src/stores/stores.test.ts',
+      'packages/session/src/stores/mysql.test.ts',
+      'packages/session/src/stores/processes.test.ts',
+    ],
     migration: ['packages/session/src/stores/mysql.test.ts'],
     shape: { source: 'packages/session/src/stores/database.ts', test: 'packages/session/src/stores/mysql-shape.test.ts' },
     docs: { page: 'docs/session.md', anchor: 'the-database-driver' },
@@ -290,7 +377,11 @@ const FEATURES: Readonly<Record<string, Feature>> = {
     constant: 'DATABASE_LIVE_DRIVERS',
     declaredIn: 'packages/live/src/database.ts',
     drivers: DATABASE_LIVE_DRIVERS,
-    store: ['packages/live/src/provider-mysql.test.ts', 'packages/live/src/database.test.ts', 'packages/live/src/database-provider.test.ts'],
+    store: [
+      'packages/live/src/provider-mysql.test.ts',
+      'packages/live/src/database.test.ts',
+      'packages/live/src/database-provider.test.ts',
+    ],
     migration: ['packages/live/src/database.test.ts'],
     shape: { source: 'packages/live/src/table-check.ts', test: 'packages/live/src/database.test.ts' },
     docs: { page: 'docs/realtime.md', anchor: 'mysql' },
@@ -299,7 +390,12 @@ const FEATURES: Readonly<Record<string, Feature>> = {
     constant: 'AUTH_STORE_DRIVERS',
     declaredIn: 'packages/auth/src/store-drivers.ts',
     drivers: AUTH_STORE_DRIVERS,
-    store: ['packages/auth/src/mysql-stores.test.ts', 'packages/auth/src/mysql-claims.test.ts', 'packages/auth/src/sign-ins.test.ts', 'packages/auth/src/tokens.test.ts'],
+    store: [
+      'packages/auth/src/mysql-stores.test.ts',
+      'packages/auth/src/mysql-claims.test.ts',
+      'packages/auth/src/sign-ins.test.ts',
+      'packages/auth/src/tokens.test.ts',
+    ],
     migration: ['packages/auth/src/mysql-migrations.test.ts', 'packages/auth/src/kit-migrations.test.ts'],
     docs: { page: 'docs/authentication.md', anchor: 'mysql' },
   },
@@ -317,7 +413,12 @@ const FEATURES: Readonly<Record<string, Feature>> = {
     constant: 'UPLOAD_DRIVERS',
     declaredIn: 'packages/storage/src/uploads/service.ts',
     drivers: UPLOAD_DRIVERS,
-    store: ['packages/storage/src/uploads-provider-mysql.test.ts', 'packages/storage/src/uploads-store.test.ts', 'packages/storage/src/uploads-mysql.test.ts', 'packages/storage/src/uploads-prune.test.ts'],
+    store: [
+      'packages/storage/src/uploads-provider-mysql.test.ts',
+      'packages/storage/src/uploads-store.test.ts',
+      'packages/storage/src/uploads-mysql.test.ts',
+      'packages/storage/src/uploads-prune.test.ts',
+    ],
     migration: ['packages/storage/src/uploads-mysql.test.ts'],
     shape: { source: 'packages/storage/src/uploads/service.ts', test: 'packages/storage/src/uploads-mysql.test.ts' },
     docs: { page: 'docs/storage.md', anchor: 'mysql' },
@@ -325,10 +426,23 @@ const FEATURES: Readonly<Record<string, Feature>> = {
 };
 
 /** What a package does without a list of drivers of its own, and the tests that run it on MySQL. */
-const WITHOUT_LIST: Readonly<Record<string, { readonly why: string; readonly proofs: readonly string[]; readonly docs: { readonly page: string; readonly anchor: string } }>> = {
+const WITHOUT_LIST: Readonly<
+  Record<
+    string,
+    {
+      readonly why: string;
+      readonly proofs: readonly string[];
+      readonly docs: { readonly page: string; readonly anchor: string };
+    }
+  >
+> = {
   'social accounts (oauth)': {
     why: 'a repository on the connection; no SQL of its own per driver',
-    proofs: ['packages/oauth/src/accounts/store.test.ts', 'packages/oauth/src/accounts/stub-migration.test.ts', 'packages/oauth/src/accounts/social-accounts.test.ts'],
+    proofs: [
+      'packages/oauth/src/accounts/store.test.ts',
+      'packages/oauth/src/accounts/stub-migration.test.ts',
+      'packages/oauth/src/accounts/social-accounts.test.ts',
+    ],
     docs: { page: 'docs/oauth.md', anchor: 'mysql' },
   },
   'search rebuild (search)': {
@@ -343,16 +457,25 @@ const WITHOUT_LIST: Readonly<Record<string, { readonly why: string; readonly pro
   },
 };
 
-const slug = (heading: string) => heading.toLowerCase().replace(/`/g, '').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
+const slug = (heading: string) =>
+  heading
+    .toLowerCase()
+    .replace(/`/g, '')
+    .replace(/[^\w\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-');
+
 /** The text of the section a heading opens, up to the next heading of the same or a higher level. */
 function section(page: string, anchor: string): string | undefined {
   const lines = text(page).split('\n');
   let inFence = false;
   let start = -1;
   let level = 0;
+
   for (let k = 0; k < lines.length; k++) {
     if (lines[k]!.startsWith('```')) inFence = !inFence;
     const heading = inFence ? null : /^(#{1,6}) (.*)$/.exec(lines[k]!);
+
     if (!heading) continue;
     if (start !== -1 && heading[1]!.length <= level) return lines.slice(start, k).join('\n');
     if (start === -1 && slug(heading[2]!) === anchor) {
@@ -360,32 +483,60 @@ function section(page: string, anchor: string): string | undefined {
       level = heading[1]!.length;
     }
   }
+
   return start === -1 ? undefined : lines.slice(start).join('\n');
 }
 
 /** Whether the code reads the variable of the MySQL URL (by its name, or in the parts the fixtures spell it in) and has something of its own named for MySQL: a `'mysql'` kind, a `freshMysql`. */
 function readsMysqlUrl(source: string): boolean {
   const tokens = tokenize(source);
-  const named = tokens.some((token) => (token.kind === 'id' || token.kind === 'str') && /mysql/i.test(token.text) && token.text !== MYSQL_VARIABLE && token.text !== 'MYSQL_URL');
-  return named && tokens.some((token, k) => (token.kind === 'id' && token.text === MYSQL_VARIABLE) || (token.kind === 'tpl' && token.text.endsWith('MARMEON_TEST_') && tokens[k + 1]?.text === '${' && tokens[k + 2]?.text === 'MYSQL_URL'));
+  const named = tokens.some(
+    (token) =>
+      (token.kind === 'id' || token.kind === 'str') &&
+      /mysql/i.test(token.text) &&
+      token.text !== MYSQL_VARIABLE &&
+      token.text !== 'MYSQL_URL',
+  );
+
+  return (
+    named &&
+    tokens.some(
+      (token, k) =>
+        (token.kind === 'id' && token.text === MYSQL_VARIABLE) ||
+        (token.kind === 'tpl' &&
+          token.text.endsWith('MARMEON_TEST_') &&
+          tokens[k + 1]?.text === '${' &&
+          tokens[k + 2]?.text === 'MYSQL_URL'),
+    )
+  );
 }
+
 /** The files a file imports by a relative path (one that exists), and so the files its tests may take MySQL from. */
 function imported(file: string): string[] {
   const dir = join(root, file, '..');
   const paths = new Set<string>();
   const tokens = tokenize(text(file));
+
   tokens.forEach((token, k) => {
-    if (token.kind === 'str' && token.text.startsWith('.') && (tokens[k - 1]?.text === 'from' || tokens[k - 1]?.text === '(' || tokens[k - 1]?.text === 'import')) {
+    if (
+      token.kind === 'str' &&
+      token.text.startsWith('.') &&
+      (tokens[k - 1]?.text === 'from' || tokens[k - 1]?.text === '(' || tokens[k - 1]?.text === 'import')
+    ) {
       const resolved = join(dir, token.text.replace(/\.js$/, '.ts'));
+
       if (existsSync(resolved) && resolved.endsWith('.ts')) paths.add(resolved.slice(root.length + 1));
     }
   });
+
   return [...paths];
 }
+
 /** Whether the file or a file it imports (down to three levels) reads the MySQL URL. */
 function reachesUrl(file: string, depth = 3, seen = new Set<string>()): boolean {
   if (seen.has(file)) return false;
   seen.add(file);
+
   return readsMysqlUrl(text(file)) || (depth > 0 && imported(file).some((path) => reachesUrl(path, depth - 1, seen)));
 }
 
@@ -396,11 +547,18 @@ function runsOnMysql(file: string): { selected: boolean; reaches: boolean } {
 
 describe('the capability matrix: the drivers each feature runs on', () => {
   it('reads sqlite, pgsql and mysql, in this order, from the constant of each feature', () => {
-    expect(Object.fromEntries(Object.entries(FEATURES).map(([name, feature]) => [name, [...feature.drivers]]))).toEqual(Object.fromEntries(Object.keys(FEATURES).map((name) => [name, ALL])));
+    expect(Object.fromEntries(Object.entries(FEATURES).map(([name, feature]) => [name, [...feature.drivers]]))).toEqual(
+      Object.fromEntries(Object.keys(FEATURES).map((name) => [name, ALL])),
+    );
   });
 
   it('knows every list of drivers in the source of a package, as the source writes it', () => {
-    expect(where((found) => found.lists, (lists) => lists.length > 0)).toEqual({
+    expect(
+      where(
+        (found) => found.lists,
+        (lists) => lists.length > 0,
+      ),
+    ).toEqual({
       ...Object.fromEntries(Object.values(FEATURES).map((feature) => [feature.declaredIn, ["['sqlite' , 'pgsql' , 'mysql']"]])),
       // The test app's database: the constant is private to its package.
       'packages/testing/src/database.ts': ["['sqlite' , 'pgsql' , 'mysql']"],
@@ -412,7 +570,12 @@ describe('the capability matrix: the drivers each feature runs on', () => {
   });
 
   it('knows every call of requireDriver, one entry per call, and every other mention of the name', () => {
-    expect(where((found) => found.calls, (calls) => calls.length > 0)).toEqual({
+    expect(
+      where(
+        (found) => found.calls,
+        (calls) => calls.length > 0,
+      ),
+    ).toEqual({
       'packages/auth/src/define-guard.ts': ['AUTH_STORE_DRIVERS'],
       'packages/auth/src/passkeys/provider.ts': ['AUTH_STORE_DRIVERS'],
       'packages/auth/src/store-drivers.ts': ['AUTH_STORE_DRIVERS'],
@@ -429,7 +592,12 @@ describe('the capability matrix: the drivers each feature runs on', () => {
       'packages/storage/src/index.ts': ['UPLOAD_DRIVERS'],
       'packages/testing/src/database.ts': ['TEST_DATABASE_DRIVERS', 'TEST_DATABASE_DRIVERS'],
     });
-    expect(where((found) => found.mentions, (mentions) => mentions.length > 0)).toEqual({
+    expect(
+      where(
+        (found) => found.mentions,
+        (mentions) => mentions.length > 0,
+      ),
+    ).toEqual({
       // Imports and destructurings of the name, and the one definition; the queue's connection also carries it as a member.
       'packages/auth/src/define-guard.ts': ['name'],
       'packages/auth/src/passkeys/provider.ts': ['name'],
@@ -462,34 +630,68 @@ describe('the capability matrix: the drivers each feature runs on', () => {
 describe('the capability matrix: the proof of each feature on MySQL', () => {
   const proofsOf = (feature: Feature) => [...feature.store, ...feature.migration, ...(feature.shape ? [feature.shape.test] : [])];
 
-  it.each(Object.entries(FEATURES))('%s: its tests are selected for test:mysql and read the URL; the docs have the paragraph', (_name, feature) => {
-    for (const file of proofsOf(feature)) {
-      expect(existsSync(join(root, file)), `${file} exists`).toBe(true);
-      expect(runsOnMysql(file), file).toEqual({ selected: true, reaches: true });
-    }
-    expect(feature.store.length).toBeGreaterThan(0);
-    expect(feature.migration.length).toBeGreaterThan(0);
-    if (feature.shape) expect(scans.get(feature.shape.source)?.words, `${feature.shape.source} calls requireMysqlTables`).toContain('requireMysqlTables');
-    const paragraph = section(feature.docs.page, feature.docs.anchor);
-    expect(paragraph, `${feature.docs.page} has the heading #${feature.docs.anchor}`).toBeDefined();
-    expect(/cannot be selected yet/.test(paragraph!), `${feature.docs.page}#${feature.docs.anchor} still says that MySQL cannot be selected`).toBe(false);
-    expect(paragraph!.includes('Select MySQL with `DB_DRIVER=mysql`'), `${feature.docs.page}#${feature.docs.anchor} says how to select MySQL`).toBe(true);
-    expect(paragraph!.includes('database.md#mysql'), `${feature.docs.page}#${feature.docs.anchor} links database.md#mysql`).toBe(true);
-  });
+  it.each(Object.entries(FEATURES))(
+    '%s: its tests are selected for test:mysql and read the URL; the docs have the paragraph',
+    (_name, feature) => {
+      for (const file of proofsOf(feature)) {
+        expect(existsSync(join(root, file)), `${file} exists`).toBe(true);
+        expect(runsOnMysql(file), file).toEqual({ selected: true, reaches: true });
+      }
 
-  it.each(Object.entries(WITHOUT_LIST))('%s: no list of drivers; its tests are selected for test:mysql and read the URL', (_name, feature) => {
-    for (const file of feature.proofs) {
-      expect(existsSync(join(root, file)), `${file} exists`).toBe(true);
-      expect(runsOnMysql(file), file).toEqual({ selected: true, reaches: true });
-    }
-    const paragraph = section(feature.docs.page, feature.docs.anchor);
-    expect(paragraph, `${feature.docs.page} has the heading #${feature.docs.anchor}`).toBeDefined();
-    expect(/cannot be selected yet/.test(paragraph!), `${feature.docs.page}#${feature.docs.anchor} still says that MySQL cannot be selected`).toBe(false);
-    expect(paragraph!.includes('database.md#mysql'), `${feature.docs.page}#${feature.docs.anchor} links database.md#mysql`).toBe(true);
-  });
+      expect(feature.store.length).toBeGreaterThan(0);
+      expect(feature.migration.length).toBeGreaterThan(0);
+      if (feature.shape)
+        expect(scans.get(feature.shape.source)?.words, `${feature.shape.source} calls requireMysqlTables`).toContain(
+          'requireMysqlTables',
+        );
+      const paragraph = section(feature.docs.page, feature.docs.anchor);
+
+      expect(paragraph, `${feature.docs.page} has the heading #${feature.docs.anchor}`).toBeDefined();
+      expect(
+        /cannot be selected yet/.test(paragraph!),
+        `${feature.docs.page}#${feature.docs.anchor} still says that MySQL cannot be selected`,
+      ).toBe(false);
+      expect(
+        paragraph!.includes('Select MySQL with `DB_DRIVER=mysql`'),
+        `${feature.docs.page}#${feature.docs.anchor} says how to select MySQL`,
+      ).toBe(true);
+      expect(
+        paragraph!.includes('database.md#mysql'),
+        `${feature.docs.page}#${feature.docs.anchor} links database.md#mysql`,
+      ).toBe(true);
+    },
+  );
+
+  it.each(Object.entries(WITHOUT_LIST))(
+    '%s: no list of drivers; its tests are selected for test:mysql and read the URL',
+    (_name, feature) => {
+      for (const file of feature.proofs) {
+        expect(existsSync(join(root, file)), `${file} exists`).toBe(true);
+        expect(runsOnMysql(file), file).toEqual({ selected: true, reaches: true });
+      }
+
+      const paragraph = section(feature.docs.page, feature.docs.anchor);
+
+      expect(paragraph, `${feature.docs.page} has the heading #${feature.docs.anchor}`).toBeDefined();
+      expect(
+        /cannot be selected yet/.test(paragraph!),
+        `${feature.docs.page}#${feature.docs.anchor} still says that MySQL cannot be selected`,
+      ).toBe(false);
+      expect(
+        paragraph!.includes('database.md#mysql'),
+        `${feature.docs.page}#${feature.docs.anchor} links database.md#mysql`,
+      ).toBe(true);
+    },
+  );
 
   it('knows every package that owns tables and checks their shape on MySQL', () => {
-    const owners = Object.keys(where((found) => found.words.includes('requireMysqlTables') ? 1 : 0, (count) => count > 0)).filter((path) => !path.startsWith('packages/database/'));
+    const owners = Object.keys(
+      where(
+        (found) => (found.words.includes('requireMysqlTables') ? 1 : 0),
+        (count) => count > 0,
+      ),
+    ).filter((path) => !path.startsWith('packages/database/'));
+
     expect(owners).toEqual([
       'packages/cache/src/stores/database.ts',
       'packages/live/src/database.ts',
@@ -507,7 +709,10 @@ describe('the capability matrix: the places that refuse a driver', () => {
   const url = 'mysql://app:hunter2x@127.0.0.1:1/app';
 
   it('names every `new UnsupportedDriverError(` and every D29 and Q9 code of the source, by file', () => {
-    const sites = where((found) => found.refusals, (refusals) => refusals.unsupported + refusals.d29 + refusals.q9 > 0);
+    const sites = where(
+      (found) => found.refusals,
+      (refusals) => refusals.unsupported + refusals.d29 + refusals.q9 > 0,
+    );
     // Refusals of a whole driver: an unknown one at the door, the feature checks, the one-statement tools.
     const driver = {
       'packages/database/src/config.ts': { unsupported: 1, d29: 1, q9: 0 }, // defineConnection: a driver that is none of sqlite, pgsql and mysql
@@ -537,18 +742,26 @@ describe('the capability matrix: the places that refuse a driver', () => {
         'packages/search/src/search.ts',
       ].map((path) => [path, { unsupported: 0, d29: 0, q9: 1 }]),
     );
+
     expect(sites).toEqual({ ...driver, ...statement, ...setup });
   });
 
   it('stops the start of SEARCH_DRIVER=database on a MySQL default connection with Q9', async () => {
     const connections = new Connections({ connections: { default: { driver: 'mysql', url } }, root: '/', logger: silent });
+
     try {
       const container = { make: () => connections } as unknown as Resolver;
       const driver = databaseDriver({ name: 'database', container, logger: silent } satisfies SearchDriverContext);
       const app = { container: { make: () => ({ require: () => {} }) } } as unknown as Application;
-      const error = await driver.boot!(app).then(() => undefined, (caught: unknown) => caught as Error);
+      const error = await driver.boot!(app).then(
+        () => undefined,
+        (caught: unknown) => caught as Error,
+      );
+
       expect(error).toBeInstanceOf(SearchSetupError);
-      expect(error!.message).toBe('[marmeon:Q9] SEARCH_DRIVER=database does not run on MySQL, and the default database connection is a MySQL one.');
+      expect(error!.message).toBe(
+        '[marmeon:Q9] SEARCH_DRIVER=database does not run on MySQL, and the default database connection is a MySQL one.',
+      );
     } finally {
       await connections.destroy();
     }
@@ -558,11 +771,26 @@ describe('the capability matrix: the places that refuse a driver', () => {
     const untouched = () => {
       throw new Error('nothing may be read or opened');
     };
-    const connections = { options: () => ({ driver: 'mysql', url }), get: untouched, infrastructure: untouched, sqliteFile: untouched } as unknown as Connections;
-    const migrator = { readProjection: untouched, ranProjection: untouched, undescribedColumns: untouched } as unknown as Migrator;
+    const connections = {
+      options: () => ({ driver: 'mysql', url }),
+      get: untouched,
+      infrastructure: untouched,
+      sqliteFile: untouched,
+    } as unknown as Connections;
+    const migrator = {
+      readProjection: untouched,
+      ranProjection: untouched,
+      undescribedColumns: untouched,
+    } as unknown as Migrator;
     const errors: string[] = [];
     const output = { error: (line: string) => errors.push(line), line() {}, success() {}, warn() {} };
-    const code = await new DbQueryCommand(connections, migrator, new Redactor()).handle({ args: ['select 1'], options: {}, output, root: '/' } as never);
+    const code = await new DbQueryCommand(connections, migrator, new Redactor()).handle({
+      args: ['select 1'],
+      options: {},
+      output,
+      root: '/',
+    } as never);
+
     expect(code).toBe(3);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain(MYSQL_QUERY_REFUSAL);
@@ -572,44 +800,90 @@ describe('the capability matrix: the places that refuse a driver', () => {
 
   it('refuses a MySQL connection in readOnlyQuery() with D29, the function the MCP query shares', async () => {
     const connections = { options: () => ({ driver: 'mysql', url }), sqliteFile: () => undefined } as unknown as Connections;
-    const result = await readOnlyQuery(connections, 'default', 'select 1', { limit: 10, secrets: new Map(), redact: (value) => value, timeoutMs: 1000 });
+    const result = await readOnlyQuery(connections, 'default', 'select 1', {
+      limit: 10,
+      secrets: new Map(),
+      redact: (value) => value,
+      timeoutMs: 1000,
+    });
+
     expect(result.ok ? undefined : result.error).toEqual({ kind: 'refused', message: MYSQL_QUERY_REFUSAL });
   });
 
   it('opens the door of an app: DB_DRIVER=mysql with a database, a definition that names mysql and an overridden default boot', async () => {
     const boot = (config: unknown[], environment: Record<string, string>, override?: (container: never) => void) =>
-      createApplication({ root: tempDir('marmeon-mysql-capability-'), discover: false, providers: [DatabaseServiceProvider], config: config as never }, { env: environment, override: (container) => { container.instance(Logger, silent); override?.(container as never); } });
+      createApplication(
+        {
+          root: tempDir('marmeon-mysql-capability-'),
+          discover: false,
+          providers: [DatabaseServiceProvider],
+          config: config as never,
+        },
+        {
+          env: environment,
+          override: (container) => {
+            container.instance(Logger, silent);
+            override?.(container as never);
+          },
+        },
+      );
     const sqlite = { DB_DRIVER: 'sqlite', DB_DATABASE: ':memory:' };
 
     const resolved = await resolveConfig([DatabaseConfig], { DB_DRIVER: 'mysql', DB_DATABASE: 'app' });
+
     expect(resolved.get(DatabaseConfig)).toMatchObject({ default: { driver: 'mysql', url: 'mysql://root@127.0.0.1:3306/app' } });
     const byEnv = await boot([], { DB_DRIVER: 'mysql', DB_DATABASE: 'app', DB_USERNAME: 'app' });
-    expect(byEnv.container.make(Connections).options('default')).toMatchObject({ driver: 'mysql', url: 'mysql://app@127.0.0.1:3306/app' });
+
+    expect(byEnv.container.make(Connections).options('default')).toMatchObject({
+      driver: 'mysql',
+      url: 'mysql://app@127.0.0.1:3306/app',
+    });
     await byEnv.shutdown?.();
 
     // Without a database name the start fails, and it names the variable.
-    const noDatabase = await resolveConfig([DatabaseConfig], { DB_DRIVER: 'mysql' }).then(() => undefined, (caught: unknown) => caught);
+    const noDatabase = await resolveConfig([DatabaseConfig], { DB_DRIVER: 'mysql' }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
     expect(noDatabase).toBeInstanceOf(ConfigError);
     expect((noDatabase as Error).message).toContain('DB_DATABASE');
 
     const definition = defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'mysql', url }) });
+
     expect(definition.resolve({})).toEqual({ driver: 'mysql', url });
-    const named = await boot([{ ...defineConfig('database.analytics', { env: env({}), resolve: () => ({ driver: 'mysql', url }) }), connection: 'analytics' }], sqlite);
+    const named = await boot(
+      [
+        {
+          ...defineConfig('database.analytics', { env: env({}), resolve: () => ({ driver: 'mysql', url }) }),
+          connection: 'analytics',
+        },
+      ],
+      sqlite,
+    );
+
     expect(named.container.make(Connections).options('analytics')).toEqual({ driver: 'mysql', url });
     await named.shutdown?.();
 
-    const byDefault = await boot([], sqlite, (container: any) => container.instance(DatabaseConfig, { default: { driver: 'mysql', url } }));
+    const byDefault = await boot([], sqlite, (container: any) =>
+      container.instance(DatabaseConfig, { default: { driver: 'mysql', url } }),
+    );
+
     expect(byDefault.container.make(Connections).options('default')).toEqual({ driver: 'mysql', url });
     await byDefault.shutdown?.();
 
     // A driver that is none of the three is still refused, with D29.
     const unknown = defineConnection('reporting', { env: env({}), resolve: () => ({ driver: 'mariadb' as never, url }) });
+
     expect(() => unknown.resolve({})).toThrow(UnsupportedDriverError);
-    expect(() => unknown.resolve({})).toThrow(/^\[marmeon:D29\] The connection "reporting" names the driver "mariadb"; use sqlite, pgsql or mysql\./);
+    expect(() => unknown.resolve({})).toThrow(
+      /^\[marmeon:D29\] The connection "reporting" names the driver "mariadb"; use sqlite, pgsql or mysql\./,
+    );
   });
 
   it('takes a MySQL connection in a Connections built directly: that is the way the tests reach it', async () => {
     const direct = new Connections({ connections: { default: { driver: 'mysql', url } }, root: '/', logger: silent });
+
     try {
       expect(direct.options('default').driver).toBe('mysql');
     } finally {

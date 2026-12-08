@@ -19,12 +19,18 @@ export default function Errors({ kinds, recent }: PageProps<ShowErrorsLabControl
             <a href={`/lab/errors/${kind}`} data-kind={kind}>
               {label}
             </a>{' '}
-            · <Link href={`/lab/errors/${kind}`} data-visit={kind}>as a visit</Link>
+            ·{' '}
+            <Link href={`/lab/errors/${kind}`} data-visit={kind}>
+              as a visit
+            </Link>
           </li>
         ))}
       </ul>
       <h2>Reported errors</h2>
-      <p>The last server errors, failed jobs, failed scheduled tasks and failed commands as an error reporter gets them: masked, newest first.</p>
+      <p>
+        The last server errors, failed jobs, failed scheduled tasks and failed commands as an error reporter gets them: masked,
+        newest first.
+      </p>
       <ul data-recent-errors>
         {recent.map((report, index) => (
           <li key={index}>

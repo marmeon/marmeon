@@ -7,12 +7,17 @@ import type { MigrationFile } from './files.ts';
 
 // Making the record of migrations is logged beside the statements the stub connections see, to show where it happens in the order.
 const state = vi.hoisted(() => ({ log: [] as string[] }));
+
 vi.mock('../migration-state.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../migration-state.ts')>()),
   createMigrationsTable: async () => void state.log.push('create record'),
 }));
 
-const file: MigrationFile = { name: '2026_05_01_000000_create_things_table', module: 'things', path: '/app/modules/things/migrations/2026_05_01_000000_create_things_table.ts' };
+const file: MigrationFile = {
+  name: '2026_05_01_000000_create_things_table',
+  module: 'things',
+  path: '/app/modules/things/migrations/2026_05_01_000000_create_things_table.ts',
+};
 const rows: PlanStep = { kind: 'data', run: async () => undefined };
 const ddl: PlanStep = { kind: 'drop', table: 'things', ifExists: true };
 const rawOnMysql: PlanStep = { kind: 'raw', statements: { mysql: sql`select 1` } };
@@ -23,12 +28,14 @@ function contextOf(driver: Driver, options: { found?: boolean; reads?: Error } =
   const touched: string[] = [];
   const stub = (name: string) => {
     touched.push(name);
+
     return {
       selectFrom: () => ({
         select: () => ({
           where: () => ({
             executeTakeFirst: async () => {
               if (options.reads) throw options.reads;
+
               return options.found ? { name: file.name } : undefined;
             },
           }),
@@ -37,7 +44,14 @@ function contextOf(driver: Driver, options: { found?: boolean; reads?: Error } =
       deleteFrom: () => ({ where: () => ({ execute: async () => void touched.push('delete') }) }),
     } as unknown as Kysely<any>;
   };
-  const context: ApplyContext = { driver: () => driver, db: () => stub('db'), books: () => stub('books'), owner: () => 'ci-1:1', heartbeat: async () => undefined };
+  const context: ApplyContext = {
+    driver: () => driver,
+    db: () => stub('db'),
+    books: () => stub('books'),
+    owner: () => 'ci-1:1',
+    heartbeat: async () => undefined,
+  };
+
   return { context, touched };
 }
 
@@ -57,6 +71,7 @@ describe('markerOf', () => {
   it('has no write on a driver that rolls DDL back, and clear and stays leave the database alone', async () => {
     const { context, touched } = contextOf('pgsql');
     const marker = markerOf(context, file, 'default', 'up', 1, [ddl]);
+
     expect(marker.write).toBeUndefined();
     await marker.clear(context.db('default'));
     expect(await marker.stays()).toBe(false);
@@ -66,11 +81,14 @@ describe('markerOf', () => {
 
   it('has no write on MySQL for a plan that sends it no statement', async () => {
     const { context, touched } = contextOf('mysql');
+
     for (const plan of [[], [rawNotOnMysql]]) {
       const marker = markerOf(context, file, 'default', 'up', 1, plan);
+
       expect(marker.write).toBeUndefined();
       expect(await marker.stays()).toBe(false);
     }
+
     expect(touched).toEqual([]);
   });
 
@@ -82,7 +100,10 @@ describe('markerOf', () => {
     const { context } = contextOf('mysql', { reads: new Error('connection lost') });
     const marker = markerOf(context, file, 'default', 'up', 1, [ddl]);
     const written: unknown[] = [];
-    const on = { insertInto: () => ({ values: () => ({ execute: async () => void written.push(1) }) }) } as unknown as Kysely<any>;
+    const on = {
+      insertInto: () => ({ values: () => ({ execute: async () => void written.push(1) }) }),
+    } as unknown as Kysely<any>;
+
     await marker.write!(on);
     expect(written).toEqual([1]);
     expect(await marker.stays()).toBe(true);
@@ -90,13 +111,28 @@ describe('markerOf', () => {
 
   it('says the row stays when the read of it fails because the connection cannot be had', async () => {
     const { context } = contextOf('mysql');
-    const marker = markerOf({ ...context, books: () => { throw new Error('no connection'); } }, file, 'default', 'up', 1, [ddl], [{ name: file.name, startedAt: 'x' }]);
+    const marker = markerOf(
+      {
+        ...context,
+        books: () => {
+          throw new Error('no connection');
+        },
+      },
+      file,
+      'default',
+      'up',
+      1,
+      [ddl],
+      [{ name: file.name, startedAt: 'x' }],
+    );
+
     expect(await marker.stays()).toBe(true);
   });
 
   it('says the row is gone when it is not in the table any more', async () => {
     const { context } = contextOf('mysql', { found: false });
     const marker = markerOf(context, file, 'default', 'up', 1, [ddl], [{ name: file.name, startedAt: 'x' }]);
+
     expect(await marker.stays()).toBe(false);
   });
 });
@@ -106,24 +142,31 @@ describe('reportInterrupted', () => {
 
   it('does nothing without a callback, and does not read the marker', async () => {
     let read = false;
+
     await reportInterrupted({ stays: async () => ((read = true), true) }, undefined, left);
     expect(read).toBe(false);
   });
 
   it('does not call the callback when the marker is gone', async () => {
     const told: unknown[] = [];
+
     await reportInterrupted({ stays: async () => false }, (found) => void told.push(found), left);
     expect(told).toEqual([]);
   });
 
   it('tells the callback what was left, and swallows what it throws', async () => {
     const told: unknown[] = [];
+
     await reportInterrupted({ stays: async () => true }, (found) => void told.push(found), left);
     expect(told).toEqual([left]);
     await expect(
-      reportInterrupted({ stays: async () => true }, () => {
-        throw new Error('the callback failed');
-      }, left),
+      reportInterrupted(
+        { stays: async () => true },
+        () => {
+          throw new Error('the callback failed');
+        },
+        left,
+      ),
     ).resolves.toBeUndefined();
   });
 });
@@ -138,6 +181,7 @@ describe('applying', () => {
   it('pins one connection on MySQL', async () => {
     const calls: string[] = [];
     const seen: unknown[] = [];
+
     await applying({ ...contextOf('mysql').context, db: () => connectionOf(calls) }, 'default', async (db) => void seen.push(db));
     expect(calls).toEqual(['connection']);
     expect(seen).toEqual(['pinned']);
@@ -146,6 +190,7 @@ describe('applying', () => {
   it('opens a transaction on any other driver', async () => {
     for (const driver of ['sqlite', 'pgsql'] as const) {
       const calls: string[] = [];
+
       await applying({ ...contextOf(driver).context, db: () => connectionOf(calls) }, 'default', async () => undefined);
       expect(calls).toEqual(['transaction']);
     }
@@ -173,8 +218,11 @@ describe('applyMigration', () => {
         }),
       }),
       deleteFrom: (table: string) => ({ where: () => ({ execute: async () => void log.push(`delete ${table}`) }) }),
-      selectFrom: () => ({ select: () => ({ where: () => ({ executeTakeFirst: async () => (found ? { name: file.name } : undefined) }) }) }),
+      selectFrom: () => ({
+        select: () => ({ where: () => ({ executeTakeFirst: async () => (found ? { name: file.name } : undefined) }) }),
+      }),
     };
+
     return {
       ...trx,
       transaction: () => ({
@@ -186,6 +234,7 @@ describe('applyMigration', () => {
             log.push('rollback');
             throw error;
           }
+
           log.push('commit');
         },
       }),
@@ -204,6 +253,7 @@ describe('applyMigration', () => {
    */
   function harness(driver: Driver, options: { loseAt?: number } = {}): ApplyContext {
     let beats = 0;
+
     return {
       driver: () => driver,
       db: (name) => (log.push(`db:${name}`), connectionOf(true)),
@@ -245,7 +295,18 @@ describe('applyMigration', () => {
 
   it('runs the plan on its own connection and records on default in a second transaction when the plan is for another connection', async () => {
     await applyMigration(harness('pgsql'), up({ connection: 'system' }));
-    expect(log).toEqual(['db:system', 'begin', 'execute', 'heartbeat:bare', 'commit', 'db:default', 'begin', 'heartbeat:trx', 'insert migrations', 'commit']);
+    expect(log).toEqual([
+      'db:system',
+      'begin',
+      'execute',
+      'heartbeat:bare',
+      'commit',
+      'db:default',
+      'begin',
+      'heartbeat:trx',
+      'insert migrations',
+      'commit',
+    ]);
   });
 
   it('makes the record of migrations first in the transaction that records the first migration, on both paths', async () => {
@@ -253,11 +314,24 @@ describe('applyMigration', () => {
     expect(log).toEqual(['db:default', 'begin', 'create record', 'execute', 'heartbeat:trx', 'insert migrations', 'commit']);
     log.length = 0;
     await applyMigration(harness('pgsql'), { ...up({ connection: 'system' }), createsRecord: true });
-    expect(log).toEqual(['db:system', 'begin', 'execute', 'heartbeat:bare', 'commit', 'db:default', 'begin', 'create record', 'heartbeat:trx', 'insert migrations', 'commit']);
+    expect(log).toEqual([
+      'db:system',
+      'begin',
+      'execute',
+      'heartbeat:bare',
+      'commit',
+      'db:default',
+      'begin',
+      'create record',
+      'heartbeat:trx',
+      'insert migrations',
+      'commit',
+    ]);
   });
 
   it('rethrows the error of the migration itself, and records nothing', async () => {
     const boom = new Error('boom');
+
     await expect(
       applyMigration(
         harness('pgsql'),
@@ -273,7 +347,9 @@ describe('applyMigration', () => {
   });
 
   it('refuses a direction it does not know before any statement', async () => {
-    await expect(applyMigration(harness('mysql'), { ...up(), direction: 'sideways' as never })).rejects.toThrow('Unknown direction sideways');
+    await expect(applyMigration(harness('mysql'), { ...up(), direction: 'sideways' as never })).rejects.toThrow(
+      'Unknown direction sideways',
+    );
     expect(log).toEqual([]);
   });
 
@@ -290,28 +366,70 @@ describe('applyMigration', () => {
 
     it('before the record row of a plan on another connection leaves the plan committed and no record', async () => {
       await expect(applyMigration(harness('pgsql', { loseAt: 2 }), up({ connection: 'system' }))).rejects.toBe(lost);
-      expect(log).toEqual(['db:system', 'begin', 'execute', 'heartbeat:bare', 'commit', 'db:default', 'begin', 'heartbeat:trx', 'rollback']);
+      expect(log).toEqual([
+        'db:system',
+        'begin',
+        'execute',
+        'heartbeat:bare',
+        'commit',
+        'db:default',
+        'begin',
+        'heartbeat:trx',
+        'rollback',
+      ]);
     });
   });
 
   describe('the marker on MySQL', () => {
     it("is written through the migrator's own connection before the plan of another connection, and deleted in the transaction of the record", async () => {
       await applyMigration(harness('mysql'), up({ connection: 'system' }));
-      expect(log).toEqual(['db:system', 'pin', 'books:default', 'insert migration_interruption', 'execute', 'heartbeat:bare', 'db:default', 'begin', 'heartbeat:trx', 'insert migrations', 'delete migration_interruption', 'commit']);
+      expect(log).toEqual([
+        'db:system',
+        'pin',
+        'books:default',
+        'insert migration_interruption',
+        'execute',
+        'heartbeat:bare',
+        'db:default',
+        'begin',
+        'heartbeat:trx',
+        'insert migrations',
+        'delete migration_interruption',
+        'commit',
+      ]);
     });
 
     it('is the first statement of the transaction of a migration of rows alone, and deleted with its record', async () => {
       await applyMigration(harness('mysql'), up({ plan: [rows] }));
-      expect(log).toEqual(['db:default', 'begin', 'insert migration_interruption', 'execute', 'heartbeat:trx', 'insert migrations', 'delete migration_interruption', 'commit']);
+      expect(log).toEqual([
+        'db:default',
+        'begin',
+        'insert migration_interruption',
+        'execute',
+        'heartbeat:trx',
+        'insert migrations',
+        'delete migration_interruption',
+        'commit',
+      ]);
     });
 
     it('is deleted with the record row of a down() too', async () => {
       await applyMigration(harness('mysql'), down({ plan: [rows] }));
-      expect(log).toEqual(['db:default', 'begin', 'insert migration_interruption', 'execute', 'heartbeat:trx', 'delete migrations', 'delete migration_interruption', 'commit']);
+      expect(log).toEqual([
+        'db:default',
+        'begin',
+        'insert migration_interruption',
+        'execute',
+        'heartbeat:trx',
+        'delete migrations',
+        'delete migration_interruption',
+        'commit',
+      ]);
     });
 
     it('replaces the row `retry` left, on an up() only', async () => {
       const retrying = [{ name: file.name, startedAt: '2026-05-01T00:00:00.000Z' }];
+
       await applyMigration(harness('mysql'), up({ plan: [rows], retrying }));
       expect(log).toContain('upsert migration_interruption');
       log.length = 0;
@@ -335,6 +453,7 @@ describe('applyMigration', () => {
         onInterrupted: (left: unknown) => void told.push(left),
       }),
     );
+
     await expect(run).rejects.toThrow('boom');
     expect(told).toEqual([{ name: file.name, module: file.module, connection: 'default', direction: 'down' }]);
   });
@@ -350,6 +469,7 @@ describe('applyMigration', () => {
         onInterrupted: (left: unknown) => void told.push(left),
       }),
     );
+
     await expect(run).rejects.toThrow('boom');
     expect(told).toEqual([]);
   });

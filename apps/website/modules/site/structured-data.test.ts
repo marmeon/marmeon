@@ -6,7 +6,7 @@ import { tempDir } from '../../../../scripts/test/temp-dir.js';
 import application from '../../bootstrap/app.ts';
 import { COMPANY_NAME, COMPANY_URL } from './links.ts';
 import { DESCRIPTIONS } from './descriptions.ts';
-import { docsNodes, graphBlock, landingNodes, siteNodes, type SiteFacts } from './structured-data.ts';
+import { comparisonNodes, docsNodes, graphBlock, landingNodes, siteNodes, type SiteFacts } from './structured-data.ts';
 
 let server: SsrServer;
 let app: TestApp;
@@ -23,24 +23,40 @@ beforeAll(async () => {
   cpSync(fixture, root, { recursive: true });
   const page = join(root, 'snapshots/0.9.x/docs/routing.md');
   writeFileSync(page, readFileSync(page, 'utf8').replace('# Routing of the line', `# ${hostile}`));
-  lines = await createTestApp(application, { env: { DOCS_LINES: join(root, 'snapshots'), DOCS_LINE_PINS: join(root, 'docs-lines.json') }, ssr: true, ssrServer: server });
+  lines = await createTestApp(application, {
+    env: { DOCS_LINES: join(root, 'snapshots'), DOCS_LINE_PINS: join(root, 'docs-lines.json') },
+    ssr: true,
+    ssrServer: server,
+  });
 });
 afterAll(async () => {
   await Promise.all([app?.close(), lines?.close(), server?.close()]);
 });
 
-const coreVersion = (JSON.parse(readFileSync(join(import.meta.dirname, '../../../../packages/core/package.json'), 'utf8')) as { version: string }).version;
+const coreVersion = (
+  JSON.parse(readFileSync(join(import.meta.dirname, '../../../../packages/core/package.json'), 'utf8')) as { version: string }
+).version;
 const site: SiteFacts = { origin: 'https://marmeon.test', version: '1.2.3', license: 'MIT' };
 
 type Node = Record<string, any>;
-const decode = (value: string) => value.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#x27;|&#39;/g, "'");
+const decode = (value: string) =>
+  value
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#x27;|&#39;/g, "'");
 
 /** Every `application/ld+json` block of a document, parsed. */
 function blocks(body: string): { '@context': string; '@graph': any[] }[] {
-  return [...body.matchAll(/<script [^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) => JSON.parse(match[1]!));
+  return [...body.matchAll(/<script [^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map((match) =>
+    JSON.parse(match[1]!),
+  );
 }
 const attribute = (body: string, kind: 'meta' | 'link', key: string, value: string, name: string) => {
-  const tag = [...body.matchAll(new RegExp(`<${kind} [^>]*>`, 'g'))].map((match) => match[0]).find((found) => found.includes(` ${key}="${value}"`));
+  const tag = [...body.matchAll(new RegExp(`<${kind} [^>]*>`, 'g'))]
+    .map((match) => match[0])
+    .find((found) => found.includes(` ${key}="${value}"`));
   return tag ? decode(new RegExp(` ${name}="([^"]*)"`).exec(tag)?.[1] ?? '') : undefined;
 };
 const titleOf = (body: string) => decode(/<title[^>]*>([^<]*)<\/title>/.exec(body)?.[1] ?? '');
@@ -65,22 +81,38 @@ function expectGraph(graph: any[], origin: string, types: string[]) {
   }
   // Every reference resolves within the graph of its own page.
   const ids = new Set(graph.map((node) => node['@id']));
-  const refs = JSON.stringify(graph).match(/"@id":"[^"]+"/g)!.map((found) => found.slice(7, -1));
+  const refs = JSON.stringify(graph)
+    .match(/"@id":"[^"]+"/g)!
+    .map((found) => found.slice(7, -1));
   for (const id of refs) expect(ids.has(id), id).toBe(true);
 }
 
 describe('the structured data builders', () => {
   it('writes the nodes as one @graph block', () => {
     const block = graphBlock(docsNodes(site, { title: 'Routing', description: 'd', path: '/docs/x', version: '1.2.3' }));
-    expect(block).toMatchObject({ '@context': 'https://schema.org', '@graph': [{ '@type': 'TechArticle' }, { '@type': 'BreadcrumbList' }] });
+    expect(block).toMatchObject({
+      '@context': 'https://schema.org',
+      '@graph': [{ '@type': 'TechArticle' }, { '@type': 'BreadcrumbList' }],
+    });
   });
 
   it('numbers the trail from 1 and leaves the last item without a link', () => {
-    const [, trail] = docsNodes(site, { title: 'Routing', description: 'd', path: '/docs/routing', version: '1.2.3', line: '0.9.x' });
+    const [, trail] = docsNodes(site, {
+      title: 'Routing',
+      description: 'd',
+      path: '/docs/routing',
+      version: '1.2.3',
+      line: '0.9.x',
+    });
     const items = trail!['itemListElement'] as Node[];
     expect(items.map((item) => item['position'])).toEqual([1, 2, 3, 4]);
     expect(items.map((item) => item['name'])).toEqual(['Home', 'Docs', '0.9.x', 'Routing']);
-    expect(items.map((item) => item['item'])).toEqual(['https://marmeon.test/', 'https://marmeon.test/docs', 'https://marmeon.test/docs/0.9.x', undefined]);
+    expect(items.map((item) => item['item'])).toEqual([
+      'https://marmeon.test/',
+      'https://marmeon.test/docs',
+      'https://marmeon.test/docs/0.9.x',
+      undefined,
+    ]);
   });
 
   it('derives the license URL from the SPDX identifier and names no logo, rating or offer', () => {
@@ -137,11 +169,19 @@ describe('the structured data of a page', () => {
     expect(article['url']).toBe(attribute(body, 'link', 'rel', 'canonical', 'href'));
     expect(article['description']).toBe(attribute(body, 'meta', 'name', 'description', 'content'));
     expect(titleOf(body)).toBe(`${article['headline']} — Marmeon`);
-    expect(graph[4]['itemListElement'].map((item: Node) => item['name'])).toEqual(['Home', 'Docs', '0.9.x', 'Middleware of the line (0.9.x)']);
+    expect(graph[4]['itemListElement'].map((item: Node) => item['name'])).toEqual([
+      'Home',
+      'Docs',
+      '0.9.x',
+      'Middleware of the line (0.9.x)',
+    ]);
   });
 
   it('gives a release-line page identifiers of its own, apart from the newest page', async () => {
-    const ids = async (path: string) => blocks((await lines.get(path, html).assertOk().assertServerRendered()).body)[0]!['@graph'].map((node: Node) => node['@id'] as string);
+    const ids = async (path: string) =>
+      blocks((await lines.get(path, html).assertOk().assertServerRendered()).body)[0]!['@graph'].map(
+        (node: Node) => node['@id'] as string,
+      );
     const line = await ids('/docs/0.9.x/middleware');
     const newest = await ids('/docs/middleware');
     const shared = line.filter((id) => newest.includes(id));
@@ -165,8 +205,18 @@ describe('the structured data of a page', () => {
   it('takes the origin from APP_URL, not from the request', async () => {
     const other = await createTestApp(application, { env: { APP_URL: 'https://docs.example' }, ssr: true, ssrServer: server });
     try {
-      const response = await other.get('/docs/routing', { headers: { ...html.headers, host: 'forged-host.invalid', 'x-forwarded-host': 'forged-host.invalid' } }).assertOk();
-      expectGraph(blocks(response.body)[0]!['@graph'], 'https://docs.example', ['WebSite', 'Organization', 'SoftwareSourceCode', 'TechArticle', 'BreadcrumbList']);
+      const response = await other
+        .get('/docs/routing', {
+          headers: { ...html.headers, host: 'forged-host.invalid', 'x-forwarded-host': 'forged-host.invalid' },
+        })
+        .assertOk();
+      expectGraph(blocks(response.body)[0]!['@graph'], 'https://docs.example', [
+        'WebSite',
+        'Organization',
+        'SoftwareSourceCode',
+        'TechArticle',
+        'BreadcrumbList',
+      ]);
       expect(response.body).not.toContain('forged-host.invalid');
     } finally {
       await other.close();
@@ -178,7 +228,12 @@ describe('the structured data of a page', () => {
       const body = (await app.get(path, html).assertOk().assertServerRendered()).body;
       const text = /<article class="doc">[\s\S]*?<\/article>/.exec(body)?.[0] ?? '';
       expect(text, path).toContain(`${COMPANY_NAME}<br/>`);
-      expect(blocks(body)[0]!['@graph'][1]).toMatchObject({ '@type': 'Organization', '@id': 'http://localhost/#organization', name: COMPANY_NAME, url: COMPANY_URL });
+      expect(blocks(body)[0]!['@graph'][1]).toMatchObject({
+        '@type': 'Organization',
+        '@id': 'http://localhost/#organization',
+        name: COMPANY_NAME,
+        url: COMPANY_URL,
+      });
     }
   });
 
@@ -192,11 +247,34 @@ describe('the structured data of a page', () => {
     expect(blocks(body)).toEqual([]);
   });
 
+  it('builds the article and the trail of a comparison page, the last item without an item', () => {
+    const [article, trail] = comparisonNodes(site, { title: 'Marmeon vs Example', description: 'd', path: '/compare/example' });
+    expect(article).toMatchObject({
+      '@type': 'Article',
+      '@id': 'https://marmeon.test/compare/example#article',
+      headline: 'Marmeon vs Example',
+      url: 'https://marmeon.test/compare/example',
+      inLanguage: 'en',
+    });
+    expect(trail).toMatchObject({ '@type': 'BreadcrumbList', '@id': 'https://marmeon.test/compare/example#breadcrumb' });
+    expect(trail!['itemListElement']).toEqual([
+      { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://marmeon.test/' },
+      { '@type': 'ListItem', position: 2, name: 'Compare', item: 'https://marmeon.test/compare' },
+      { '@type': 'ListItem', position: 3, name: 'Marmeon vs Example' },
+    ]);
+  });
+
   it('writes one block on the other pages too, with the website and the organization', async () => {
-    for (const path of ['/docs', '/imprint', '/privacy']) {
+    const base = ['WebSite', 'Organization', 'SoftwareSourceCode'];
+    for (const [path, extra] of [
+      ['/docs', []],
+      ['/imprint', []],
+      ['/privacy', []],
+      ['/compare', ['CollectionPage', 'BreadcrumbList']],
+    ] as const) {
       const found = blocks((await app.get(path, html).assertOk()).body);
       expect(found, path).toHaveLength(1);
-      expectGraph(found[0]!['@graph'], 'http://localhost', ['WebSite', 'Organization', 'SoftwareSourceCode']);
+      expectGraph(found[0]!['@graph'], 'http://localhost', [...base, ...extra]);
     }
   });
 });

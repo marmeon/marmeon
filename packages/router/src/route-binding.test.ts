@@ -25,9 +25,11 @@ const members: Member[] = [
 ];
 
 const lookups: string[] = [];
+
 class Teams implements RouteBinder<Team> {
   resolveRouteBinding(value: string) {
     lookups.push(`team ${value}`);
+
     return teams.find((team) => String(team.id) === value);
   }
 }
@@ -35,6 +37,7 @@ class Members implements RouteBinder<Member> {
   static readonly routeBindingScoped = true;
   resolveRouteBinding(value: string, { scope }: RouteBindingContext) {
     lookups.push(`member ${value}${scope ? ` in ${scope.param} (${scope.column})` : ''}`);
+
     return members.find(
       (member) => String(member.id) === value && (!scope || member[scope.column as keyof Member] === (scope.parent as Team).id),
     );
@@ -51,10 +54,13 @@ class TeamsWith implements RouteBinder<Team> {
   resolveRouteBinding(value: string, binding: RouteBindingContext) {
     lookups.push(`team ${value} with ${(binding.with ?? []).join(', ') || 'nothing'}`);
     const team = teams.find((candidate) => String(candidate.id) === value);
+
     if (!team) return undefined;
     const loaded: Record<string, unknown> = { ...team };
+
     if (binding.with?.includes('members')) loaded.members = members.filter((member) => member.team_id === team.id);
     if (binding.with?.includes('captain')) loaded.captain = members.find((member) => member.team_id === team.id);
+
     return loaded as unknown as Team;
   }
 }
@@ -70,6 +76,7 @@ const UpdateTeamRequest = defineRequest({
   // Sees the bound record: authorization about *this* team.
   authorize: (ctx: HttpContext<{}, { team: Team }>) => ctx.params.team.id === 1,
 });
+
 class UpdateTeamController {
   static request = UpdateTeamRequest;
   handle(ctx: HttpContext<{}, { team: Team }> & { body: { name: string } }) {
@@ -80,13 +87,20 @@ class UpdateTeamController {
 function router() {
   return new Router().load(
     checkedRoutes((Route) => {
-      Route.bind('team', Teams).bind('member', Members, { scopedBy: 'team' }).get('/teams/:team/members/:member', ShowMemberController);
+      Route.bind('team', Teams)
+        .bind('member', Members, { scopedBy: 'team' })
+        .get('/teams/:team/members/:member', ShowMemberController);
       Route.bind('team', Teams).get('/teams/:team', (ctx) => ({ name: ctx.params.team.name }));
       Route.bind('team', Teams).put('/teams/:team', UpdateTeamController);
       // The parent is optional: a request without it must be a 404 before the binder is asked.
-      Route.bind('team', Teams).bind('member', Members, { scopedBy: 'team' }).get('/optional/:member/:team?', ShowMemberController);
+      Route.bind('team', Teams)
+        .bind('member', Members, { scopedBy: 'team' })
+        .get('/optional/:member/:team?', ShowMemberController);
       Route.bind('member', Members).get('/members/:member?', (ctx) => ({ member: ctx.params.member?.name ?? null }));
-      Route.bind('team', TeamsWith, { with: ['members'] }).get('/rosters/:team', (ctx) => ({ team: ctx.params.team.name, members: ctx.params.team.members.map((m) => m.name) }));
+      Route.bind('team', TeamsWith, { with: ['members'] }).get('/rosters/:team', (ctx) => ({
+        team: ctx.params.team.name,
+        members: ctx.params.team.members.map((m) => m.name),
+      }));
       Route.bind('team', TeamsWith)
         .bind('member', MembersOfTeam, { scopedBy: 'team', with: [] })
         .get('/rosters/:team/members/:member', (ctx) => ({ member: ctx.params.member.name }));
@@ -97,21 +111,38 @@ function router() {
 async function call(path: string, method = 'GET', body?: unknown) {
   const r = router();
   const url = new URL(path, 'http://localhost');
+
   for (const route of r.routes) {
     if (!route.methods.includes(method as never)) continue;
     const pattern = new RegExp(`^${route.path.replace(/\/:(\w+)\?/g, '(?:/(?<$1>[^/]+))?').replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`);
     const match = pattern.exec(url.pathname);
+
     if (!match) continue;
-    const params = Object.fromEntries(Object.entries(match.groups ?? {}).filter(([, v]) => v !== undefined)) as Record<string, string>;
-    const request = new Request(url, { method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json', accept: 'application/json' } } : {}) });
-    return r.dispatch(route, { request, params }, { onError: (error) => Response.json({ error: String(error) }, { status: (error as { status?: number }).status ?? 500 }) });
+    const params = Object.fromEntries(Object.entries(match.groups ?? {}).filter(([, v]) => v !== undefined)) as Record<
+      string,
+      string
+    >;
+    const request = new Request(url, {
+      method,
+      ...(body
+        ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json', accept: 'application/json' } }
+        : {}),
+    });
+
+    return r.dispatch(
+      route,
+      { request, params },
+      { onError: (error) => Response.json({ error: String(error) }, { status: (error as { status?: number }).status ?? 500 }) },
+    );
   }
+
   throw new Error(`no route for ${method} ${path}`);
 }
 
 describe('Route.bind', () => {
   it('hands the action the resolved record instead of the string', async () => {
     const response = await call('/teams/2');
+
     expect(await response.json()).toEqual({ name: 'Blue' });
   });
 
@@ -135,8 +166,11 @@ describe('Route.bind', () => {
 
   it('refuses at load a scoped binding whose binder does not say it scopes (it would find a record of another parent)', () => {
     const unmarked = checkedRoutes((Route) => {
-      Route.bind('team', Teams).bind('member', Teams, { scopedBy: 'team' } as never).get('/teams/:team/members/:member', () => 'x');
+      Route.bind('team', Teams)
+        .bind('member', Teams, { scopedBy: 'team' } as never)
+        .get('/teams/:team/members/:member', () => 'x');
     });
+
     expect(() => new Router().load(unmarked)).toThrow(/H11[\s\S]*Teams[\s\S]*routeBindingScoped/);
   });
 
@@ -156,11 +190,18 @@ describe('Route.bind', () => {
     expect(await (await call('/rosters/1')).json()).toEqual({ team: 'Red', members: ['Ada'] });
     expect(await (await call('/rosters/1/members/10')).json()).toEqual({ member: 'Ada' });
     expect((await call('/rosters/1/members/20')).status).toBe(404); // scoped as before: another team's member
-    expect(lookups).toEqual(['team 1 with members', 'team 1 with nothing', 'member 10 in team (team_id)', 'team 1 with nothing', 'member 20 in team (team_id)']);
+    expect(lookups).toEqual([
+      'team 1 with members',
+      'team 1 with nothing',
+      'member 10 in team (team_id)',
+      'team 1 with nothing',
+      'member 20 in team (team_id)',
+    ]);
   });
 
   it('refuses a column without scopedBy — at boot, for untyped code: it would bind the record without its parent', () => {
     const untyped = checkedRoutes((Route) => (Route.bind('team', Teams) as any).bind('member', Members, { column: 'team_id' }));
+
     expect(() => new Router().load(untyped)).toThrow(
       "Route.bind('member') has a column (team_id) but no scopedBy — name the parent parameter, or the record is looked up without it.",
     );
@@ -168,6 +209,7 @@ describe('Route.bind', () => {
 
   it('refuses a binding for a parameter the path does not have — at boot, for untyped code', () => {
     const untyped = checkedRoutes((Route) => (Route.bind('team', Teams) as any).get('/teams/:id', () => 'x'));
+
     expect(() => new Router().load(untyped)).toThrow("Route.bind('team') needs a :team parameter in /teams/:id.");
   });
 });
@@ -202,6 +244,7 @@ export function typeLevelTests() {
   checkedRoutes((Route) => {
     Route.bind('team', Teams).get('/teams/:team', (ctx) => {
       expectTypeOf(ctx.params.team).toEqualTypeOf<Team>();
+
       return null;
     });
     // @ts-expect-error — (1) the path has no :team parameter
@@ -227,7 +270,9 @@ export function typeLevelTests() {
     // @ts-expect-error — (4) a controller that needs a bound member — the route binds none
     Route.bind('team', Teams).get('/teams/:team/members/:member', ShowMemberController);
     // A binder that reads the state of its route binds behind the middleware that adds it, and nowhere else.
-    Route.middleware(signIn).bind('member', MembersOfUser).get('/members/:member', (ctx) => ctx.params.member.name);
+    Route.middleware(signIn)
+      .bind('member', MembersOfUser)
+      .get('/members/:member', (ctx) => ctx.params.member.name);
     Route.middleware(signIn).bind('member', MembersOfUnknown);
     // @ts-expect-error — (4b) the route has no `user`, so a binder by person must not bind there
     Route.bind('member', MembersOfUser);
@@ -245,10 +290,12 @@ export function typeLevelTests() {
       // Property 'captain' does not exist on type 'Team & { members: Member[]; }'.
       // @ts-expect-error — (6) not named, not loaded
       void ctx.params.team.captain;
+
       return null;
     });
     Route.bind('team', TeamsWith, { with: ['members', 'captain'] }).get('/teams/:team', (ctx) => {
       expectTypeOf(ctx.params.team.captain).toEqualTypeOf<Member>();
+
       return null;
     });
     // Type '"coach"' is not assignable to type '"captain" | "members"'.
@@ -263,6 +310,7 @@ export function typeLevelTests() {
       .bind('member', MembersOfTeam, { scopedBy: 'team', with: ['team'] })
       .get('/teams/:team/members/:member', (ctx) => {
         expectTypeOf(ctx.params.member.team).toEqualTypeOf<Team>();
+
         return null;
       });
   });

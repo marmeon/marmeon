@@ -159,6 +159,7 @@ class TestGuardContext extends GuardContext {
 
   dispatched(event: object): readonly object[] {
     const mapped = this.#parts.event ? this.#parts.event(event) : event;
+
     return mapped === undefined ? [] : [mapped];
   }
 }
@@ -171,5 +172,6 @@ export function commandGuards(context: GuardContext): OperatorGuards {
       throw new Error('The test container holds the guard context only.');
     }) as Resolver['make'],
   };
+
   return new OperatorGuards(resolver, { has: () => false });
 }

@@ -49,6 +49,7 @@ export function commitAnyway<E>(result: Err<E>): Err<E> {
   if (resultMark(result) !== 'err' && resultMark(result) !== 'commit') {
     throw new TypeError('commitAnyway() takes an err(…): it commits a transaction although the callback failed.');
   }
+
   return Object.defineProperty(withoutCommit(result), COMMIT, { value: true });
 }
 
@@ -61,5 +62,6 @@ export function withoutCommit<E>(result: Err<E>): Err<E> {
 export function resultMark(value: unknown): 'ok' | 'err' | 'commit' | undefined {
   if (typeof value !== 'object' || value === null || !Object.hasOwn(value, RESULT)) return undefined;
   if (Object.hasOwn(value, COMMIT)) return 'commit';
+
   return (value as { [RESULT]: 'ok' | 'err' })[RESULT];
 }

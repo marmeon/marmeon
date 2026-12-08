@@ -19,10 +19,13 @@ export function bindIntendedKey(container: Container): void {
   container.scoped(IntendedKey, (c) => ({
     get key(): string | null {
       const acted = guardsThatActed(c.make(Session));
+
       if (acted.size > 1) return null;
       const [only] = acted;
+
       if (only !== undefined) return keyOf(only);
       const route = c.make(RequestGuard);
+
       return route.servesGuard('web') ? INTENDED_KEY : keyOf(route.name!);
     },
   }));

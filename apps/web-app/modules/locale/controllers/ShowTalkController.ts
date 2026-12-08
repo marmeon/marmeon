@@ -12,6 +12,9 @@ export class ShowTalkController extends Controller {
   }
 
   handle(ctx: HttpContext<{}, { talk: Talk }>) {
-    return { locale: this.#translator.locale, welcome: this.#translator.get('app.talk.welcome', { title: ctx.params.talk.title }) };
+    return {
+      locale: this.#translator.locale,
+      welcome: this.#translator.get('app.talk.welcome', { title: ctx.params.talk.title }),
+    };
   }
 }

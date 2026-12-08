@@ -1,6 +1,36 @@
-import { conflictOf, dirtyPaths, errorRecord, firstErrors, isDirtyPath, liveValidationOnFirstUse, submitHeaders, type FormLiveValidation } from '@marmeon/http/client/adapter';
-import { resolveRoute, type LooksLikePassword, type LooksSensitive, type VisitMethod, type VisitOptions, type VisitProgress } from '@marmeon/http/client';
-import type { ActionConflictOf, BrowserParamsOf, BrowserRouteNameInput, CheckBrowserRouteName, CheckLiveField, CheckUploadField, ConflictOf, ControllerOf, FormOf, FormOutputOf, Routes, SensitiveNeverLive, Upload } from '@marmeon/http/page';
+import {
+  conflictOf,
+  dirtyPaths,
+  errorRecord,
+  firstErrors,
+  isDirtyPath,
+  liveValidationOnFirstUse,
+  submitHeaders,
+  type FormLiveValidation,
+} from '@marmeon/http/client/adapter';
+import {
+  resolveRoute,
+  type LooksLikePassword,
+  type LooksSensitive,
+  type VisitMethod,
+  type VisitOptions,
+  type VisitProgress,
+} from '@marmeon/http/client';
+import type {
+  ActionConflictOf,
+  BrowserParamsOf,
+  BrowserRouteNameInput,
+  CheckBrowserRouteName,
+  CheckLiveField,
+  CheckUploadField,
+  ConflictOf,
+  ControllerOf,
+  FormOf,
+  FormOutputOf,
+  Routes,
+  SensitiveNeverLive,
+  Upload,
+} from '@marmeon/http/page';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useRouterContext } from './app.tsx';
 import { useRememberStore } from './remember.ts';
@@ -56,7 +86,16 @@ type PairedValue<V, O, Missing extends boolean = TakesMissing<V>> = unknown exte
       : V extends Primitive | Upload | ((...args: never) => unknown)
         ? V
         : V extends readonly unknown[]
-          ? { [P in keyof V]: PairedValue<V[P], NonNullable<O> extends readonly unknown[] ? (P extends keyof NonNullable<O> ? NonNullable<O>[P] : NonNullable<O>[number]) : never> }
+          ? {
+              [P in keyof V]: PairedValue<
+                V[P],
+                NonNullable<O> extends readonly unknown[]
+                  ? P extends keyof NonNullable<O>
+                    ? NonNullable<O>[P]
+                    : NonNullable<O>[number]
+                  : never
+              >;
+            }
           : SchemaFields<V, NonNullable<O>>;
 
 /**
@@ -95,7 +134,11 @@ type Flatten<T> = { [K in keyof T]: T[K] };
 type SchemaFields<In, Out> = In extends unknown ? MemberFields<In, MemberOf<In, Out>> : never;
 
 type MemberFields<In, Out> = {
-  [K in keyof WithDefaults<In, Out>]: PairedValue<WithDefaults<In, Out>[K], K extends keyof Out ? Out[K] : never, K extends keyof In ? TakesMissing<In[K]> : false>;
+  [K in keyof WithDefaults<In, Out>]: PairedValue<
+    WithDefaults<In, Out>[K],
+    K extends keyof Out ? Out[K] : never,
+    K extends keyof In ? TakesMissing<In[K]> : false
+  >;
 };
 
 /** `In` with every defaulted field required. */
@@ -123,7 +166,11 @@ type ErrorKey<F> = Field<F> | FieldPath<F> | '_';
 type Primitive = string | number | boolean | bigint | symbol | null | undefined | Date | Blob;
 
 /** Whether `T` is, by identity and not by assignability, one of the types in `Seen`. */
-type Reenters<T, Seen> = Seen extends unknown ? ((<G>() => G extends T ? 1 : 2) extends <G>() => G extends Seen ? 1 : 2 ? true : never) : never;
+type Reenters<T, Seen> = Seen extends unknown
+  ? (<G>() => G extends T ? 1 : 2) extends <G>() => G extends Seen ? 1 : 2
+    ? true
+    : never
+  : never;
 
 /** How many levels entering `T` costs: one, or three when it is past the fifth level and `T` is a type the path already went through. */
 type Step<T, Seen, Depth extends unknown[]> = Depth['length'] extends 0 | 1 | 2 | 3 | 4
@@ -146,7 +193,9 @@ export type FieldPath<F, Depth extends unknown[] = [], Seen = never> = Depth['le
     : F extends readonly (infer Item)[]
       ? ArrayPath<F, Item, Seen, Depth>
       : {
-          [K in keyof F & string]: K | (Enter<F[K], Seen | F, Depth> extends infer Deeper extends string ? `${K}.${Deeper}` : never);
+          [K in keyof F & string]:
+            | K
+            | (Enter<F[K], Seen | F, Depth> extends infer Deeper extends string ? `${K}.${Deeper}` : never);
         }[keyof F & string];
 
 /** The paths into an array or tuple. An array that only fixes its length (`T[] & { length: 2 }`) has no position keys but still its items' paths; `[]` has none. */
@@ -157,7 +206,13 @@ type ArrayPath<F extends readonly unknown[], Item, Seen, Depth extends unknown[]
 }[ArrayShape<F>];
 
 /** Which paths an array has: those of any item, of its positions (a tuple), or none (`[]`). */
-type ArrayShape<F extends readonly unknown[]> = number extends F['length'] ? 'items' : '0' extends keyof F ? 'positions' : F extends readonly [] ? 'none' : 'items';
+type ArrayShape<F extends readonly unknown[]> = number extends F['length']
+  ? 'items'
+  : '0' extends keyof F
+    ? 'positions'
+    : F extends readonly []
+      ? 'none'
+      : 'items';
 
 type Items<Item, Seen, Depth extends unknown[]> = `${number}` | `${number}.${Enter<Item, Seen, Depth> & string}`;
 
@@ -166,7 +221,9 @@ type PositionPath<F, Seen, Depth extends unknown[]> = {
 }[keyof F & `${number}`];
 
 /** The paths into a field's type, each branch of a union paying its own step (a `Node | { leaf: string }` re-enters `Node` like a plain `Node`). */
-type Enter<T, Seen, Depth extends unknown[]> = T extends unknown ? FieldPath<T, [...Depth, ...Step<T, Seen, Depth>], Seen> : never;
+type Enter<T, Seen, Depth extends unknown[]> = T extends unknown
+  ? FieldPath<T, [...Depth, ...Step<T, Seen, Depth>], Seen>
+  : never;
 
 /** What a remembered form may not keep — in `remember.include`, the message for a password field. */
 export type PasswordNeverRemembered = 'password fields are never remembered — they stay in the field until the page is left';
@@ -216,7 +273,10 @@ export interface LiveValidationSetting<F> {
   /** The pause after typing before a check (ms, default 300). */
   debounceMs?: number;
   /** Which fields — default all of them (but those named like a secret). (`LiveField<F>`, spelled out: a message lists the names, not the alias.) */
-  fields?: readonly (SensitiveNeverLive | (keyof { [K in keyof F & string as LooksSensitive<K> extends true ? never : K]: true } & string))[];
+  fields?: readonly (
+    | SensitiveNeverLive
+    | (keyof { [K in keyof F & string as LooksSensitive<K> extends true ? never : K]: true } & string)
+  )[];
 }
 
 /** How a route form behaves beyond its data: the guard — and live validation, which needs its route's URL. */
@@ -228,9 +288,15 @@ export interface RouteFormOptions<F> extends Omit<FormOptions<F>, 'remember'> {
 }
 
 /** The keys of a route form's options (and `params`), to tell options from fields at run time. */
-const routeFormOptionKeys = ['params', 'guard', 'remember', 'validate'] as const satisfies readonly (keyof RouteFormOptions<never> | 'params')[];
+const routeFormOptionKeys = ['params', 'guard', 'remember', 'validate'] as const satisfies readonly (
+  | keyof RouteFormOptions<never>
+  | 'params'
+)[];
 // A new option that is missing in `routeFormOptionKeys` is a compile error here.
-const optionKeysComplete: Exclude<keyof RouteFormOptions<never> | 'params', (typeof routeFormOptionKeys)[number]> extends never ? true : never = true;
+const optionKeysComplete: Exclude<keyof RouteFormOptions<never> | 'params', (typeof routeFormOptionKeys)[number]> extends never
+  ? true
+  : never = true;
+
 void optionKeysComplete;
 
 /**
@@ -238,7 +304,10 @@ void optionKeysComplete;
  * (here the first message per field), `onException` a request that failed (offline, 5xx, an answer that is no page — the app also shows it over
  * the page), and `onFinish` runs after every submit.
  */
-export interface FormSubmitOptions<C = unknown> extends Omit<VisitOptions, 'method' | 'data' | 'onSuccess' | 'onError' | 'onFinish'> {
+export interface FormSubmitOptions<C = unknown> extends Omit<
+  VisitOptions,
+  'method' | 'data' | 'onSuccess' | 'onError' | 'onFinish'
+> {
   /** The save went through — not after a conflict, which is not one. */
   onSuccess?: () => void;
   /** The controller answered `conflict(current)`: someone else changed the record first. The form keeps its edits. See `docs/forms.md#conflicts`. */
@@ -352,7 +421,9 @@ type RouteFormOf<N extends string> = FormOf<Instance<ControllerOf<N>>>;
 type RouteFormOutputOf<N extends string> = FormOutputOf<Instance<ControllerOf<N>>>;
 
 /** The fields of route `N`: its controller's request schema input. */
-export type RouteFormFields<N extends string> = [RouteFormOf<N>] extends [never] ? Record<string, unknown> : SchemaFields<RouteFormOf<N>, RouteFormOutputOf<N>>;
+export type RouteFormFields<N extends string> = [RouteFormOf<N>] extends [never]
+  ? Record<string, unknown>
+  : SchemaFields<RouteFormOf<N>, RouteFormOutputOf<N>>;
 
 /** A browser route whose controller has a request schema — the form's fields come from it. (Any name while no routes are generated.) */
 type CheckFormRoute<N extends string> =
@@ -371,9 +442,10 @@ type ParamsMissing<N extends string> = `'${N}' takes route parameters — pass t
  * The options of a route form, with its route parameters: `{ params }` is required when the route has required parameters,
  * else optional.
  */
-type RouteFormRest<N extends string> = {} extends BrowserParamsOf<N>
-  ? [options?: RouteFormOptions<RouteFormFields<N>> & { params?: BrowserParamsOf<N> }]
-  : [options: RouteFormOptions<RouteFormFields<N>> & { params: BrowserParamsOf<N> }];
+type RouteFormRest<N extends string> =
+  {} extends BrowserParamsOf<N>
+    ? [options?: RouteFormOptions<RouteFormFields<N>> & { params?: BrowserParamsOf<N> }]
+    : [options: RouteFormOptions<RouteFormFields<N>> & { params: BrowserParamsOf<N> }];
 
 /**
  * Form state typed by a controller's request schema, sent to a URL you pass to `form.post(url)`.
@@ -385,7 +457,11 @@ export function useForm<T extends object>(initial: FormFields<T> & object, optio
  * Form state for a named route, with method, URL and fields taken from `bootstrap/routes.ts`; the route's parameters go in
  * `options.params`. `form.submit()` sends it. See docs/forms.md#forms-by-route-name.
  */
-export function useForm<const N extends BrowserRouteNameInput>(name: CheckFormRoute<N>, initial: RouteFormFields<N>, ...rest: RouteFormRest<N>): RouteForm<RouteFormFields<N>, ActionConflictOf<N>>;
+export function useForm<const N extends BrowserRouteNameInput>(
+  name: CheckFormRoute<N>,
+  initial: RouteFormFields<N>,
+  ...rest: RouteFormRest<N>
+): RouteForm<RouteFormFields<N>, ActionConflictOf<N>>;
 // Last: TS reports a mistake against the last overload whose arity fits — for a call without options this one, where a route
 // with required parameters says how to pass them (else the error would be an argument count).
 /** A route form without options: the route takes no required parameters. */
@@ -396,16 +472,25 @@ export function useForm<const N extends BrowserRouteNameInput>(
 export function useForm(...args: unknown[]): unknown {
   const named = typeof args[0] === 'string';
   const name = named ? (args[0] as string) : undefined;
+
   // `(name, params, initial[, options])` would read `params` as the data and the data as the options, silently: the third
   // argument is options only if its keys are options.
   if (named) {
-    const unknown = typeof args[2] === 'object' && args[2] !== null ? Object.keys(args[2]).find((key) => !(routeFormOptionKeys as readonly string[]).includes(key)) : undefined;
+    const unknown =
+      typeof args[2] === 'object' && args[2] !== null
+        ? Object.keys(args[2]).find((key) => !(routeFormOptionKeys as readonly string[]).includes(key))
+        : undefined;
     const hint = `the route parameters go in options.params: useForm('${name}', initial, { params })`;
-    if (unknown !== undefined) throw new TypeError(`'${unknown}' is no option of useForm (${routeFormOptionKeys.join(', ')}) — ${hint}`);
+
+    if (unknown !== undefined)
+      throw new TypeError(`'${unknown}' is no option of useForm (${routeFormOptionKeys.join(', ')}) — ${hint}`);
     if (args.length > 3) throw new TypeError(`useForm('${name}', …) takes (name, initial, options) — ${hint}`);
   }
+
   // (name, initial) · (name, initial, options) · (initial) · (initial, options)
-  const options = ((named ? args[2] : args[1]) || {}) as RouteFormOptions<Record<string, unknown>> & { params?: Record<string, string | number> };
+  const options = ((named ? args[2] : args[1]) || {}) as RouteFormOptions<Record<string, unknown>> & {
+    params?: Record<string, string | number>;
+  };
   const params = named ? options.params : undefined;
   const initial = (named ? args[1] : args[0]) as Record<string, unknown>;
 
@@ -421,23 +506,36 @@ export function useForm(...args: unknown[]): unknown {
   // The newest data, written by `set()`, `setData()` and `reset()` as they run: a `submit()` in the same handler sends it before the next render.
   const dataRef = useRef(data);
   // `render` is a functional update for field changes, so React applies them by lane: an urgent `set()` must not render a field a pending transition set.
-  const setData = (next: Record<string, unknown>, render: Record<string, unknown> | ((current: Record<string, unknown>) => Record<string, unknown>) = next) => {
+  const setData = (
+    next: Record<string, unknown>,
+    render: Record<string, unknown> | ((current: Record<string, unknown>) => Record<string, unknown>) = next,
+  ) => {
     dataRef.current = next;
     setState(render);
   };
   const dirty = useMemo(() => dirtyPaths(defaults, data), [defaults, data]);
   // The navigation guard, while dirty — its own submit passes it. A remembered input that differs is dirty, too.
-  const guard = useGuard(options.guard !== undefined && options.guard !== false && dirty.length > 0, typeof options.guard === 'string' ? options.guard : undefined);
+  const guard = useGuard(
+    options.guard !== undefined && options.guard !== false && dirty.length > 0,
+    typeof options.guard === 'string' ? options.guard : undefined,
+  );
   const [errors, setErrors] = useState<Partial<Record<string, string>>>(() => errorRecord(Object.entries(kept?.errors ?? {})));
   const include = remember?.include.join(',');
+
   useEffect(() => {
     if (!remember || !store) return;
     // Nothing typed and nothing to show: nothing to keep (an entry that comes back shows the initial data anyway).
     if (dirty.length === 0 && Object.keys(errors).length === 0) {
       store.delete(rememberKey);
+
       return;
     }
-    store.set(rememberKey, { data, errors }, remember.include.map((field) => `data.${field}`));
+
+    store.set(
+      rememberKey,
+      { data, errors },
+      remember.include.map((field) => `data.${field}`),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `remember` is read by its key and fields (`include`), not by identity
   }, [store, rememberKey, include, data, errors, dirty.length]);
   const [processing, setProcessing] = useState(false);
@@ -446,11 +544,16 @@ export function useForm(...args: unknown[]): unknown {
   const [recentlySuccessful, setRecentlySuccessful] = useState(false);
   const [conflict, setConflict] = useState<FormConflict | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   useEffect(() => () => clearTimeout(timer.current), []);
   const live = useLiveValidation(target, options.validate, dataRef, errors, setErrors);
 
   const send = useCallback(
-    async (method: VisitMethod, url: string, { onSuccess, onConflict, onError, onFinish, onProgress, ...options }: FormSubmitOptions = {}) => {
+    async (
+      method: VisitMethod,
+      url: string,
+      { onSuccess, onConflict, onError, onFinish, onProgress, ...options }: FormSubmitOptions = {},
+    ) => {
       // Sent: its answer decides the errors — a live check under way would only land on top of it.
       live?.cancel();
       setProcessing(true);
@@ -459,6 +562,7 @@ export function useForm(...args: unknown[]): unknown {
       // One snapshot for the body and for the baseline: a `set()` after this point is not part of the request.
       const sentData = dataRef.current;
       let atSuccess: Record<string, unknown> | undefined;
+
       try {
         const page = await visit(url, {
           preserveScroll: true,
@@ -473,15 +577,19 @@ export function useForm(...args: unknown[]): unknown {
             onProgress?.(next, current);
           },
         });
+
         if (!page) return;
         const failed = firstErrors(page);
+
         setErrors(failed);
         const conflicted = conflictOf(page);
+
         if (Object.keys(failed).length > 0) {
           onError?.(failed);
         } else if (conflicted) {
           // Not saved: no new baseline (the edits stay dirty, the guard holds), no success state.
           const seen = { message: conflicted.message, current: conflicted.current };
+
           setRecentlySuccessful(false);
           clearTimeout(timer.current);
           setConflict(seen);
@@ -513,7 +621,12 @@ export function useForm(...args: unknown[]): unknown {
 
   const submit = (...submitArgs: unknown[]): Promise<void> => {
     // A route form is listed while under way, by its name (`usePendingSubmissions(name)`: ghost rows).
-    if (target) return send(target.method as VisitMethod, target.url, { name, ...(submitArgs[0] as FormSubmitOptions | undefined) } as FormSubmitOptions);
+    if (target)
+      return send(target.method as VisitMethod, target.url, {
+        name,
+        ...(submitArgs[0] as FormSubmitOptions | undefined),
+      } as FormSubmitOptions);
+
     return send(submitArgs[0] as VisitMethod, submitArgs[1] as string, submitArgs[2] as FormSubmitOptions | undefined);
   };
 
@@ -525,13 +638,16 @@ export function useForm(...args: unknown[]): unknown {
     },
     setData: (next) => {
       const current = dataRef.current;
+
       for (const field in { ...current, ...next }) if (!Object.is(current[field], next[field])) live?.changed(field);
       setData(next);
     },
     errors,
     hasErrors: Object.keys(errors).length > 0,
     clearErrors: (...fields) =>
-      setErrors((current) => errorRecord(fields.length === 0 ? [] : Object.entries(current).filter(([key]) => !fields.includes(key)))),
+      setErrors((current) =>
+        errorRecord(fields.length === 0 ? [] : Object.entries(current).filter(([key]) => !fields.includes(key))),
+      ),
     processing,
     progress,
     wasSuccessful,
@@ -543,13 +659,16 @@ export function useForm(...args: unknown[]): unknown {
       setConflict(undefined);
       if (fields.length === 0) return setData(defaults);
       const restored = Object.fromEntries(fields.map((field) => [field, defaults[field]]));
+
       setData({ ...dataRef.current, ...restored }, (current) => ({ ...current, ...restored }));
     },
     submit: submit as Form<Record<string, unknown>>['submit'],
-    ...(Object.fromEntries((['get', 'post', 'put', 'patch', 'delete'] as const).map((method) => [method, (url: string, options?: FormSubmitOptions) => send(method, url, options)])) as Pick<
-      Form<Record<string, unknown>>,
-      VisitMethod
-    >),
+    ...(Object.fromEntries(
+      (['get', 'post', 'put', 'patch', 'delete'] as const).map((method) => [
+        method,
+        (url: string, options?: FormSubmitOptions) => send(method, url, options),
+      ]),
+    ) as Pick<Form<Record<string, unknown>>, VisitMethod>),
     ...(target
       ? {
           method: target.method as VisitMethod,
@@ -564,17 +683,24 @@ export function useForm(...args: unknown[]): unknown {
         }
       : {}),
   };
+
   return form;
 }
 
 /** The baseline after a success: what was sent, with every top-level field the success callbacks changed (or removed) taken over. */
-function savedBaseline(sent: Record<string, unknown>, atSuccess: Record<string, unknown>, now: Record<string, unknown>): Record<string, unknown> {
+function savedBaseline(
+  sent: Record<string, unknown>,
+  atSuccess: Record<string, unknown>,
+  now: Record<string, unknown>,
+): Record<string, unknown> {
   const baseline = { ...sent };
+
   for (const key in { ...atSuccess, ...now }) {
     if (Object.is(atSuccess[key], now[key]) && key in atSuccess === key in now) continue;
     if (key in now) baseline[key] = now[key];
     else delete baseline[key];
   }
+
   return baseline;
 }
 
@@ -584,6 +710,7 @@ const NOTHING_PENDING: readonly string[] = [];
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== 'object' || value === null) return false;
   const prototype = Object.getPrototypeOf(value);
+
   return prototype === Object.prototype || prototype === null;
 };
 
@@ -594,13 +721,16 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
  */
 export function restoreKept(initial: Record<string, unknown>, kept: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = { ...initial };
+
   for (const [key, value] of Object.entries(kept)) {
     // `__proto__` as an own key (JSON.parse makes one) would swap the result's prototype; and `initial['__proto__']` is
     // Object.prototype, which must never count as a base to merge into.
     if (key === '__proto__') continue;
     const base = Object.hasOwn(initial, key) ? initial[key] : undefined;
+
     result[key] = isPlainRecord(base) && isPlainRecord(value) ? restoreKept(base, value) : value;
   }
+
   return result;
 }
 
@@ -611,11 +741,15 @@ interface KeptForm {
 }
 
 /** The `remember` option as key and fields — undefined when the form remembers nothing. */
-function rememberSetting(setting: RouteFormOptions<Record<string, unknown>>['remember'], name: string | undefined): { key: string; include: readonly string[] } | undefined {
+function rememberSetting(
+  setting: RouteFormOptions<Record<string, unknown>>['remember'],
+  name: string | undefined,
+): { key: string; include: readonly string[] } | undefined {
   // Not set, or `false` (an empty key is none either).
   if (!setting) return undefined;
   const options = typeof setting === 'object' ? setting : {};
   const key = typeof setting === 'string' ? setting : (options.key ?? (name !== undefined ? `form:${name}` : 'form'));
+
   return { key, include: (options.include ?? []) as readonly string[] };
 }
 
@@ -640,12 +774,14 @@ function useLiveValidation(
 ): FormLiveValidation | undefined {
   const navigator = useRouterContext().navigator();
   const errorsRef = useRef(errors);
+
   errorsRef.current = errors;
   const config = setting === true ? {} : setting || undefined;
   const method = target?.method.toLowerCase();
   const fieldsKey = config?.fields?.join(',');
   const live = useMemo(() => {
     if (!navigator || !target || !config || method === undefined || method === 'get') return undefined;
+
     return liveValidationOnFirstUse(navigator, target.url, {
       method: method as 'post' | 'put' | 'patch' | 'delete',
       data: () => dataRef.current,
@@ -657,14 +793,26 @@ function useLiveValidation(
       onResult: (outcome) =>
         setErrors((current) => {
           const kept = Object.entries(current).filter(([field]) => !outcome.fields.some((name) => under(field, name)));
-          const added = outcome.kind === 'invalid' ? Object.entries(outcome.errors).flatMap(([field, messages]) => (typeof messages[0] === 'string' ? [[field, messages[0]] as const] : [])) : [];
+          const added =
+            outcome.kind === 'invalid'
+              ? Object.entries(outcome.errors).flatMap(([field, messages]) =>
+                  typeof messages[0] === 'string' ? [[field, messages[0]] as const] : [],
+                )
+              : [];
+
           return errorRecord([...kept, ...added]);
         }),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `config` is a new object each render: the memo follows its URL, method, trigger, debounce and field list
   }, [navigator, target?.url, method, config === undefined, config?.on, config?.debounceMs, fieldsKey]);
+
   // Nothing scheduled or under way outlives the form (a remount gets the same instance back: cancel, never close).
   useEffect(() => () => live?.cancel(), [live]);
-  useSyncExternalStore(live?.subscribe ?? noSubscription, () => live?.pending ?? NOTHING_PENDING, () => NOTHING_PENDING);
+  useSyncExternalStore(
+    live?.subscribe ?? noSubscription,
+    () => live?.pending ?? NOTHING_PENDING,
+    () => NOTHING_PENDING,
+  );
+
   return live;
 }

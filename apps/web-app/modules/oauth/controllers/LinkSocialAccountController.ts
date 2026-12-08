@@ -27,6 +27,9 @@ export class LinkSocialAccountController extends Controller {
     if (started.ok) return this.redirect(started.value.href);
     // An unknown or inactive provider is a path that does not exist.
     if (started.error.kind === 'unknown-provider') abort(404);
-    return this.back(this.#router.url(TARGETS.home)).flash('toast', { kind: 'error', message: this.#translator.get('oauth.messages.link_unavailable') });
+    return this.back(this.#router.url(TARGETS.home)).flash('toast', {
+      kind: 'error',
+      message: this.#translator.get('oauth.messages.link_unavailable'),
+    });
   }
 }

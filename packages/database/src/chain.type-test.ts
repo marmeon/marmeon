@@ -10,7 +10,17 @@ declare const db: Kysely<FixtureTables>;
 /** The blog module's view: its own tables, and `users` exposed by another module. */
 declare const blog: ModuleDatabase<
   FixtureTables,
-  { users: 'auth'; api_keys: 'auth'; posts: 'blog'; comments: 'blog'; tags: 'blog'; post_tag: 'blog'; post_stats: 'blog'; categories: 'blog'; articles: 'blog' },
+  {
+    users: 'auth';
+    api_keys: 'auth';
+    posts: 'blog';
+    comments: 'blog';
+    tags: 'blog';
+    post_tag: 'blog';
+    post_stats: 'blog';
+    categories: 'blog';
+    articles: 'blog';
+  },
   { users: true },
   'blog'
 >;
@@ -50,7 +60,12 @@ export async function relationTypes() {
   db.selectFrom('users').withRelation('mine', { table: 'comments', foreignKey: 'user_id', localKey: 'id' });
 
   // A relation the module sees, to a table another module exposes.
-  const [comment] = await blog.selectFrom('comments').select('body').with('user', (q) => q.select('name')).execute();
+  const [comment] = await blog
+    .selectFrom('comments')
+    .select('body')
+    .with('user', (q) => q.select('name'))
+    .execute();
+
   expectTypeOf(comment!.user).toEqualTypeOf<{ name: string } | null>();
 
   // Aliases, defaults, nesting and withTrashed() at every level.
@@ -62,6 +77,7 @@ export async function relationTypes() {
     .with('post_stats')
     .withRelation('first_comment', { table: 'comments', foreignKey: 'post_id', one: true }, (q) => q.select('body'))
     .execute();
+
   expectTypeOf(post!.replies[0]!.body).toEqualTypeOf<string>();
   expectTypeOf(post!.replies[0]!.deleted_at).toEqualTypeOf<string | null>();
   expectTypeOf(post!.replies[0]!.user).toEqualTypeOf<{ name: string } | null>();
@@ -102,13 +118,21 @@ export async function relationTypes() {
     .whereHas('author', (q) => q.whereHas('comments'))
     .whereDoesntHave('post_stats')
     .execute();
+
   expectTypeOf(counted!).toEqualTypeOf<{ title: string; comments_count: number; labels: number }>();
-  expectTypeOf(await blog.selectFrom('users').select('name').withCount('comments').whereHas('authored_posts').execute()).toEqualTypeOf<{ name: string; comments_count: number }[]>();
+  expectTypeOf(
+    await blog.selectFrom('users').select('name').withCount('comments').whereHas('authored_posts').execute(),
+  ).toEqualTypeOf<{ name: string; comments_count: number }[]>();
 
   // A secret column is not a column a relation can select — and never part of its defaults.
   const [user] = await db.selectFrom('users').select('name').with('api_keys').execute();
+
   expectTypeOf(user!.api_keys[0]!).toEqualTypeOf<{ id: number; user_id: number; name: string }>();
   // Kysely lets a query name a secret column (typed `never`); in a relation the connection refuses it when the query runs.
-  const [named] = await db.selectFrom('users').with('api_keys', (q) => q.select('token')).execute();
+  const [named] = await db
+    .selectFrom('users')
+    .with('api_keys', (q) => q.select('token'))
+    .execute();
+
   expectTypeOf(named!.api_keys[0]!.token).toEqualTypeOf<never>();
 }

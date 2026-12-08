@@ -34,15 +34,24 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
     setProblem(null);
     try {
       const options = await postJson(route('office.passkeys.options'));
-      if (!options.ok) return setProblem(typeof options.data.error === 'string' ? options.data.error : t('passkeys.registerFailed'));
+
+      if (!options.ok)
+        return setProblem(typeof options.data.error === 'string' ? options.data.error : t('passkeys.registerFailed'));
       let credential;
+
       try {
         credential = await createPasskey(options.data);
       } catch {
         // Cancelled, or this authenticator already holds a passkey for the editor: the browser says nothing more.
         return setProblem(t('passkeys.cancelled'));
       }
-      const done = await postJson(route('office.passkeys.store'), { response: credential, name: name.trim() || t('security.passkeyNameDefault'), password });
+
+      const done = await postJson(route('office.passkeys.store'), {
+        response: credential,
+        name: name.trim() || t('security.passkeyNameDefault'),
+        password,
+      });
+
       if (done.status === 401) return window.location.assign(route('office.login'));
       if (!done.ok) return setProblem(typeof done.data.error === 'string' ? done.data.error : t('passkeys.registerFailed'));
       setPassword('');
@@ -55,6 +64,7 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
 
   async function remove(id: number, confirmation: string) {
     const done = await postJson(route('office.passkeys.destroy', { passkey: id }), { password: confirmation });
+
     if (done.ok) window.location.reload();
     else setProblem(typeof done.data.error === 'string' ? done.data.error : t('passkeys.registerFailed'));
   }
@@ -90,16 +100,19 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
 
       <section aria-labelledby="authenticator-heading">
         <h2 id="authenticator-heading">{t('security.authenticator')}</h2>
-        {!enabled && !setup && (
-          <Link route="office.two-factor.begin">
-            {t('security.enable')}
-          </Link>
-        )}
+        {!enabled && !setup && <Link route="office.two-factor.begin">{t('security.enable')}</Link>}
         {setup && (
           <>
             <p>{t('security.scan')}</p>
             {/* The QR code is one path of a server-made SVG: no innerHTML, no style attribute. It sits on white, which some apps need to scan it. */}
-            <svg viewBox={`-2 -2 ${setup.qr.size + 4} ${setup.qr.size + 4}`} width="192" height="192" role="img" aria-label={t('security.qrLabel')} shapeRendering="crispEdges">
+            <svg
+              viewBox={`-2 -2 ${setup.qr.size + 4} ${setup.qr.size + 4}`}
+              width="192"
+              height="192"
+              role="img"
+              aria-label={t('security.qrLabel')}
+              shapeRendering="crispEdges"
+            >
               <rect x="-2" y="-2" width={setup.qr.size + 4} height={setup.qr.size + 4} fill="#fff" />
               <path d={setup.qr.path} fill="#000" />
             </svg>
@@ -118,13 +131,30 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
               <p>
                 <label htmlFor="confirm-code">{t('security.confirmCode')}</label>
                 <br />
-                <input id="confirm-code" name="code" type="text" inputMode="numeric" autoComplete="one-time-code" value={confirmForm.data.code} onChange={(e) => confirmForm.set('code', e.target.value)} aria-invalid={!!confirmForm.errors.code} />
+                <input
+                  id="confirm-code"
+                  name="code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={confirmForm.data.code}
+                  onChange={(e) => confirmForm.set('code', e.target.value)}
+                  aria-invalid={!!confirmForm.errors.code}
+                />
                 {confirmForm.errors.code && <small role="alert"> {confirmForm.errors.code}</small>}
               </p>
               <p>
                 <label htmlFor="confirm-password">{t('security.password')}</label>
                 <br />
-                <input id="confirm-password" name="password" type="password" autoComplete="current-password" value={confirmForm.data.password} onChange={(e) => confirmForm.set('password', e.target.value)} aria-invalid={!!confirmForm.errors.password} />
+                <input
+                  id="confirm-password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={confirmForm.data.password}
+                  onChange={(e) => confirmForm.set('password', e.target.value)}
+                  aria-invalid={!!confirmForm.errors.password}
+                />
                 {confirmForm.errors.password && <small role="alert"> {confirmForm.errors.password}</small>}
               </p>
               <button type="submit" disabled={confirmForm.processing}>
@@ -147,7 +177,15 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
             <p>
               <label htmlFor="disable-password">{t('security.password')}</label>
               <br />
-              <input id="disable-password" name="password" type="password" autoComplete="current-password" value={disableForm.data.password} onChange={(e) => disableForm.set('password', e.target.value)} aria-invalid={!!disableForm.errors.password} />
+              <input
+                id="disable-password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                value={disableForm.data.password}
+                onChange={(e) => disableForm.set('password', e.target.value)}
+                aria-invalid={!!disableForm.errors.password}
+              />
               {disableForm.errors.password && <small role="alert"> {disableForm.errors.password}</small>}
             </p>
             <button type="submit" disabled={disableForm.processing}>
@@ -174,7 +212,15 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
             <p>
               <label htmlFor="codes-password">{t('security.password')}</label>
               <br />
-              <input id="codes-password" name="password" type="password" autoComplete="current-password" value={codesForm.data.password} onChange={(e) => codesForm.set('password', e.target.value)} aria-invalid={!!codesForm.errors.password} />
+              <input
+                id="codes-password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                value={codesForm.data.password}
+                onChange={(e) => codesForm.set('password', e.target.value)}
+                aria-invalid={!!codesForm.errors.password}
+              />
               {codesForm.errors.password && <small role="alert"> {codesForm.errors.password}</small>}
             </p>
             <button type="submit" disabled={codesForm.processing}>
@@ -196,7 +242,8 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
                 <strong>{passkey.name}</strong>
                 <br />
                 <small>
-                  {t('security.created', { at: at(passkey.createdAt) })} · {passkey.lastUsedAt ? t('security.lastUsed', { at: at(passkey.lastUsedAt) }) : t('security.never')}
+                  {t('security.created', { at: at(passkey.createdAt) })} ·{' '}
+                  {passkey.lastUsedAt ? t('security.lastUsed', { at: at(passkey.lastUsedAt) }) : t('security.never')}
                 </small>
                 {passkey.suspended && <p role="status">{t('security.suspended')}</p>}
                 {removing?.id === passkey.id ? (
@@ -212,7 +259,14 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
                     {lastFactor && <p>{t('security.lastFactorNote')}</p>}
                     <label htmlFor={`remove-${passkey.id}`}>{t('security.password')}</label>
                     <br />
-                    <input id={`remove-${passkey.id}`} name="password" type="password" autoComplete="current-password" value={removing.password} onChange={(e) => setRemoving({ id: passkey.id, password: e.target.value })} />
+                    <input
+                      id={`remove-${passkey.id}`}
+                      name="password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={removing.password}
+                      onChange={(e) => setRemoving({ id: passkey.id, password: e.target.value })}
+                    />
                     <button type="submit">{t('security.removePasskey')}</button>
                   </form>
                 ) : (
@@ -240,12 +294,26 @@ export default function Security({ enabled, secured, setup, recoveryCodesLeft, p
             <p>
               <label htmlFor="passkey-name">{t('security.passkeyName')}</label>
               <br />
-              <input id="passkey-name" name="name" type="text" maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />
+              <input
+                id="passkey-name"
+                name="name"
+                type="text"
+                maxLength={100}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
             </p>
             <p>
               <label htmlFor="passkey-password">{t('security.password')}</label>
               <br />
-              <input id="passkey-password" name="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              <input
+                id="passkey-password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
             </p>
             <button type="submit" disabled={working || password === ''}>
               {working ? t('security.working') : t('security.addPasskey')}

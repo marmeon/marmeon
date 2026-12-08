@@ -14,6 +14,13 @@ export class RecordMembersExport {
   }
 
   handle(info: TableExportInfo, ctx: TableContext<Authenticated>) {
-    this.#logger.info('members exported', { userId: ctx.user.id, table: info.table, export: info.export, rows: info.rows, columns: info.columns, state: info.state });
+    this.#logger.info('members exported', {
+      userId: ctx.user.id,
+      table: info.table,
+      export: info.export,
+      rows: info.rows,
+      columns: info.columns,
+      state: info.state,
+    });
   }
 }

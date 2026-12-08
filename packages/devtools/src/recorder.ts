@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { currentJob, currentRequest, currentTask, outsideTransaction, type Application, type ErrorSolutions, type Redactor } from '@marmeon/core';
+import {
+  currentJob,
+  currentRequest,
+  currentTask,
+  outsideTransaction,
+  type Application,
+  type ErrorSolutions,
+  type Redactor,
+} from '@marmeon/core';
 import {
   channels,
   type BrowserLogMessage,
@@ -19,7 +27,15 @@ import {
   type SsrRenderMessage,
 } from '@marmeon/core/diagnostics';
 import { ignoresPath, type ResolvedDevtoolsOptions } from './config.ts';
-import { EntryIds, type AnyEntry, type EntryContents, type EntryType, type ErrorDetails, type ExceptionEntryContent, type RequestEntryContent } from './entry.ts';
+import {
+  EntryIds,
+  type AnyEntry,
+  type EntryContents,
+  type EntryType,
+  type ErrorDetails,
+  type ExceptionEntryContent,
+  type RequestEntryContent,
+} from './entry.ts';
 import type { DevtoolsStore } from './store.ts';
 
 /** What a browser entry's `page` shows when no route matches the reported path: the path itself could hold a token. */
@@ -102,23 +118,40 @@ export class Recorder {
   start(): this {
     const record = this.#options.record;
     const app = this.#app;
+
     // Batches open and close with requests, jobs, runs and commands — also when their own entries are not recorded.
     this.#off.push(
-      channels.subscribe(app, 'http.request', { start: (message) => this.#requestStarted(message), end: (message) => this.#requestEnded(message) }),
-      channels.subscribe(app, 'queue.job', { start: (message) => this.#jobStarted(message), end: (message) => this.#jobEnded(message) }),
-      channels.subscribe(app, 'schedule.task', { start: (message) => this.#taskStarted(message), end: (message) => this.#taskEnded(message) }),
-      channels.subscribe(app, 'command.run', { start: (message) => this.#commandStarted(message), end: (message) => this.#commandEnded(message) }),
+      channels.subscribe(app, 'http.request', {
+        start: (message) => this.#requestStarted(message),
+        end: (message) => this.#requestEnded(message),
+      }),
+      channels.subscribe(app, 'queue.job', {
+        start: (message) => this.#jobStarted(message),
+        end: (message) => this.#jobEnded(message),
+      }),
+      channels.subscribe(app, 'schedule.task', {
+        start: (message) => this.#taskStarted(message),
+        end: (message) => this.#taskEnded(message),
+      }),
+      channels.subscribe(app, 'command.run', {
+        start: (message) => this.#commandStarted(message),
+        end: (message) => this.#commandEnded(message),
+      }),
     );
-    if (record.has('requests')) this.#off.push(channels.subscribe(app, 'render.ssr', { end: (message) => this.#rendered(message) }));
+    if (record.has('requests'))
+      this.#off.push(channels.subscribe(app, 'render.ssr', { end: (message) => this.#rendered(message) }));
     if (record.has('queries')) this.#off.push(channels.subscribe(app, 'db.query', { end: (message) => this.#query(message) }));
-    if (record.has('jobs')) this.#off.push(channels.subscribe(app, 'queue.dispatch', { end: (message) => this.#dispatched(message) }));
+    if (record.has('jobs'))
+      this.#off.push(channels.subscribe(app, 'queue.dispatch', { end: (message) => this.#dispatched(message) }));
     if (record.has('mails')) this.#off.push(channels.subscribe(app, 'mail.send', { end: (message) => this.#mail(message) }));
-    if (record.has('notifications')) this.#off.push(channels.subscribe(app, 'notification.send', { end: (message) => this.#notification(message) }));
+    if (record.has('notifications'))
+      this.#off.push(channels.subscribe(app, 'notification.send', { end: (message) => this.#notification(message) }));
     if (record.has('live')) this.#off.push(channels.subscribe(app, 'live.refresh', { end: (message) => this.#live(message) }));
     if (record.has('logs')) this.#off.push(channels.subscribe(app, 'log', (message) => this.#log(message)));
     if (record.has('exceptions')) this.#off.push(channels.subscribe(app, 'exception', (message) => this.#exception(message)));
     if (record.has('events')) this.#off.push(channels.subscribe(app, 'event', (message) => this.#event(message)));
     if (record.has('browser')) this.#off.push(channels.subscribe(app, 'browser.log', (message) => this.#browser(message)));
+
     return this;
   }
 
@@ -131,7 +164,13 @@ export class Recorder {
   /** Unsubscribes, ends what is still open and writes everything. */
   async close(): Promise<void> {
     for (const off of this.#off.splice(0)) off();
-    for (const batch of [...this.#requests.values(), ...this.#jobs.values(), ...this.#tasks.values(), ...(this.#command ? [this.#command] : [])]) this.#write(batch);
+    for (const batch of [
+      ...this.#requests.values(),
+      ...this.#jobs.values(),
+      ...this.#tasks.values(),
+      ...(this.#command ? [this.#command] : []),
+    ])
+      this.#write(batch);
     this.#requests.clear();
     this.#jobs.clear();
     this.#tasks.clear();
@@ -141,7 +180,13 @@ export class Recorder {
 
   // ---- batches ---------------------------------------------------------------------------------------------------
 
-  #batch(fields: { requestId?: string | undefined; jobId?: string | undefined; ignored?: boolean; id?: string; counter?: { kept: number } }): Batch {
+  #batch(fields: {
+    requestId?: string | undefined;
+    jobId?: string | undefined;
+    ignored?: boolean;
+    id?: string;
+    counter?: { kept: number };
+  }): Batch {
     return {
       id: fields.id ?? randomUUID(),
       ...(fields.requestId === undefined ? {} : { requestId: fields.requestId }),
@@ -158,23 +203,36 @@ export class Recorder {
   /** The batch an entry made now belongs to: the job attempt, the scheduled run, the request or the command it runs in. */
   #current(): Batch | undefined {
     const job = currentJob();
+
     if (job) {
       const batch = this.#jobs.get(`${job.jobId}:${job.attempt}`);
+
       if (batch) return batch;
     }
+
     const task = currentTask();
+
     if (task) {
       const batch = this.#tasks.get(task.task);
+
       if (batch) return batch;
     }
+
     const request = currentRequest();
+
     if (request) {
       const open = this.#requests.get(request.requestId);
+
       if (open) return open;
       // After its response (deferred props streaming, work after the response): its batch again, written a moment later.
       const ended = this.#ended.get(request.requestId);
-      if (ended) return this.#linger(request.requestId, () => this.#batch({ id: ended.id, requestId: request.requestId, ignored: ended.ignored, counter: ended.counter }));
+
+      if (ended)
+        return this.#linger(request.requestId, () =>
+          this.#batch({ id: ended.id, requestId: request.requestId, ignored: ended.ignored, counter: ended.counter }),
+        );
     }
+
     return this.#command;
   }
 
@@ -185,14 +243,17 @@ export class Recorder {
 
   #linger(key: string, create: () => Batch): Batch {
     let batch = this.#lingering.get(key);
+
     if (!batch) {
       batch = create();
       this.#lingering.set(key, batch);
     }
+
     if (!this.#timer) {
       this.#timer = setTimeout(() => this.#flushLingering(), LINGER_MS);
       this.#timer.unref?.();
     }
+
     return batch;
   }
 
@@ -213,6 +274,7 @@ export class Recorder {
         : Promise.allSettled(batch.pending)
             .then(write)
             .catch(() => undefined);
+
     this.#writing.add(writing);
     void writing.finally(() => this.#writing.delete(writing));
   }
@@ -221,12 +283,20 @@ export class Recorder {
    * Adds an entry: its content redacted as a whole once more (by key and in text, whatever a builder forgot) and cut
    * to 64 KB. Into `batch`, or the current one, or the background.
    */
-  #add<T extends EntryType>(type: T, message: MessageBase, content: EntryContents[T], tags: readonly string[], batch = this.#current() ?? this.#background()): AnyEntry | undefined {
+  #add<T extends EntryType>(
+    type: T,
+    message: MessageBase,
+    content: EntryContents[T],
+    tags: readonly string[],
+    batch = this.#current() ?? this.#background(),
+  ): AnyEntry | undefined {
     if (batch.ignored) return undefined;
     if (batch.counter.kept >= MAX_BATCH_ENTRIES) {
       batch.dropped++;
+
       return undefined;
     }
+
     const requestId = message.requestId ?? batch.requestId;
     const jobId = message.jobId ?? batch.jobId;
     const entry = {
@@ -239,14 +309,22 @@ export class Recorder {
       tags: tags.filter(Boolean).map((tag) => this.#redactor.text(tag)),
       content: this.#redactor.fit(this.#redactor.value(content)) as EntryContents[T],
     } as AnyEntry;
+
     batch.entries.push(entry);
     batch.counter.kept++;
+
     return entry;
   }
 
   #error(error: unknown): ErrorDetails | undefined {
     if (error === undefined) return undefined;
-    if (error instanceof Error) return { class: error.name || error.constructor.name, message: this.#redactor.text(error.message), ...(error.stack ? { stack: this.#redactor.text(error.stack) } : {}) };
+    if (error instanceof Error)
+      return {
+        class: error.name || error.constructor.name,
+        message: this.#redactor.text(error.message),
+        ...(error.stack ? { stack: this.#redactor.text(error.stack) } : {}),
+      };
+
     return { class: typeof error, message: this.#redactor.text(String(error)) };
   }
 
@@ -254,19 +332,40 @@ export class Recorder {
 
   #requestStarted(message: HttpRequestMessage): void {
     const open = this.#requests.get(message.requestId);
+
     if (open) {
       open.open++;
+
       return;
     }
-    this.#requests.set(message.requestId, this.#batch({ requestId: message.requestId, ignored: ignoresPath(this.#options.ignore.paths, message.path) }));
+
+    this.#requests.set(
+      message.requestId,
+      this.#batch({ requestId: message.requestId, ignored: ignoresPath(this.#options.ignore.paths, message.path) }),
+    );
   }
 
   #requestEnded(message: HttpRequestMessage): void {
     const batch = this.#requests.get(message.requestId);
+
     if (!batch) return;
     if (this.#options.record.has('requests') && !(message.inProcess && ignoresPath(this.#options.ignore.paths, message.path))) {
-      this.#add('request', message, this.#requestContent(message, batch), [`status:${message.status ?? 0}`, `status:${Math.floor((message.status ?? 0) / 100)}xx`, message.route ? `route:${message.route}` : '', message.method, message.reload ? 'reload' : '', ...(message.error ? ['failed'] : [])], batch);
+      this.#add(
+        'request',
+        message,
+        this.#requestContent(message, batch),
+        [
+          `status:${message.status ?? 0}`,
+          `status:${Math.floor((message.status ?? 0) / 100)}xx`,
+          message.route ? `route:${message.route}` : '',
+          message.method,
+          message.reload ? 'reload' : '',
+          ...(message.error ? ['failed'] : []),
+        ],
+        batch,
+      );
     }
+
     if (--batch.open > 0) return;
     this.#requests.delete(message.requestId);
     this.#ended.set(message.requestId, { id: batch.id, ignored: batch.ignored, counter: batch.counter });
@@ -278,12 +377,18 @@ export class Recorder {
     const redactor = this.#redactor;
     const url = new URL(message.url, 'http://localhost');
     const query: Record<string, string | string[]> = {};
+
     for (const key of new Set(url.searchParams.keys())) {
-      const values = url.searchParams.getAll(key).map((value) => (redactor.isSensitiveQueryName(key) ? '[redacted]' : redactor.text(value)));
+      const values = url.searchParams
+        .getAll(key)
+        .map((value) => (redactor.isSensitiveQueryName(key) ? '[redacted]' : redactor.text(value)));
+
       query[key] = values.length === 1 ? values[0]! : values;
     }
+
     const page = message.page;
     const error = this.#error(message.error);
+
     return {
       method: message.method,
       url: redactor.url(message.url, message.routePath),
@@ -324,6 +429,7 @@ export class Recorder {
   #rendered(message: SsrRenderMessage): void {
     const request = currentRequest();
     const batch = request ? this.#requests.get(request.requestId) : undefined;
+
     if (!batch) return;
     batch.ssr = {
       component: message.component,
@@ -337,18 +443,24 @@ export class Recorder {
   // ---- jobs ------------------------------------------------------------------------------------------------------
 
   #jobStarted(message: QueueJobMessage): void {
-    this.#jobs.set(`${message.jobId}:${message.attempt}`, this.#batch({ requestId: message.requestId ?? message.originRequestId, jobId: message.jobId }));
+    this.#jobs.set(
+      `${message.jobId}:${message.attempt}`,
+      this.#batch({ requestId: message.requestId ?? message.originRequestId, jobId: message.jobId }),
+    );
   }
 
   #jobEnded(message: QueueJobMessage): void {
     const key = `${message.jobId}:${message.attempt}`;
     const batch = this.#jobs.get(key);
+
     if (!batch) return;
     this.#jobs.delete(key);
     const failed = message.error !== undefined || message.outcome === 'failed';
     const status = message.error !== undefined ? 'failed' : (message.outcome ?? 'done');
+
     if (this.#options.record.has('jobs')) {
       const error = this.#error(message.error);
+
       this.#add(
         'job',
         message,
@@ -358,7 +470,9 @@ export class Recorder {
           queue: message.queue,
           connection: message.connection,
           attempt: message.attempt,
-          ...(message.payload === undefined ? {} : { payload: this.#redactor.payload(message.payload, message.encrypted === true) }),
+          ...(message.payload === undefined
+            ? {}
+            : { payload: this.#redactor.payload(message.payload, message.encrypted === true) }),
           ...(message.originRequestId === undefined ? {} : { originRequestId: message.originRequestId }),
           ...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
           ...(error ? { error } : {}),
@@ -367,6 +481,7 @@ export class Recorder {
         batch,
       );
     }
+
     if (message.error !== undefined) this.#failure(message, message.error, 'job', batch);
     this.#write(batch);
   }
@@ -374,8 +489,10 @@ export class Recorder {
   #dispatched(message: QueueDispatchMessage): void {
     const error = this.#error(message.error);
     const ids = message.jobIds.length > 0 ? message.jobIds : error ? [undefined] : [];
+
     ids.forEach((id, index) => {
       const name = message.jobs[index] ?? message.jobs[0] ?? '?';
+
       this.#add(
         'job',
         { ...message, ...(id === undefined ? {} : { jobId: id }) },
@@ -387,7 +504,9 @@ export class Recorder {
           kind: message.kind,
           delaySeconds: message.delaySeconds,
           ...(message.unique === undefined ? {} : { unique: message.unique }),
-          ...(message.payloads && index < message.payloads.length ? { payload: this.#redactor.payload(message.payloads[index], message.encrypted?.[index] === true) } : {}),
+          ...(message.payloads && index < message.payloads.length
+            ? { payload: this.#redactor.payload(message.payloads[index], message.encrypted?.[index] === true) }
+            : {}),
           ...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
           ...(error ? { error } : {}),
         },
@@ -404,10 +523,12 @@ export class Recorder {
 
   #taskEnded(message: ScheduleTaskMessage): void {
     const batch = this.#tasks.get(message.task);
+
     if (!batch) return;
     this.#tasks.delete(message.task);
     if (this.#options.record.has('schedule')) {
       const error = this.#error(message.error);
+
       this.#add(
         'schedule',
         message,
@@ -420,25 +541,33 @@ export class Recorder {
           ...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
           ...(error ? { error } : {}),
         },
-        [`task:${message.task}`, message.outcome ? `status:${message.outcome}` : '', message.outcome === 'failed' ? 'failed' : ''],
+        [
+          `task:${message.task}`,
+          message.outcome ? `status:${message.outcome}` : '',
+          message.outcome === 'failed' ? 'failed' : '',
+        ],
         batch,
       );
     }
+
     if (message.error !== undefined) this.#failure(message, message.error, 'schedule', batch);
     this.#write(batch);
   }
 
   #commandStarted(message: CommandRunMessage): void {
     // The devtools' own commands are no batch: reading the entries (a coding agent asks again and again) must not fill the ring it reads.
-    this.#command = message.command.startsWith('devtools:') || this.#options.ignore.commands.has(message.command) ? undefined : this.#batch({});
+    this.#command =
+      message.command.startsWith('devtools:') || this.#options.ignore.commands.has(message.command) ? undefined : this.#batch({});
   }
 
   #commandEnded(message: CommandRunMessage): void {
     const batch = this.#command;
+
     if (!batch) return;
     this.#command = undefined;
     if (this.#options.record.has('commands')) {
       const error = this.#error(message.error);
+
       this.#add(
         'command',
         message,
@@ -453,6 +582,7 @@ export class Recorder {
         batch,
       );
     }
+
     if (message.error !== undefined) this.#failure(message, message.error, 'command', batch);
     this.#write(batch);
   }
@@ -461,17 +591,29 @@ export class Recorder {
 
   #query(message: DbQueryMessage): void {
     const ignore = this.#options.ignore.queries;
+
     if (ignore?.({ sql: message.sql, connection: message.connection })) return;
     // Outside of a request, job, run or command (a worker polling its queue, a health check): not recorded.
     const batch = this.#current();
+
     if (!batch) return;
     const { sql, parameters } = this.#redactor.query(message);
     const slow = message.durationMs >= this.#options.slowQueryMs;
     const error = this.#error(message.error);
+
     this.#add(
       'query',
       message,
-      { connection: message.connection, driver: message.driver, sql, parameters, sensitive: message.secret, durationMs: message.durationMs, slow, ...(error ? { error } : {}) },
+      {
+        connection: message.connection,
+        driver: message.driver,
+        sql,
+        parameters,
+        sensitive: message.secret,
+        durationMs: message.durationMs,
+        slow,
+        ...(error ? { error } : {}),
+      },
       [`connection:${message.connection}`, slow ? 'slow' : '', error ? 'failed' : ''],
       batch,
     );
@@ -480,6 +622,7 @@ export class Recorder {
   #mail(message: MailSendMessage): void {
     const error = this.#error(message.error);
     const redactor = this.#redactor;
+
     this.#add(
       'mail',
       message,
@@ -504,6 +647,7 @@ export class Recorder {
 
   #notification(message: NotificationSendMessage): void {
     const error = this.#error(message.error);
+
     this.#add(
       'notification',
       message,
@@ -523,10 +667,16 @@ export class Recorder {
 
   #live(message: LiveRefreshMessage): void {
     const error = this.#error(message.error);
+
     this.#add(
       'live',
       message,
-      { channel: message.channel, only: message.only, ...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }), ...(error ? { error } : {}) },
+      {
+        channel: message.channel,
+        only: message.only,
+        ...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
+        ...(error ? { error } : {}),
+      },
       [`channel:${message.channel}`],
     );
   }
@@ -535,27 +685,56 @@ export class Recorder {
     if (LEVELS[message.level] < LEVELS[this.#options.logLevel]) return;
     // The database's own line per statement: the query entry says it all (and better).
     if (message.context.channel === 'db' && (message.message === 'Query' || message.message === 'Query failed')) return;
-    this.#add('log', message, { level: message.level, message: this.#redactor.text(message.message), context: this.#redactor.value(message.context) as Record<string, unknown> }, [`level:${message.level}`]);
+    this.#add(
+      'log',
+      message,
+      {
+        level: message.level,
+        message: this.#redactor.text(message.message),
+        context: this.#redactor.value(message.context) as Record<string, unknown>,
+      },
+      [`level:${message.level}`],
+    );
   }
 
   #exception(message: ExceptionMessage): void {
-    this.#failure(message, message.error, 'request', undefined, { status: message.status, method: message.method, path: message.path, routePath: message.routePath });
+    this.#failure(message, message.error, 'request', undefined, {
+      status: message.status,
+      method: message.method,
+      path: message.path,
+      routePath: message.routePath,
+    });
   }
 
   /** An `exception` entry: the error, where it ended, and the solutions the error page would show — looked up before the batch is written. */
-  #failure(message: MessageBase, error: unknown, where: ExceptionEntryContent['in'], batch?: Batch, request?: { status: number; method: string; path: string; routePath?: string | undefined }): void {
+  #failure(
+    message: MessageBase,
+    error: unknown,
+    where: ExceptionEntryContent['in'],
+    batch?: Batch,
+    request?: { status: number; method: string; path: string; routePath?: string | undefined },
+  ): void {
     if (!this.#options.record.has('exceptions')) return;
     const shown = this.#error(error)!;
     const solutions: ExceptionEntryContent['solutions'][number][] = [];
     const entry = this.#add(
       'exception',
       message,
-      { ...shown, in: where, ...(request ? { status: request.status, method: request.method, path: this.#redactor.path(request.path, request.routePath) } : {}), solutions },
+      {
+        ...shown,
+        in: where,
+        ...(request
+          ? { status: request.status, method: request.method, path: this.#redactor.path(request.path, request.routePath) }
+          : {}),
+        solutions,
+      },
       [shown.class, request ? `status:${request.status}` : ''],
       batch,
     );
+
     if (!entry || !this.#solutions) return;
     const target = batch ?? this.#current() ?? this.#background();
+
     target.pending.push(
       this.#solutions
         .find(error, { app: this.#app })
@@ -567,6 +746,7 @@ export class Recorder {
             ...(solution.command ? { command: redactor.text(solution.command) } : {}),
             ...(solution.docs ? { docs: solution.docs } : {}),
           }));
+
           (entry.content as unknown as { solutions: unknown[] }).solutions.push(...list);
         })
         .catch(() => undefined),
@@ -580,6 +760,7 @@ export class Recorder {
   #browser(message: BrowserLogMessage): void {
     const redactor = this.#redactor;
     const batch = message.requestId === undefined ? undefined : this.#requestBatch(message.requestId);
+
     this.#add(
       'browser',
       message,
@@ -588,7 +769,9 @@ export class Recorder {
         level: message.level,
         message: redactor.text(message.message),
         ...(message.stack === undefined ? {} : { stack: redactor.text(message.stack) }),
-        ...(message.source === undefined ? {} : { source: { url: redactor.url(message.source.url), line: message.source.line, column: message.source.column } }),
+        ...(message.source === undefined
+          ? {}
+          : { source: { url: redactor.url(message.source.url), line: message.source.line, column: message.source.column } }),
         page: this.#page(message.page),
         ...(message.dropped === undefined ? {} : { dropped: message.dropped }),
       },
@@ -604,48 +787,76 @@ export class Recorder {
    */
   #page(page: string): string {
     let url: URL;
+
     try {
       url = new URL(page, 'http://localhost');
     } catch {
       return UNMATCHED_PAGE;
     }
+
     const query = this.#queryOf(url.search);
     const patterns = url.host === 'localhost' ? (this.#routesFor?.(url.pathname) ?? []) : [];
+
     if (patterns.length === 0) return `${UNMATCHED_PAGE}${query}`;
     let shown = url.pathname;
+
     for (const pattern of patterns) shown = this.#redactor.path(shown, pattern);
+
     return `${shown}${query}`;
   }
 
   /** A query string masked: the value of a parameter whose decoded name is sensitive (`%74oken`) is replaced, the rest as text. */
   #queryOf(search: string): string {
     if (search.length < 2) return '';
-    const parts = search.slice(1).split('&').map((part) => {
-      const equals = part.indexOf('=');
-      if (equals < 0) return this.#redactor.text(part);
-      const name = part.slice(0, equals);
-      let sensitive: boolean;
-      try {
-        sensitive = this.#redactor.isSensitiveQueryName(decodeURIComponent(name.replaceAll('+', ' ')));
-      } catch {
-        sensitive = true;
-      }
-      return sensitive ? `${this.#redactor.text(name)}=[redacted]` : this.#redactor.text(part);
-    });
+    const parts = search
+      .slice(1)
+      .split('&')
+      .map((part) => {
+        const equals = part.indexOf('=');
+
+        if (equals < 0) return this.#redactor.text(part);
+        const name = part.slice(0, equals);
+        let sensitive: boolean;
+
+        try {
+          sensitive = this.#redactor.isSensitiveQueryName(decodeURIComponent(name.replaceAll('+', ' ')));
+        } catch {
+          sensitive = true;
+        }
+
+        return sensitive ? `${this.#redactor.text(name)}=[redacted]` : this.#redactor.text(part);
+      });
+
     return `?${parts.join('&')}`;
   }
 
   /** The batch of a request by its id: the open one, or its late one after the response. */
   #requestBatch(requestId: string): Batch | undefined {
     const open = this.#requests.get(requestId);
+
     if (open) return open;
     const ended = this.#ended.get(requestId);
-    if (ended) return this.#linger(requestId, () => this.#batch({ id: ended.id, requestId, ignored: ended.ignored, counter: ended.counter }));
+
+    if (ended)
+      return this.#linger(requestId, () =>
+        this.#batch({ id: ended.id, requestId, ignored: ended.ignored, counter: ended.counter }),
+      );
+
     return undefined;
   }
 
   #event(message: EventDispatchMessage): void {
     if (this.#options.ignore.events.has(message.name)) return;
-    this.#add('event', message, { name: message.name, class: message.event.constructor?.name ?? 'Object', payload: this.#redactor.value(message.event), listeners: [...message.listeners] }, [`event:${message.name}`]);
+    this.#add(
+      'event',
+      message,
+      {
+        name: message.name,
+        class: message.event.constructor?.name ?? 'Object',
+        payload: this.#redactor.value(message.event),
+        listeners: [...message.listeners],
+      },
+      [`event:${message.name}`],
+    );
   }
 }

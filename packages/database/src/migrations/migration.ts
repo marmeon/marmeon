@@ -24,7 +24,13 @@ export interface Migration {
 }
 
 /** `never` for a function that returns a promise, so an `async` `up` or `down` is a type error. */
-type Synchronous<F> = F extends (...args: never[]) => infer R ? ([R] extends [never] ? F : [R] extends [PromiseLike<unknown>] ? never : F) : F;
+type Synchronous<F> = F extends (...args: never[]) => infer R
+  ? [R] extends [never]
+    ? F
+    : [R] extends [PromiseLike<unknown>]
+      ? never
+      : F
+  : F;
 
 /**
  * The default export of a migration file in a module's `migrations/` directory, named

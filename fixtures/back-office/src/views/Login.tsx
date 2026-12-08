@@ -12,6 +12,7 @@ export default function Login(_: PageProps<ShowOfficeLoginController>) {
   const form = useForm<OfficeLoginController>({ email: '', password: '' });
   // Known after hydration only (the server cannot ask the browser): the button appears then. The password form works without JavaScript.
   const [browserHasPasskeys, setBrowserHasPasskeys] = useState(false);
+
   useEffect(() => setBrowserHasPasskeys(passkeysAvailable()), []);
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -21,8 +22,10 @@ export default function Login(_: PageProps<ShowOfficeLoginController>) {
     setProblem(null);
     try {
       const options = await postJson(route('office.passkeys.sign-in.options'));
+
       if (!options.ok) return setProblem(t('login.passkeyFailed'));
       const done = await postJson(route('office.passkeys.sign-in'), { response: await getPasskey(options.data) });
+
       if (!done.ok) setProblem(typeof done.data.error === 'string' ? done.data.error : t('login.passkeyFailed'));
     } catch {
       // Cancelled by the person, or refused by the browser.
@@ -31,6 +34,7 @@ export default function Login(_: PageProps<ShowOfficeLoginController>) {
       setWorking(false);
     }
   }
+
   return (
     <main data-area="office">
       <Head title={t('login.title')} />
@@ -48,13 +52,29 @@ export default function Login(_: PageProps<ShowOfficeLoginController>) {
         <p>
           <label htmlFor="email">{t('login.email')}</label>
           <br />
-          <input id="email" name="email" type="email" autoComplete="username" value={form.data.email} onChange={(e) => form.set('email', e.target.value)} aria-invalid={!!form.errors.email} />
+          <input
+            id="email"
+            name="email"
+            type="email"
+            autoComplete="username"
+            value={form.data.email}
+            onChange={(e) => form.set('email', e.target.value)}
+            aria-invalid={!!form.errors.email}
+          />
           {form.errors.email && <small role="alert"> {form.errors.email}</small>}
         </p>
         <p>
           <label htmlFor="password">{t('login.password')}</label>
           <br />
-          <input id="password" name="password" type="password" autoComplete="current-password" value={form.data.password} onChange={(e) => form.set('password', e.target.value)} aria-invalid={!!form.errors.password} />
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            value={form.data.password}
+            onChange={(e) => form.set('password', e.target.value)}
+            aria-invalid={!!form.errors.password}
+          />
           {form.errors.password && <small role="alert"> {form.errors.password}</small>}
         </p>
         <button type="submit" disabled={form.processing}>

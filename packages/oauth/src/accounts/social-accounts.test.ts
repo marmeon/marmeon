@@ -15,9 +15,11 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   let w: World;
   const fresh = (options: WorldOptions = {}) => {
     w = world(connections, options);
+
     return w;
   };
-  const accountsOf = async (id: number) => (await w.store.forUser(id as AuthUserId)).map((record) => `${record.provider}:${record.providerId}`);
+  const accountsOf = async (id: number) =>
+    (await w.store.forUser(id as AuthUserId)).map((record) => `${record.provider}:${record.providerId}`);
 
   beforeAll(async () => {
     ({ connections, close } = await migratedConnections(driver));
@@ -31,8 +33,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
 
   it('signs in the owner of a known provider account (rule 1)', async () => {
     const ada = await w.add({ id: 1, email: 'other@example.com', emailVerified: false });
+
     await w.store.create(1 as AuthUserId, marked('sign-in', { email: 'moved@example.com', emailVerified: false }));
     const result = await w.accounts.signIn(marked('sign-in', { email: 'moved@example.com', emailVerified: false }));
+
     expect(result).toEqual({ ok: true, value: { kind: 'signed-in', user: ada, created: false } });
     expect(w.state.signedIn).toBe(ada);
     expect((await w.store.find('github', 'gh-1'))?.lastUsedAt).toBeInstanceOf(Date);
@@ -51,6 +55,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     vi.spyOn(w.store, 'touch').mockResolvedValue(false);
     const result = await w.accounts.signIn(marked('sign-in'));
+
     expect(result.ok).toBe(false);
     expect(w.state.signedIn).toBeUndefined();
     expect(w.state.signIns).toEqual([]);
@@ -59,6 +64,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   it('links and signs in when both addresses are verified and no second factor is set (rule 2)', async () => {
     const ada = await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     const result = await w.accounts.signIn(marked('sign-in'));
+
     expect(result).toEqual({ ok: true, value: { kind: 'signed-in', user: ada, created: false } });
     expect(await accountsOf(1)).toEqual(['github:gh-1']);
     expect(w.state.signedIn).toBe(ada);
@@ -70,6 +76,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     fresh({ privateRegistration: false });
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     const result = await w.accounts.signIn(marked('sign-in', { emailVerified: false }));
+
     expect(result).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: false } });
     expect(await accountsOf(1)).toEqual([]);
     expect(w.state.signedIn).toBeUndefined();
@@ -79,6 +86,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   it('refuses to link when the local address is unverified', async () => {
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: false });
     const result = await w.accounts.signIn(marked('sign-in'));
+
     expect(result).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
     expect(await accountsOf(1)).toEqual([]);
     expect(w.state.signedIn).toBeUndefined();
@@ -88,6 +96,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     w.factors.factorsOf.set(1, ['passkey']);
     const result = await w.accounts.signIn(marked('sign-in'));
+
     expect(result).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
     expect(await accountsOf(1)).toEqual([]);
     expect(w.state.signedIn).toBeUndefined();
@@ -96,6 +105,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
 
   it('registers through SocialUserProvider.create, links, and signs in a verified address (rule 3)', async () => {
     const result = await w.accounts.signIn(marked('sign-in'));
+
     if (!result.ok || result.value.kind !== 'signed-in') throw new Error(JSON.stringify(result));
     expect(result.value.created).toBe(true);
     expect(w.state.createCalls).toBe(1);
@@ -115,6 +125,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.state.signedIn = undefined;
     await w.accounts.signIn(marked('sign-in', { id: 'u', email: 'u@example.com', emailVerified: false }));
     const made = (email: string) => w.state.signIns.find((user) => user.email === email);
+
     expect(made('v@example.com')?.emailVerified).toBe(true);
     expect(made('u@example.com')?.emailVerified).toBe(false);
   });
@@ -123,6 +134,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     const known = await w.accounts.signIn(marked('sign-in', { emailVerified: false }));
     const unknown = await w.accounts.signIn(marked('sign-in', { id: 'gh-2', email: 'nobody@example.com', emailVerified: false }));
+
     expect(known).toEqual({ ok: false, error: { kind: 'email-unverified' } });
     expect(unknown).toEqual(known);
     expect(await accountsOf(1)).toEqual([]);
@@ -132,7 +144,9 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     expect(w.state.signedIn).toBeUndefined();
     expect(w.state.events).toEqual([]);
     // The second click is the same answer: nothing was made that could sign anybody in.
-    expect(await w.accounts.signIn(marked('sign-in', { id: 'gh-2', email: 'nobody@example.com', emailVerified: false }))).toEqual(known);
+    expect(await w.accounts.signIn(marked('sign-in', { id: 'gh-2', email: 'nobody@example.com', emailVerified: false }))).toEqual(
+      known,
+    );
     expect(w.state.signIns).toEqual([]);
   });
 
@@ -145,13 +159,21 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   it('counts an address as verified only when the provider sent exactly true', async () => {
     for (const emailVerified of ['false', 1, 'true', undefined]) {
       const odd = marked('sign-in', { id: `odd-${String(emailVerified)}`, emailVerified: emailVerified as never });
+
       expect(verifiedInfo(odd)?.subject.emailVerified).toBe(false);
     }
+
     // With private registration it is the unverified answer; with a local user that has the address, rule 2 does not link.
-    expect(await w.accounts.signIn(marked('sign-in', { emailVerified: 'false' as never }))).toEqual({ ok: false, error: { kind: 'email-unverified' } });
+    expect(await w.accounts.signIn(marked('sign-in', { emailVerified: 'false' as never }))).toEqual({
+      ok: false,
+      error: { kind: 'email-unverified' },
+    });
     fresh({ privateRegistration: false });
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
-    expect(await w.accounts.signIn(marked('sign-in', { emailVerified: 1 as never }))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: false } });
+    expect(await w.accounts.signIn(marked('sign-in', { emailVerified: 1 as never }))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: false },
+    });
     expect(await accountsOf(1)).toEqual([]);
     // A new user from such a profile is stored as unconfirmed.
     w.state.signedIn = undefined;
@@ -162,6 +184,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   it('with open registration and an unverified address: registers and signs in', async () => {
     fresh({ privateRegistration: false });
     const result = await w.accounts.signIn(marked('sign-in', { emailVerified: false }));
+
     if (!result.ok || result.value.kind !== 'signed-in') throw new Error(JSON.stringify(result));
     expect(result.value.created).toBe(true);
     expect(w.state.signedIn).toBe(result.value.user);
@@ -192,11 +215,14 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.add({ id: 2, email: 'two@example.com' });
     // The register transaction makes the user first; the provider account is then taken by another user before the link is written.
     const original = w.store.create.bind(w.store);
+
     vi.spyOn(w.store, 'create').mockImplementationOnce(async (userId, social: SocialUser) => {
       await original(2 as AuthUserId, marked('sign-in', { id: social.id, email: 'x@example.com' }));
+
       return original(userId, social);
     });
     const raced = await w.accounts.signIn(marked('sign-in', { email: 'new@example.com' }));
+
     expect(raced).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
     expect(w.state.createCalls).toBe(1);
     expect(await w.userCount()).toBe(1);
@@ -206,14 +232,20 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
 
   it('answers account-exists when SocialUserProvider.create reports a duplicate', async () => {
     w.state.duplicate = true;
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
   });
 
   it('answers account-exists when linking a matching address fails as taken and the account is gone again', async () => {
     await w.add({ id: 1, email: 'ada@example.com' });
     vi.spyOn(w.store, 'create').mockResolvedValueOnce({ ok: false, error: { kind: 'taken' } });
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
     expect(w.state.events).toEqual([]);
   });
@@ -222,6 +254,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.add({ id: 1, email: 'ada@example.com' });
     w.state.lookupNull = true;
     const result = await w.accounts.signIn(marked('sign-in'));
+
     if (!result.ok || result.value.kind !== 'signed-in') throw new Error(JSON.stringify(result));
     expect(result.value.created).toBe(true);
     expect(await accountsOf(1)).toEqual([]);
@@ -233,7 +266,9 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.state.afterLookup = async () => {
       await w.store.create(2 as AuthUserId, marked('sign-in'));
     };
+
     const result = await w.accounts.signIn(marked('sign-in'));
+
     if (!result.ok || result.value.kind !== 'signed-in') throw new Error(JSON.stringify(result));
     expect(idOf(result.value.user)).toBe(2);
     expect(await accountsOf(1)).toEqual([]);
@@ -242,12 +277,16 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   it('answers account-exists when the user has an account at the provider already', async () => {
     await w.add({ id: 1, email: 'ada@example.com' });
     await w.store.create(1 as AuthUserId, marked('sign-in', { id: 'other-gh' }));
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
   });
 
   it('refuses signIn while somebody is signed in', async () => {
     const ada = await w.add({ id: 1 });
+
     w.signInAs(ada);
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'signed-in' } });
@@ -259,6 +298,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.add({ id: 1 });
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     const built = { ...marked('sign-in') };
+
     await expect(w.accounts.signIn(built)).rejects.toThrow(TypeError);
     await expect(w.accounts.signIn(marked('link', {}, '1'))).rejects.toThrow(TypeError);
     await expect(w.accounts.link(marked('sign-in'))).rejects.toThrow(TypeError);
@@ -281,11 +321,18 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
       { nickname: 'n\0' },
       { nickname: 'n\udc00' },
     ];
+
     for (const overrides of bad) {
-      expect(await w.accounts.signIn(marked('sign-in', overrides)), JSON.stringify(overrides)).toEqual({ ok: false, error: { kind: 'invalid-account' } });
+      expect(await w.accounts.signIn(marked('sign-in', overrides)), JSON.stringify(overrides)).toEqual({
+        ok: false,
+        error: { kind: 'invalid-account' },
+      });
     }
+
     // The longest address and id still pass.
-    expect((await w.accounts.signIn(marked('sign-in', { id: 'a'.repeat(255), email: `${'a'.repeat(242)}@example.com` }))).ok).toBe(true);
+    expect(
+      (await w.accounts.signIn(marked('sign-in', { id: 'a'.repeat(255), email: `${'a'.repeat(242)}@example.com` }))).ok,
+    ).toBe(true);
     expect(w.state.createCalls).toBe(1);
   });
 
@@ -293,6 +340,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.add({ id: 1 });
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     const result = await w.accounts.signIn(marked('sign-in', { email: null }));
+
     expect(result.ok && result.value.kind).toBe('signed-in');
   });
 
@@ -300,7 +348,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.add({ id: 1 });
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     w.state.noUsers = true;
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signIns).toEqual([]);
   });
 
@@ -311,6 +362,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.clock.freeze(new Date('2030-01-02T00:00:00Z'));
     await w.accounts.signIn(marked('sign-in', { nickname: 'ada2' }));
     const signedIn = await w.store.find('github', 'gh-1');
+
     expect(signedIn?.lastUsedAt?.toISOString()).toBe('2030-01-02T00:00:00.000Z');
     expect(signedIn?.nickname).toBe('ada2');
     w.clock.freeze(new Date('2030-01-03T00:00:00Z'));
@@ -323,7 +375,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     // Deleted after `touch`, while `auth.signIn` runs.
     w.state.afterAuthSignIn = async () => void (await w.store.removeAll(1 as AuthUserId));
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
   });
 
@@ -336,7 +391,11 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
       await w.store.removeAll(1 as AuthUserId);
       await w.store.create(2 as AuthUserId, marked('sign-in'));
     };
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
   });
 
@@ -345,7 +404,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.factors.factorsOf.set(1, ['totp']);
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     w.state.afterAuthSignIn = async () => void (await w.store.removeAll(1 as AuthUserId));
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.pending).toBeUndefined();
     expect(w.state.signedIn).toBeUndefined();
   });
@@ -353,7 +415,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   it('signs the user out again when the link vanished between its insert and the sign-in (rule 2)', async () => {
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     w.state.afterAuthSignIn = async () => void (await w.store.removeAll(1 as AuthUserId));
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
     expect(await accountsOf(1)).toEqual([]);
     // The link existed when the event went out.
@@ -362,7 +427,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
 
   it('signs the user out again when the link vanished between the registration and the sign-in (rule 3)', async () => {
     w.state.afterAuthSignIn = async () => void (await connections.get<any>().deleteFrom('social_accounts').execute());
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
   });
 
@@ -371,6 +439,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     vi.spyOn(w.factors, 'factors').mockResolvedValue(['totp']);
     w.state.afterAuthSignIn = async () => void (await connections.get<any>().deleteFrom('social_accounts').execute());
     const made = await w.accounts.signIn(marked('sign-in'));
+
     expect(made).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
     expect(w.state.pending).toBeUndefined();
     expect(w.state.signedIn).toBeUndefined();
@@ -379,16 +448,22 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
   it('refuses a rule 2 link whose address changed hands after the lookup: no row, no event, nobody signed in', async () => {
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     const other = await w.add({ id: 2, email: 'two@example.com', emailVerified: true });
-    const cases: ((answer: { user: any; emailVerified: boolean } | undefined) => { user: any; emailVerified: boolean } | undefined)[] = [
+    const cases: ((
+      answer: { user: any; emailVerified: boolean } | undefined,
+    ) => { user: any; emailVerified: boolean } | undefined)[] = [
       () => undefined, // the address is gone
       () => ({ user: other, emailVerified: true }), // another user has it now
       (answer) => answer && { ...answer, emailVerified: false }, // verification lost
       () => null as never, // a provider that answers loosely
     ];
+
     for (const relookup of cases) {
       w.state.lookups = 0;
       w.state.relookup = relookup;
-      expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+      expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+        ok: false,
+        error: { kind: 'account-exists', providerVerified: true },
+      });
       expect(await accountsOf(1)).toEqual([]);
       expect(await w.store.find('github', 'gh-1')).toBeUndefined();
       expect(w.state.events).toEqual([]);
@@ -402,6 +477,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.state.relookup = () => {
       throw new Error('lookup broke');
     };
+
     await expect(w.accounts.signIn(marked('sign-in'))).rejects.toThrow('lookup broke');
     expect(await w.store.find('github', 'gh-1')).toBeUndefined();
     expect(w.state.events).toEqual([]);
@@ -414,10 +490,16 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     // the second lookup runs inside it (so the row is not committed before the check), and its rollback leaves nothing behind.
     await w.add({ id: 1, email: 'ada@example.com', emailVerified: true });
     w.state.relookup = (answer) => answer && { ...answer, emailVerified: false };
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.lookupInTransaction).toEqual([false, true]);
     w.state.lookups = 0;
-    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({ ok: false, error: { kind: 'account-exists', providerVerified: true } });
+    expect(await w.accounts.signIn(marked('sign-in'))).toEqual({
+      ok: false,
+      error: { kind: 'account-exists', providerVerified: true },
+    });
     expect(w.state.signedIn).toBeUndefined();
     expect(await w.store.find('github', 'gh-1')).toBeUndefined();
   });
@@ -427,9 +509,11 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.factors.factorsOf.set(1, ['totp']);
     await w.store.create(1 as AuthUserId, marked('sign-in'));
     const find = w.store.find.bind(w.store);
+
     vi.spyOn(w.store, 'find').mockImplementation(async (provider, id) => {
       // The first lookup finds the account; the one after `auth.signIn` breaks.
       if (w.state.signIns.length > 0) throw new Error('find broke');
+
       return find(provider, id);
     });
     await expect(w.accounts.signIn(marked('sign-in'))).rejects.toThrow('find broke');
@@ -444,6 +528,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.state.afterAuthSignIn = async () => {
       throw new Error('listener broke');
     };
+
     await expect(w.accounts.signIn(marked('sign-in'))).rejects.toThrow('listener broke');
     expect(w.state.signedIn).toBeUndefined();
     w.factors.factorsOf.set(1, ['totp']);
@@ -455,6 +540,7 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
       await w.store.removeAll(1 as AuthUserId);
       throw new Error('listener broke');
     };
+
     await expect(w.accounts.signIn(marked('sign-in'))).rejects.toThrow('listener broke');
     expect(w.state.signedIn).toBeUndefined();
   });
@@ -479,8 +565,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
         return calls.nickname++ < 2 ? 'ada' : 'n\0';
       },
     } as SocialUser;
+
     markVerified(accessors, { intent: 'sign-in', flowUserId: undefined });
     const result = await w.accounts.signIn(accessors);
+
     expect(result.ok && result.value.kind).toBe('signed-in');
     expect((await w.store.find('github', 'gh-1'))?.nickname).toBe('ada');
     expect(await w.store.find('github', 'gh-other')).toBeUndefined();
@@ -497,7 +585,10 @@ describe.each(drivers)('SocialAccounts sign-in on %s', (driver) => {
     w.state.signedIn = undefined;
     w.state.boundSocialUsers = true;
     w.state.buildFails = true;
-    const failure = await w.accounts.signIn(marked('sign-in', { id: 'other', email: 'x@example.com' })).catch((error: unknown) => error);
+    const failure = await w.accounts
+      .signIn(marked('sign-in', { id: 'other', email: 'x@example.com' }))
+      .catch((error: unknown) => error);
+
     expect(failure).toBeInstanceOf(Error);
     expect(failure).not.toBeInstanceOf(OAuthSetupError);
     expect((failure as Error).message).toBe('UserRepository needs a table');

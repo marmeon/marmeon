@@ -1,18 +1,100 @@
-import { afterCommit, afterRollback, currentJob, currentRequest, inTransaction, Redactor, token, type Application, type Clock, type Logger } from '@marmeon/core';
+import {
+  afterCommit,
+  afterRollback,
+  currentJob,
+  currentRequest,
+  inTransaction,
+  Redactor,
+  token,
+  type Application,
+  type Clock,
+  type Logger,
+} from '@marmeon/core';
 import { channels, type QueueDispatchMessage } from '@marmeon/core/diagnostics';
 import { followsTransaction, guardedLog, messageBase, startedByReporter, trace } from '@marmeon/core/internal';
 import type { Transaction } from '@marmeon/database';
-import type { BatchSettlement, JobRecord, NewBatch, QueueComposition, QueueDriver, QueuedPush, ResultWrite, Settlement, StoredBatch, UniqueRecord } from './driver.ts';
+import type {
+  BatchSettlement,
+  JobRecord,
+  NewBatch,
+  QueueComposition,
+  QueueDriver,
+  QueuedPush,
+  ResultWrite,
+  Settlement,
+  StoredBatch,
+  UniqueRecord,
+} from './driver.ts';
 import { isCompositionId } from './composition.ts';
 import { addToBatch, compositionReads, type CompositionReads, type CompositionSource } from './composition-access.ts';
 import { noStoreReason, PRIORITY_COLUMN_MISSING } from './drivers/database.ts';
 import { MemoryQueueDriver } from './drivers/memory.ts';
 import { JobFailed, JobProcessed, JobProcessing, JobQueued, type JobEvents } from './events.ts';
-import type { Batch, BatchDispatchOptions, BatchOptions, CheckJob, CheckResult, DispatchedBatch, DispatchedFlow, DispatchOptions, DispatchResult, FlowNode, FlowNodeOptions, FlowOptions, JobClass, JobInput, JobResult, JobStatics, PendingJob, UniqueDispatchOptions } from './job.ts';
-import { batchGateOf, checkBatch, checkFlowTree, continuationsOf, FlowFailedError, flowGateOf, jobsOfFlow, jobsOfTree, makeFlowNode, prepareBatch, prepareFlow, queuedIdsOf, queuedJobsOfFlow, readState, toBatch, type FlowTree } from './batches.ts';
-import { refuseDelayedExpiry, releaseUnique, storedUnique, uniqueLock, uniqueRecord, type CacheSource, type UniqueDispatch } from './locks.ts';
+import type {
+  Batch,
+  BatchDispatchOptions,
+  BatchOptions,
+  CheckJob,
+  CheckResult,
+  DispatchedBatch,
+  DispatchedFlow,
+  DispatchOptions,
+  DispatchResult,
+  FlowNode,
+  FlowNodeOptions,
+  FlowOptions,
+  JobClass,
+  JobInput,
+  JobResult,
+  JobStatics,
+  PendingJob,
+  UniqueDispatchOptions,
+} from './job.ts';
+import {
+  batchGateOf,
+  checkBatch,
+  checkFlowTree,
+  continuationsOf,
+  FlowFailedError,
+  flowGateOf,
+  jobsOfFlow,
+  jobsOfTree,
+  makeFlowNode,
+  prepareBatch,
+  prepareFlow,
+  queuedIdsOf,
+  queuedJobsOfFlow,
+  readState,
+  toBatch,
+  type FlowTree,
+} from './batches.ts';
+import {
+  refuseDelayedExpiry,
+  releaseUnique,
+  storedUnique,
+  uniqueLock,
+  uniqueRecord,
+  type CacheSource,
+  type UniqueDispatch,
+} from './locks.ts';
 import { backoffOf, nameOf, providerSourceOf, QueueError, timeoutOf, triesOf, type JobRegistry } from './registry.ts';
-import { checkComposition, cipherContext, COMPOSED_RECORD_VERSION, delaySeconds, isEncryptedJob, isQueueId, nextInChain, priorityOf, RECORD_VERSION, toJson, validatePayload, type JobRunner, type PayloadCipher, type Prepared as RunnerPrepared, type RunAttempt } from './runner.ts';
+import {
+  checkComposition,
+  cipherContext,
+  COMPOSED_RECORD_VERSION,
+  delaySeconds,
+  isEncryptedJob,
+  isQueueId,
+  nextInChain,
+  priorityOf,
+  RECORD_VERSION,
+  toJson,
+  validatePayload,
+  type JobRunner,
+  type PayloadCipher,
+  type Prepared as RunnerPrepared,
+  type RunAttempt,
+} from './runner.ts';
 import { fetchResult, pollResult, waitSeconds, type JobResultOptions } from './results.ts';
 import { longTimeout } from './timers.ts';
 import { JobTimeoutError, withoutValues } from './worker.ts';
@@ -31,12 +113,15 @@ export interface RecordOptions {
 }
 
 const dispatches = channels.tracing('queue.dispatch');
+
 export function recordOptionsOf(options: object): RecordOptions {
   return (options as { [RECORD_OPTIONS]?: RecordOptions })[RECORD_OPTIONS] ?? {};
 }
 
 /** A `bulk()` or `chain()` list: each entry's payload typed by its job class, checked like a single dispatch. */
-export type PendingJobs<J extends readonly JobClass[]> = { readonly [K in keyof J]: readonly [job: J[K] & CheckJob<J[K]>, payload: JobInput<J[K]>] };
+export type PendingJobs<J extends readonly JobClass[]> = {
+  readonly [K in keyof J]: readonly [job: J[K] & CheckJob<J[K]>, payload: JobInput<J[K]>];
+};
 
 /**
  * Queues jobs — injected like any service: `await this.#queue.dispatch(SendWelcomeMailJob, { userId: user.id })`. The
@@ -52,7 +137,11 @@ export interface Queue {
    * running, with `uniqueUntil: 'done'`; for all of `uniqueFor`, with `'expiry'`). The key's lock lives in the app's cache, taken right here (visible to every
    * process at once); a dispatch that fails before its job is queued, or a rollback of a transaction around it, frees it again. See `docs/queues.md#unique-jobs`.
    */
-  dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(job: J & CheckJob<J>, payload: JobInput<J>, options?: O): Promise<DispatchResult<O>>;
+  dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(
+    job: J & CheckJob<J>,
+    payload: JobInput<J>,
+    options?: O,
+  ): Promise<DispatchResult<O>>;
   /**
    * Queues several jobs after checking every payload, and returns their ids: a few statements on `database`, one script call on `redis`.
    * Written as a unit only where the driver can; see `docs/queues.md#dispatching-jobs` for transactions, `sync` and a failure midway.
@@ -111,7 +200,10 @@ export interface Queue {
    * const batch = await queue.batch(users.map((user) => [SendDigestJob, { userId: user.id }] as const), { then: [DigestSentJob, { count: users.length }] });
    * ```
    */
-  batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options?: BatchDispatchOptions<T, C, F>): Promise<DispatchedBatch>;
+  batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(
+    jobs: PendingJobs<J>,
+    options?: BatchDispatchOptions<T, C, F>,
+  ): Promise<DispatchedBatch>;
   /**
    * Queues `children` and runs `parent` once they have all run: the parent gets their results with `job.childResults()` and their outcomes with `job.children()`. Without
    * `onChildFailure: 'continue'` the first failed child cancels the flow: the children that have not started are skipped and the parent fails without running, its `failed()` runs and it lands in the
@@ -122,7 +214,12 @@ export interface Queue {
    * const flow = await queue.flow(BuildReportJob, { reportId }, [[RenderChartJob, { reportId, chart: 'sales' }], [RenderChartJob, { reportId, chart: 'costs' }]]);
    * ```
    */
-  flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowOptions): Promise<DispatchedFlow>;
+  flow<P extends JobClass, const C extends readonly JobClass[]>(
+    parent: P & CheckJob<P>,
+    payload: JobInput<P>,
+    children: PendingJobs<C>,
+    options?: FlowOptions,
+  ): Promise<DispatchedFlow>;
   /**
    * Makes a flow that is a child of another: give it in the `flows` option of `flow()` or of another node. Its parent counts as a child of the flow around it, and runs once its own children have run. It writes nothing and checks nothing
    * yet — `flow()` checks every payload and the limits of the whole tree (10 levels, 10 000 jobs, 1000 children a node) before it writes. A node takes no `queue`, `connection`, `delay` or `priority`: the outer flow decides them, though a parent's own `static queue` still comes first.
@@ -133,7 +230,12 @@ export interface Queue {
    * await queue.flow(BuildReportJob, { reportId }, [[LoadDataJob, { reportId }]], { flows: [charts] });
    * ```
    */
-  flowNode<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowNodeOptions): FlowNode;
+  flowNode<P extends JobClass, const C extends readonly JobClass[]>(
+    parent: P & CheckJob<P>,
+    payload: JobInput<P>,
+    children: PendingJobs<C>,
+    options?: FlowNodeOptions,
+  ): FlowNode;
   /**
    * The batch `id`, or `undefined` when there is none (also an id that is no lowercase UUID, which asks no store, and a `sync` connection, which keeps no batches). It reads
    * from `options.connection`, else the default. A `QueueError` for a connection that is not configured or whose driver keeps no batches. The id is no permission: see
@@ -153,8 +255,11 @@ export const Queue = token<Queue>('Queue');
 /** Refuses what a JS caller may pass in place of `{ connection }` — a string, or a misspelled key — which would cancel on the default connection. @internal */
 export function checkCancelOptions(id: unknown, options: unknown): void {
   const keys = typeof options === 'object' && options !== null && !Array.isArray(options) ? Object.keys(options) : undefined;
+
   if (keys === undefined || keys.some((key) => key !== 'connection')) {
-    throw new TypeError(`cancelBatch(${JSON.stringify(id)}, ${JSON.stringify(options)}) takes the connection in an options object — cancelBatch(id, { connection: 'redis' }).`);
+    throw new TypeError(
+      `cancelBatch(${JSON.stringify(id)}, ${JSON.stringify(options)}) takes the connection in an options object — cancelBatch(id, { connection: 'redis' }).`,
+    );
   }
 }
 
@@ -164,7 +269,12 @@ export function checkCancelOptions(id: unknown, options: unknown): void {
  */
 export type QueueConnectionOptions =
   | { readonly driver: 'sync'; readonly queue: string }
-  | { readonly driver: 'database' | 'redis'; readonly queue: string; readonly connection: string; readonly retryAfterSeconds: number }
+  | {
+      readonly driver: 'database' | 'redis';
+      readonly queue: string;
+      readonly connection: string;
+      readonly retryAfterSeconds: number;
+    }
   | { readonly driver: 'custom'; readonly queue: string; readonly retryAfterSeconds: number };
 
 export interface QueueManagerDependencies {
@@ -198,7 +308,11 @@ export interface QueueManagerDependencies {
  */
 export async function assertPriority(priority: number, kind: string, name: string, driver: QueueDriver): Promise<void> {
   if (priority === 0 || (await driver.priorities?.()) === true) return;
-  throw new QueueError(kind === 'database' ? `The jobs table of the "${name}" queue connection ${PRIORITY_COLUMN_MISSING}` : `The ${kind} queue connection "${name}" does not order jobs by priority.`);
+  throw new QueueError(
+    kind === 'database'
+      ? `The jobs table of the "${name}" queue connection ${PRIORITY_COLUMN_MISSING}`
+      : `The ${kind} queue connection "${name}" does not order jobs by priority.`,
+  );
 }
 
 /** What a job class names for its dispatches (`static queue`, `static connection`); nothing for a value that is no class. */
@@ -207,25 +321,41 @@ function staticsOf(job: unknown): Pick<JobStatics, 'queue' | 'connection'> {
 }
 
 /** The option fields besides `queue` and `connection` that {@link copyOptions} carries over; the type test lists none missing. @internal */
-export const COPIED_OPTION_KEYS = ['delay', 'priority', 'unique', 'uniqueFor', 'uniqueUntil'] as const satisfies readonly (keyof UniqueDispatchOptions)[];
+export const COPIED_OPTION_KEYS = [
+  'delay',
+  'priority',
+  'unique',
+  'uniqueFor',
+  'uniqueUntil',
+] as const satisfies readonly (keyof UniqueDispatchOptions)[];
 
 /**
  * A plain copy of dispatch options with a queue and a connection of their own. Each field is read by property access — options may
  * come from getters or a prototype, which a spread drops — and only a defined one is set. The record options of queued listeners go along.
  */
-function copyOptions<O extends DispatchOptions | UniqueDispatchOptions>(options: O, queue: string | undefined, connection: string | undefined): O {
+function copyOptions<O extends DispatchOptions | UniqueDispatchOptions>(
+  options: O,
+  queue: string | undefined,
+  connection: string | undefined,
+): O {
   const given = options as UniqueDispatchOptions & { [RECORD_OPTIONS]?: RecordOptions };
   const copy: Record<string | symbol, unknown> = {};
+
   for (const key of COPIED_OPTION_KEYS) {
     const value = given[key];
+
     if (value !== undefined) copy[key] = value;
   }
+
   const queueName = queue ?? given.queue;
   const connectionName = connection ?? given.connection;
+
   if (queueName !== undefined) copy.queue = queueName;
   if (connectionName !== undefined) copy.connection = connectionName;
   const record = given[RECORD_OPTIONS];
+
   if (record !== undefined) copy[RECORD_OPTIONS] = record;
+
   return copy as O;
 }
 
@@ -238,7 +368,10 @@ export function withStatics<O extends DispatchOptions | UniqueDispatchOptions>(j
   const { queue, connection } = staticsOf(job);
   const useQueue = options.queue === undefined && queue !== undefined;
   const useConnection = options.connection === undefined && connection !== undefined;
-  return useQueue || useConnection ? copyOptions(options, useQueue ? queue : undefined, useConnection ? connection : undefined) : options;
+
+  return useQueue || useConnection
+    ? copyOptions(options, useQueue ? queue : undefined, useConnection ? connection : undefined)
+    : options;
 }
 
 /**
@@ -246,23 +379,35 @@ export function withStatics<O extends DispatchOptions | UniqueDispatchOptions>(j
  * (a class that names none counts as `fallback`, the default). Jobs that name different ones refuse — a chain's links travel in one record.
  * @internal
  */
-export function withSharedConnection<O extends DispatchOptions>(kind: 'bulk' | 'chain' | 'batch' | 'flow', jobs: readonly PendingJob[], options: O, fallback: string): O {
+export function withSharedConnection<O extends DispatchOptions>(
+  kind: 'bulk' | 'chain' | 'batch' | 'flow',
+  jobs: readonly PendingJob[],
+  options: O,
+  fallback: string,
+): O {
   if (options.connection !== undefined) return options;
   // Each class once per connection, so a large bulk() of one class costs one look per job.
   const classes = new Map<string, Set<string>>();
   let named: string | undefined;
+
   for (const [job] of jobs) {
     if (typeof job !== 'function') continue;
     if (job.connection !== undefined) named = job.connection;
     const name = job.connection ?? fallback;
     const names = classes.get(name) ?? new Set<string>();
+
     names.add(nameOf(job));
     classes.set(name, names);
   }
+
   if (classes.size > 1) {
     const list = [...classes].map(([name, names]) => `${[...names].join(', ')} on "${name}"`).join('; ');
-    throw new QueueError(`${kind}() queues its jobs${kind === 'batch' ? ' and its then, catch and finally' : kind === 'flow' ? ' and its parent' : ''} on one connection, but they name different ones: ${list}. Name one with the connection option${kind === 'batch' || kind === 'flow' ? '' : ', or queue them in separate calls'}.`);
+
+    throw new QueueError(
+      `${kind}() queues its jobs${kind === 'batch' ? ' and its then, catch and finally' : kind === 'flow' ? ' and its parent' : ''} on one connection, but they name different ones: ${list}. Name one with the connection option${kind === 'batch' || kind === 'flow' ? '' : ', or queue them in separate calls'}.`,
+    );
   }
+
   return named === undefined ? options : copyOptions(options, undefined, named);
 }
 
@@ -282,20 +427,26 @@ export function routeOf(
   // A single dispatch comes with its statics applied already.
   if (kind === 'dispatch') {
     const connection = options.connection ?? defaults.connection;
+
     return { connection, queue: options.queue ?? defaults.queue(connection) ?? '' };
   }
+
   let shared: DispatchOptions | UniqueDispatchOptions = options;
+
   try {
     shared = withSharedConnection(kind, jobs, options as DispatchOptions, defaults.shared ?? defaults.connection);
   } catch {
     // Jobs on different connections fail the dispatch itself, with its message.
   }
+
   const connection = shared.connection ?? defaults.connection;
   const fallback = defaults.queue(connection) ?? '';
+
   if (shared.queue !== undefined) return { connection, queue: shared.queue };
   if (kind === 'chain') return { connection, queue: staticsOf(jobs[0]?.[0]).queue ?? fallback };
   // A batch and a flow queue their first `queuedAtOnce` jobs now; the rest is released later and does not count.
   const queues = new Set(jobs.slice(0, queuedAtOnce).map(([job]) => staticsOf(job).queue ?? fallback));
+
   return { connection, queue: queues.size > 1 ? '' : (queues.values().next().value ?? fallback) };
 }
 
@@ -307,19 +458,24 @@ interface Prepared {
 }
 
 /** Why `cancelBatch()` refuses inside a transaction: it acts at once (on `database` as a step of the transaction), so a rollback could undo a `true` it has returned. */
-export const CANCEL_IN_TRANSACTION = 'cancelBatch() cannot run inside a transaction: a rollback would undo a cancel that it reported as done. Call it after connections.transaction() has returned, or from afterCommit() of @marmeon/core.';
+export const CANCEL_IN_TRANSACTION =
+  'cancelBatch() cannot run inside a transaction: a rollback would undo a cancel that it reported as done. Call it after connections.transaction() has returned, or from afterCommit() of @marmeon/core.';
 
 /** Why the sync queue refuses a job for a transaction the app began itself: it could not tell when that transaction commits. */
-export const SYNC_DETACHED_JOB = 'The sync queue cannot run a job for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.';
+export const SYNC_DETACHED_JOB =
+  "The sync queue cannot run a job for a transaction you began yourself (Kysely's db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.";
 
 /** Why the sync queue refuses a batch or flow for a transaction the app began itself. */
-export const SYNC_DETACHED_COMPOSITION = 'The sync queue cannot run a batch or flow for a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.';
+export const SYNC_DETACHED_COMPOSITION =
+  "The sync queue cannot run a batch or flow for a transaction you began yourself (Kysely's db.transaction() or db.startTransaction()): it could not tell when the transaction commits. Dispatch inside connections.transaction() instead.";
 
 /** Why `queue.using()` refuses a value that is no database transaction. */
-export const USING_NEEDS_TRANSACTION = 'queue.using() takes a database transaction (the trx of db.transaction().execute(async (trx) => …)).';
+export const USING_NEEDS_TRANSACTION =
+  'queue.using() takes a database transaction (the trx of db.transaction().execute(async (trx) => …)).';
 
 /** Why a unique job cannot follow a transaction the app began itself: the transaction cannot tell when it rolls back. */
-export const UNIQUE_DETACHED = 'A unique job cannot follow a transaction you began yourself (Kysely\'s db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.';
+export const UNIQUE_DETACHED =
+  "A unique job cannot follow a transaction you began yourself (Kysely's db.transaction() or db.startTransaction()): its lock could not be freed when the transaction rolls back. Dispatch it inside connections.transaction() instead.";
 
 /** Why `queue.using(trx)` refuses a connection whose driver (`driver`) cannot write into a database transaction. */
 export function noTransactionWrite(driver: string, name: string): string {
@@ -327,8 +483,15 @@ export function noTransactionWrite(driver: string, name: string): string {
 }
 
 /** Why a connection keeps no batches: the tables a `database` connection lacks (and what to run), or a driver without a store. */
-async function noBatchStore(instance: unknown, driver: string, name: string, what: 'batches' | 'flows' = 'batches'): Promise<string> {
-  return driver === 'database' ? `The queue connection "${name}" cannot keep ${what} yet: ${await noStoreReason(instance)}` : `The ${driver} queue connection "${name}" does not keep ${what} (its driver has no store for them).`;
+async function noBatchStore(
+  instance: unknown,
+  driver: string,
+  name: string,
+  what: 'batches' | 'flows' = 'batches',
+): Promise<string> {
+  return driver === 'database'
+    ? `The queue connection "${name}" cannot keep ${what} yet: ${await noStoreReason(instance)}`
+    : `The ${driver} queue connection "${name}" does not keep ${what} (its driver has no store for them).`;
 }
 
 /** The `Queue` of a running app: one driver per connection (`QUEUE_DRIVER`, or `{ connection }` per dispatch). */
@@ -346,103 +509,264 @@ export class QueueManager implements Queue {
     this.#redactor = dependencies.redactor ?? new Redactor();
   }
 
-  dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(job: J & CheckJob<J>, payload: JobInput<J>, options?: O): Promise<DispatchResult<O>> {
+  dispatch<J extends JobClass, const O extends DispatchOptions | UniqueDispatchOptions = DispatchOptions>(
+    job: J & CheckJob<J>,
+    payload: JobInput<J>,
+    options?: O,
+  ): Promise<DispatchResult<O>> {
     const given = withStatics(job, options ?? {});
+
     if (!this.#deps.app || !dispatches.hasSubscribers) return this.#dispatch(job, payload, given) as Promise<DispatchResult<O>>;
     const message = this.#message('dispatch', [[job, payload]], given);
-    return trace(dispatches, message, () => this.#dispatch(job, payload, given, message.traceparent), (ended, id) => {
-      ended.jobIds = id === undefined ? [] : [id];
-    }) as Promise<DispatchResult<O>>;
+
+    return trace(
+      dispatches,
+      message,
+      () => this.#dispatch(job, payload, given, message.traceparent),
+      (ended, id) => {
+        ended.jobIds = id === undefined ? [] : [id];
+      },
+    ) as Promise<DispatchResult<O>>;
   }
 
-  async #dispatch(job: JobClass, payload: unknown, options: DispatchOptions | UniqueDispatchOptions, traceparent?: string): Promise<string | undefined> {
-    const unique = options.unique === undefined ? undefined : uniqueRecord(job, options as UniqueDispatchOptions, this.#deps.registry);
+  async #dispatch(
+    job: JobClass,
+    payload: unknown,
+    options: DispatchOptions | UniqueDispatchOptions,
+    traceparent?: string,
+  ): Promise<string | undefined> {
+    const unique =
+      options.unique === undefined ? undefined : uniqueRecord(job, options as UniqueDispatchOptions, this.#deps.registry);
+
     // Before any lock: a refused dispatch holds nothing. `sync` ignores a delay.
-    if (unique?.until === 'expiry') refuseDelayedExpiry(unique, job.job, this.#connection(options.connection ?? this.#deps.default).driver === 'sync' ? 0 : delaySeconds(options.delay));
+    if (unique?.until === 'expiry')
+      refuseDelayedExpiry(
+        unique,
+        job.job,
+        this.#connection(options.connection ?? this.#deps.default).driver === 'sync' ? 0 : delaySeconds(options.delay),
+      );
     const stored = unique && storedUnique(unique);
-    const prepared = await prepareRecord(this.#deps, job, payload, { ...recordOptionsOf(options), priority: options.priority, ...(stored ? { unique: stored } : {}), ...(traceparent ? { traceparent } : {}) });
+    const prepared = await prepareRecord(this.#deps, job, payload, {
+      ...recordOptionsOf(options),
+      priority: options.priority,
+      ...(stored ? { unique: stored } : {}),
+      ...(traceparent ? { traceparent } : {}),
+    });
+
     if (!unique) return (await this.#push([prepared], options))[0]!;
+
     return this.#pushUnique(prepared, unique, options);
   }
 
   bulk<const J extends readonly JobClass[]>(jobs: PendingJobs<J>, options: BatchOptions = {}): Promise<string[]> {
-    if ((options as { unique?: unknown }).unique !== undefined) throw new QueueError('bulk() queues no unique jobs — dispatch them one by one.');
+    if ((options as { unique?: unknown }).unique !== undefined)
+      throw new QueueError('bulk() queues no unique jobs — dispatch them one by one.');
     const pending = jobs as unknown as readonly PendingJob[];
     const run = async (traceparent?: string) => {
       const shared = withSharedConnection('bulk', pending, options as DispatchOptions, this.#deps.default);
       const prepared = await this.#prepareAll(pending, traceparent, shared.priority);
+
       // Each entry its own queue: the option, else its class's.
-      return this.#push(prepared.map((entry, index) => ({ ...entry, ...(shared.queue === undefined && staticsOf(pending[index]![0]).queue !== undefined ? { queue: staticsOf(pending[index]![0]).queue } : {}) })), shared);
+      return this.#push(
+        prepared.map((entry, index) => ({
+          ...entry,
+          ...(shared.queue === undefined && staticsOf(pending[index]![0]).queue !== undefined
+            ? { queue: staticsOf(pending[index]![0]).queue }
+            : {}),
+        })),
+        shared,
+      );
     };
+
     if (!this.#deps.app || !dispatches.hasSubscribers) return run();
     const message = this.#message('bulk', pending, options as DispatchOptions);
-    return trace(dispatches, message, () => run(message.traceparent), (ended, ids) => {
-      ended.jobIds = ids;
-    });
+
+    return trace(
+      dispatches,
+      message,
+      () => run(message.traceparent),
+      (ended, ids) => {
+        ended.jobIds = ids;
+      },
+    );
   }
 
   chain<const J extends readonly JobClass[]>(jobs: PendingJobs<J>, options: BatchOptions = {}): Promise<string[]> {
-    if ((options as { unique?: unknown }).unique !== undefined) return Promise.reject(new QueueError('chain() takes no unique key — a chain is queued as it is.'));
+    if ((options as { unique?: unknown }).unique !== undefined)
+      return Promise.reject(new QueueError('chain() takes no unique key — a chain is queued as it is.'));
     const pending = jobs as unknown as readonly PendingJob[];
     const run = async (traceparent?: string) => {
       // One record, so one connection; the links run on the queue of the first, unless the dispatch names one.
-      const shared = withStatics(pending[0]?.[0], withSharedConnection('chain', pending, options as DispatchOptions, this.#deps.default));
+      const shared = withStatics(
+        pending[0]?.[0],
+        withSharedConnection('chain', pending, options as DispatchOptions, this.#deps.default),
+      );
       const { first, ids } = await prepareChain(this.#deps, pending, traceparent, shared.priority);
+
       await this.#push([first], shared);
+
       return ids;
     };
+
     if (!this.#deps.app || !dispatches.hasSubscribers) return run();
     const message = this.#message('chain', pending, options as DispatchOptions);
-    return trace(dispatches, message, () => run(message.traceparent), (ended, ids) => {
-      ended.jobIds = ids;
-    });
+
+    return trace(
+      dispatches,
+      message,
+      () => run(message.traceparent),
+      (ended, ids) => {
+        ended.jobIds = ids;
+      },
+    );
   }
 
-  async batch<const J extends readonly JobClass[], T extends JobClass = never, C extends JobClass = never, F extends JobClass = never>(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
+  async batch<
+    const J extends readonly JobClass[],
+    T extends JobClass = never,
+    C extends JobClass = never,
+    F extends JobClass = never,
+  >(jobs: PendingJobs<J>, options: BatchDispatchOptions<T, C, F> = {}): Promise<DispatchedBatch> {
     const pending = checkBatch(jobs, options);
     const following = continuationsOf(options).map(({ pending: entry }) => entry);
+
     if (!this.#deps.app || !dispatches.hasSubscribers) return this.#batch(pending, following, options);
     const message = this.#message('batch', [...pending, ...following], options as DispatchOptions, pending.length);
-    return trace(dispatches, message, () => this.#batch(pending, following, options, message.traceparent), (ended, batch) => {
-      ended.jobIds = [...batch.jobIds];
-      ended.batchId = batch.id;
-    });
+
+    return trace(
+      dispatches,
+      message,
+      () => this.#batch(pending, following, options, message.traceparent),
+      (ended, batch) => {
+        ended.jobIds = [...batch.jobIds];
+        ended.batchId = batch.id;
+      },
+    );
   }
 
-  async #batch(pending: readonly PendingJob[], following: readonly PendingJob[], options: BatchDispatchOptions<any, any, any>, traceparent?: string): Promise<DispatchedBatch> {
+  async #batch(
+    pending: readonly PendingJob[],
+    following: readonly PendingJob[],
+    options: BatchDispatchOptions<any, any, any>,
+    traceparent?: string,
+  ): Promise<DispatchedBatch> {
     // One store holds the batch and what follows it: members and continuations share a connection, the option or what their classes name.
     const shared = withSharedConnection('batch', [...pending, ...following], options as DispatchOptions, this.#deps.default);
     const name = shared.connection ?? this.#deps.default;
     const connection = this.#connection(name);
+
     if (connection.driver === 'sync') {
       const delay = delaySeconds(options.delay);
       // The sync connection runs the batch at once and ignores a delay: the members are written as due.
-      const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, { ...options, delay: undefined }, { queue: connection.queue }, traceparent);
-      const initial: StoredBatch = { v: 1, id: batch.id, kind: 'batch', ...(batch.name === undefined ? {} : { name: batch.name }), totalJobs: batch.total, pendingJobs: batch.total, failedJobs: 0, failedJobIds: [], allowFailures: batch.allowFailures, createdAt: this.#deps.clock.now() };
-      const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: (pending[index]![0] as JobClass).job, jobId: ids[index]!, delaySeconds: delay }))));
-      const ended = await this.#composeNow(name, delay, pending.map(([job]) => (job as JobClass).job), options, [batch], pushes, queued);
+      const { batch, pushes, ids } = await prepareBatch(
+        this.#deps,
+        pending,
+        { ...options, delay: undefined },
+        { queue: connection.queue },
+        traceparent,
+      );
+      const initial: StoredBatch = {
+        v: 1,
+        id: batch.id,
+        kind: 'batch',
+        ...(batch.name === undefined ? {} : { name: batch.name }),
+        totalJobs: batch.total,
+        pendingJobs: batch.total,
+        failedJobs: 0,
+        failedJobIds: [],
+        allowFailures: batch.allowFailures,
+        createdAt: this.#deps.clock.now(),
+      };
+      const queued = () =>
+        Promise.all(
+          pushes.map(({ queue }, index) =>
+            this.#emit(
+              new JobQueued({
+                connection: name,
+                queue,
+                job: (pending[index]![0] as JobClass).job,
+                jobId: ids[index]!,
+                delaySeconds: delay,
+              }),
+            ),
+          ),
+        );
+      const ended = await this.#composeNow(
+        name,
+        delay,
+        pending.map(([job]) => (job as JobClass).job),
+        options,
+        [batch],
+        pushes,
+        queued,
+      );
+
       return { ...toBatch(ended ?? initial), jobIds: ids };
     }
+
     const driver = this.#driver(name);
+
     await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
     const store = await driver.composition?.();
+
     if (store === undefined) throw new QueueError(await noBatchStore(driver, connection.driver, name));
     const { batch, pushes, ids } = await prepareBatch(this.#deps, pending, options, { queue: connection.queue }, traceparent);
     const delay = delaySeconds(options.delay);
-    const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: (pending[index]![0] as JobClass).job, jobId: ids[index]!, delaySeconds: delay }))));
+    const queued = () =>
+      Promise.all(
+        pushes.map(({ queue }, index) =>
+          this.#emit(
+            new JobQueued({
+              connection: name,
+              queue,
+              job: (pending[index]![0] as JobClass).job,
+              jobId: ids[index]!,
+              delaySeconds: delay,
+            }),
+          ),
+        ),
+      );
     const createdAt = this.#deps.clock.now();
+
     await this.#create(driver, () => store.create([batch], pushes), queued);
-    return { ...toBatch({ v: 1, id: batch.id, kind: 'batch', ...(batch.name === undefined ? {} : { name: batch.name }), totalJobs: batch.total, pendingJobs: batch.total, failedJobs: 0, failedJobIds: [], allowFailures: batch.allowFailures, createdAt }), jobIds: ids };
+
+    return {
+      ...toBatch({
+        v: 1,
+        id: batch.id,
+        kind: 'batch',
+        ...(batch.name === undefined ? {} : { name: batch.name }),
+        totalJobs: batch.total,
+        pendingJobs: batch.total,
+        failedJobs: 0,
+        failedJobIds: [],
+        allowFailures: batch.allowFailures,
+        createdAt,
+      }),
+      jobIds: ids,
+    };
   }
 
-  async flow<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options: FlowOptions = {}): Promise<DispatchedFlow> {
+  async flow<P extends JobClass, const C extends readonly JobClass[]>(
+    parent: P & CheckJob<P>,
+    payload: JobInput<P>,
+    children: PendingJobs<C>,
+    options: FlowOptions = {},
+  ): Promise<DispatchedFlow> {
     const tree = checkFlowTree([parent, payload] as unknown as PendingJob, children, options);
+
     if (!this.#deps.app || !dispatches.hasSubscribers) return this.#flow(tree, options);
     const message = this.#message('flow', jobsOfFlow(tree), options as DispatchOptions, queuedJobsOfFlow(tree).length);
-    return trace(dispatches, message, () => this.#flow(tree, options, message.traceparent), (ended, flow) => {
-      ended.jobIds = queuedIdsOf(flow);
-      ended.batchId = flow.id;
-    });
+
+    return trace(
+      dispatches,
+      message,
+      () => this.#flow(tree, options, message.traceparent),
+      (ended, flow) => {
+        ended.jobIds = queuedIdsOf(flow);
+        ended.batchId = flow.id;
+      },
+    );
   }
 
   async #flow(tree: FlowTree, options: FlowOptions, traceparent?: string): Promise<DispatchedFlow> {
@@ -450,25 +774,75 @@ export class QueueManager implements Queue {
     const shared = withSharedConnection('flow', jobsOfTree(tree), options as DispatchOptions, this.#deps.default);
     const name = shared.connection ?? this.#deps.default;
     const connection = this.#connection(name);
+
     if (connection.driver === 'sync') {
       const delay = delaySeconds(options.delay);
-      const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, { ...tree, options: { ...tree.options, delay: undefined } }, { queue: connection.queue }, traceparent);
-      const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }))));
-      await this.#composeNow(name, delay, ids.map(({ job }) => job), options, batches, pushes, queued);
+      const {
+        batches,
+        pushes,
+        queued: ids,
+        dispatched,
+      } = await prepareFlow(
+        this.#deps,
+        { ...tree, options: { ...tree.options, delay: undefined } },
+        { queue: connection.queue },
+        traceparent,
+      );
+      const queued = () =>
+        Promise.all(
+          pushes.map(({ queue }, index) =>
+            this.#emit(
+              new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }),
+            ),
+          ),
+        );
+
+      await this.#composeNow(
+        name,
+        delay,
+        ids.map(({ job }) => job),
+        options,
+        batches,
+        pushes,
+        queued,
+      );
+
       return dispatched;
     }
+
     const driver = this.#driver(name);
+
     await assertPriority(priorityOf(options.priority), connection.driver, name, driver);
     const store = await driver.composition?.();
+
     if (store === undefined) throw new QueueError(await noBatchStore(driver, connection.driver, name, 'flows'));
-    const { batches, pushes, queued: ids, dispatched } = await prepareFlow(this.#deps, tree, { queue: connection.queue }, traceparent);
+    const {
+      batches,
+      pushes,
+      queued: ids,
+      dispatched,
+    } = await prepareFlow(this.#deps, tree, { queue: connection.queue }, traceparent);
     const delay = delaySeconds(options.delay);
-    const queued = () => Promise.all(pushes.map(({ queue }, index) => this.#emit(new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }))));
+    const queued = () =>
+      Promise.all(
+        pushes.map(({ queue }, index) =>
+          this.#emit(
+            new JobQueued({ connection: name, queue, job: ids[index]!.job, jobId: ids[index]!.id, delaySeconds: delay }),
+          ),
+        ),
+      );
+
     await this.#create(driver, () => store.create(batches, pushes), queued);
+
     return dispatched;
   }
 
-  flowNode<P extends JobClass, const C extends readonly JobClass[]>(parent: P & CheckJob<P>, payload: JobInput<P>, children: PendingJobs<C>, options?: FlowNodeOptions): FlowNode {
+  flowNode<P extends JobClass, const C extends readonly JobClass[]>(
+    parent: P & CheckJob<P>,
+    payload: JobInput<P>,
+    children: PendingJobs<C>,
+    options?: FlowNodeOptions,
+  ): FlowNode {
     return makeFlowNode(parent, payload, children, options);
   }
 
@@ -491,11 +865,15 @@ export class QueueManager implements Queue {
   async findBatch(id: string, options: { readonly connection?: string } = {}): Promise<Batch | undefined> {
     const name = options?.connection ?? this.#deps.default;
     const connection = this.#connection(name);
+
     // The sync connection keeps nothing, and an id that is no UUID names nothing: neither asks a store.
     if (connection.driver === 'sync' || !isCompositionId(id)) return undefined;
     const store = await this.#driver(name).composition?.();
-    if (store === undefined) throw new QueueError(`${await noBatchStore(this.#driver(name), connection.driver, name)} There is no batch to read.`);
+
+    if (store === undefined)
+      throw new QueueError(`${await noBatchStore(this.#driver(name), connection.driver, name)} There is no batch to read.`);
     const found = await store.find(id);
+
     return found === undefined ? undefined : toBatch(found);
   }
 
@@ -503,22 +881,39 @@ export class QueueManager implements Queue {
     checkCancelOptions(id, options);
     const name = options?.connection ?? this.#deps.default;
     const connection = this.#connection(name);
+
     if (connection.driver === 'sync' || !isCompositionId(id)) return false;
     if (this.#transaction !== undefined || inTransaction()) throw new QueueError(CANCEL_IN_TRANSACTION);
     const store = await this.#driver(name).composition?.();
-    if (store === undefined) throw new QueueError(`${await noBatchStore(this.#driver(name), connection.driver, name)} There is no batch to cancel.`);
+
+    if (store === undefined)
+      throw new QueueError(`${await noBatchStore(this.#driver(name), connection.driver, name)} There is no batch to cancel.`);
+
     return store.cancel(id);
   }
 
   /** A `queue.dispatch` message — only built while something listens. */
-  #message(kind: QueueDispatchMessage['kind'], pending: readonly (readonly [JobClass, unknown])[], options: DispatchOptions | UniqueDispatchOptions, queuedAtOnce?: number): QueueDispatchMessage {
-    const { connection, queue } = routeOf(kind, pending as readonly PendingJob[], options, { connection: this.#deps.default, queue: (name) => this.#deps.connection(name)?.queue }, queuedAtOnce);
+  #message(
+    kind: QueueDispatchMessage['kind'],
+    pending: readonly (readonly [JobClass, unknown])[],
+    options: DispatchOptions | UniqueDispatchOptions,
+    queuedAtOnce?: number,
+  ): QueueDispatchMessage {
+    const { connection, queue } = routeOf(
+      kind,
+      pending as readonly PendingJob[],
+      options,
+      { connection: this.#deps.default, queue: (name) => this.#deps.connection(name)?.queue },
+      queuedAtOnce,
+    );
     let delay = 0;
+
     try {
       delay = delaySeconds(options.delay);
     } catch {
       // An invalid delay fails the dispatch itself, with its message.
     }
+
     return {
       ...messageBase(this.#deps.app!),
       kind,
@@ -537,24 +932,42 @@ export class QueueManager implements Queue {
     if (typeof (transaction as { selectFrom?: unknown } | null)?.selectFrom !== 'function') {
       throw new QueueError(USING_NEEDS_TRANSACTION);
     }
+
     return new QueueManager(this.#deps, transaction, this.#warnedDelays);
   }
 
   async size(queue?: string, sizeOptions: { readonly connection?: string } = {}): Promise<number> {
     if (typeof sizeOptions !== 'object' || sizeOptions === null) {
-      throw new TypeError(`size(${JSON.stringify(queue)}, ${JSON.stringify(sizeOptions)}) takes the connection in an options object — size(queue, { connection: ${JSON.stringify(sizeOptions)} }).`);
+      throw new TypeError(
+        `size(${JSON.stringify(queue)}, ${JSON.stringify(sizeOptions)}) takes the connection in an options object — size(queue, { connection: ${JSON.stringify(sizeOptions)} }).`,
+      );
     }
+
     const connection = sizeOptions.connection ?? this.#deps.default;
     const options = this.#connection(connection);
+
     if (options.driver === 'sync') return 0;
+
     return this.#driver(connection).size(queue ?? options.queue);
   }
 
-  async result<J extends JobClass>(job: J & CheckResult<J>, id: string, options: JobResultOptions = {}): Promise<JobResult<J> | undefined> {
-    if (typeof job !== 'function' || job.result === undefined) throw new QueueError(`${nameOf(job as object)} keeps no result: add static result (a Standard Schema of what handle() returns) to its class.`);
+  async result<J extends JobClass>(
+    job: J & CheckResult<J>,
+    id: string,
+    options: JobResultOptions = {},
+  ): Promise<JobResult<J> | undefined> {
+    if (typeof job !== 'function' || job.result === undefined)
+      throw new QueueError(
+        `${nameOf(job as object)} keeps no result: add static result (a Standard Schema of what handle() returns) to its class.`,
+      );
     const name = options.connection ?? staticsOf(job).connection ?? this.#deps.default;
-    if (this.#connection(name).driver === 'sync') throw new QueueError(`The sync queue connection "${name}" keeps no results: a job runs at its dispatch and nothing is stored. Queue the job on a worker's connection to read its result.`);
+
+    if (this.#connection(name).driver === 'sync')
+      throw new QueueError(
+        `The sync queue connection "${name}" keeps no results: a job runs at its dispatch and nothing is stored. Queue the job on a worker's connection to read its result.`,
+      );
     const seconds = waitSeconds(options.wait);
+
     // Before the store, and before any wait: an id that is no UUID names no result, however long it is waited for.
     if (!isCompositionId(id)) return undefined;
     const deps = {
@@ -575,14 +988,17 @@ export class QueueManager implements Queue {
             : `The queue connection "${name}" cannot keep job results (its driver has no store for them), so there is no result to read.`,
         );
       }
+
       return fetchResult(store, job, id, deps);
     };
     let found;
+
     try {
       found = await pollResult(look, seconds, options.signal);
     } finally {
       ended = true;
     }
+
     return found?.value as JobResult<J> | undefined;
   }
 
@@ -598,14 +1014,20 @@ export class QueueManager implements Queue {
   /** The connection's driver — writing and reading through the transaction, if this queue has one. */
   #driver(name: string): QueueDriver {
     const driver = this.#deps.driver(name);
+
     if (this.#transaction === undefined) return driver;
     if (!driver.using) throw new QueueError(noTransactionWrite(this.#connection(name).driver, name));
+
     return driver.using(this.#transaction);
   }
 
   #prepareAll(jobs: readonly PendingJob[], traceparent?: string, priority?: number): Promise<Prepared[]> {
     // Every payload is checked before the first is queued: a bad one queues none.
-    return Promise.all(jobs.map(([job, payload]) => prepareRecord(this.#deps, job, payload, { ...(traceparent ? { traceparent } : {}), priority })));
+    return Promise.all(
+      jobs.map(([job, payload]) =>
+        prepareRecord(this.#deps, job, payload, { ...(traceparent ? { traceparent } : {}), priority }),
+      ),
+    );
   }
 
   /**
@@ -613,20 +1035,29 @@ export class QueueManager implements Queue {
    * it at once — then, inside a transaction, `afterRollback` to free it again if the job never comes to exist, then the
    * push (into the transaction, or held until its commit).
    */
-  async #pushUnique(prepared: Prepared, unique: UniqueDispatch, options: DispatchOptions | UniqueDispatchOptions): Promise<string | undefined> {
+  async #pushUnique(
+    prepared: Prepared,
+    unique: UniqueDispatch,
+    options: DispatchOptions | UniqueDispatchOptions,
+  ): Promise<string | undefined> {
     const { record } = prepared;
+
     if (this.#detached()) {
       throw new QueueError(UNIQUE_DETACHED);
     }
+
     // Where afterRollback() would throw for a finished transaction: before the lock is taken, so a refused dispatch holds nothing.
     inTransaction();
     // A refused dispatch holds no lock: the driver is asked before the key is taken.
     delaySeconds(options.delay);
     const name = options.connection ?? this.#deps.default;
     const connection = this.#connection(name);
-    if (connection.driver !== 'sync') await assertPriority(priorityOf(options.priority), connection.driver, name, this.#driver(name));
+
+    if (connection.driver !== 'sync')
+      await assertPriority(priorityOf(options.priority), connection.driver, name, this.#driver(name));
     const lock = uniqueLock(await this.#cache(), unique, record.uuid);
     let taken: boolean;
+
     try {
       taken = await lock.get();
     } catch (error) {
@@ -634,12 +1065,18 @@ export class QueueManager implements Queue {
       await lock.release().catch(() => {});
       throw error;
     }
+
     if (!taken) {
-      this.#deps.logger.child({ dispatched: record.job, unique: unique.key }).debug(`Not queued: ${record.job} with the unique key "${unique.key}" is queued already`);
+      this.#deps.logger
+        .child({ dispatched: record.job, unique: unique.key })
+        .debug(`Not queued: ${record.job} with the unique key "${unique.key}" is queued already`);
+
       return undefined;
     }
+
     // 'expiry' holds the key whatever the job does: a sync job that ran (and failed) keeps it.
     const kept = unique.until === 'expiry' ? { ran: false } : undefined;
+
     try {
       await afterRollback(() => lock.release());
       await this.#push([prepared], options, () => lock.release(), kept);
@@ -647,6 +1084,7 @@ export class QueueManager implements Queue {
       if (!kept?.ran) await lock.release().catch(() => {});
       throw error;
     }
+
     return record.uuid;
   }
 
@@ -654,24 +1092,44 @@ export class QueueManager implements Queue {
    * `failed`: frees what the dispatch took (a unique lock) when the work held until the commit fails — the push, or the run of a sync job.
    * `kept`: set for an `'expiry'` lock once a sync job was read — from then on a failure keeps the lock, which holds whatever the job does.
    */
-  async #push(prepared: readonly Prepared[], options: DispatchOptions | UniqueDispatchOptions, failed?: () => Promise<unknown>, kept?: { ran: boolean }): Promise<string[]> {
+  async #push(
+    prepared: readonly Prepared[],
+    options: DispatchOptions | UniqueDispatchOptions,
+    failed?: () => Promise<unknown>,
+    kept?: { ran: boolean },
+  ): Promise<string[]> {
     const name = options.connection ?? this.#deps.default;
     const connection = this.#connection(name);
     const queueOf = (entry: Prepared) => entry.queue ?? options.queue ?? connection.queue;
     const delay = delaySeconds(options.delay);
     const priority = priorityOf(options.priority);
     const ids = prepared.map(({ record }) => record.uuid);
-    const queued = () => Promise.all(prepared.map((entry) => this.#emit(new JobQueued({ connection: name, queue: queueOf(entry), job: entry.record.job, jobId: entry.record.uuid, delaySeconds: delay }))));
+    const queued = () =>
+      Promise.all(
+        prepared.map((entry) =>
+          this.#emit(
+            new JobQueued({
+              connection: name,
+              queue: queueOf(entry),
+              job: entry.record.job,
+              jobId: entry.record.uuid,
+              delaySeconds: delay,
+            }),
+          ),
+        ),
+      );
 
     if (connection.driver === 'sync') {
       if (this.#detached()) {
         throw new QueueError(SYNC_DETACHED_JOB);
       }
+
       if (delay > 0) {
         // Where afterCommit() would throw for a finished transaction, so a refused dispatch says nothing.
         inTransaction();
         this.#warnDelayIgnored(name, prepared, delay, options);
       }
+
       // Held until the commit inside a transaction: a sync job must never act on data that is rolled back.
       await afterCommit(async () => {
         try {
@@ -683,17 +1141,28 @@ export class QueueManager implements Queue {
           throw error;
         }
       });
+
       return ids;
     }
 
     const driver = this.#driver(name);
+
     await assertPriority(priority, connection.driver, name, driver);
     const availableAt = this.#deps.clock.now() + Math.round(delay * 1000);
     const push = async () => {
-      const entries = prepared.map((entry) => ({ queue: queueOf(entry), payload: JSON.stringify({ ...entry.record, availableAt }), delaySeconds: delay, ...(priority === 0 ? {} : { priority }) }));
+      const entries = prepared.map((entry) => ({
+        queue: queueOf(entry),
+        payload: JSON.stringify({ ...entry.record, availableAt }),
+        delaySeconds: delay,
+        ...(priority === 0 ? {} : { priority }),
+      }));
+
       if (entries.length > 1 && driver.pushMany) await driver.pushMany(entries);
-      else for (const entry of entries) await driver.push(entry.queue, entry.payload, entry.delaySeconds, priority === 0 ? undefined : { priority });
+      else
+        for (const entry of entries)
+          await driver.push(entry.queue, entry.payload, entry.delaySeconds, priority === 0 ? undefined : { priority });
     };
+
     // Explicitly through a transaction (`using(trx)`), or joining the ambient one: part of it. Inside a transaction the
     // driver cannot join (another database connection, redis): after the commit.
     if (this.#transaction === undefined && inTransaction() && !(await driver.joinsTransaction?.())) {
@@ -704,6 +1173,7 @@ export class QueueManager implements Queue {
           await failed?.().catch(() => {});
           throw error;
         }
+
         await queued();
       });
     } else {
@@ -711,6 +1181,7 @@ export class QueueManager implements Queue {
       // Part of a transaction: queued once it commits. A transaction the app began itself has no hook to wait for — no event.
       if (!this.#detached()) await afterCommit(queued);
     }
+
     return ids;
   }
 
@@ -719,16 +1190,27 @@ export class QueueManager implements Queue {
    * payload or the unique key. A key is added before its line is written and never removed, so a logger that throws, or
    * one that dispatches again, is asked once per key — and the dispatch stays as it was.
    */
-  #warnDelayIgnored(connection: string, prepared: readonly { readonly record: { readonly job: string } }[], delay: number, options: object): void {
+  #warnDelayIgnored(
+    connection: string,
+    prepared: readonly { readonly record: { readonly job: string } }[],
+    delay: number,
+    options: object,
+  ): void {
     for (const { record } of prepared) {
       try {
         const given = recordOptionsOf(options).label;
         const label = typeof given === 'string' ? given : undefined;
         const key = JSON.stringify([connection, record.job, label]);
+
         if (this.#warnedDelays.has(key)) continue;
         this.#warnedDelays.add(key);
         const what = label === undefined ? record.job : `${record.job} (${label})`;
-        this.#deps.logger.child({ dispatched: record.job }).warn(`The sync queue connection "${connection}" runs ${what} at its dispatch, or at the commit inside a transaction, and ignores its delay of ${delay}s. Queue it on a worker's connection (database or redis) to delay it.`);
+
+        this.#deps.logger
+          .child({ dispatched: record.job })
+          .warn(
+            `The sync queue connection "${connection}" runs ${what} at its dispatch, or at the commit inside a transaction, and ignores its delay of ${delay}s. Queue it on a worker's connection (database or redis) to delay it.`,
+          );
       } catch {
         // A logger that throws must not fail a dispatch that works.
       }
@@ -736,25 +1218,36 @@ export class QueueManager implements Queue {
   }
 
   /** The `sync` connection: each job (and the rest of its chain) runs now, in its own scope; an error reaches the caller. */
-  async #runNow(prepared: readonly Prepared[], connection: string, queueOf: (entry: Prepared) => string, kept?: { ran: boolean }): Promise<void> {
+  async #runNow(
+    prepared: readonly Prepared[],
+    connection: string,
+    queueOf: (entry: Prepared) => string,
+    kept?: { ran: boolean },
+  ): Promise<void> {
     const runner = this.#deps.runner();
+
     for (const entry of prepared) {
       const queue = queueOf(entry);
       let next: string | undefined = entry.serialized;
+
       while (next !== undefined) {
         const ready = await runner.prepare(next);
+
         if (ready.kind !== 'ready') throw new QueueError(ready.reason);
         if (kept) kept.ran = true;
         const { record } = ready;
         const run = await this.#runOnce(runner, ready, { connection, queue });
+
         if (run.outcome === 'failed') {
           try {
             await this.#reportFailed(runner, ready, { connection, queue }, run.error);
           } finally {
             await releaseUnique(this.#cache, record, 'done');
           }
+
           throw run.error;
         }
+
         next = run.outcome === 'discarded' ? undefined : nextInChain(record, this.#deps.clock.now());
       }
     }
@@ -764,67 +1257,159 @@ export class QueueManager implements Queue {
    * One attempt of a job on the `sync` connection, the only one it has: the events, the middleware and `handle()`. A failure is returned, not thrown — the caller
    * records it and calls {@link QueueManager.#reportFailed}. A release is a failure here: nothing could run the job again.
    */
-  async #runOnce(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, reads: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults' | 'addToBatch'> = {}): Promise<{ readonly outcome: 'done' | 'discarded'; readonly result: ResultWrite | undefined } | { readonly outcome: 'failed'; readonly error: unknown }> {
+  async #runOnce(
+    runner: JobRunner,
+    ready: Extract<RunnerPrepared, { kind: 'ready' }>,
+    where: { readonly connection: string; readonly queue: string },
+    reads: Pick<RunAttempt, 'readBatch' | 'readCancelled' | 'readChildren' | 'readChildResults' | 'addToBatch'> = {},
+  ): Promise<
+    | { readonly outcome: 'done' | 'discarded'; readonly result: ResultWrite | undefined }
+    | { readonly outcome: 'failed'; readonly error: unknown }
+  > {
     const { connection, queue } = where;
     const { record } = ready;
     const about = { connection, queue, job: record.job, jobId: record.uuid };
+
     await this.#emit(new JobProcessing({ ...about, attempt: 1 }));
     const started = performance.now();
     let attempted;
+
     try {
-      attempted = await withTimeout(timeoutOf(ready.job), `${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.run(ready, { ...reads, attempt: 1, queue, connection, signal, now: () => this.#deps.clock.now(), started: () => releaseUnique(this.#cache, record, 'processing'), bookkeeping: (error) => guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).warn(`A middleware of ${record.job} could not do its bookkeeping in the cache: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`, { queue })) }), true);
+      attempted = await withTimeout(
+        timeoutOf(ready.job),
+        `${record.job} timed out after ${timeoutOf(ready.job)}s`,
+        (signal) =>
+          runner.run(ready, {
+            ...reads,
+            attempt: 1,
+            queue,
+            connection,
+            signal,
+            now: () => this.#deps.clock.now(),
+            started: () => releaseUnique(this.#cache, record, 'processing'),
+            bookkeeping: (error) =>
+              guardedLog(() =>
+                this.#deps.logger
+                  .child({ job: record.job, jobId: record.uuid, attempt: 1 })
+                  .warn(
+                    `A middleware of ${record.job} could not do its bookkeeping in the cache: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
+                    { queue },
+                  ),
+              ),
+          }),
+        true,
+      );
       const { requested } = attempted;
-      if (requested?.kind === 'fail') throw requested.reason instanceof Error ? requested.reason : new QueueError(`${record.job} failed: ${requested.reason}`);
+
+      if (requested?.kind === 'fail')
+        throw requested.reason instanceof Error ? requested.reason : new QueueError(`${record.job} failed: ${requested.reason}`);
       if (requested?.kind === 'release' && requested.reason === 'throttled') {
-        throw new QueueError(`${record.job} is paused after too many errors (throttleExceptions()), but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait until the errors stop.`);
+        throw new QueueError(
+          `${record.job} is paused after too many errors (throttleExceptions()), but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait until the errors stop.`,
+        );
       }
+
       if (requested?.kind === 'release' && requested.reason === 'rate-limited') {
-        throw new QueueError(`${record.job} is over its rate limit, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait for the limit.`);
+        throw new QueueError(
+          `${record.job} is over its rate limit, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to have it wait for the limit.`,
+        );
       }
+
       if (requested?.kind === 'release') {
-        throw new QueueError(`${record.job} released itself, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to run it again later.`);
+        throw new QueueError(
+          `${record.job} released itself, but the sync connection runs a job only once, at dispatch — queue it on a worker's connection to run it again later.`,
+        );
       }
+
       // The result is checked as a worker would: a value it would refuse fails the job here too.
       if (attempted.resultError) throw attempted.resultError;
     } catch (error) {
       // The sync connection has one attempt: this is the job's final failure. Its unique lock is freed by the caller, after `failed()` and `JobFailed`.
       return { outcome: 'failed', error };
     }
+
     await releaseUnique(this.#cache, record, 'done');
     const discarded = attempted.requested?.kind === 'discard';
+
     await this.#emit(new JobProcessed({ ...about, attempt: 1, ms: Math.round(performance.now() - started), discarded }));
-    return { outcome: discarded ? 'discarded' : 'done', result: attempted.requested === undefined ? attempted.result : undefined };
+
+    return {
+      outcome: discarded ? 'discarded' : 'done',
+      result: attempted.requested === undefined ? attempted.result : undefined,
+    };
   }
 
   /** The end of a job that failed on the `sync` connection: its `failed()`, then `JobFailed`. */
-  async #reportFailed(runner: JobRunner, ready: Extract<RunnerPrepared, { kind: 'ready' }>, where: { readonly connection: string; readonly queue: string }, error: unknown, reads: CompositionReads = {}): Promise<void> {
+  async #reportFailed(
+    runner: JobRunner,
+    ready: Extract<RunnerPrepared, { kind: 'ready' }>,
+    where: { readonly connection: string; readonly queue: string },
+    error: unknown,
+    reads: CompositionReads = {},
+  ): Promise<void> {
     const { connection, queue } = where;
     const { record } = ready;
-    await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) => runner.failed(ready, { ...reads, attempt: 1, queue, connection, signal }, error)).catch((thrown: unknown) => {
-      guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).error(`failed() of ${record.job} threw: ${this.#redactor.text(thrown instanceof Error ? thrown.message : String(thrown))}`, { queue }));
+
+    await withTimeout(timeoutOf(ready.job), `failed() of ${record.job} timed out after ${timeoutOf(ready.job)}s`, (signal) =>
+      runner.failed(ready, { ...reads, attempt: 1, queue, connection, signal }, error),
+    ).catch((thrown: unknown) => {
+      guardedLog(() =>
+        this.#deps.logger
+          .child({ job: record.job, jobId: record.uuid, attempt: 1 })
+          .error(
+            `failed() of ${record.job} threw: ${this.#redactor.text(thrown instanceof Error ? thrown.message : String(thrown))}`,
+            { queue },
+          ),
+      );
     });
-    await this.#emit(new JobFailed({ connection, queue, job: record.job, jobId: record.uuid, attempt: 1, error: error instanceof Error ? error : new Error(String(error)) }));
+    await this.#emit(
+      new JobFailed({
+        connection,
+        queue,
+        job: record.job,
+        jobId: record.uuid,
+        attempt: 1,
+        error: error instanceof Error ? error : new Error(String(error)),
+      }),
+    );
   }
 
   /**
    * Runs a batch or flow on the `sync` connection once the transaction around it has committed (at once outside one), and resolves with the first batch as it ends.
    * A delay is ignored, said once like a sync job's.
    */
-  async #composeNow(connection: string, delay: number, jobs: readonly string[], options: object, batches: readonly NewBatch[], pushes: readonly QueuedPush[], queued: () => Promise<unknown>): Promise<StoredBatch | undefined> {
+  async #composeNow(
+    connection: string,
+    delay: number,
+    jobs: readonly string[],
+    options: object,
+    batches: readonly NewBatch[],
+    pushes: readonly QueuedPush[],
+    queued: () => Promise<unknown>,
+  ): Promise<StoredBatch | undefined> {
     if (this.#detached()) {
       throw new QueueError(SYNC_DETACHED_COMPOSITION);
     }
+
     if (delay > 0) {
       // Where afterCommit() would throw for a finished transaction, so a refused dispatch says nothing.
       inTransaction();
-      this.#warnDelayIgnored(connection, jobs.map((job) => ({ record: { job } })), delay, options);
+      this.#warnDelayIgnored(
+        connection,
+        jobs.map((job) => ({ record: { job } })),
+        delay,
+        options,
+      );
     }
+
     let ended: StoredBatch | undefined;
+
     // Held until the commit inside a transaction: a batch must never act on data that is rolled back.
     await afterCommit(async () => {
       await queued();
       ended = await this.#runComposed(batches, pushes, connection);
     });
+
     return ended;
   }
 
@@ -833,7 +1418,11 @@ export class QueueManager implements Queue {
    * A member that fails is not thrown — `catch`, `finally` and the parent deal with it; the first failure of the outermost parent or a continuation is thrown once everything has run, a parent
    * that fails for a child's failure as a {@link FlowFailedError} that carries the child's error. Resolves with the first batch as it ends.
    */
-  async #runComposed(batches: readonly NewBatch[], pushes: readonly QueuedPush[], connection: string): Promise<StoredBatch | undefined> {
+  async #runComposed(
+    batches: readonly NewBatch[],
+    pushes: readonly QueuedPush[],
+    connection: string,
+  ): Promise<StoredBatch | undefined> {
     const runner = this.#deps.runner();
     // One process, one claim: nothing is claimed twice.
     // The app's clock may step back (`app.travel()` in a job): a job queued meanwhile must not be left "not yet due", so this store's time never goes back.
@@ -841,6 +1430,7 @@ export class QueueManager implements Queue {
     const clock: Clock = { now: () => (latest = Math.max(latest, this.#deps.clock.now())) };
     const driver = new MemoryQueueDriver({ clock, retryAfterSeconds: 2_147_483_647 });
     const store = (await driver.composition())!;
+
     await store.create(batches, pushes);
     const source: CompositionSource = {
       store: async () => store,
@@ -859,6 +1449,7 @@ export class QueueManager implements Queue {
 
     for (let reserved = await driver.reserveAny(); reserved !== undefined; reserved = await driver.reserveAny()) {
       const ready = await runner.prepare(reserved.payload);
+
       if (ready.kind !== 'ready') throw new QueueError(ready.reason);
       const { record } = ready;
       const where = { connection, queue: reserved.queue };
@@ -866,20 +1457,30 @@ export class QueueManager implements Queue {
         ...compositionReads(source),
         addToBatch: (id, jobs, inherit) => addToBatch(source, reserved.queue, id, jobs, inherit.priority),
       };
-      const settle = (outcome: BatchSettlement['outcome']): Settlement | undefined => (record.batch === undefined ? undefined : { batch: { id: record.batch.id, member: record.batch.member, outcome, job: record.uuid } });
+      const settle = (outcome: BatchSettlement['outcome']): Settlement | undefined =>
+        record.batch === undefined
+          ? undefined
+          : { batch: { id: record.batch.id, member: record.batch.member, outcome, job: record.uuid } };
       // A member that fails ends for its batch in the same step and is logged, as a worker logs it; only the outermost parent of a flow or a continuation is the dispatch's to throw
       // (the parent of a nested flow is a member of the flow around it).
       const fail = async (error: unknown): Promise<void> => {
         failures.set(record.uuid, error);
         const thrown = record.batch === undefined || record.follows !== undefined;
+
         if (thrown && first === undefined) first = { error };
         await driver.fail(reserved, settle('failed'));
         if (!thrown) {
           // Never the payload: a schema error quotes values, so only its fields are named.
           const safe = withoutValues(record.job, error);
           const text = safe instanceof Error ? safe.message : String(safe);
-          guardedLog(() => this.#deps.logger.child({ job: record.job, jobId: record.uuid, attempt: 1 }).error(`Failed ${record.job}: ${this.#redactor.text(text)}`, { queue: reserved.queue }));
+
+          guardedLog(() =>
+            this.#deps.logger
+              .child({ job: record.job, jobId: record.uuid, attempt: 1 })
+              .error(`Failed ${record.job}: ${this.#redactor.text(text)}`, { queue: reserved.queue }),
+          );
         }
+
         // `failed()` gets no `addToBatch`: a failed job adds nothing, as on a worker.
         await this.#reportFailed(runner, ready, where, error, compositionReads(source));
       };
@@ -891,18 +1492,25 @@ export class QueueManager implements Queue {
       // The gates of the worker, on the same decisions.
       if (record.batch !== undefined) {
         const gate = batchGateOf(await readState(store, record.batch.id));
+
         if (gate !== 'run') {
           await endUnrun(gate === 'skip' ? settle('skipped') : undefined);
           continue;
         }
       }
+
       if (record.parentOf !== undefined) {
         const gate = flowGateOf(record.parentOf, record.job, await store.find(record.parentOf));
+
         // Only a flow that has ended queues its parent, so a flow that is gone or still waiting is a fault of this run: nothing runs on a guess.
-        if (gate.action === 'gone' || gate.action === 'hold') throw new QueueError(`${record.job} is the parent of the flow ${record.parentOf}, which ${gate.action === 'gone' ? 'is gone' : 'has children that have not ended'}.`);
+        if (gate.action === 'gone' || gate.action === 'hold')
+          throw new QueueError(
+            `${record.job} is the parent of the flow ${record.parentOf}, which ${gate.action === 'gone' ? 'is gone' : 'has children that have not ended'}.`,
+          );
         if (gate.action === 'fail') {
           const child = gate.ids.find((id) => failures.has(id));
           const error = new FlowFailedError(gate.message, gate.ids);
+
           if (child !== undefined) error.cause = failures.get(child);
           await fail(error);
           continue;
@@ -910,23 +1518,50 @@ export class QueueManager implements Queue {
       }
 
       const run = await this.#runOnce(runner, ready, where, reads);
+
       if (run.outcome === 'failed') {
         await fail(run.error);
         continue;
       }
+
       const next = run.outcome === 'discarded' ? undefined : nextInChain(record, this.#deps.clock.now());
       const batch = settle('succeeded')?.batch;
-      const settlement: Settlement | undefined = batch === undefined && run.result === undefined ? undefined : { ...(batch === undefined ? {} : { batch }), ...(run.result === undefined ? {} : { result: run.result }) };
-      const pushed = next ? [{ queue: reserved.queue, payload: next, delaySeconds: 0, ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}) }] : [];
+      const settlement: Settlement | undefined =
+        batch === undefined && run.result === undefined
+          ? undefined
+          : { ...(batch === undefined ? {} : { batch }), ...(run.result === undefined ? {} : { result: run.result }) };
+      const pushed = next
+        ? [
+            {
+              queue: reserved.queue,
+              payload: next,
+              delaySeconds: 0,
+              ...(record.chain?.[0]?.priority ? { priority: record.chain[0].priority } : {}),
+            },
+          ]
+        : [];
+
       await driver.ack(reserved, pushed, settlement);
     }
+
     // Fail closed: a run that ends with jobs left, or a batch that did not finish, never resolves as if it had.
-    const left = (await Promise.all((await driver.queues()).map((name) => driver.size(name)))).reduce((sum, count) => sum + count, 0);
-    const unfinished = (await Promise.all(batches.map(async ({ id }) => ((await store.find(id))?.finishedAt === undefined ? id : undefined)))).filter((id) => id !== undefined);
+    const left = (await Promise.all((await driver.queues()).map((name) => driver.size(name)))).reduce(
+      (sum, count) => sum + count,
+      0,
+    );
+    const unfinished = (
+      await Promise.all(batches.map(async ({ id }) => ((await store.find(id))?.finishedAt === undefined ? id : undefined)))
+    ).filter((id) => id !== undefined);
+
     if (left > 0 || unfinished.length > 0) {
-      throw new QueueError(`The sync run ended before everything ran: ${left} job${left === 1 ? '' : 's'} left${unfinished.length > 0 ? `, and ${unfinished.length === 1 ? 'the batch' : 'the batches'} ${unfinished.join(', ')} did not finish` : ''}.`, first === undefined ? undefined : { cause: first.error });
+      throw new QueueError(
+        `The sync run ended before everything ran: ${left} job${left === 1 ? '' : 's'} left${unfinished.length > 0 ? `, and ${unfinished.length === 1 ? 'the batch' : 'the batches'} ${unfinished.join(', ')} did not finish` : ''}.`,
+        first === undefined ? undefined : { cause: first.error },
+      );
     }
+
     if (first !== undefined) throw first.error;
+
     return store.find(batches[0]!.id);
   }
 
@@ -935,7 +1570,9 @@ export class QueueManager implements Queue {
   }
 
   #cache = async () => {
-    if (!this.#deps.cache) throw new QueueError('Unique jobs need the app\'s cache (@marmeon/cache) — this queue was built without one.');
+    if (!this.#deps.cache)
+      throw new QueueError("Unique jobs need the app's cache (@marmeon/cache) — this queue was built without one.");
+
     return this.#deps.cache();
   };
 
@@ -945,14 +1582,29 @@ export class QueueManager implements Queue {
       await this.#deps.events(event);
     } catch (error) {
       // A sync run is the job itself, with its attempt; a `JobQueued` names a job that is not running.
-      const bindings = event instanceof JobQueued ? { dispatched: event.job, dispatchedId: event.jobId } : { job: event.job, jobId: event.jobId, attempt: event.attempt };
-      guardedLog(() => this.#deps.logger.child(bindings).warn(`A listener of ${event.constructor.name} failed: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`));
+      const bindings =
+        event instanceof JobQueued
+          ? { dispatched: event.job, dispatchedId: event.jobId }
+          : { job: event.job, jobId: event.jobId, attempt: event.attempt };
+
+      guardedLog(() =>
+        this.#deps.logger
+          .child(bindings)
+          .warn(
+            `A listener of ${event.constructor.name} failed: ${this.#redactor.text(error instanceof Error ? error.message : String(error))}`,
+          ),
+      );
     }
   }
 
   #connection(name: string): QueueConnectionOptions {
     const options = this.#deps.connection(name);
-    if (!options) throw new QueueError(`The queue connection "${name}" is not configured. Known: ${this.#deps.connectionNames().join(', ')}.`);
+
+    if (!options)
+      throw new QueueError(
+        `The queue connection "${name}" is not configured. Known: ${this.#deps.connectionNames().join(', ')}.`,
+      );
+
     return options;
   }
 }
@@ -961,15 +1613,22 @@ export class QueueManager implements Queue {
  * Runs `fn` with a signal that aborts with a `JobTimeoutError` after `seconds`; the timer ends with the call. Nothing
  * is raced: a job that ignores the signal is waited for. With `wrap`, an error thrown after the abort carries the timeout.
  */
-async function withTimeout<T>(seconds: number, message: string, fn: (signal: AbortSignal) => Promise<T>, wrap = false): Promise<T> {
+async function withTimeout<T>(
+  seconds: number,
+  message: string,
+  fn: (signal: AbortSignal) => Promise<T>,
+  wrap = false,
+): Promise<T> {
   const abort = new AbortController();
   const timer = longTimeout(() => abort.abort(new JobTimeoutError(message)), seconds * 1000);
+
   try {
     return await fn(abort.signal);
   } catch (error) {
     if (wrap && abort.signal.aborted && abort.signal.reason instanceof JobTimeoutError && !(error instanceof JobTimeoutError)) {
       throw new JobTimeoutError(abort.signal.reason.message, { cause: error });
     }
+
     throw error;
   } finally {
     timer.clear();
@@ -984,9 +1643,12 @@ export async function prepareChain(
   priority?: number,
 ): Promise<{ first: Prepared; ids: string[] }> {
   if (jobs.length === 0) throw new QueueError('chain() needs at least one job.');
-  const links = await Promise.all(jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...(traceparent ? { traceparent } : {}), priority })));
+  const links = await Promise.all(
+    jobs.map(([job, payload]) => prepareRecord(deps, job, payload, { ...(traceparent ? { traceparent } : {}), priority })),
+  );
   const [head, ...rest] = links.map(({ record }) => record);
   const record: JobRecord = rest.length > 0 ? { ...head!, chain: rest } : head!;
+
   return { first: { record, serialized: JSON.stringify(record) }, ids: links.map(({ record }) => record.uuid) };
 }
 
@@ -1009,33 +1671,47 @@ export async function prepareRecord(
   } = {},
 ): Promise<{ record: JobRecord; serialized: string }> {
   const version = extra.version ?? RECORD_VERSION;
+
   if (extra.batch !== undefined || extra.follows !== undefined || extra.parentOf !== undefined) {
-    if (version !== COMPOSED_RECORD_VERSION) throw new QueueError(`A record of a batch or a flow is written as version ${COMPOSED_RECORD_VERSION}, not ${version}: a worker that reads version 1 would run it outside its batch.`);
+    if (version !== COMPOSED_RECORD_VERSION)
+      throw new QueueError(
+        `A record of a batch or a flow is written as version ${COMPOSED_RECORD_VERSION}, not ${version}: a worker that reads version 1 would run it outside its batch.`,
+      );
     const checked = checkComposition(extra);
+
     if (!checked.ok) throw new QueueError(checked.reason);
   }
-  if (typeof job !== 'function' || typeof job.job !== 'string') throw new QueueError(`Only job classes can be dispatched (a class with static job and static schema), not ${String(job)}.`);
+
+  if (typeof job !== 'function' || typeof job.job !== 'string')
+    throw new QueueError(`Only job classes can be dispatched (a class with static job and static schema), not ${String(job)}.`);
   if (!deps.registry.has(job)) {
     const other = deps.registry.get(job.job);
+
     throw new QueueError(
       other
         ? `${job.name} is named "${job.job}", but that name belongs to ${providerSourceOf(deps.registry, other) === undefined ? other.name : nameOf(other)} in this app's jobs.`
         : `${job.name} (${job.job}) is not registered — a worker could not run it. Add it to its module: defineModule({ jobs: [${job.name}] }).`,
     );
   }
+
   // What a worker will see: the JSON of the payload — checked now, so a Date or a class instance fails here, not there.
   const json = toJson(job, payload);
+
   await validatePayload(job, json, 'dispatch');
   const priority = priorityOf(extra.priority);
   const uuid = extra.uuid ?? crypto.randomUUID();
+
   // A record of version 2 binds its payload to this id, and a reader refuses one that is no lowercase UUID.
-  if (version === COMPOSED_RECORD_VERSION && !isQueueId(uuid)) throw new QueueError('The id of a record of a batch or a flow is a lowercase UUID.');
+  if (version === COMPOSED_RECORD_VERSION && !isQueueId(uuid))
+    throw new QueueError('The id of a record of a batch or a flow is a lowercase UUID.');
   // Where it comes from: the request's id always — in a job, the request that job came from —, the trace context
   // when a tracer gave one at dispatch.
   const requestId = currentRequest()?.requestId ?? currentJob()?.requestId;
   // Queued by a reporter, or by a job that a reporter queued: its failure is never reported (see JobRecord.fromReporter).
   const fromReporter = startedByReporter() || currentJob()?.fromReporter === true;
-  const data = isEncryptedJob(job) ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version, uuid)) : json;
+  const data = isEncryptedJob(job)
+    ? await (await deps.cipher()).encrypt(JSON.stringify(json), cipherContext(job.job, version, uuid))
+    : json;
   const record: JobRecord = {
     v: version,
     uuid,
@@ -1054,5 +1730,6 @@ export async function prepareRecord(
     ...(extra.traceparent === undefined ? {} : { traceparent: extra.traceparent }),
     ...(fromReporter ? { fromReporter: true as const } : {}),
   };
+
   return { record, serialized: JSON.stringify(record) };
 }

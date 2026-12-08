@@ -12,12 +12,16 @@ export type FetchModule = typeof import('@marmeon/fetch');
  * may name it, and so may another missing package's error). `load` is the import, replaceable by a test.
  * @internal
  */
-export async function importFetch(load: () => Promise<FetchModule> = () => import('@marmeon/fetch')): Promise<FetchModule | undefined> {
+export async function importFetch(
+  load: () => Promise<FetchModule> = () => import('@marmeon/fetch'),
+): Promise<FetchModule | undefined> {
   try {
     return await load();
   } catch (error) {
     const missing = /Cannot find (?:package|module) '@marmeon\/fetch'/;
-    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && missing.test(String((error as Error).message))) return undefined;
+
+    if ((error as { code?: unknown }).code === 'ERR_MODULE_NOT_FOUND' && missing.test(String((error as Error).message)))
+      return undefined;
     throw error;
   }
 }
@@ -35,20 +39,26 @@ const WORD_BYTES = 45;
  * @internal
  */
 export function formatAddress(recipient: { readonly address: string; readonly name?: string }): string {
-  if (!PLAIN_ADDRESS.test(recipient.address)) throw new MailDeliveryError('refused', 'The mail was refused: an address is not a plain e-mail address.');
+  if (!PLAIN_ADDRESS.test(recipient.address))
+    throw new MailDeliveryError('refused', 'The mail was refused: an address is not a plain e-mail address.');
   const { name } = recipient;
+
   if (name === undefined || name === '') return recipient.address;
   if (PRINTABLE_ASCII.test(name)) return `"${name.replace(/[\\"]/g, '\\$&')}" <${recipient.address}>`;
   const words: string[] = [];
   let chunk = '';
+
   for (const character of name) {
     if (chunk !== '' && Buffer.byteLength(chunk + character) > WORD_BYTES) {
       words.push(chunk);
       chunk = '';
     }
+
     chunk += character;
   }
+
   words.push(chunk);
+
   return `${words.map((word) => `=?UTF-8?B?${Buffer.from(word).toString('base64')}?=`).join(' ')} <${recipient.address}>`;
 }
 
@@ -76,21 +86,30 @@ const RESERVED_HEADERS = new Set([
  */
 export function checkHeaders(headers: Readonly<Record<string, string>>, driver: string): { name: string; value: string }[] {
   const checked: { name: string; value: string }[] = [];
+
   for (const [name, value] of Object.entries(headers)) {
     if (!/^[A-Za-z0-9-]+$/.test(name) || typeof value !== 'string' || /[\r\n]/.test(value)) {
       throw new MailDeliveryError('refused', `The mail was refused: a header is not a plain name with a single-line value.`);
     }
+
     if (RESERVED_HEADERS.has(name.toLowerCase())) {
-      throw new MailDeliveryError('refused', `The mail was refused: the header "${name}" addresses or shapes the mail, and the ${driver} driver sets that itself from the envelope.`);
+      throw new MailDeliveryError(
+        'refused',
+        `The mail was refused: the header "${name}" addresses or shapes the mail, and the ${driver} driver sets that itself from the envelope.`,
+      );
     }
+
     checked.push({ name, value });
   }
+
   return checked;
 }
 
 /** Refuses, before any request, a subject that is not a single line of text: a provider puts it into a header. @internal */
 export function checkSubject(subject: unknown): string {
-  if (typeof subject !== 'string' || /[\r\n]/.test(subject)) throw new MailDeliveryError('refused', 'The mail was refused: the subject is not a single line of text.');
+  if (typeof subject !== 'string' || /[\r\n]/.test(subject))
+    throw new MailDeliveryError('refused', 'The mail was refused: the subject is not a single line of text.');
+
   return subject;
 }
 
@@ -99,12 +118,23 @@ export function checkSubject(subject: unknown): string {
  * into the MIME headers of the part, where a line break would add a header. Returns the attachments' fields as the transport sends them.
  * @internal
  */
-export function checkAttachments(attachments: MailMessage['attachments']): { filename: string; contentType: string | undefined; content: Buffer }[] {
+export function checkAttachments(
+  attachments: MailMessage['attachments'],
+): { filename: string; contentType: string | undefined; content: Buffer }[] {
   return attachments.map((attachment) => {
     const { filename, contentType } = attachment as { filename: unknown; contentType: unknown };
-    if (typeof filename !== 'string' || /[\r\n]/.test(filename) || (contentType !== undefined && (typeof contentType !== 'string' || /[\r\n]/.test(contentType)))) {
-      throw new MailDeliveryError('refused', 'The mail was refused: an attachment\'s filename or content type is not a single line of text.');
+
+    if (
+      typeof filename !== 'string' ||
+      /[\r\n]/.test(filename) ||
+      (contentType !== undefined && (typeof contentType !== 'string' || /[\r\n]/.test(contentType)))
+    ) {
+      throw new MailDeliveryError(
+        'refused',
+        "The mail was refused: an attachment's filename or content type is not a single line of text.",
+      );
     }
+
     return { filename, contentType: contentType as string | undefined, content: Buffer.from(attachment.content) };
   });
 }
@@ -145,6 +175,7 @@ export interface PostJsonOptions {
 export async function postJson(options: PostJsonOptions): Promise<unknown> {
   const { driver } = options;
   let response: Response;
+
   try {
     response = await options.http().fetch(options.url, {
       method: 'POST',
@@ -161,20 +192,25 @@ export async function postJson(options: PostJsonOptions): Promise<unknown> {
   } catch (error) {
     throw failed(options.fetch, driver, error);
   }
+
   const text = await readBoundedText(response, MAX_BODY_BYTES);
   let body: unknown;
+
   try {
     body = JSON.parse(text);
   } catch {
     body = undefined;
   }
+
   if (response.status >= 200 && response.status < 300) return body;
   let code: string | undefined;
+
   try {
     code = options.codeOf(body);
   } catch {
     code = undefined;
   }
+
   if (code !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(code)) code = undefined;
   throw answered(options, response.status, code, response.headers.get('retry-after'));
 }
@@ -182,9 +218,15 @@ export async function postJson(options: PostJsonOptions): Promise<unknown> {
 /** The most of an answer's body that is read. */
 const MAX_BODY_BYTES = 64 * 1024;
 
-function answered(options: PostJsonOptions, status: number, code: string | undefined, retryAfter: string | null): MailDeliveryError {
+function answered(
+  options: PostJsonOptions,
+  status: number,
+  code: string | undefined,
+  retryAfter: string | null,
+): MailDeliveryError {
   let reason: 'unauthorized' | 'throttled' | 'unavailable' | 'rejected';
   let seconds: number | undefined;
+
   if (status === 401 || status === 403) {
     // Only the provider's own error code blames the credential: a proxy or firewall in front of it answers 403 as well, and a permanent
     // verdict there would drop a mail the next try could deliver.
@@ -198,10 +240,12 @@ function answered(options: PostJsonOptions, status: number, code: string | undef
   } else {
     reason = 'rejected';
   }
+
   if (options.reasonOf?.(status, code) === 'rejected') reason = 'rejected';
   const message =
     `The mail was not delivered: ${options.driver} answered ${status}${code === undefined ? '' : ` (${code})`}.` +
     (reason === 'unauthorized' ? ` Check ${options.credential}.` : '');
+
   return new MailDeliveryError(reason, message, {
     status,
     ...(code === undefined ? {} : { providerCode: code }),
@@ -212,10 +256,16 @@ function answered(options: PostJsonOptions, status: number, code: string | undef
 /** A request that did not complete. No cause is kept, and the message names the reason only. */
 function failed(fetch: FetchModule, driver: string, error: unknown): MailDeliveryError {
   const base = `The mail was not delivered: the request to ${driver} `;
+
   if (!(error instanceof fetch.FetchError)) return new MailDeliveryError('unavailable', `${base}failed.`);
   // Only the address policy on the DNS answer refuses at run time (the checks before the request rule out the transport's other refusals),
   // and that answer can change: the next try checks again.
   if (error.reason === 'refused') return new MailDeliveryError('unavailable', `${base}was refused by the HTTP client.`);
-  if (error.reason === 'redirects') return new MailDeliveryError('rejected', `${base}was answered with a redirect, which is not followed.`);
-  return new MailDeliveryError('unavailable', `${base}${error.reason === 'timeout' ? 'timed out' : error.reason === 'aborted' ? 'was aborted' : 'failed'}.`);
+  if (error.reason === 'redirects')
+    return new MailDeliveryError('rejected', `${base}was answered with a redirect, which is not followed.`);
+
+  return new MailDeliveryError(
+    'unavailable',
+    `${base}${error.reason === 'timeout' ? 'timed out' : error.reason === 'aborted' ? 'was aborted' : 'failed'}.`,
+  );
 }

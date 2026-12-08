@@ -38,6 +38,7 @@ export function fileHeaders(key: string, contentType: string, options: ServeFile
   const filename = options.filename ?? basename(key);
   // The type by the name the file goes out as: a ".png" key with HTML in it stays an image/png (and nosniff keeps it one).
   const type = contentType || mimeTypeOf(filename);
+
   return new Headers({
     'content-type': type,
     'x-content-type-options': 'nosniff',
@@ -48,7 +49,14 @@ export function fileHeaders(key: string, contentType: string, options: ServeFile
 }
 
 /** The file of one `open()`, as `serveFile()` reads it: each field once, so what is checked is what goes out. */
-type Snapshot = { readonly file: OpenedFile; readonly answer: unknown; readonly claims: boolean; readonly headers: Headers; readonly modified: Date; readonly time: number };
+type Snapshot = {
+  readonly file: OpenedFile;
+  readonly answer: unknown;
+  readonly claims: boolean;
+  readonly headers: Headers;
+  readonly modified: Date;
+  readonly time: number;
+};
 
 /** Cancels a body that will not be sent; a body that is locked or already closed is nothing to report. */
 async function release(body: ReadableStream<Uint8Array> | undefined): Promise<void> {
@@ -92,19 +100,25 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
     const answer = (file as { range?: unknown }).range;
     const headers = fileHeaders(key, contentType, options);
     const modified = wholeSeconds(lastModified);
+
     headers.set('last-modified', modified.toUTCString());
+
     return { file: { body, size, lastModified, contentType }, answer, claims, headers, modified, time: lastModified.getTime() };
   };
   const first = await open(range);
+
   if (first === undefined) return notFound();
   let current: Snapshot;
+
   try {
     current = snapshot(first);
   } catch (error) {
     await release(first.body);
     throw error;
   }
+
   let body = current.file.body;
+
   try {
     // A precondition is answered only where the app opted in to ranges: a route without the option keeps today's response. No entity
     // tag is ever issued, so an If-Match other than `*` cannot hold.
@@ -112,29 +126,39 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
       if (!(ranges && ours)) return false;
       const ifMatch = request.headers.get('if-match');
       const unmodifiedSince = Date.parse(request.headers.get('if-unmodified-since') ?? '');
-      return ifMatch !== null ? ifMatch.trim() !== '*' : !Number.isNaN(unmodifiedSince) && snap.modified.getTime() > unmodifiedSince;
+
+      return ifMatch !== null
+        ? ifMatch.trim() !== '*'
+        : !Number.isNaN(unmodifiedSince) && snap.modified.getTime() > unmodifiedSince;
     };
     const refused = async (snap: Snapshot) => {
       await release(snap.file.body);
       snap.headers.set('content-length', '0');
       snap.headers.set('cache-control', 'no-store');
+
       return new Response(null, { status: 412, headers: snap.headers });
     };
+
     if (failed(current)) return await refused(current);
     const since = Date.parse(request.headers.get('if-modified-since') ?? '');
+
     if (!Number.isNaN(since) && current.modified.getTime() <= since) {
       await release(body);
       if (ranges && current.claims) current.headers.set('accept-ranges', 'bytes');
+
       return new Response(null, { status: 304, headers: current.headers });
     }
+
     if (range !== undefined && ifRange !== null) {
       // The date holds only as this exact text and for a file at least a second older than now, by its exact time, not the header's
       // whole seconds: a file still inside the second of its own Last-Modified gets the whole file. A replacement earlier in that
       // second stays unseen (docs/storage.md#ranges-and-video).
       const { time } = current;
+
       if (ifRange !== current.headers.get('last-modified') || !(time > 0) || !(Date.now() - time >= 1000)) {
         await release(body);
         const again = await open(undefined);
+
         if (again === undefined) return notFound();
         try {
           current = snapshot(again);
@@ -142,40 +166,53 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
           await release(again.body);
           throw error;
         }
+
         body = current.file.body;
         range = undefined;
         if (failed(current)) return await refused(current);
       }
     }
+
     let served: OpenedFile = current.file;
     let answer: OpenedFile['range'];
+
     if (range !== undefined) {
       // Local, memory and S3 disks do not pass through `GuardedDisk`: confirm their answer here.
       const confirmed = await confirmedRange(range, { ...current.file, range: current.answer as OpenedFile['range'] });
+
       body = confirmed.body;
       answer = confirmed.range;
       served = confirmed;
     }
+
     const { headers } = current;
+
     if (ranges && (current.claims || answer !== undefined)) headers.set('accept-ranges', 'bytes');
     if (answer === 'unsatisfiable') {
       await release(body);
       headers.set('content-range', `bytes */${served.size}`);
       headers.set('content-length', '0');
       headers.set('cache-control', 'no-store');
+
       return new Response(null, { status: 416, headers });
     }
+
     if (answer !== undefined) {
       headers.set('content-range', `bytes ${answer.start}-${answer.end}/${served.size}`);
       headers.set('content-length', String(answer.end - answer.start + 1));
+
       return new Response(body, { status: 206, headers });
     }
+
     const length = lengthOf(served);
+
     if (length !== undefined) headers.set('content-length', String(length));
     if (request.method === 'HEAD') {
       await release(body);
+
       return new Response(null, { status: 200, headers });
     }
+
     return new Response(body, { status: 200, headers });
   } catch (error) {
     await release(body);
@@ -185,5 +222,8 @@ export async function serveFile(disk: Disk, key: string, request: Request, optio
 
 /** The same 404 for "no such file" and "no such key": nothing tells which files exist. */
 export function notFound(): Response {
-  return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } });
+  return new Response('Not Found', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' },
+  });
 }

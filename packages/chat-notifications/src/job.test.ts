@@ -22,10 +22,20 @@ const discordUrl = ['https://discord.com/api/webhooks', '1234567890', 'd'.repeat
 
 const silent: Logger = { debug() {}, info() {}, warn() {}, error() {}, child: () => silent };
 
-function setup(driver = 'slack', webhooks: Record<string, string> = { ops: slackUrl }, custom: Record<string, ChatDriverFactory> = {}) {
+function setup(
+  driver = 'slack',
+  webhooks: Record<string, string> = { ops: slackUrl },
+  custom: Record<string, ChatDriverFactory> = {},
+) {
   const http = new HttpClientFake();
-  const targets = new ChatTargets({ driver, webhooks: new Map(Object.entries(webhooks)), custom: () => new Map(Object.entries(custom)), context: (name) => ({ name, container: undefined as never, logger: silent }) });
+  const targets = new ChatTargets({
+    driver,
+    webhooks: new Map(Object.entries(webhooks)),
+    custom: () => new Map(Object.entries(custom)),
+    context: (name) => ({ name, container: undefined as never, logger: silent }),
+  });
   const poster = new ChatPoster({ targets, http: () => http, logger: silent, clock: { now: () => 0 }, protected: false });
+
   return { http, job: new SendQueuedChatMessage(poster, targets) };
 }
 
@@ -38,6 +48,7 @@ interface Calls {
 function context(): JobContext & { calls: Calls } {
   const calls: Calls = { released: [], failed: [], signals: [] };
   const controller = new AbortController();
+
   return {
     calls,
     id: 'job-1',
@@ -58,18 +69,28 @@ function context(): JobContext & { calls: Calls } {
 }
 
 const content = (text = 'Deploy done'): QueuedChatPayload['content'] => ({ text, fields: [], links: [] });
-const reply = (status: number, body = '', headers: Record<string, string> = {}) => new Response(body === '' ? null : body, { status, headers });
+const reply = (status: number, body = '', headers: Record<string, string> = {}) =>
+  new Response(body === '' ? null : body, { status, headers });
 
 describe('SendQueuedChatMessage', () => {
   it('is the encrypted framework job marmeon.chat with its own retries', () => {
     const { job, encrypted, tries, backoff, timeout } = SendQueuedChatMessage;
-    expect({ job, encrypted, tries, backoff, timeout }).toEqual({ job: 'marmeon.chat', encrypted: true, tries: 5, backoff: [10, 60, 300], timeout: 30 });
+
+    expect({ job, encrypted, tries, backoff, timeout }).toEqual({
+      job: 'marmeon.chat',
+      encrypted: true,
+      tries: 5,
+      backoff: [10, 60, 300],
+      timeout: 30,
+    });
   });
 
   it('posts a named destination and finishes', async () => {
     const { http, job } = setup();
+
     http.respond(/./, reply(200, 'ok'));
     const run = context();
+
     await job.handle({ to: { name: 'ops' }, content: content() }, run);
     http.assertSentCount(1);
     expect(run.calls).toMatchObject({ released: [], failed: [] });
@@ -77,11 +98,16 @@ describe('SendQueuedChatMessage', () => {
 
   it('ignores the json and rendered keys of a payload', async () => {
     const plain = setup();
+
     plain.http.respond(/./, reply(200, 'ok'));
     await plain.job.handle({ to: { name: 'ops' }, content: content() }, context());
     const { http, job } = setup();
+
     http.respond(/./, reply(200, 'ok'));
-    await job.handle({ to: { name: 'ops' }, content: { ...content(), json: { evil: true }, rendered: { json: { evil: true } } } as never }, context());
+    await job.handle(
+      { to: { name: 'ops' }, content: { ...content(), json: { evil: true }, rendered: { json: { evil: true } } } as never },
+      context(),
+    );
     http.assertSentCount(1);
     expect(await http.requests[0]!.clone().json()).toEqual(await plain.http.requests[0]!.clone().json());
     expect(await http.requests[0]!.clone().text()).toContain('Deploy done');
@@ -89,11 +115,17 @@ describe('SendQueuedChatMessage', () => {
 
   it('renders once per attempt and posts what that attempt rendered', async () => {
     let count = 0;
-    const counting: ChatDriverFactory = () => ({ hosts: ['chat.example.com'], paths: ['/hooks/'], render: () => ({ json: { render: ++count } }) });
+    const counting: ChatDriverFactory = () => ({
+      hosts: ['chat.example.com'],
+      paths: ['/hooks/'],
+      render: () => ({ json: { render: ++count } }),
+    });
     const { http, job } = setup('counting', { ops: 'https://chat.example.com/hooks/abc123' }, { counting });
     let answers = 0;
+
     http.respond(/./, () => (++answers === 1 ? reply(429, 'rate_limited', { 'retry-after': '7' }) : reply(200, 'ok')));
     const run = context();
+
     await job.handle({ to: { name: 'ops' }, content: content() }, run);
     expect(count).toBe(1);
     expect(run.calls.released).toEqual([7]);
@@ -104,6 +136,7 @@ describe('SendQueuedChatMessage', () => {
 
   it('posts a recipient address with the driver that formats for it', async () => {
     const { http, job } = setup('slack', {});
+
     http.respond(/./, reply(204));
     await job.handle({ to: { url: discordUrl, driver: 'discord' }, content: content() }, context());
     expect(await http.requests[0]?.clone().json()).toMatchObject({ embeds: expect.any(Array) });
@@ -111,8 +144,10 @@ describe('SendQueuedChatMessage', () => {
 
   it('releases the job for the seconds the webhook asks for when it throttles, and for a 503 that names them', async () => {
     const { http, job } = setup();
+
     http.respond(/./, reply(429, 'rate_limited', { 'retry-after': '7' }));
     const run = context();
+
     await job.handle({ to: { name: 'ops' }, content: content() }, run);
     expect(run.calls).toEqual({ released: [7], failed: [], signals: [] });
     http.respond(/./, reply(503, '', { 'retry-after': '12' }));
@@ -121,11 +156,17 @@ describe('SendQueuedChatMessage', () => {
   });
 
   it('rethrows what a retry may fix, so the backoff applies: a throttle without seconds, a 5xx, a network failure', async () => {
-    for (const respond of [(http: HttpClientFake) => http.respond(/./, reply(429)), (http: HttpClientFake) => http.respond(/./, reply(502)), (http: HttpClientFake) => http.respond(/./, reply(200)).failNext('network')]) {
+    for (const respond of [
+      (http: HttpClientFake) => http.respond(/./, reply(429)),
+      (http: HttpClientFake) => http.respond(/./, reply(502)),
+      (http: HttpClientFake) => http.respond(/./, reply(200)).failNext('network'),
+    ]) {
       const { http, job } = setup();
+
       respond(http);
       const run = context();
       const error = await job.handle({ to: { name: 'ops' }, content: content() }, run).catch((caught: unknown) => caught);
+
       expect(error).toBeInstanceOf(ChatDeliveryError);
       expect(run.calls).toMatchObject({ released: [], failed: [] });
     }
@@ -139,8 +180,10 @@ describe('SendQueuedChatMessage', () => {
       [(http: HttpClientFake) => http.respond(/./, reply(200)).failNext('refused'), 'refused'],
     ] as const) {
       const { http, job } = setup();
+
       respond(http);
       const run = context();
+
       await job.handle({ to: { name: 'ops' }, content: content() }, run);
       expect(run.calls.failed, reason).toHaveLength(1);
       expect(run.calls.failed[0], reason).toMatchObject({ reason });
@@ -148,17 +191,20 @@ describe('SendQueuedChatMessage', () => {
     }
   });
 
-  it('rethrows a driver that threw, so the job\'s tries apply: a factory that throws once is not a failed job, and the retry posts', async () => {
+  it("rethrows a driver that threw, so the job's tries apply: a factory that throws once is not a failed job, and the retry posts", async () => {
     let calls = 0;
     const mm: ChatDriverFactory = () => {
       calls += 1;
       if (calls === 1) throw new Error('not yet');
+
       return { hosts: ['chat.example.com'], paths: ['/hooks/'], render: (message) => ({ json: { text: message.text } }) };
     };
     const { http, job } = setup('slack', {}, { mm });
+
     http.respond(/./, reply(200));
     const payload = { to: { url: 'https://chat.example.com/hooks/abc', driver: 'mm' }, content: content() };
     const run = context();
+
     await expect(job.handle(payload, run)).rejects.toBeInstanceOf(ChatDriverError);
     expect(run.calls).toMatchObject({ released: [], failed: [] });
     http.assertNothingSent();
@@ -169,6 +215,7 @@ describe('SendQueuedChatMessage', () => {
 
   it('checks the address again at the accepting side: a crafted payload for another host is failed as refused, and no request is sent', async () => {
     const { http, job } = setup();
+
     http.respond(/./, reply(200));
     for (const to of [
       { url: `https://chat.example.com/services/${slackSecret}` },
@@ -178,18 +225,26 @@ describe('SendQueuedChatMessage', () => {
       { url: `https://hooks.slack.com/services/${slackSecret}`, driver: 'discord' },
     ]) {
       const run = context();
+
       await job.handle({ to, content: content() }, run);
       expect(run.calls.failed, JSON.stringify(to)).toHaveLength(1);
       expect(run.calls.failed[0], JSON.stringify(to)).toMatchObject({ reason: 'refused' });
     }
+
     http.assertNothingSent();
   });
 
   it('checks the address of a custom driver in the worker: a host it does not list is a permanent failure and no request is sent', async () => {
-    const mattermost: ChatDriverFactory = () => ({ hosts: ['chat.example.com'], paths: ['/hooks/'], render: (content) => ({ json: { text: content.text } }) });
+    const mattermost: ChatDriverFactory = () => ({
+      hosts: ['chat.example.com'],
+      paths: ['/hooks/'],
+      render: (content) => ({ json: { text: content.text } }),
+    });
     const { http, job } = setup('slack', { ops: slackUrl }, { mattermost });
+
     http.respond(/./, reply(200));
     const run = context();
+
     await job.handle({ to: { url: 'https://evil.example/hooks/abc', driver: 'mattermost' }, content: content() }, run);
     await job.handle({ to: { url: 'https://chat.example.com/other/abc', driver: 'mattermost' }, content: content() }, run);
     expect(run.calls.failed).toHaveLength(2);
@@ -207,10 +262,20 @@ describe('SendQueuedChatMessage', () => {
       paths: ['/hooks/'],
       render: () => ({ json: {} }),
     });
-    const throwingJson: ChatDriverFactory = () => ({ hosts: ['chat.example.com'], paths: ['/hooks/'], render: () => ({ get json(): never { throw new Error(`boom ${slackUrl}`); } }) });
+    const throwingJson: ChatDriverFactory = () => ({
+      hosts: ['chat.example.com'],
+      paths: ['/hooks/'],
+      render: () => ({
+        get json(): never {
+          throw new Error(`boom ${slackUrl}`);
+        },
+      }),
+    });
     const { http, job } = setup('slack', { ops: slackUrl }, { broken, throwingjson: throwingJson });
+
     http.respond(/./, reply(200));
     const run = context();
+
     await job.handle({ to: { url: 'https://chat.example.com/hooks/abc', driver: 'broken' }, content: content() }, run);
     await job.handle({ to: { url: 'https://chat.example.com/hooks/abc', driver: 'throwingjson' }, content: content() }, run);
     expect(run.calls.failed.map((failed) => (failed as Error).message)).toEqual([
@@ -224,8 +289,10 @@ describe('SendQueuedChatMessage', () => {
 
   it('fails a payload whose named destination this worker lacks, and one whose driver it lacks', async () => {
     const { http, job } = setup();
+
     http.respond(/./, reply(200));
     const run = context();
+
     await job.handle({ to: { name: 'alerts' }, content: content() }, run);
     await job.handle({ to: { url: slackUrl, driver: 'mattermost' }, content: content() }, run);
     expect(run.calls.failed).toHaveLength(2);
@@ -239,6 +306,7 @@ describe('SendQueuedChatMessage', () => {
 
   it('normalizes the content again: a crafted payload with an empty text, a bad raw format or a name that is not a name is failed, and nothing is sent', async () => {
     const { http, job } = setup();
+
     http.respond(/./, reply(200));
     const payloads = [
       { to: { name: 'ops' }, content: content('   ') },
@@ -247,33 +315,43 @@ describe('SendQueuedChatMessage', () => {
       { to: { name: 'ops' }, content: { ...content(), raw: { slack: { n: Number.NaN } } } },
       { to: { url: 'not an address' }, content: content() },
     ] as unknown as QueuedChatPayload[];
+
     for (const payload of payloads) {
       const run = context();
+
       await job.handle(payload, run);
       expect(run.calls.failed, JSON.stringify(payload)).toHaveLength(1);
     }
+
     http.assertNothingSent();
   });
 
   it('checks the raw keys again in the worker: a key that names no driver of this worker is failed and nothing is sent', async () => {
     const { http, job } = setup();
+
     http.respond(/./, reply(200));
     const run = context();
+
     await job.handle({ to: { name: 'ops' }, content: { ...content(), raw: { teems: {} } } }, run);
     expect(run.calls.failed).toHaveLength(1);
     expect(run.calls.failed[0]).toBeInstanceOf(ChatError);
-    expect((run.calls.failed[0] as Error).message).toBe('Chat message: "raw.teems" names no chat driver. Known: slack, discord, teams.');
+    expect((run.calls.failed[0] as Error).message).toBe(
+      'Chat message: "raw.teems" names no chat driver. Known: slack, discord, teams.',
+    );
     http.assertNothingSent();
   });
 
   it('passes the signal of the job to the request', async () => {
     const { http, job } = setup();
+
     http.respond(/./, reply(200));
     const run = context();
     const controller = new AbortController();
+
     controller.abort();
     const aborted: JobContext = { ...run, signal: controller.signal };
     const error = await job.handle({ to: { name: 'ops' }, content: content() }, aborted).catch((caught: unknown) => caught);
+
     expect(error).toMatchObject({ reason: 'unavailable' });
   });
 });
@@ -282,9 +360,14 @@ describe('queuedChatSchema', () => {
   const validate = async (value: unknown) => queuedChatSchema['~standard'].validate(value);
 
   it('accepts what the notifier queues, JSON in raw included', async () => {
-    const { content: normalized } = normalizeMessage({ to: { url: slackUrl, driver: 'slack' }, text: 'x', raw: { slack: { blocks: [{ type: 'divider', n: [1, null, true, 'a', { b: 2 }] }] } } });
+    const { content: normalized } = normalizeMessage({
+      to: { url: slackUrl, driver: 'slack' },
+      text: 'x',
+      raw: { slack: { blocks: [{ type: 'divider', n: [1, null, true, 'a', { b: 2 }] }] } },
+    });
     const payload = { to: { url: slackUrl, driver: 'slack' }, content: JSON.parse(JSON.stringify(normalized)) as unknown };
     const result = await validate(payload);
+
     if (result.issues) throw new Error('expected the payload to be valid');
     expect(result.value).toEqual(payload);
   });
@@ -305,6 +388,7 @@ describe('queuedChatSchema', () => {
 
 const KEY = `base64:${Buffer.alloc(32, 7).toString('base64')}`;
 const open: Application[] = [];
+
 afterEach(async () => {
   for (const app of open.splice(0)) await app.shutdown();
 });
@@ -312,12 +396,25 @@ afterEach(async () => {
 async function boot(driver: 'sync' | 'memory') {
   const http = new HttpClientFake();
   const clock = new TestClock();
+
   clock.freeze();
   const fake: { queue?: QueueFake } = {};
   const app = await createApplication(
-    { root: workspaceTempDir('marmeon-chat-job-'), discover: false, providers: [FetchServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ChatServiceProvider] },
     {
-      env: { LOG_LEVEL: 'silent', NODE_ENV: 'test', APP_KEY: KEY, QUEUE_DRIVER: 'sync', QUEUE_FAILED_DRIVER: 'null', CHAT_DRIVER: 'slack', CHAT_WEBHOOKS: `ops=${slackUrl}` },
+      root: workspaceTempDir('marmeon-chat-job-'),
+      discover: false,
+      providers: [FetchServiceProvider, EncryptionServiceProvider, QueueServiceProvider, ChatServiceProvider],
+    },
+    {
+      env: {
+        LOG_LEVEL: 'silent',
+        NODE_ENV: 'test',
+        APP_KEY: KEY,
+        QUEUE_DRIVER: 'sync',
+        QUEUE_FAILED_DRIVER: 'null',
+        CHAT_DRIVER: 'slack',
+        CHAT_WEBHOOKS: `ops=${slackUrl}`,
+      },
       override: (container) => {
         container.instance(HttpClient, http);
         container.instance(Clock, clock);
@@ -328,7 +425,9 @@ async function boot(driver: 'sync' | 'memory') {
       },
     },
   );
+
   open.push(app);
+
   return { app, http, clock, queue: fake.queue! };
 }
 
@@ -336,24 +435,38 @@ describe('SendQueuedChatMessage waiting for a Retry-After', () => {
   it.each([
     [429, 'rate_limited'],
     [503, 'service_unavailable'],
-  ] as const)('waits with the first four tries and fails the last one with the delivery error, not with a release (%i)', async (status, code) => {
-    const { app, http, clock, queue } = await boot('memory');
-    http.respond(/./, () => reply(status, code, { 'retry-after': '7' }));
-    await app.container.make(ChatNotifier).queue({ to: 'ops', text: 'Deploy done' });
-    for (let round = 1; round <= 4; round++) {
-      expect(await queue.work(), `round ${round}`).toMatchObject({ released: 1, failed: 0 });
-      clock.travel({ seconds: 7 });
-    }
-    expect(await queue.work()).toMatchObject({ released: 0, failed: 1 });
-    http.assertSentCount(5);
-    const [failed] = await queue.failed();
-    expect(failed?.exception).toContain(`answered ${status} (${code})`);
-  });
+  ] as const)(
+    'waits with the first four tries and fails the last one with the delivery error, not with a release (%i)',
+    async (status, code) => {
+      const { app, http, clock, queue } = await boot('memory');
+
+      http.respond(/./, () => reply(status, code, { 'retry-after': '7' }));
+      await app.container.make(ChatNotifier).queue({ to: 'ops', text: 'Deploy done' });
+      for (let round = 1; round <= 4; round++) {
+        expect(await queue.work(), `round ${round}`).toMatchObject({ released: 1, failed: 0 });
+        clock.travel({ seconds: 7 });
+      }
+
+      expect(await queue.work()).toMatchObject({ released: 0, failed: 1 });
+      http.assertSentCount(5);
+      const [failed] = await queue.failed();
+
+      expect(failed?.exception).toContain(`answered ${status} (${code})`);
+    },
+  );
 
   it('reaches the caller of the sync connection as a QueueError: the job asked to wait and sync runs it once', async () => {
     const { app, http } = await boot('sync');
+
     http.respond(/./, () => reply(429, 'rate_limited', { 'retry-after': '7' }));
-    const error = await app.container.make(ChatNotifier).queue({ to: 'ops', text: 'Deploy done' }).then(() => undefined, (caught: unknown) => caught);
+    const error = await app.container
+      .make(ChatNotifier)
+      .queue({ to: 'ops', text: 'Deploy done' })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+
     expect(error).toBeInstanceOf(QueueError);
     expect((error as Error).message).toContain('sync connection runs a job only once');
   });

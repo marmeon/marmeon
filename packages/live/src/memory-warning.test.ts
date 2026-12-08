@@ -11,24 +11,50 @@ import { LiveHub } from './hub.ts';
 import { Broadcaster, LiveServiceProvider } from './index.ts';
 
 const cleanups: (() => Promise<void> | void)[] = [];
+
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
 /** Boots an app like a queue worker or the scheduler does — it serves no streams — and sends two hints; returns what it warned. */
-async function warningsOf(env: Record<string, string>, { serving = false, inRequest = false, outside = true } = {}): Promise<string[]> {
+async function warningsOf(
+  env: Record<string, string>,
+  { serving = false, inRequest = false, outside = true } = {},
+): Promise<string[]> {
   const directory = tempDir('marmeon-live-warning');
+
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const target = sqliteTarget(directory);
   const setup = connectionsAt(target);
+
   await migrate(setup);
   await setup.destroy();
   const warnings: string[] = [];
-  const logging: Logger = { debug() {}, info() {}, warn: (message) => void warnings.push(message), error() {}, child: () => logging };
+  const logging: Logger = {
+    debug() {},
+    info() {},
+    warn: (message) => void warnings.push(message),
+    error() {},
+    child: () => logging,
+  };
   const app = await createApplication(
-    { root: directory, discover: false, providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, LiveServiceProvider] },
-    { env: { APP_KEY: generateKey(), DB_DRIVER: 'sqlite', DB_DATABASE: target.driver === 'sqlite' ? target.file : '', DB_MANAGED: 'false', ...env }, override: (container) => container.instance(Logger, logging) },
+    {
+      root: directory,
+      discover: false,
+      providers: [EncryptionServiceProvider, HttpServiceProvider, DatabaseServiceProvider, LiveServiceProvider],
+    },
+    {
+      env: {
+        APP_KEY: generateKey(),
+        DB_DRIVER: 'sqlite',
+        DB_DATABASE: target.driver === 'sqlite' ? target.file : '',
+        DB_MANAGED: 'false',
+        ...env,
+      },
+      override: (container) => container.instance(Logger, logging),
+    },
   );
+
   cleanups.push(() => app.shutdown());
   if (serving) await app.container.make(LiveHub).listen();
   if (inRequest) await runWithRequest({ requestId: 'req-1' }, () => app.container.make(Broadcaster).refresh('orders.6'));
@@ -36,12 +62,14 @@ async function warningsOf(env: Record<string, string>, { serving = false, inRequ
     await app.container.make(Broadcaster).refresh('orders.7');
     await app.container.make(Broadcaster).refresh('orders.8');
   }
+
   return warnings;
 }
 
 describe('a process that serves no streams, sending hints', () => {
   it('warns once with LIVE_DRIVER=memory in production — the hints reach no web process', async () => {
     const warnings = await warningsOf({ NODE_ENV: 'production', LIVE_DRIVER: 'memory' });
+
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('LIVE_DRIVER=database');
     expect(warnings[0]).toContain('docs/realtime.md#more-than-one-process');

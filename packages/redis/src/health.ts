@@ -18,13 +18,16 @@ export class RedisHealthCheck implements HealthCheck {
 
   async handle(): Promise<string> {
     const names = this.#redis.inUse();
+
     if (names.length === 0) return 'no connection in use';
     const failed: string[] = [];
     const errors: unknown[] = [];
+
     await Promise.all(
       names.map(async (name) => {
         try {
           const answer = await this.#redis.get(name).command(['PING']);
+
           if (answer !== 'PONG') throw new Error(`PING answered ${JSON.stringify(answer)}`);
         } catch (error) {
           failed.push(name);
@@ -32,7 +35,12 @@ export class RedisHealthCheck implements HealthCheck {
         }
       }),
     );
-    if (failed.length > 0) throw new AggregateError(errors, `The Redis connection${failed.length > 1 ? 's' : ''} ${failed.map((name) => `"${name}"`).join(', ')} failed: ${errors.map((error) => (error instanceof Error ? error.message : String(error))).join('; ')}`);
+    if (failed.length > 0)
+      throw new AggregateError(
+        errors,
+        `The Redis connection${failed.length > 1 ? 's' : ''} ${failed.map((name) => `"${name}"`).join(', ')} failed: ${errors.map((error) => (error instanceof Error ? error.message : String(error))).join('; ')}`,
+      );
+
     return names.join(', ');
   }
 }

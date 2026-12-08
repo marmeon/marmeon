@@ -11,8 +11,16 @@ export default function Security({ signIns, viaRemember, email, emailChangeWaits
   const route = useRoute();
   // Leaving with a changed address or typed passwords asks first (the navigation guard); the address — never a password —
   // is still there after Back/Forward (remembered in memory).
-  const emailForm = useForm('auth.email.update', { email, current_password: '' }, { guard: t('security.unsaved'), remember: true });
-  const passwordForm = useForm('auth.password.update', { current_password: '', password: '', password_confirmation: '' }, { guard: t('security.unsaved') });
+  const emailForm = useForm(
+    'auth.email.update',
+    { email, current_password: '' },
+    { guard: t('security.unsaved'), remember: true },
+  );
+  const passwordForm = useForm(
+    'auth.password.update',
+    { current_password: '', password: '', password_confirmation: '' },
+    { guard: t('security.unsaved') },
+  );
   const devicesForm = useForm('auth.devices.logout', { password: '' });
 
   return (
@@ -33,13 +41,23 @@ export default function Security({ signIns, viaRemember, email, emailChangeWaits
             event.preventDefault();
             // Private registration: the address stays the current one until the link is clicked — the field shows it again
             // (the request waits below). Otherwise the new address is the account's: it stays in the field.
-            void emailForm.submit({ onSuccess: () => (emailChangeWaits ? emailForm.reset() : undefined), onFinish: () => emailForm.set('current_password', '') });
+            void emailForm.submit({
+              onSuccess: () => (emailChangeWaits ? emailForm.reset() : undefined),
+              onFinish: () => emailForm.set('current_password', ''),
+            });
           }}
         >
           <p>
             <label htmlFor="email">{t('security.email')}</label>
             <br />
-            <input id="email" type="email" autoComplete="email" value={emailForm.data.email} onChange={(e) => emailForm.set('email', e.target.value)} aria-invalid={!!emailForm.errors.email} />
+            <input
+              id="email"
+              type="email"
+              autoComplete="email"
+              value={emailForm.data.email}
+              onChange={(e) => emailForm.set('email', e.target.value)}
+              aria-invalid={!!emailForm.errors.email}
+            />
             {emailForm.errors.email && <small role="alert"> {emailForm.errors.email}</small>}
             {auth?.user && !auth.user.verified && <small> {t('security.unconfirmed')}</small>}
           </p>
@@ -117,7 +135,13 @@ export default function Security({ signIns, viaRemember, email, emailChangeWaits
                 })}
                 {signIn.current && <strong> · {t('security.sign_ins_current')}</strong>}
                 {signIn.remembered && <small> · {t('security.sign_ins_remembered')}</small>}
-                <small> · {t('security.sign_ins_last_active', { at: `${t.format.date(signIn.lastSeenAt, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC` })}</small>
+                <small>
+                  {' '}
+                  ·{' '}
+                  {t('security.sign_ins_last_active', {
+                    at: `${t.format.date(signIn.lastSeenAt, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' })} UTC`,
+                  })}
+                </small>
                 {/* This browser's own is ended by Sign out. */}
                 {!signIn.current && (
                   <Form route="auth.sign-ins.destroy" params={{ signIn: signIn.id }}>

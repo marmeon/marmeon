@@ -1,5 +1,13 @@
 import { resolve } from 'node:path';
-import { Application, durationToMilliseconds, ErrorSolutions, errorCodeOf, HealthChecks, Redactor, type ServiceProviderClass } from '@marmeon/core';
+import {
+  Application,
+  durationToMilliseconds,
+  ErrorSolutions,
+  errorCodeOf,
+  HealthChecks,
+  Redactor,
+  type ServiceProviderClass,
+} from '@marmeon/core';
 import { coreSolutions, loadDiscoveredPackages } from '@marmeon/core/internal';
 import { appRedactor, loadApplication, redactorOf, safeRedactor } from '../load.ts';
 import { CheckRegistry, type AppCheckClass } from './registry.ts';
@@ -26,7 +34,9 @@ export async function discoveredChecks(root: string): Promise<{ build: string[];
   try {
     const providers = ((await loadDiscoveredPackages({ root })).providers ?? []) as ServiceProviderClass[];
     const registry = new CheckRegistry();
+
     for (const Provider of providers) registry.add(Provider.checks ?? [], Provider.name || 'a provider');
+
     return { build: registry.all('build').map((check) => check.check), run: registry.all('run').map((check) => check.check) };
   } catch {
     return { build: [], run: [] };
@@ -37,12 +47,18 @@ export async function discoveredChecks(root: string): Promise<{ build: string[];
 function messageOf(error: unknown): string {
   if (!(error instanceof Error)) return typeof error === 'string' ? error : 'a value that is no Error';
   const { message } = error as { message: unknown };
+
   if (typeof message === 'string' && message !== '') return message.replace(CODE_PREFIX, '');
   const { code, errors } = error as { code?: unknown; errors?: unknown };
+
   if (Array.isArray(errors) && errors.length > 0) {
-    const inner = errors.slice(0, 3).map((one) => (one instanceof Error && typeof one.message === 'string' ? one.message : 'a value that is no Error'));
+    const inner = errors
+      .slice(0, 3)
+      .map((one) => (one instanceof Error && typeof one.message === 'string' ? one.message : 'a value that is no Error'));
+
     return `${typeof code === 'string' ? `${code}: ` : ''}${inner.join('; ')}`;
   }
+
   return typeof message === 'string' ? (typeof code === 'string' ? code : '(no message)') : '(no message)';
 }
 
@@ -54,11 +70,13 @@ export function describeFailure(error: unknown, redactor: Redactor, root: string
   try {
     const parts: string[] = [];
     let current: unknown = error;
+
     for (let depth = 0; depth < 5; depth++) {
       parts.push(`${depth > 0 ? 'Caused by: ' : ''}${messageOf(current)}`);
       current = current instanceof Error ? current.cause : undefined;
       if (!(current instanceof Error)) break;
     }
+
     return redactor.text(parts.join('\n').split(resolve(root)).join('.'));
   } catch {
     return 'the failure could not be described';
@@ -70,7 +88,11 @@ async function solutionFor(error: unknown, root: string): Promise<{ fix?: string
   try {
     const discovered = await loadDiscoveredPackages({ root }).catch(() => undefined);
     const providers = (discovered?.providers ?? []) as ServiceProviderClass[];
-    const [solution] = await new ErrorSolutions([...providers.flatMap((Provider) => Provider.solutions ?? []), ...coreSolutions]).find(error);
+    const [solution] = await new ErrorSolutions([
+      ...providers.flatMap((Provider) => Provider.solutions ?? []),
+      ...coreSolutions,
+    ]).find(error);
+
     return solution && { fix: solution.command, docs: solution.docs, text: solution.text };
   } catch {
     return undefined;
@@ -83,6 +105,7 @@ async function bootProblem(error: unknown, root: string): Promise<CheckProblem> 
   const redactor = await appRedactor(root);
   const code = errorCodeOf(error);
   const message = describeFailure(error, redactor, root);
+
   return {
     severity: 'error',
     message: solution?.fix === undefined && solution?.text ? `${message}\n${redactor.text(solution.text)}` : message,
@@ -95,9 +118,19 @@ async function bootProblem(error: unknown, root: string): Promise<CheckProblem> 
 /** A finding a package returned, cut to the fields of a finding: anything else is dropped, and the message is masked. */
 function sanitize(problem: unknown, redactor: Redactor, source: string): CheckProblem {
   const found = problem as Partial<CheckProblem> | null;
-  if (typeof found !== 'object' || found === null || typeof found.message !== 'string' || (found.severity !== 'error' && found.severity !== 'warning')) {
-    return { severity: 'error', message: `${source} returned a finding that is no CheckProblem (it needs a severity of 'error' or 'warning' and a message)` };
+
+  if (
+    typeof found !== 'object' ||
+    found === null ||
+    typeof found.message !== 'string' ||
+    (found.severity !== 'error' && found.severity !== 'warning')
+  ) {
+    return {
+      severity: 'error',
+      message: `${source} returned a finding that is no CheckProblem (it needs a severity of 'error' or 'warning' and a message)`,
+    };
   }
+
   const text = (value: unknown) => (typeof value === 'string' ? { value: redactor.text(value) } : undefined);
   const number = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
   const file = text(found.file);
@@ -106,6 +139,7 @@ function sanitize(problem: unknown, redactor: Redactor, source: string): CheckPr
   const docs = text(found.docs);
   const line = number(found.line);
   const column = number(found.column);
+
   return {
     severity: found.severity,
     message: redactor.text(found.message),
@@ -120,13 +154,24 @@ function sanitize(problem: unknown, redactor: Redactor, source: string): CheckPr
 }
 
 /** A silenced finding a package returned, masked; one that is no finding, or has no reason, is not silenced but a finding of its own. */
-function silencedOf(problem: unknown, redactor: Redactor, source: string): { silenced: SilencedProblem } | { problem: CheckProblem } {
+function silencedOf(
+  problem: unknown,
+  redactor: Redactor,
+  source: string,
+): { silenced: SilencedProblem } | { problem: CheckProblem } {
   const found = sanitize(problem, redactor, source);
   const reason = (problem as { reason?: unknown } | null)?.reason;
   const given = problem as Partial<CheckProblem> | null;
-  const valid = typeof given === 'object' && given !== null && typeof given.message === 'string' && (given.severity === 'error' || given.severity === 'warning');
+  const valid =
+    typeof given === 'object' &&
+    given !== null &&
+    typeof given.message === 'string' &&
+    (given.severity === 'error' || given.severity === 'warning');
+
   if (!valid) return { problem: found };
-  if (typeof reason !== 'string' || reason === '') return { problem: { ...found, message: `${found.message} (returned as silenced without a reason)` } };
+  if (typeof reason !== 'string' || reason === '')
+    return { problem: { ...found, message: `${found.message} (returned as silenced without a reason)` } };
+
   return { silenced: { ...found, reason: escapeControl(redactor.text(reason).slice(0, 200)) } };
 }
 
@@ -138,41 +183,62 @@ async function runCheck(Check: AppCheckClass, app: Application, root: string): P
   const limit = asked > 0 ? asked : CHECK_TIMEOUT;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+
   try {
     const redactor = redactorOf(app);
     const expired = new Promise<'timeout'>((resolveTimeout) => {
       timer = setTimeout(() => resolveTimeout('timeout'), limit);
     });
     const work = (async () => app.container.createScope().make(Check).handle({ signal: controller.signal }))();
+
     // `race` handles both: a check that fails after its time ran out is no unhandled rejection.
     work.catch(() => undefined);
     const outcome = await Promise.race([work, expired]);
+
     if (outcome === 'timeout') {
       controller.abort();
       // The check may release what it opened before the app shuts down — within bounds.
       let grace: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([work.catch(() => undefined), new Promise((resolveGrace) => (grace = setTimeout(resolveGrace, ABORT_GRACE)).unref())]);
+
+      await Promise.race([
+        work.catch(() => undefined),
+        new Promise((resolveGrace) => (grace = setTimeout(resolveGrace, ABORT_GRACE)).unref()),
+      ]);
       clearTimeout(grace);
+
       return unrunReport(Check.check, 'error', `took longer than ${limit} ms`, ms());
     }
+
     const withSilenced = (outcome as { problems?: unknown } | null)?.problems;
+
     if (!Array.isArray(outcome) && Array.isArray(withSilenced)) {
       const given = (outcome as { silenced?: unknown }).silenced;
       const problems = withSilenced.map((problem) => sanitize(problem, redactor, Check.name));
       const silenced: SilencedProblem[] = [];
+
       for (const one of Array.isArray(given) ? given : []) {
         const result = silencedOf(one, redactor, Check.name);
+
         if ('silenced' in result) silenced.push(result.silenced);
         else problems.push(result.problem);
       }
+
       return { ...reportOf(Check.check, problems, ms()), ...(silenced.length > 0 ? { silenced } : {}) };
     }
+
     if (!Array.isArray(outcome)) {
       const skipped = (outcome as { skipped?: unknown } | null)?.skipped;
+
       if (typeof skipped === 'string') return unrunReport(Check.check, 'skipped', redactor.text(skipped), ms());
+
       return unrunReport(Check.check, 'error', 'handle() must return a list of findings, or { problems, silenced }', ms());
     }
-    return reportOf(Check.check, outcome.map((problem) => sanitize(problem, redactor, Check.name)), ms());
+
+    return reportOf(
+      Check.check,
+      outcome.map((problem) => sanitize(problem, redactor, Check.name)),
+      ms(),
+    );
   } catch (error) {
     return unrunReport(Check.check, 'error', describeFailure(error, safeRedactor(app), root), ms());
   } finally {
@@ -184,20 +250,27 @@ async function runCheck(Check: AppCheckClass, app: Application, root: string): P
 async function readinessCheck(app: Application, root: string): Promise<CheckReport> {
   const started = performance.now();
   const ms = () => Math.round(performance.now() - started);
+
   try {
     const redactor = redactorOf(app);
     const report = await app.container.make(HealthChecks).run(app.container);
     const problems: CheckProblem[] = [];
+
     for (const result of report.checks) {
       if (result.status === 'ok') continue;
       const code = result.status === 'failing' ? errorCodeOf(result.error) : undefined;
+
       problems.push({
         severity: 'error',
-        message: result.status === 'timeout' ? `${result.name} took longer than ${result.ms} ms` : `${result.name}: ${describeFailure(result.error, redactor, root)}`,
+        message:
+          result.status === 'timeout'
+            ? `${result.name} took longer than ${result.ms} ms`
+            : `${result.name}: ${describeFailure(result.error, redactor, root)}`,
         ...(code === undefined ? {} : { code }),
         rule: result.name,
       });
     }
+
     return reportOf('readiness', problems, ms());
   } catch (error) {
     return unrunReport('readiness', 'error', describeFailure(error, safeRedactor(app), root), ms());
@@ -210,11 +283,13 @@ const SHUTDOWN_TIMEOUT = 10_000;
 /** A shutdown that fails, or hangs, must not take the report of the checks with it. */
 async function quietly(shutdown: Promise<void>): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+
   try {
     const expired = new Promise<void>((resolveTimeout) => {
       timer = setTimeout(resolveTimeout, SHUTDOWN_TIMEOUT);
       timer.unref();
     });
+
     await Promise.race([shutdown, expired]);
   } catch {
     // The checks ran; what they found is the result.
@@ -242,7 +317,14 @@ export interface AppChecksInput {
  * `boot` itself is not selected, so the run cannot pass without them). Every app is shut down, whatever a check did. A rejection or
  * an exception that nobody handles meanwhile is recorded, masked, on the check that was running, and does not end the process.
  */
-export async function runAppChecks({ root, build, selected, reports, warnings, accept = () => true }: AppChecksInput): Promise<{ readonly unowned: number }> {
+export async function runAppChecks({
+  root,
+  build,
+  selected,
+  reports,
+  warnings,
+  accept = () => true,
+}: AppChecksInput): Promise<{ readonly unowned: number }> {
   const started = performance.now();
   const wants = (name: string) => selected.includes(name);
   let current: string | undefined;
@@ -252,42 +334,69 @@ export async function runAppChecks({ root, build, selected, reports, warnings, a
   const strays: { readonly name: string | undefined; readonly text: string }[] = [];
   let timedOut = false;
   // After a check ran out of time, a failure cannot be told from the one that check left behind: it has no owner.
-  const onStray = (error: unknown) => void strays.push({ name: timedOut ? undefined : current, text: describeFailure(error, safeRedactor(active, fallback), root) });
+  const onStray = (error: unknown) =>
+    void strays.push({
+      name: timedOut ? undefined : current,
+      text: describeFailure(error, safeRedactor(active, fallback), root),
+    });
+
   process.on('unhandledRejection', onStray);
   process.on('uncaughtException', onStray);
 
   const failedToLoad = async (error: Error) => {
     const reason = describeFailure(error, await appRedactor(root), root);
+
     for (const name of selected) {
       if (reports.has(name)) continue;
-      if (name === 'boot') reports.set(name, { name, status: 'failed', ms: Math.round(performance.now() - started), problems: [await bootProblem(error, root)] });
-      else reports.set(name, unrunReport(name, wants('boot') ? 'skipped' : 'error', wants('boot') ? 'the app did not load' : `the app did not load: ${reason}`, 0));
+      if (name === 'boot')
+        reports.set(name, {
+          name,
+          status: 'failed',
+          ms: Math.round(performance.now() - started),
+          problems: [await bootProblem(error, root)],
+        });
+      else
+        reports.set(
+          name,
+          unrunReport(
+            name,
+            wants('boot') ? 'skipped' : 'error',
+            wants('boot') ? 'the app did not load' : `the app did not load: ${reason}`,
+            0,
+          ),
+        );
     }
   };
   const runOne = async (Check: AppCheckClass, app: Application) => {
     current = Check.check;
     const report = await runCheck(Check, app, root);
+
     if (report.status === 'error' && report.reason?.startsWith('took longer')) timedOut = true;
     reports.set(Check.check, report);
   };
 
   let run: Application | undefined;
+
   try {
     if (build instanceof Error) {
       current = 'boot';
       await failedToLoad(build);
     } else {
       const registry = checkRegistryOf(build);
+
       try {
         for (const Check of registry.all('build')) if (wants(Check.check) && accept(Check)) await runOne(Check, build);
       } finally {
         current = undefined;
         await quietly(build.shutdown());
       }
+
       const needsRun = wants('boot') || wants('readiness') || registry.all('run').some((Check) => wants(Check.check));
+
       if (needsRun) {
         current = 'boot';
         const loaded = await loadApplication(root, 'run');
+
         if (loaded instanceof Error) await failedToLoad(loaded);
         else {
           run = active = loaded;
@@ -308,14 +417,27 @@ export async function runAppChecks({ root, build, selected, reports, warnings, a
     process.off('unhandledRejection', onStray);
     process.off('uncaughtException', onStray);
   }
+
   let unowned = 0;
+
   for (const { name, text } of strays) {
     const report = name === undefined ? undefined : reports.get(name);
+
     if (!report) {
       unowned++;
       warnings.push(`Unhandled failure that belongs to no check: ${text}`);
-    } else if (report.status === 'error' || report.status === 'skipped') reports.set(report.name, { ...report, reason: `${report.reason ?? ''}\nUnhandled failure: ${text}`.trim() });
-    else reports.set(report.name, reportOf(report.name, [...report.problems, { severity: 'error', message: `Unhandled failure while it ran: ${text}` }], report.ms));
+    } else if (report.status === 'error' || report.status === 'skipped')
+      reports.set(report.name, { ...report, reason: `${report.reason ?? ''}\nUnhandled failure: ${text}`.trim() });
+    else
+      reports.set(
+        report.name,
+        reportOf(
+          report.name,
+          [...report.problems, { severity: 'error', message: `Unhandled failure while it ran: ${text}` }],
+          report.ms,
+        ),
+      );
   }
+
   return { unowned };
 }

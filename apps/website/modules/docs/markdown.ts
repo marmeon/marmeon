@@ -20,7 +20,10 @@ const element = (t: string, a?: Record<string, string> | null): Building => (a ?
  * `<script>`, it never reaches the page as markup. markdown-it also refuses `javascript:`, `vbscript:`, `file:` and
  * `data:` URLs in links (they stay text).
  */
-export const markdownParser = new MarkdownIt('commonmark', { html: false, linkify: false, typographer: false }).enable(['table', 'strikethrough']);
+export const markdownParser = new MarkdownIt('commonmark', { html: false, linkify: false, typographer: false }).enable([
+  'table',
+  'strikethrough',
+]);
 
 /**
  * The mark of a page still to be written: a paragraph that holds nothing else, outside code — blank lines (or a block's edge)
@@ -71,7 +74,13 @@ export interface RenderOptions {
   readonly highlight: Highlighter;
 }
 
-const ALERTS: Record<string, string> = { NOTE: 'Note', TIP: 'Tip', IMPORTANT: 'Important', WARNING: 'Warning', CAUTION: 'Caution' };
+const ALERTS: Record<string, string> = {
+  NOTE: 'Note',
+  TIP: 'Tip',
+  IMPORTANT: 'Important',
+  WARNING: 'Warning',
+  CAUTION: 'Caution',
+};
 
 /** Renders one page: a node tree, its table of contents (H2/H3) and its sections for the search. */
 export function renderMarkdown(source: string, options: RenderOptions): RenderedMarkdown {
@@ -90,8 +99,11 @@ export function renderMarkdown(source: string, options: RenderOptions): Rendered
   const titleAt = tokens.findIndex((token) => token.type === 'heading_open' && token.tag === 'h1');
   for (let i = titleAt + 1; titleAt >= 0 && i < tokens.length; i++) {
     const token = tokens[i]!;
-    if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || tokens[i + 1]!.content.trim() === PENDING_MARKER) continue;
-    lead = plainText(tokens[i + 1]!.children ?? []).replace(/\s+/g, ' ').trim();
+    if (token.type !== 'paragraph_open' || token.level !== 0 || token.hidden || tokens[i + 1]!.content.trim() === PENDING_MARKER)
+      continue;
+    lead = plainText(tokens[i + 1]!.children ?? [])
+      .replace(/\s+/g, ' ')
+      .trim();
     break;
   }
 
@@ -131,7 +143,11 @@ export function renderMarkdown(source: string, options: RenderOptions): Rendered
       }
       case 'heading_close': {
         const heading = stack.pop()!;
-        heading.c.push({ t: 'a', a: { href: `#${heading.a!.id!}`, class: 'anchor', 'aria-hidden': 'true', tabindex: '-1' }, c: ['#'] });
+        heading.c.push({
+          t: 'a',
+          a: { href: `#${heading.a!.id!}`, class: 'anchor', 'aria-hidden': 'true', tabindex: '-1' },
+          c: ['#'],
+        });
         break;
       }
       case 'paragraph_open':
@@ -353,5 +369,9 @@ function missingPage(path: string): string | undefined {
 
 /** The text of inline tokens, as GitHub reads a heading for its anchor (code spans without their backticks). */
 function plainText(tokens: Token[]): string {
-  return tokens.map((token) => (token.type === 'softbreak' || token.type === 'hardbreak' ? ' ' : token.children ? plainText(token.children) : token.content)).join('');
+  return tokens
+    .map((token) =>
+      token.type === 'softbreak' || token.type === 'hardbreak' ? ' ' : token.children ? plainText(token.children) : token.content,
+    )
+    .join('');
 }

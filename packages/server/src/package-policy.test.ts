@@ -10,7 +10,11 @@ import { createHttpKernel, type KernelOptions } from './kernel.ts';
 import { createDocumentRenderer, type DocumentRendererOptions } from './render.ts';
 import { openRoutes } from './test-helpers/open-routes.ts';
 
-const statusDocument = packageTemplate({ script: '/assets/pkg-status-a.js', preloads: ['/assets/shared-a.js'], stylesheets: ['/assets/pkg-status-a.css'] });
+const statusDocument = packageTemplate({
+  script: '/assets/pkg-status-a.js',
+  preloads: ['/assets/shared-a.js'],
+  stylesheets: ['/assets/pkg-status-a.css'],
+});
 const html = { accept: 'text/html' };
 const STRICT = /^script-src 'nonce-([A-Za-z0-9+/=]+)' 'strict-dynamic'; object-src 'none'; base-uri 'self'$/;
 
@@ -30,8 +34,10 @@ class FailsAfterwards {
   constructor(shared: SharedData) {
     this.#shared = shared;
   }
+
   async handle(_ctx: HttpContext, next: Next<{}>): Promise<Response> {
     const share = this.#shared as unknown as { share(key: string, value: unknown): void };
+
     share.share('broken', () => 1);
     await next();
     // Shared props resolve once per request: sharing again is what makes the error page's evaluation fail.
@@ -43,59 +49,91 @@ class FailsAfterwards {
 }
 
 const quiet = (warnings: string[]): Logger => {
-  const logger: Logger = { debug() {}, info() {}, warn: (message: string, _context?: LogContext) => void warnings.push(message), error() {}, child: () => logger };
+  const logger: Logger = {
+    debug() {},
+    info() {},
+    warn: (message: string, _context?: LogContext) => void warnings.push(message),
+    error() {},
+    child: () => logger,
+  };
+
   return logger;
 };
 
 /** `/status` renders in the package's document, `/` in the app's, `/broken` fails in a package's page, `/boom` throws before any page. */
 async function appWith({ kernel = {}, renderer = {}, global = [], group, warnings, onError }: Setup = {}) {
-  const application = await createApplication({
-    root: import.meta.dirname,
-    discover: false,
-    providers: [
-      EncryptionServiceProvider,
-      HttpServiceProvider,
-      ...(onError ? [class { register(container: Container) { container.instance(ExceptionHandler, { render: onError } as never); } }] : []),
-    ],
-    middleware: { global: global as never },
-    modules: [
-      defineModule({
-        name: 'pages',
-        routes: openRoutes((Route) => {
-          Route.get('/', () => view('demo/Home', {}));
-          Route.get('/boom', () => {
-            throw new Error('boom');
-          });
-          Route.get('/status', () => view('status::Index', {}));
-          Route.middleware(defineMiddleware('Late', async (_ctx, next) => {
-            await next();
-            throw new Error('late');
-          })).get('/status/late', () => view('status::Index', {}));
-          Route.middleware(FailsAfterwards).get('/status/broken', () => view('status::Index', {}));
-          Route.middleware(cacheControl('public, max-age=60')).get('/status/cookie', (ctx: HttpContext) => {
-            ctx.cookies.set('visited', 'yes');
-            return view('status::Index', {});
-          });
-          Route.middleware(cacheControl('public, max-age=60')).get('/status/public', () => view('status::Index', {}));
-          Route.middleware(cacheControl('s-maxage=60')).get('/status/shared', () => view('status::Index', {}));
-          (group ? Route.middleware(group as never) : Route).get('/status/area', () => view('status::Area', {}));
+  const application = await createApplication(
+    {
+      root: import.meta.dirname,
+      discover: false,
+      providers: [
+        EncryptionServiceProvider,
+        HttpServiceProvider,
+        ...(onError
+          ? [
+              class {
+                register(container: Container) {
+                  container.instance(ExceptionHandler, { render: onError } as never);
+                }
+              },
+            ]
+          : []),
+      ],
+      middleware: { global: global as never },
+      modules: [
+        defineModule({
+          name: 'pages',
+          routes: openRoutes((Route) => {
+            Route.get('/', () => view('demo/Home', {}));
+            Route.get('/boom', () => {
+              throw new Error('boom');
+            });
+            Route.get('/status', () => view('status::Index', {}));
+            Route.middleware(
+              defineMiddleware('Late', async (_ctx, next) => {
+                await next();
+                throw new Error('late');
+              }),
+            ).get('/status/late', () => view('status::Index', {}));
+            Route.middleware(FailsAfterwards).get('/status/broken', () => view('status::Index', {}));
+            Route.middleware(cacheControl('public, max-age=60')).get('/status/cookie', (ctx: HttpContext) => {
+              ctx.cookies.set('visited', 'yes');
+
+              return view('status::Index', {});
+            });
+            Route.middleware(cacheControl('public, max-age=60')).get('/status/public', () => view('status::Index', {}));
+            Route.middleware(cacheControl('s-maxage=60')).get('/status/shared', () => view('status::Index', {}));
+            (group ? Route.middleware(group as never) : Route).get('/status/area', () => view('status::Area', {}));
+          }),
         }),
-      }),
-    ],
-  }, {
-    env: { APP_KEY: generateKey() },
-    ...(warnings ? { override: (container: Container) => container.instance(Logger, quiet(warnings)) } : {}),
-  });
+      ],
+    },
+    {
+      env: { APP_KEY: generateKey() },
+      ...(warnings ? { override: (container: Container) => container.instance(Logger, quiet(warnings)) } : {}),
+    },
+  );
   const documentRenderer = createDocumentRenderer({
     template: () => FALLBACK_TEMPLATE,
     ssr: () => async (page) => {
       if (page.component === 'status::Area' && page.props.fail === true) throw new Error('render failed');
+
       return { html: `<p>${page.component}</p>` };
     },
     version: 'app-v',
-    packages: new Map([['status', { template: () => statusDocument, ssr: () => async (page) => ({ html: `<p>${page.component}</p>` }), version: 'status-v' }]]),
+    packages: new Map([
+      [
+        'status',
+        {
+          template: () => statusDocument,
+          ssr: () => async (page) => ({ html: `<p>${page.component}</p>` }),
+          version: 'status-v',
+        },
+      ],
+    ]),
     ...renderer,
   });
+
   return createHttpKernel(application, { renderer: documentRenderer, ...kernel });
 }
 
@@ -114,30 +152,51 @@ describe("the document of a package's entry", () => {
     const response = await app.request('/status', { headers: html });
     const body = await response.text();
     const policy = response.headers.get('content-security-policy')!;
+
     expect(policy).toMatch(STRICT);
     // The nonce of the header is the one on every tag of the document.
     const nonce = STRICT.exec(policy)![1]!;
+
     expect(nonceOf(body)).toBe(nonce);
     expect(body.match(new RegExp(`nonce="${nonce.replace(/[+/=]/g, '\\$&')}"`, 'g'))!.length).toBeGreaterThanOrEqual(3);
     expect(body.replaceAll(nonce, 'N').replace(/"epoch":"[^"]+"/, '"epoch":"E"')).toBe(
       '<!doctype html>\n<html lang="en">\n  <head><meta charset="utf-8" /><title>Marmeon</title><!--marmeon:package-entry-->\n<script type="module" async crossorigin src="/assets/pkg-status-a.js" nonce="N"></script>\n<link rel="stylesheet" crossorigin href="/assets/pkg-status-a.css" nonce="N">\n<link rel="modulepreload" crossorigin href="/assets/shared-a.js" nonce="N">\n<script type="application/json" id="marmeon-page">{"component":"status::Index","props":{},"url":"/status","version":"status-v","entry":"status","epoch":"E"}</script>\n</head>\n  <body><div id="app"><p>status::Index</p></div></body>\n</html>',
     );
     // A new response, a new nonce.
-    expect(STRICT.exec((await app.request('/status', { headers: html })).headers.get('content-security-policy')!)![1]).not.toBe(nonce);
+    expect(STRICT.exec((await app.request('/status', { headers: html })).headers.get('content-security-policy')!)![1]).not.toBe(
+      nonce,
+    );
   });
 
   it('gets it without server rendering, on the first load (the document without markup)', async () => {
     const app = await appWith({ kernel: { ssr: false } });
     const response = await app.request('/status', { headers: html });
     const nonce = STRICT.exec(response.headers.get('content-security-policy')!)![1]!;
+
     expect(nonceOf(await response.text())).toBe(nonce);
   });
 
   it('gets it when server rendering failed and the browser renders the page', async () => {
-    const app = await appWith({ renderer: { packages: new Map([['status', { template: () => statusDocument, ssr: () => async () => { throw new Error('render failed'); } }]]) } });
+    const app = await appWith({
+      renderer: {
+        packages: new Map([
+          [
+            'status',
+            {
+              template: () => statusDocument,
+              ssr: () => async () => {
+                throw new Error('render failed');
+              },
+            },
+          ],
+        ]),
+      },
+    });
     const response = await app.request('/status', { headers: html });
+
     expect(response.status).toBe(200);
     const nonce = STRICT.exec(response.headers.get('content-security-policy')!)![1]!;
+
     expect(nonceOf(await response.text())).toBe(nonce);
   });
 
@@ -145,12 +204,23 @@ describe("the document of a package's entry", () => {
     const app = await appWith({
       kernel: { debug: true },
       renderer: {
-        packages: new Map([['status', { template: () => statusDocument, ssr: () => async () => { throw new Error('render failed'); } }]]),
+        packages: new Map([
+          [
+            'status',
+            {
+              template: () => statusDocument,
+              ssr: () => async () => {
+                throw new Error('render failed');
+              },
+            },
+          ],
+        ]),
         failed: async () => '<div id="overlay"></div>',
       },
     });
     const response = await app.request('/status', { headers: html });
     const body = await response.text();
+
     expect(body).toContain('id="overlay"');
     expect(nonceOf(body)).toBe(STRICT.exec(response.headers.get('content-security-policy')!)![1]);
   });
@@ -159,8 +229,12 @@ describe("the document of a package's entry", () => {
     const group = contentSecurityPolicy({ scriptSrc: ["'self'"], styleSrc: ["'self'"] });
     const grouped = await appWith({ group, global: [contentSecurityPolicy({ scriptSrc: ["'none'"] })] });
     const response = await grouped.request('/status/area', { headers: html });
-    expect(response.headers.get('content-security-policy')).toBe("script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'");
+
+    expect(response.headers.get('content-security-policy')).toBe(
+      "script-src 'self'; object-src 'none'; base-uri 'self'; style-src 'self'",
+    );
     const global = await grouped.request('/status', { headers: html });
+
     expect(global.headers.get('content-security-policy')).toBe("script-src 'none'; object-src 'none'; base-uri 'self'");
   });
 
@@ -168,6 +242,7 @@ describe("the document of a package's entry", () => {
     const app = await appWith({ global: [contentSecurityPolicy({ reportOnly: true })] });
     const response = await app.request('/status', { headers: html });
     const nonce = STRICT.exec(response.headers.get('content-security-policy')!)![1]!;
+
     expect(nonceOf(await response.text())).toBe(nonce);
     expect(response.headers.get('content-security-policy-report-only')).toMatch(STRICT);
   });
@@ -175,11 +250,16 @@ describe("the document of a package's entry", () => {
   it('keeps the strict default and warns once when the document is cacheable by a shared cache', async () => {
     const warnings: string[] = [];
     const app = await appWith({ warnings });
+
     for (const path of ['/status/public', '/status/public', '/status/shared']) {
       const response = await app.request(path, { headers: html });
+
       expect(response.headers.get('content-security-policy')).toMatch(STRICT);
     }
-    expect(warnings.filter((message) => message.includes('cached publicly'))[0]).toContain('give its route group a contentSecurityPolicy() without NONCE');
+
+    expect(warnings.filter((message) => message.includes('cached publicly'))[0]).toContain(
+      'give its route group a contentSecurityPolicy() without NONCE',
+    );
     expect(warnings.filter((message) => message.includes('cached publicly'))[0]).not.toContain('leave it out of');
     expect(warnings.filter((message) => message.includes('cached publicly'))).toEqual([
       expect.stringContaining('/status/public is cached publicly (Cache-Control: public, max-age=60) and carries a CSP nonce'),
@@ -190,6 +270,7 @@ describe("the document of a package's entry", () => {
   it('does not warn for a private document', async () => {
     const warnings: string[] = [];
     const app = await appWith({ warnings });
+
     await app.request('/status', { headers: html });
     expect(warnings.filter((message) => message.includes('cached publicly'))).toEqual([]);
   });
@@ -197,25 +278,42 @@ describe("the document of a package's entry", () => {
   it("does not give the app's error document the default when a middleware fails after the package document was made", async () => {
     const app = await appWith();
     const response = await app.request('/status/late', { headers: html });
+
     expect(response.status).toBe(500);
     const body = await response.text();
+
     expect(body).toContain('<p>system/errors/Error</p>');
-    expect(withoutEpoch(body)).toBe(documentOf('{"component":"system/errors/Error","props":{"status":500,"title":"Server Error","message":"Server Error","exception":null},"url":"/status/late","version":"app-v","epoch":"E"}', '<p>system/errors/Error</p>'));
+    expect(withoutEpoch(body)).toBe(
+      documentOf(
+        '{"component":"system/errors/Error","props":{"status":500,"title":"Server Error","message":"Server Error","exception":null},"url":"/status/late","version":"app-v","epoch":"E"}',
+        '<p>system/errors/Error</p>',
+      ),
+    );
     expect(response.headers.has('content-security-policy')).toBe(false);
   });
 
   it("does not give the app's fallback error page the default when the error page cannot be built in the request's scope", async () => {
     const app = await appWith();
     const response = await app.request('/status/broken', { headers: html });
-        expect(response.status).toBe(500);
+
+    expect(response.status).toBe(500);
     expect(await response.clone().text()).toContain('<p>system/errors/Error</p>');
-    expect(withoutEpoch(await response.text())).toBe(documentOf('{"component":"system/errors/Error","props":{"status":500,"title":"Server Error","message":"Server Error","exception":null},"url":"/status/broken","version":"app-v"}', '<p>system/errors/Error</p>'));
+    expect(withoutEpoch(await response.text())).toBe(
+      documentOf(
+        '{"component":"system/errors/Error","props":{"status":500,"title":"Server Error","message":"Server Error","exception":null},"url":"/status/broken","version":"app-v"}',
+        '<p>system/errors/Error</p>',
+      ),
+    );
     expect(response.headers.has('content-security-policy')).toBe(false);
   });
 
   it("does not give a custom exception handler's own app page the default after a package document was made", async () => {
-    const app = await appWith({ onError: () => new Response('<p>custom error</p>', { status: 500, headers: { 'content-type': 'text/html; charset=utf-8' } }) });
+    const app = await appWith({
+      onError: () =>
+        new Response('<p>custom error</p>', { status: 500, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+    });
     const response = await app.request('/status/late', { headers: html });
+
     expect(await response.text()).toBe('<p>custom error</p>');
     expect(response.headers.has('content-security-policy')).toBe(false);
   });
@@ -224,6 +322,7 @@ describe("the document of a package's entry", () => {
     const app = await appWith({ onError: () => view('status::Index', {}) });
     const response = await app.request('/status/late', { headers: html });
     const body = await response.text();
+
     expect(body).toContain('pkg-status-a.js');
     expect(nonceOf(body)).toBe(STRICT.exec(response.headers.get('content-security-policy')!)![1]);
   });
@@ -232,6 +331,7 @@ describe("the document of a package's entry", () => {
     const warnings: string[] = [];
     const app = await appWith({ warnings });
     const response = await app.request('/status/cookie', { headers: html });
+
     expect(response.headers.get('content-security-policy')).toMatch(STRICT);
     expect(response.headers.get('cache-control')).toContain('private');
     expect(warnings.filter((message) => message.includes('carries a CSP nonce'))).toEqual([]);
@@ -241,37 +341,49 @@ describe("the document of a package's entry", () => {
 
   it('is not sent to a visit, which gets the page as JSON and no document', async () => {
     const app = await appWith();
-    const response = await app.request('/status', { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-entry': 'status', 'x-marmeon-version': 'status-v' } });
+    const response = await app.request('/status', {
+      headers: { [PAGE_HEADER]: PROTOCOL_VERSION, 'x-marmeon-entry': 'status', 'x-marmeon-version': 'status-v' },
+    });
+
     expect(response.headers.get('content-type')).toContain('json');
     expect(response.headers.has('content-security-policy')).toBe(false);
   });
 
   it('refuses to show a package document in a request with no nonce to carry', async () => {
     const { createResponseFactory } = await import('./render.ts');
-    const factory = createResponseFactory(createDocumentRenderer({
-      template: () => FALLBACK_TEMPLATE,
-      ssr: () => async () => ({ html: '' }),
-      packages: new Map([['status', { template: () => statusDocument, ssr: () => async () => ({ html: '' }) }]]),
-    }));
-    await expect(factory(view('status::Index', {}), { request: new Request('http://localhost/status', { headers: html }) })).rejects.toThrow(/needs the response's nonce/);
+    const factory = createResponseFactory(
+      createDocumentRenderer({
+        template: () => FALLBACK_TEMPLATE,
+        ssr: () => async () => ({ html: '' }),
+        packages: new Map([['status', { template: () => statusDocument, ssr: () => async () => ({ html: '' }) }]]),
+      }),
+    );
+
+    await expect(
+      factory(view('status::Index', {}), { request: new Request('http://localhost/status', { headers: html }) }),
+    ).rejects.toThrow(/needs the response's nonce/);
   });
 });
 
-describe('the app\'s own documents', () => {
+describe("the app's own documents", () => {
   it('carry no header and no nonce when the app sets no policy, with package entries or without', async () => {
     for (const renderer of [{}, { packages: undefined }]) {
       const app = await appWith({ renderer });
       const response = await app.request('/', { headers: html });
+
       expect(response.headers.has('content-security-policy')).toBe(false);
       expect(response.headers.has('content-security-policy-report-only')).toBe(false);
       expect(await response.clone().text()).toContain('<p>demo/Home</p>');
-      expect(withoutEpoch(await response.text())).toBe(documentOf('{"component":"demo/Home","props":{},"url":"/","version":"app-v","epoch":"E"}', '<p>demo/Home</p>'));
+      expect(withoutEpoch(await response.text())).toBe(
+        documentOf('{"component":"demo/Home","props":{},"url":"/","version":"app-v","epoch":"E"}', '<p>demo/Home</p>'),
+      );
     }
   });
 
   it("stay free of it on the error page, whose first load shows the app's document", async () => {
     const app = await appWith();
     const response = await app.request('/boom', { headers: html });
+
     expect(response.status).toBe(500);
     expect(response.headers.has('content-security-policy')).toBe(false);
   });
@@ -283,9 +395,12 @@ describe('the app\'s own documents', () => {
     const b = await withEntries.request('/', { headers: html });
     // The epoch is per application instance.
     const plain = async (response: Response) => (await response.text()).replace(/"epoch":"[^"]*"/, '"epoch":"-"');
+
     expect(await plain(b)).toBe(await plain(a));
     // `vary` names the entry header where package entries exist.
-    const headers = (response: Response) => [...response.headers].filter(([name]) => !['date', 'vary', 'x-request-id'].includes(name));
+    const headers = (response: Response) =>
+      [...response.headers].filter(([name]) => !['date', 'vary', 'x-request-id'].includes(name));
+
     expect(headers(b)).toEqual(headers(a));
   });
 });

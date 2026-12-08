@@ -1,5 +1,13 @@
 import { Auth, AuthConfig, Registered, TwoFactorState, UserProvider, type AuthUser, type AuthUserId } from '@marmeon/auth';
-import { ACCOUNT_STILL_CLAIMED, CLAIM_ACCOUNT, claimRefused, claimTransaction, CONFIRM_REAUTHENTICATED, idOf, type Reauthenticator } from '@marmeon/auth/internal';
+import {
+  ACCOUNT_STILL_CLAIMED,
+  CLAIM_ACCOUNT,
+  claimRefused,
+  claimTransaction,
+  CONFIRM_REAUTHENTICATED,
+  idOf,
+  type Reauthenticator,
+} from '@marmeon/auth/internal';
 import { err, EventDispatcher, inTransaction, ok, type Clock, type Logger, type Result } from '@marmeon/core';
 import { withCode } from '@marmeon/core/internal';
 import { Connections } from '@marmeon/database';
@@ -39,7 +47,11 @@ export type SocialLinkError =
   | { readonly kind: 'provider-linked' };
 
 /** Why a provider account was not unlinked. See docs/oauth.md#linking-and-unlinking. */
-export type SocialUnlinkError = { readonly kind: 'signed-out' } | { readonly kind: 'confirmation-required' } | { readonly kind: 'not-found' } | { readonly kind: 'last-method' };
+export type SocialUnlinkError =
+  | { readonly kind: 'signed-out' }
+  | { readonly kind: 'confirmation-required' }
+  | { readonly kind: 'not-found' }
+  | { readonly kind: 'last-method' };
 
 /**
  * Why a confirmation with a provider opened no window. `signed-out`: nobody is signed in. `not-reauthenticated`: the result carries no
@@ -47,7 +59,11 @@ export type SocialUnlinkError = { readonly kind: 'signed-out' } | { readonly kin
  * `expired`: the guard refused the proof (a confirmation as recent or more recent is held already, the sign-in at the provider lies before this session's sign-in, the proof waited too long, or the request cannot write the session).
  * See docs/oauth.md#confirming-with-a-provider.
  */
-export type SocialConfirmError = { readonly kind: 'signed-out' } | { readonly kind: 'not-reauthenticated' } | { readonly kind: 'not-linked' } | { readonly kind: 'expired' };
+export type SocialConfirmError =
+  | { readonly kind: 'signed-out' }
+  | { readonly kind: 'not-reauthenticated' }
+  | { readonly kind: 'not-linked' }
+  | { readonly kind: 'expired' };
 
 /** A linked account as a settings page shows it. See docs/oauth.md#linking-and-unlinking. */
 export interface SocialAccountSummary {
@@ -83,9 +99,12 @@ const REAUTH_MAX_AGE_MS = (FLOW_SECONDS + REAUTH_EARLY) * 1000 + CALLBACK_RUNTIM
  */
 function storable(social: SocialUser, subject: VerifiedInfo['subject']): boolean {
   const { id, email } = subject;
+
   if (typeof id !== 'string' || id.trim() === '' || id.length > ID_MAX || !id.isWellFormed() || /\p{Cc}/u.test(id)) return false;
-  if (email !== null && (typeof email !== 'string' || email.length > EMAIL_MAX || !email.isWellFormed() || /\p{Cc}/u.test(email))) return false;
+  if (email !== null && (typeof email !== 'string' || email.length > EMAIL_MAX || !email.isWellFormed() || /\p{Cc}/u.test(email)))
+    return false;
   const { nickname } = social;
+
   return nickname === null || (typeof nickname === 'string' && nickname.isWellFormed() && !nickname.includes('\0'));
 }
 
@@ -96,6 +115,7 @@ function storable(social: SocialUser, subject: VerifiedInfo['subject']): boolean
 function snapshotOf(given: SocialUser, subject: VerifiedInfo['subject']): SocialUser {
   const { name, nickname, avatar, raw, tokens } = given;
   const { accessToken, refreshToken, expiresAt, scopes } = tokens;
+
   return {
     provider: subject.provider,
     id: subject.id,
@@ -105,7 +125,12 @@ function snapshotOf(given: SocialUser, subject: VerifiedInfo['subject']): Social
     nickname,
     avatar,
     raw,
-    tokens: { accessToken, ...(refreshToken === undefined ? {} : { refreshToken }), ...(expiresAt === undefined ? {} : { expiresAt }), scopes: [...scopes] },
+    tokens: {
+      accessToken,
+      ...(refreshToken === undefined ? {} : { refreshToken }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+      scopes: [...scopes],
+    },
   };
 }
 
@@ -173,17 +198,23 @@ export class SocialAccounts {
    */
   async signIn(given: SocialUser): Promise<Result<SocialSignIn, SocialSignInError>> {
     const info = verifiedInfo(given);
-    if (info?.intent !== 'sign-in') throw new TypeError('SocialAccounts.signIn() needs the SocialUser that OAuth.callback() returned for a flow that began as a sign-in.');
+
+    if (info?.intent !== 'sign-in')
+      throw new TypeError(
+        'SocialAccounts.signIn() needs the SocialUser that OAuth.callback() returned for a flow that began as a sign-in.',
+      );
     // Before any account is looked up: somebody who is in already has nothing to sign in as.
     if (await this.#auth.check()) return err({ kind: 'signed-in' });
     const { subject } = info;
     const social = snapshotOf(given, subject);
+
     if (!storable(social, subject)) return err({ kind: 'invalid-account' });
     // Only an address the provider vouched for with exactly `true` counts as verified; the rest of this method reads this, never the field.
     const providerVerified = subject.emailVerified === true;
 
     // Rule 1: a linked account signs in its owner.
     const known = await this.#store.find(subject.provider, subject.id);
+
     if (known !== undefined) return this.#enter(known, social, providerVerified);
 
     if (subject.email === null) return err({ kind: 'email-required' });
@@ -194,6 +225,7 @@ export class SocialAccounts {
 
     // Rule 2: an address that exists signs in only when both sides vouch for it and no second factor stands in the way.
     const local = await this.#socialUsers().findByEmail(subject.email);
+
     if (local !== undefined && local !== null) return this.#linkExisting(local, social, subject, providerVerified);
 
     // Rule 3: a new user.
@@ -214,18 +246,28 @@ export class SocialAccounts {
    */
   async link(given: SocialUser): Promise<Result<SocialAccountSummary, SocialLinkError>> {
     if (inTransaction()) {
-      throw new Error('SocialAccounts.link() must run outside a database transaction: the check after its commit would run before the outer commit, and a rollback of the caller would bring the ended session back.');
+      throw new Error(
+        'SocialAccounts.link() must run outside a database transaction: the check after its commit would run before the outer commit, and a rollback of the caller would bring the ended session back.',
+      );
     }
+
     const info = verifiedInfo(given);
-    if (info?.intent !== 'link') throw new TypeError('SocialAccounts.link() needs the SocialUser that OAuth.callback() returned for a flow that began as a link.');
+
+    if (info?.intent !== 'link')
+      throw new TypeError(
+        'SocialAccounts.link() needs the SocialUser that OAuth.callback() returned for a flow that began as a link.',
+      );
     const user = await this.#auth.user();
     const userId = await this.#auth.id();
+
     if (user === undefined || userId === undefined) return err({ kind: 'signed-out' });
     // The flow was begun by this user: a result another user's flow made does not link here.
-    if (info.flowUserId !== String(userId)) throw new TypeError('SocialAccounts.link() was given the result of a flow that another user began.');
+    if (info.flowUserId !== String(userId))
+      throw new TypeError('SocialAccounts.link() was given the result of a flow that another user began.');
     if (!this.#auth.passwordRecentlyConfirmed()) return err({ kind: 'confirmation-required' });
     const { subject } = info;
     const social = snapshotOf(given, subject);
+
     // An account with an unconfirmed address is the one a password reset strips of every link: a link made now would be one a squatter could add.
     if ((await this.#socialUsers().emailConfirmed(user)) !== true) return err({ kind: 'email-unconfirmed' });
     if (!storable(social, subject)) return err({ kind: 'invalid-account' });
@@ -236,45 +278,63 @@ export class SocialAccounts {
     // it locks (that read would fix the snapshot of a repeatable-read transaction): every read under the claim sees what committed before it.
     // `rerun`: the work writes only the database. Its calls into the app are the claim's compare-and-set of the `UserProvider` to the same key and the reads `findById()` and
     // `emailConfirmed()`, so a run after a deadlock repeats nothing outside the transaction InnoDB rolled back.
-    const written = await claimTransaction(this.#connections, async () => {
-      if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
-      // Read again under the claim: an address that became unconfirmed and committed before the lock is seen here, not only in the cached user.
-      const current = await this.#users.findById(userId as never);
-      // Gone under the claim: nobody is signed in any more.
-      if (current === undefined) return err({ kind: 'signed-out' } as const);
-      if ((await this.#socialUsers().emailConfirmed(current.user)) !== true) return err({ kind: 'email-unconfirmed' } as const);
-      const held = await this.#store.find(subject.provider, subject.id);
-      if (held !== undefined) {
-        // The same user again is no new link; any other owner keeps it.
-        if (String(held.userId) !== String(userId)) return err({ kind: 'taken' } as const);
-        if (!(await this.#store.touch(held.id, social))) return err({ kind: 'taken' } as const);
-        return ok({ record: (await this.#store.find(subject.provider, subject.id)) ?? held, created: false });
-      }
-      const created = await this.#store.create(userId, social);
-      if (!created.ok) return err(created.error);
-      return ok({ record: created.value, created: true });
-    }, { rerun: true });
+    const written = await claimTransaction(
+      this.#connections,
+      async () => {
+        if (!(await this.#auth[CLAIM_ACCOUNT]())) return err({ kind: 'signed-out' } as const);
+        // Read again under the claim: an address that became unconfirmed and committed before the lock is seen here, not only in the cached user.
+        const current = await this.#users.findById(userId as never);
+
+        // Gone under the claim: nobody is signed in any more.
+        if (current === undefined) return err({ kind: 'signed-out' } as const);
+        if ((await this.#socialUsers().emailConfirmed(current.user)) !== true) return err({ kind: 'email-unconfirmed' } as const);
+        const held = await this.#store.find(subject.provider, subject.id);
+
+        if (held !== undefined) {
+          // The same user again is no new link; any other owner keeps it.
+          if (String(held.userId) !== String(userId)) return err({ kind: 'taken' } as const);
+          if (!(await this.#store.touch(held.id, social))) return err({ kind: 'taken' } as const);
+
+          return ok({ record: (await this.#store.find(subject.provider, subject.id)) ?? held, created: false });
+        }
+
+        const created = await this.#store.create(userId, social);
+
+        if (!created.ok) return err(created.error);
+
+        return ok({ record: created.value, created: true });
+      },
+      { rerun: true },
+    );
+
     if (!written.ok) {
       if (written.error.kind !== 'signed-out') return err(written.error);
       // After the rollback: ends the session for good. A session that still fits means the claim itself failed.
       if (await this.#auth[ACCOUNT_STILL_CLAIMED]()) throw claimRefused('SocialAccounts.link()');
+
       return err(written.error);
     }
+
     const { record, created } = written.value;
     // Once more now that the link is committed, with a fresh read and no lock (also for an account without a session key): an ending that
     // landed in between takes a link written now out again, and so does a check that throws. A link that was there before stays.
     let claimed: boolean;
+
     try {
       claimed = await this.#auth[ACCOUNT_STILL_CLAIMED]();
     } catch (error) {
       if (created) await this.#takeOut(record.userId, record.id, subject.provider).catch(() => {}); // logged there; the original error is the one that counts
       throw error;
     }
+
     if (!claimed) {
       if (created) await this.#takeOut(record.userId, record.id, subject.provider);
+
       return err({ kind: 'signed-out' });
     }
+
     if (created) await this.#events.dispatch(new SocialAccountLinked(user, subject.provider, subject.email, social.nickname));
+
     return ok(this.#summary(record));
   }
 
@@ -285,15 +345,24 @@ export class SocialAccounts {
    */
   async #takeOut(userId: AuthUserId, id: number, provider: string): Promise<void> {
     let removed: boolean;
+
     try {
       removed = await removeLinkById(this.#connections, userId, id);
     } catch (error) {
-      this.#logger.error('A provider account was linked for a session that had ended or could not be checked, and taking it out again failed: the link may be on without its owner having added it', { user: userId, provider, error });
+      this.#logger.error(
+        'A provider account was linked for a session that had ended or could not be checked, and taking it out again failed: the link may be on without its owner having added it',
+        { user: userId, provider, error },
+      );
       throw error;
     }
+
     if (!removed) {
       const error = new Error('The link that was just written was already gone when it was to be taken out again.');
-      this.#logger.error('A provider account was linked for a session that had ended or could not be checked, and the link was already gone when it was to be taken out again (removed by another request): nothing says that this request is what removed it', { user: userId, provider, error });
+
+      this.#logger.error(
+        'A provider account was linked for a session that had ended or could not be checked, and the link was already gone when it was to be taken out again (removed by another request): nothing says that this request is what removed it',
+        { user: userId, provider, error },
+      );
       throw error;
     }
   }
@@ -305,11 +374,14 @@ export class SocialAccounts {
   async unlink(provider: string): Promise<Result<void, SocialUnlinkError>> {
     const user = await this.#auth.user();
     const userId = await this.#auth.id();
+
     if (user === undefined || userId === undefined) return err({ kind: 'signed-out' });
     if (!this.#auth.passwordRecentlyConfirmed()) return err({ kind: 'confirmation-required' });
     const removed = await this.#store.remove(userId, provider, (remaining) => this.#hasOtherWay(userId, remaining));
+
     if (!removed.ok) return err(removed.error);
     await this.#events.dispatch(new SocialAccountUnlinked(user, removed.value.provider));
+
     return ok(undefined);
   }
 
@@ -319,7 +391,9 @@ export class SocialAccounts {
    */
   async accountId(provider: string): Promise<string | undefined> {
     const userId = await this.#auth.id();
+
     if (userId === undefined) return undefined;
+
     return (await this.#store.forUser(userId)).find((record) => record.provider === provider)?.providerId;
   }
 
@@ -333,42 +407,64 @@ export class SocialAccounts {
    * the same thing in a working app. See docs/oauth.md#opening-the-confirmation-window.
    */
   async confirm(given: SocialUser): Promise<Result<void, SocialConfirmError>> {
-    if (verifiedInfo(given)?.intent !== 'confirm') throw new TypeError('SocialAccounts.confirm() needs the SocialUser that OAuth.callback() returned for a flow that began as a confirmation.');
+    if (verifiedInfo(given)?.intent !== 'confirm')
+      throw new TypeError(
+        'SocialAccounts.confirm() needs the SocialUser that OAuth.callback() returned for a flow that began as a confirmation.',
+      );
     // Spent before anything else is checked, whatever follows: a result that failed one check is not kept for another try.
     const info = consumeVerified(given)!;
     const userId = await this.#auth.id();
+
     if (userId === undefined) return err({ kind: 'signed-out' });
     if (info.flowUserId !== String(userId)) return err({ kind: 'not-linked' });
     // Checked here again, on the accepting side: the callback records a fresh sign-in, and this is what the window is opened for.
     const at = info.reauthenticatedAt;
+
     if (typeof at !== 'number' || !Number.isFinite(at)) return err({ kind: 'not-reauthenticated' });
     const age = this.#clock.now() - at;
+
     if (!(age >= 0 && age <= REAUTH_MAX_AGE_MS)) return err({ kind: 'not-reauthenticated' });
     // The account must be linked to this user: a foreign, an unlinked and another user's provider account open nothing.
     const { subject } = info;
+
     // A lone surrogate would be looked up as another text, and the match below is exact: the account that is found is the one named.
     if (typeof subject.id !== 'string' || !subject.id.isWellFormed()) return err({ kind: 'not-linked' });
     const held = await this.#store.find(subject.provider, subject.id);
-    if (held === undefined || held.provider !== subject.provider || held.providerId !== subject.id || String(held.userId) !== String(userId)) return err({ kind: 'not-linked' });
+
+    if (
+      held === undefined ||
+      held.provider !== subject.provider ||
+      held.providerId !== subject.id ||
+      String(held.userId) !== String(userId)
+    )
+      return err({ kind: 'not-linked' });
     const proof = this.#reauthenticator.issue({ userId, authenticatedAt: new Date(at) });
+
     if (!(await this.#auth[CONFIRM_REAUTHENTICATED](proof))) return err({ kind: 'expired' });
     // Only after the window is open; what the provider reports now is stored when it can be.
     const social = snapshotOf(given, subject);
+
     if (storable(social, subject)) {
       try {
         await this.#store.touch(held.id, social);
       } catch {
         // The window is open and stays so; a failed refresh of what the provider reports is no reason to refuse. Nothing of the error is logged: it may quote data.
-        this.#logger.warn('Refreshing a linked provider account after a confirmation failed.', { provider: subject.provider, reason: 'touch' });
+        this.#logger.warn('Refreshing a linked provider account after a confirmation failed.', {
+          provider: subject.provider,
+          reason: 'touch',
+        });
       }
     }
+
     return ok(undefined);
   }
 
   /** The signed-in user's linked accounts, oldest first; none for nobody. See docs/oauth.md#linking-and-unlinking. */
   async list(): Promise<readonly SocialAccountSummary[]> {
     const userId = await this.#auth.id();
+
     if (userId === undefined) return [];
+
     return (await this.#store.forUser(userId)).map((record) => this.#summary(record));
   }
 
@@ -388,17 +484,25 @@ export class SocialAccounts {
   async #hasOtherWay(userId: AuthUserId, remaining: readonly SocialAccountRecord[]): Promise<boolean> {
     if (remaining.some((record) => this.#providers.get(record.provider) !== undefined)) return true;
     const credentials = await this.#users.findById(userId as never);
+
     if (credentials !== undefined && credentials.passwordHash !== null) return true;
+
     return (await this.#factors.factors(userId)).includes('passkey');
   }
 
   /** Rule 1: signs in the owner of the linked account `known`. A provider account whose user or row is gone is refused. */
-  async #enter(known: SocialAccountRecord, social: SocialUser, providerVerified: boolean): Promise<Result<SocialSignIn, SocialSignInError>> {
+  async #enter(
+    known: SocialAccountRecord,
+    social: SocialUser,
+    providerVerified: boolean,
+  ): Promise<Result<SocialSignIn, SocialSignInError>> {
     const credentials = await this.#users.findById(known.userId as never);
     const refused = err({ kind: 'account-exists' as const, providerVerified });
+
     if (credentials === undefined) return refused;
     // Before the user is let in: an account unlinked since it was found does not sign in.
     if (!(await this.#store.touch(known.id, social))) return refused;
+
     return this.#enterAs(credentials.user, known, refused, false);
   }
 
@@ -412,9 +516,15 @@ export class SocialAccounts {
    * purpose: a guest whose sign-in failed on a database error loses the session's data (the intended URL, a flash, the CSRF token), but
    * a sign-out only "when something stands" would miss a throw between the session's first write and the cached user, and fail open.
    */
-  async #enterAs(user: AuthUser, linked: SocialAccountRecord, refused: Result<never, SocialSignInError>, created: boolean): Promise<Result<SocialSignIn, SocialSignInError>> {
+  async #enterAs(
+    user: AuthUser,
+    linked: SocialAccountRecord,
+    refused: Result<never, SocialSignInError>,
+    created: boolean,
+  ): Promise<Result<SocialSignIn, SocialSignInError>> {
     let outcome: Awaited<ReturnType<Auth['signIn']>>;
     let still: SocialAccountRecord | undefined;
+
     try {
       outcome = await this.#auth.signIn(user);
       still = await this.#store.find(linked.provider, linked.providerId);
@@ -423,17 +533,26 @@ export class SocialAccounts {
       await this.#auth.signOut().catch(() => {});
       throw error;
     }
+
     if (still === undefined || still.id !== linked.id || String(still.userId) !== String(linked.userId)) {
       await this.#auth.signOut();
+
       return refused;
     }
+
     return ok(outcome === 'signed-in' ? { kind: 'signed-in', user, created } : { kind: 'two-factor-required' });
   }
 
   /** Rule 2, strict: links the account to the user who has the address, only when both addresses are verified and the user has no second factor. */
-  async #linkExisting(local: { readonly user: AuthUser; readonly emailVerified: boolean }, social: SocialUser, subject: VerifiedInfo['subject'], providerVerified: boolean): Promise<Result<SocialSignIn, SocialSignInError>> {
+  async #linkExisting(
+    local: { readonly user: AuthUser; readonly emailVerified: boolean },
+    social: SocialUser,
+    subject: VerifiedInfo['subject'],
+    providerVerified: boolean,
+  ): Promise<Result<SocialSignIn, SocialSignInError>> {
     const refused = err({ kind: 'account-exists' as const, providerVerified });
     const userId = idOf(local.user);
+
     // Both sides must vouch for the address, and a user with a second factor never signs in around it: they sign in first, then link.
     if (!providerVerified || local.emailVerified !== true) return refused;
     if ((await this.#factors.factors(userId)).length > 0) return refused;
@@ -444,49 +563,76 @@ export class SocialAccounts {
     // Runs once, never again after a deadlock: `findByEmail()` is the app's code, and a rerun would run it again. On MySQL a deadlock reaches the caller as an error to retry.
     const written = await this.#connections.transaction(async () => {
       const linked = await this.#store.create(userId, social);
+
       if (!linked.ok) return err({ kind: 'not-written' as const, error: linked.error });
       const now = await this.#socialUsers().findByEmail(email);
-      if (now === undefined || now === null || now.emailVerified !== true || String(idOf(now.user)) !== String(userId)) return err({ kind: 'address-changed' as const });
+
+      if (now === undefined || now === null || now.emailVerified !== true || String(idOf(now.user)) !== String(userId))
+        return err({ kind: 'address-changed' as const });
+
       return ok(linked.value);
     });
+
     if (!written.ok) {
       if (written.error.kind === 'address-changed' || written.error.error.kind === 'provider-linked') return refused;
       // The account was linked between the lookup and the insert: asked again once, it is rule 1.
       const known = await this.#store.find(subject.provider, subject.id);
+
       return known === undefined ? refused : this.#enter(known, social, providerVerified);
     }
+
     await this.#events.dispatch(new SocialAccountLinked(local.user, subject.provider, subject.email, social.nickname));
+
     return this.#enterAs(local.user, written.value, refused, false);
   }
 
   /** Rule 3: the user and the link in one transaction. An address taken in the meantime rolls the user back. */
-  async #register(social: SocialUser, subject: VerifiedInfo['subject'], providerVerified: boolean): Promise<Result<SocialSignIn, SocialSignInError>> {
+  async #register(
+    social: SocialUser,
+    subject: VerifiedInfo['subject'],
+    providerVerified: boolean,
+  ): Promise<Result<SocialSignIn, SocialSignInError>> {
     if (!this.#config.registration) return err({ kind: 'registration-closed' });
     // Runs once, never again after a deadlock: `SocialUserProvider.create()` and the listeners of `Registered` are the app's code, and a rerun would run them again. On MySQL a
     // deadlock (two first sign-ins of one provider account can make one) reaches the caller as an error to retry.
     const created = await this.#connections.transaction(async () => {
-      const made = await this.#socialUsers().create(social as SocialUser & { readonly email: string }, { emailVerified: providerVerified });
+      const made = await this.#socialUsers().create(social as SocialUser & { readonly email: string }, {
+        emailVerified: providerVerified,
+      });
+
       if (!made.ok) return err({ kind: 'account-exists' as const, providerVerified });
       const userId = idOf(made.value);
       const linked = await this.#store.create(userId, social);
+
       // An err rolls the new user back; the account was taken by another sign-in in the meantime.
       if (!linked.ok) return err({ kind: 'account-exists' as const, providerVerified });
       // As the registration of the app does, in the same transaction: the verification mail listens to it.
       await this.#events.dispatch(new Registered(made.value));
+
       return ok({ user: made.value, row: linked.value });
     });
+
     if (!created.ok) return err(created.error);
     const { user, row } = created.value;
+
     await this.#events.dispatch(new SocialAccountLinked(user, subject.provider, subject.email, social.nickname));
+
     return this.#enterAs(user, row, err({ kind: 'account-exists' as const, providerVerified }), true);
   }
 
   /** The app's `SocialUserProvider`, asked for when a user is looked up, made or checked. One that is bound but cannot be built throws its own error. */
   #socialUsers(): SocialUserProvider {
     const provider = this.#socialUsersOf();
+
     if (provider === undefined) {
-      throw new OAuthSetupError(withCode('A10', 'SocialUserProvider is not bound: signing in and linking with a provider need the app to say how users are found and made — container.bind(SocialUserProvider, …). See docs/oauth.md#signing-users-in.'));
+      throw new OAuthSetupError(
+        withCode(
+          'A10',
+          'SocialUserProvider is not bound: signing in and linking with a provider need the app to say how users are found and made — container.bind(SocialUserProvider, …). See docs/oauth.md#signing-users-in.',
+        ),
+      );
     }
+
     return provider;
   }
 }

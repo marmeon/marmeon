@@ -35,6 +35,9 @@ export class ConfirmWithProviderController extends Controller {
   }
 
   #back(notice: 'confirm_not_linked' | 'confirm_unsupported' | 'confirm_unavailable') {
-    return this.back(this.#router.url(TARGETS.home)).flash('toast', { kind: 'error', message: this.#translator.get(`oauth.messages.${notice}`) });
+    return this.back(this.#router.url(TARGETS.home)).flash('toast', {
+      kind: 'error',
+      message: this.#translator.get(`oauth.messages.${notice}`),
+    });
   }
 }

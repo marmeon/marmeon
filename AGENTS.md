@@ -14,7 +14,8 @@ rulebook — read only the section a task touches, not the whole file.
 ```sh
 pnpm test packages/<name>             # one package — the default while working
 pnpm test path/to/file.test.ts        # one file
-pnpm run ci --only typecheck,lint     # before handing work back
+pnpm format                           # write the format (oxfmt, oxlint --fix for the blank lines, oxfmt again); CI runs `format:check` and `lint`
+pnpm run ci --only typecheck,lint,format   # before handing work back
 pnpm check:source                     # the repository rules below
 pnpm run ci                           # everything CI runs; `pnpm ci` without `run` is a clean install, not a check
 ```
@@ -29,7 +30,8 @@ the same time — they share their databases.
 - **`check:source`**: no decision numbers, wave or step ids, personal dates or paths to private notes in any tracked file;
   `NODE_ENV` is checked positively (`=== 'development' || === 'test'`, or `environment.isDevelopment()`), never
   `!== 'production'` and never `import.meta.env.DEV`; no Valibot import outside `packages/*/src`; no comparisons with other
-  frameworks in docs, stubs or messages. Details: CONTRIBUTING.md › "Rules over the source".
+  frameworks in docs, stubs or messages (the website's own pages and `apps/website/content/compare/` may compare, see
+  CONTRIBUTING.md › "Comparison pages"). Details: CONTRIBUTING.md › "Rules over the source".
 - **Bundle sizes are reported, not limited**: the `size` check lists them against the base commit in the job summary; a maintainer weighs each pull request's growth.
 - **Public API, env default or command changed** → its page under `docs/` in the same commit; a change an app can notice
   a breaking change → its entry in `UPGRADING.md`, written when the release is prepared (`pnpm release:prepare`); say in the PR

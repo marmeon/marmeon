@@ -10,16 +10,27 @@ import type { AliasedExpression, ColumnType, Expression, ExpressionBuilder, SqlB
  */
 export type Secret<T> = ColumnType<never, T, T>;
 
-type IsSecret<C> = [C] extends [ColumnType<infer S, any, infer U>] ? ([S] extends [never] ? ([U] extends [never] ? false : true) : false) : false;
+type IsSecret<C> = [C] extends [ColumnType<infer S, any, infer U>]
+  ? [S] extends [never]
+    ? [U] extends [never]
+      ? false
+      : true
+    : false
+  : false;
 
 /** The secret columns of the tables in scope: `'password'` or `'users.password'`. */
 export type SecretReference<DB, TB extends keyof DB> = {
-  [T in TB & string]: { [C in keyof DB[T] & string]: IsSecret<DB[T][C]> extends true ? C | `${T}.${C}` : never }[keyof DB[T] & string];
+  [T in TB & string]: { [C in keyof DB[T] & string]: IsSecret<DB[T][C]> extends true ? C | `${T}.${C}` : never }[keyof DB[T] &
+    string];
 }[TB & string];
 
 type SecretName<R extends string> = R extends `${string}.${infer C}` ? C : R;
 type SecretValue<DB, TB extends keyof DB, R extends string> = R extends `${infer T}.${infer C}`
-  ? T extends TB ? (C extends keyof DB[T] ? UpdateType<DB[T][C]> : never) : never
+  ? T extends TB
+    ? C extends keyof DB[T]
+      ? UpdateType<DB[T][C]>
+      : never
+    : never
   : { [T in TB]: R extends keyof DB[T] ? UpdateType<DB[T][R]> : never }[TB];
 
 /**
@@ -36,7 +47,12 @@ export function secret<DB, TB extends keyof DB, R extends SecretReference<DB, TB
   const name = column.slice(column.lastIndexOf('.') + 1);
   // Marked as asked for: the check for secret columns lets this selection through.
   const marked = FunctionNode.create(SECRET, [eb.ref(column as never).toOperationNode()]);
-  return { expression: eb.ref(column as never), alias: name, toOperationNode: () => AliasNode.create(marked, IdentifierNode.create(name)) } as never;
+
+  return {
+    expression: eb.ref(column as never),
+    alias: name,
+    toOperationNode: () => AliasNode.create(marked, IdentifierNode.create(name)),
+  } as never;
 }
 
 /** The shortest value {@link secretEquals} compares: a hex SHA-256 is 64 characters, a base64url one 43. */
@@ -58,8 +74,11 @@ export function secretEquals<DB, TB extends keyof DB, R extends SecretReference<
   value: SecretValue<DB, TB, R>,
 ): Expression<SqlBool> {
   if (typeof value !== 'string' || value.length < LEAST_HASH_LENGTH) {
-    throw new TypeError('secretEquals(): compare the hash of a random token or a keyed MAC (at least 32 characters) — a short secret can be guessed; check it in code.');
+    throw new TypeError(
+      'secretEquals(): compare the hash of a random token or a keyed MAC (at least 32 characters) — a short secret can be guessed; check it in code.',
+    );
   }
+
   return sql<SqlBool>`${eb.ref(column as never)} = ${value}`;
 }
 
@@ -69,5 +88,10 @@ export function secretEquals<DB, TB extends keyof DB, R extends SecretReference<
  */
 export function readAs(eb: ExpressionBuilder<any, any>, column: string, alias: string): AliasedExpression<unknown, string> {
   const marked = FunctionNode.create(SECRET, [eb.ref(column).toOperationNode()]);
-  return { expression: eb.ref(column), alias, toOperationNode: () => AliasNode.create(marked, IdentifierNode.create(alias)) } as never;
+
+  return {
+    expression: eb.ref(column),
+    alias,
+    toOperationNode: () => AliasNode.create(marked, IdentifierNode.create(alias)),
+  } as never;
 }

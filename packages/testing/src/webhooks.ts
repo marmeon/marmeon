@@ -19,5 +19,6 @@ export interface SignedWebhookOptions {
  */
 export function signedWebhook(body: string, options: SignedWebhookOptions): Record<string, string> {
   const { scheme, secret, ...rest } = options;
+
   return signWebhook(scheme, secret, body, rest);
 }

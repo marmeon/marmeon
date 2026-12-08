@@ -4,7 +4,9 @@ import type { ShowSurveyLabController, StoreSurveyLabController } from '../contr
 
 /** A form whose fields come from rows: the survey's questions, and the schema the server builds from the same rows. */
 export default function Survey({ survey, questions }: PageProps<ShowSurveyLabController>) {
-  const form = useForm<FormOf<StoreSurveyLabController>>({ answers: Object.fromEntries(questions.map((question) => [question.name, ''])) });
+  const form = useForm<FormOf<StoreSurveyLabController>>({
+    answers: Object.fromEntries(questions.map((question) => [question.name, ''])),
+  });
   return (
     <main>
       <Head title={`Survey ${survey}`} />

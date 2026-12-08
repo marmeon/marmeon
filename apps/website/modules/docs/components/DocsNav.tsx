@@ -67,7 +67,16 @@ export function DocsMenu({ nav, url }: { nav: Navigation; url: string }) {
     <details className="docs-menu" ref={menu}>
       <summary>
         <span className="docs-menu-label">
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            aria-hidden="true"
+            focusable="false"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+          >
             <path d="M2 4.5h12M2 8h12M2 11.5h12" />
           </svg>
           {group && page ? (

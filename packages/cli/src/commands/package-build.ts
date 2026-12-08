@@ -25,8 +25,12 @@ export class PackageBuildCommand {
     const directories = (args.length ? args : ['.']).map((dir) => resolve(root, dir));
     // A directory without a tsconfig.json is no package to build — said before any build, never "Built 0 package(s)".
     const missing = directories.find((dir) => !existsSync(join(dir, 'tsconfig.json')));
+
     if (missing) {
-      output.error(`${relative(root, missing) || '.'} has no tsconfig.json — nothing to build there. Name the directories of your packages.`);
+      output.error(
+        `${relative(root, missing) || '.'} has no tsconfig.json — nothing to build there. Name the directories of your packages.`,
+      );
+
       return 1;
     }
 
@@ -35,18 +39,29 @@ export class PackageBuildCommand {
 
     for (const dir of directories) {
       const tsc = findTsc(dir);
+
       if (!tsc) {
         output.error(`${relative(root, dir) || '.'}: TypeScript is not installed.`);
+
         return 1;
       }
+
       const result = spawnSync(process.execPath, [tsc, '-b', dir], { stdio: 'inherit' });
+
       if (result.status !== 0) return result.status ?? 1;
 
       const { rootDir = 'src', outDir = 'dist' } = readCompilerOptions(join(dir, 'tsconfig.json'));
-      const changed = embedPackageInjections({ srcDir: join(dir, rootDir), outDir: join(dir, outDir), browser: browserSources(dir) });
+      const changed = embedPackageInjections({
+        srcDir: join(dir, rootDir),
+        outDir: join(dir, outDir),
+        browser: browserSources(dir),
+      });
+
       for (const file of changed) output.line(`  embedded → ${relative(root, file)}`);
     }
+
     output.success(`Built ${directories.length} package(s)`);
+
     return 0;
   }
 }
@@ -55,8 +70,10 @@ export class PackageBuildCommand {
 function clean(dir: string): void {
   const { outDir = 'dist', tsBuildInfoFile } = readCompilerOptions(join(dir, 'tsconfig.json'));
   const out = resolve(dir, outDir);
+
   // Only a directory inside the package — never the package itself or anything above it.
-  if (relative(dir, out).startsWith('..') || out === dir) throw new Error(`${dir}: refusing to clean outDir "${outDir}" — it is not inside the package.`);
+  if (relative(dir, out).startsWith('..') || out === dir)
+    throw new Error(`${dir}: refusing to clean outDir "${outDir}" — it is not inside the package.`);
   rmSync(out, { recursive: true, force: true });
   if (tsBuildInfoFile) rmSync(resolve(dir, tsBuildInfoFile), { force: true });
   for (const entry of readdirSync(dir)) if (entry.endsWith('.tsbuildinfo')) rmSync(join(dir, entry), { force: true });
@@ -65,6 +82,7 @@ function clean(dir: string): void {
 function findTsc(dir: string): string | undefined {
   try {
     const manifest = createRequire(join(dir, 'package.json')).resolve('typescript/package.json');
+
     return join(dirname(manifest), JSON.parse(readFileSync(manifest, 'utf8')).bin.tsc);
   } catch {
     return undefined;

@@ -37,11 +37,15 @@ export type BulkActionClass<R = any, C = any> = new (...args: any[]) => {
 };
 // CheckActions
 export type CheckActions<Row, Actions> = {
-    [N in keyof Actions]: Actions[N] extends RowAction<infer H, infer P, infer K, infer S> ? [HandlerProblem<H, Row, N & string, false> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, false> | ConflictProblem<H, N & string>] extends [never] ? unknown : Problem<HandlerProblem<H, Row, N & string, false> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, false> | ConflictProblem<H, N & string>> : unknown;
+    [N in keyof Actions]: Actions[N] extends RowAction<infer H, infer P, infer K, infer S> ? [
+        HandlerProblem<H, Row, N & string, false> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, false> | ConflictProblem<H, N & string>
+    ] extends [never] ? unknown : Problem<HandlerProblem<H, Row, N & string, false> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, false> | ConflictProblem<H, N & string>> : unknown;
 };
 // CheckBulk
 export type CheckBulk<Row, Bulk> = {
-    [N in keyof Bulk]: Bulk[N] extends BulkAction<infer H, infer P, infer K, infer S> ? [HandlerProblem<H, Row, N & string, true> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, true> | ConflictProblem<H, N & string>] extends [never] ? unknown : Problem<HandlerProblem<H, Row, N & string, true> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, true> | ConflictProblem<H, N & string>> : unknown;
+    [N in keyof Bulk]: Bulk[N] extends BulkAction<infer H, infer P, infer K, infer S> ? [
+        HandlerProblem<H, Row, N & string, true> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, true> | ConflictProblem<H, N & string>
+    ] extends [never] ? unknown : Problem<HandlerProblem<H, Row, N & string, true> | PolicyProblem<P, K, Row, N & string> | InputProblem<H, S, N & string, true> | ConflictProblem<H, N & string>> : unknown;
 };
 // CheckColumnKey
 export type CheckColumnKey<DB, TB extends keyof DB, K extends string, O = {}> = string extends K ? ColumnReference<DB, TB> : [KeyProblem<DB, TB, K, O>] extends [never] ? ReferencedType<DB, TB, K> extends number ? K : ReferencedType<DB, TB, K> extends ScalarKey ? `the key '${K}' holds text — say how to read it: key: { column: '${K}', type: 'string' } (or 'uuid', 'bigint')` : `the key '${K}' is no string or number column — rows are acted on by their key` : KeyProblem<DB, TB, K, O>;
@@ -451,7 +455,7 @@ type ConflictProblem<H, Name extends string> = H extends new (...args: any[]) =>
     handle(...args: any[]): infer R;
 } ? 0 extends 1 & Awaited<R> ? never : [Extract<Awaited<R>, ConflictResult>] extends [never] ? never : `'${Name}': its handler returns conflict(…) — a table's endpoint answers its counts; refuse a stale save in the handler by throwing, or answer with data` : never;
 // CtxOf
-type CtxOf<Q> = Q extends (db: any, ctx: infer C, resolve: ClassResolver) => unknown ? (unknown extends C ? TableContext : C) : TableContext;
+type CtxOf<Q> = Q extends (db: any, ctx: infer C, resolve: ClassResolver) => unknown ? unknown extends C ? TableContext : C : TableContext;
 // DateRangeFilter
 interface DateRangeFilter<N extends string = string> {
     readonly name: N;
@@ -564,9 +568,9 @@ export type QueryValuesOf<P extends string, Cols, Filters, Pg> = Simplify<([Sort
 }>;
 // RelatedTable
 type RelatedTable<DB, TB extends keyof DB, R extends string> = {
-    [T in TB]: T extends keyof Relations ? (R extends keyof Relations[T] ? (Relations[T][R] extends {
+    [T in TB]: T extends keyof Relations ? R extends keyof Relations[T] ? Relations[T][R] extends {
         readonly table: infer X extends keyof DB;
-    } ? X : never) : never) : never;
+    } ? X : never : never : never;
 }[TB];
 // RequiresOf
 type RequiresOf<O> = UnionToIntersection<MiddlewareRequires<ListedMiddleware<O>>>;
@@ -638,7 +642,7 @@ type TbOf<Q> = Q extends (...args: any[]) => SelectQuery<infer DB, infer TB, any
 // UnionToIntersection
 type UnionToIntersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never;
 // ValueOf
-type ValueOf<DB, TB extends keyof DB, O, C> = C extends ColumnDefinition<infer R extends string> ? (R extends Selected<DB, TB, O> ? O[R & keyof O] : ReferencedType<DB, TB, R>) : never;
+type ValueOf<DB, TB extends keyof DB, O, C> = C extends ColumnDefinition<infer R extends string> ? R extends Selected<DB, TB, O> ? O[R & keyof O] : ReferencedType<DB, TB, R> : never;
 // hasFilter
 declare function hasFilter<const R extends string, const O extends string>(relation: R, options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]]): Filter<R, 'has', O, 'id'>;
 declare function hasFilter<const R extends string, const O extends string, const C extends string>(relation: R, options: readonly [O | FilterOption<O>, ...(O | FilterOption<O>)[]], settings: {
@@ -919,7 +923,7 @@ interface HasFilter<N extends string = string> {
     readonly value: string | null;
 }
 // OutcomeOf
-type OutcomeOf<R, N> = 0 extends 1 & R ? TableRunOutcome : N extends keyof R ? (R[N] extends TableAnswer<infer D, infer O, infer W> ? TableRunOutcome<D, O, W> : TableRunOutcome) : TableRunOutcome;
+type OutcomeOf<R, N> = 0 extends 1 & R ? TableRunOutcome : N extends keyof R ? R[N] extends TableAnswer<infer D, infer O, infer W> ? TableRunOutcome<D, O, W> : TableRunOutcome : TableRunOutcome;
 // SelectFilter
 interface SelectFilter<N extends string = string> {
     readonly name: N;

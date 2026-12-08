@@ -63,7 +63,6 @@ declare module '@marmeon/database' {
   }
 }
 
-
 declare module '@marmeon/auth' {
   interface AuthTypes {
     user: { id: number; name: string; email: string; team: number; admin?: boolean; exporter?: boolean };

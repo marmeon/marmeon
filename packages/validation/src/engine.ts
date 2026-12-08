@@ -39,8 +39,10 @@ export function message(key: TextKey, params?: Readonly<Record<string, unknown>>
 export function typeMessage(key: TextKey): Message {
   const required = message('required');
   const wrong = message(key);
+
   return (issue) => {
     const { input } = issue as { input?: unknown };
+
     return input == null || input === '' ? required(issue) : wrong(issue);
   };
 }
@@ -60,6 +62,7 @@ export function ownMessage(text: RuleMessage): Message {
 export function notLive(message: Message): Message {
   return (issue) => {
     Object.defineProperty(issue, NOT_LIVE, { value: true, configurable: true });
+
     return message(issue);
   };
 }
@@ -80,17 +83,23 @@ export function validate(
 ): StandardResult<unknown> | Promise<StandardResult<unknown>> {
   const request = requestOf(options);
   const schema: Schema = build({ request, live: request?.live === true, liveOptIn: false });
+
   if (async) return v.safeParseAsync(schema, value, CONFIG).then(standardResult);
+
   return standardResult(v.safeParse(schema, value, CONFIG));
 }
 
 function requestOf(options: StandardOptions | undefined): ValidationContext | undefined {
   const marmeon = options?.libraryOptions?.marmeon;
-  return typeof marmeon === 'object' && marmeon !== null && typeof (marmeon as ValidationContext).resolve === 'function' ? (marmeon as ValidationContext) : undefined;
+
+  return typeof marmeon === 'object' && marmeon !== null && typeof (marmeon as ValidationContext).resolve === 'function'
+    ? (marmeon as ValidationContext)
+    : undefined;
 }
 
 function standardResult(result: { success: boolean; output: unknown; issues?: readonly any[] }): StandardResult<unknown> {
   if (result.success) return { value: result.output };
+
   return { issues: (result.issues ?? []).map(standardIssue) };
 }
 
@@ -98,9 +107,12 @@ function standardResult(result: { success: boolean; output: unknown; issues?: re
 function standardIssue(issue: any): StandardIssue {
   const path: PropertyKey[] | undefined = issue.path?.map((item: { key: PropertyKey }) => item.key);
   const plain: { message: string; path?: PropertyKey[] } = path ? { message: issue.message, path } : { message: issue.message };
-  for (const symbol of Object.getOwnPropertySymbols(issue)) Object.defineProperty(plain, symbol, { value: issue[symbol], configurable: true });
+
+  for (const symbol of Object.getOwnPropertySymbols(issue))
+    Object.defineProperty(plain, symbol, { value: issue[symbol], configurable: true });
   // A field reads as words (password_confirmation → "password confirmation").
   plain.message = messageOf(plain);
+
   return plain;
 }
 
@@ -113,8 +125,10 @@ export function toNumber(value: unknown): number | undefined {
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (typeof value === 'string' && NUMBER.test(value)) {
     const number = Number(value);
+
     return Number.isFinite(number) ? number : undefined;
   }
+
   return undefined;
 }
 
@@ -127,8 +141,14 @@ export function toBoolean(value: unknown): boolean | undefined {
 }
 
 /** A type, and its transformation: `check` says whether the value is one, `convert` makes it the rule's output. */
-export function typed(key: TextKey, check: (value: unknown) => boolean, convert?: (value: any) => unknown, describe: Message = typeMessage(key)): Engine {
+export function typed(
+  key: TextKey,
+  check: (value: unknown) => boolean,
+  convert?: (value: any) => unknown,
+  describe: Message = typeMessage(key),
+): Engine {
   const base = v.custom(check, describe);
+
   return (convert ? v.pipe(base, v.transform(convert)) : base) as unknown as Engine;
 }
 
@@ -150,9 +170,13 @@ export function valueEngine(test: (value: unknown) => RuleMessage | undefined | 
       v.unknown(),
       v.rawCheck(({ dataset, addIssue }) => {
         const answer = test(dataset.value);
+
         if (typeof (answer as { then?: unknown } | undefined)?.then === 'function') {
-          throw new TypeError('An r.value() check returned a Promise — it is synchronous: check the value, or add an async .custom() after it.');
+          throw new TypeError(
+            'An r.value() check returned a Promise — it is synchronous: check the value, or add an async .custom() after it.',
+          );
         }
+
         if (answer !== undefined) addIssue({ message: ownMessage(answer as RuleMessage) } as never);
       }),
     ) as unknown as Engine,
@@ -180,13 +204,16 @@ const rejected = new WeakSet<object>();
 /** The items of a list, checked at most {@link ITEM_CONCURRENCY} at a time — issues and paths as Valibot's own `arrayAsync` gives them. */
 function boundedArray(item: Schema): Schema {
   const base = v.arrayAsync(item, typeMessage('array'));
+
   return {
     ...base,
     async '~run'(dataset: Dataset, config: { abortEarly?: boolean }) {
       const input = dataset.value;
+
       if (!Array.isArray(input)) return base['~run'](dataset as never, config);
       dataset.typed = true;
       const values: unknown[] = [];
+
       dataset.value = values;
       const results = Array.from<Dataset>({ length: input.length });
       let next = 0;
@@ -194,34 +221,42 @@ function boundedArray(item: Schema): Schema {
       const worker = async () => {
         while (!stopped && !rejected.has(config) && next < input.length) {
           const key = next++;
+
           try {
             results[key] = await item['~run']({ value: input[key] }, config);
           } catch (error) {
             rejected.add(config);
             throw error;
           }
+
           if (config.abortEarly && results[key]!.issues) stopped = true;
         }
       };
+
       await Promise.all(Array.from({ length: Math.min(ITEM_CONCURRENCY, input.length) }, worker));
       for (let key = 0; key < results.length; key++) {
         const itemDataset = results[key]!;
+
         if (itemDataset.issues) {
           const pathItem = { type: 'array', origin: 'value', input, key, value: input[key] };
+
           for (const issue of itemDataset.issues) {
             if (issue.path) issue.path.unshift(pathItem);
             else issue.path = [pathItem];
             dataset.issues?.push(issue);
           }
+
           if (!dataset.issues) dataset.issues = itemDataset.issues;
           if (config.abortEarly) {
             dataset.typed = false;
             break;
           }
         }
+
         if (!itemDataset.typed) dataset.typed = false;
         values.push(itemDataset.value);
       }
+
       return dataset;
     },
   };
@@ -233,21 +268,34 @@ function boundedArray(item: Schema): Schema {
  */
 export function arrayEngine(item: Engine, async: boolean, sizes: readonly SizeGate[] = []): Engine {
   const items = async ? boundedArray(item) : v.array(item as Schema, typeMessage('array'));
+
   if (sizes.length === 0) return items as unknown as Engine;
   const gates = sizes.map(({ test, message }) => v.check((value: unknown[]) => test(value.length), message));
   const head = v.custom((value) => Array.isArray(value), typeMessage('array'));
+
   return (async ? v.pipeAsync(head, ...gates, items) : v.pipe(head, ...gates, items)) as unknown as Engine;
 }
 
 export function unionEngine(options: readonly Engine[], async: boolean): Engine {
-  return (async ? v.unionAsync(options as Schema[], typeMessage('union')) : v.union(options as Schema[], typeMessage('union'))) as unknown as Engine;
+  return (async
+    ? v.unionAsync(options as Schema[], typeMessage('union'))
+    : v.union(options as Schema[], typeMessage('union'))) as unknown as Engine;
 }
 
 /** A comma-separated list (`a@x.io, b@x.io`) or a list — each item checked by `item`. */
 export function listEngine(item: Engine, async: boolean, sizes: readonly SizeGate[] = []): Engine {
-  const split = (value: string | unknown[]) => (typeof value === 'string' ? value.split(',').map((part) => part.trim()).filter((part) => part !== '') : value);
+  const split = (value: string | unknown[]) =>
+    typeof value === 'string'
+      ? value
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part !== '')
+      : value;
   const base = v.custom((value) => typeof value === 'string' || Array.isArray(value), typeMessage('array'));
-  return (async ? v.pipeAsync(base, v.transform(split), arrayEngine(item, true, sizes) as Schema) : v.pipe(base, v.transform(split), arrayEngine(item, false, sizes) as Schema)) as unknown as Engine;
+
+  return (async
+    ? v.pipeAsync(base, v.transform(split), arrayEngine(item, true, sizes) as Schema)
+    : v.pipe(base, v.transform(split), arrayEngine(item, false, sizes) as Schema)) as unknown as Engine;
 }
 
 // ——— Objects ———
@@ -281,16 +329,22 @@ export function objectEngine(
   zoned: readonly ZonedField[] = [],
 ): Engine {
   // Valibot's object lets an array through (an array is an object in JavaScript); a JSON array is not the object a form or body means.
-  const shape: Schema = async ? v.objectAsync(entries as Record<string, Schema>, typeMessage('object')) : v.object(entries as Record<string, Schema>, typeMessage('object'));
+  const shape: Schema = async
+    ? v.objectAsync(entries as Record<string, Schema>, typeMessage('object'))
+    : v.object(entries as Record<string, Schema>, typeMessage('object'));
   const notArray = v.custom((value) => !Array.isArray(value), typeMessage('object'));
   const base: Schema = async ? v.pipeAsync(notArray, shape) : v.pipe(notArray, shape);
+
   if (whens.length === 0 && confirmations.length === 0 && zoned.length === 0) return base as unknown as Engine;
+
   return {
     ...base,
     '~run'(dataset: Dataset, config: unknown) {
       const input = dataset.value;
       const result = base['~run'](dataset, config);
+
       if (!async) return afterObject(result, input, whens, confirmations, zoned, config, false);
+
       return (async () => afterObject(await result, input, whens, confirmations, zoned, config, true))();
     },
   } as unknown as Engine;
@@ -320,10 +374,12 @@ function afterObject(
       if (result.issues) {
         for (const issue of result.issues) {
           const item = { type: 'object', origin: 'value', input, key, value: fields[key] };
+
           if (issue.path) issue.path.unshift(item);
           else issue.path = [item];
           (dataset.issues ??= []).push(issue);
         }
+
         dataset.typed = false;
       } else if (result.value !== undefined) {
         output[key] = result.value; // at once: the condition of the next block reads it
@@ -335,33 +391,44 @@ function afterObject(
   const finish = (): Dataset => {
     for (const { field, zone } of zoned) {
       const failed = (key: string) => dataset.issues?.some((issue) => issue.path?.[0]?.key === key) === true;
+
       if (failed(field) || failed(zone) || typeof output[field] !== 'string') continue; // not valid yet, or left out
       const zoneValue = output[zone];
+
       if (zoneValue === undefined || zoneValue === null) {
         addIssue(dataset, input, zone, message('required'), 'required'); // an optional zone left empty while the time is filled
         continue;
       }
+
       const instant = zonedInstant(output[field], zoneValue);
+
       if (instant !== undefined) output[field] = instant;
       else if (!isTimeZone(zoneValue)) addIssue(dataset, input, zone, message('time_zone'), 'time_zone');
       else addIssue(dataset, input, field, message('local_date_time'), 'local_date_time'); // a time beyond years 1–9999 in that zone
     }
+
     for (const { field, confirmation } of confirmations) {
       if (dataset.issues?.some((issue) => issue.path?.[0]?.key === field)) continue; // the field itself is not valid yet
       if (fields[confirmation] !== fields[field]) addIssue(dataset, input, confirmation, message('confirmed'));
     }
+
     return dataset;
   };
+
   if (!async) {
     for (const { condition, entries } of whens) {
       if (holds(condition)) take(start(entries) as { key: string; result: Dataset }[]);
     }
+
     return finish();
   }
+
   return (async () => {
     for (const { condition, entries } of whens) {
-      if (holds(condition)) take(await Promise.all(start(entries).map(async ({ key, result }) => ({ key, result: await result }))));
+      if (holds(condition))
+        take(await Promise.all(start(entries).map(async ({ key, result }) => ({ key, result: await result }))));
     }
+
     return finish();
   })();
 }
@@ -378,6 +445,7 @@ function addIssue(dataset: Dataset, input: unknown, key: string, describe: Messa
     message: '',
     path: [{ type: 'object', origin: 'value', input, key, value }],
   };
+
   issue.message = describe(issue);
   dataset.typed = false;
   (dataset.issues ??= []).push(issue);
@@ -403,6 +471,7 @@ export interface Modifier {
  */
 export function modifiedEngine(inner: Engine, { optional, nullable, fallback, keepsEmpty }: Modifier, async: boolean): Engine {
   const schema = inner as Schema;
+
   return {
     kind: 'schema',
     // What an object asks of a field it does not get: an optional one may be left out (and a default is filled in).
@@ -413,20 +482,27 @@ export function modifiedEngine(inner: Engine, { optional, nullable, fallback, ke
     default: fallback !== undefined ? () => undefined : undefined,
     '~run'(dataset: Dataset, config: unknown) {
       let value = dataset.value;
+
       if (value === '' && !keepsEmpty) {
         value = nullable && fallback === undefined ? null : undefined;
       }
+
       if (value === undefined && optional) {
         dataset.typed = true;
         dataset.value = fallback === undefined ? undefined : copy(fallback.value);
+
         return dataset;
       }
+
       if (value === null && nullable) {
         dataset.typed = true;
         dataset.value = null;
+
         return dataset;
       }
+
       dataset.value = value;
+
       return schema['~run'](dataset, config);
     },
   } as unknown as Engine;
@@ -440,7 +516,10 @@ function copy<T>(value: T): T {
 
 export function pipeEngine(base: Engine, items: readonly Engine[], async: boolean): Engine {
   if (items.length === 0) return base;
-  return (async ? v.pipeAsync(base as Schema, ...(items as Schema[])) : v.pipe(base as Schema, ...(items as Schema[]))) as unknown as Engine;
+
+  return (async
+    ? v.pipeAsync(base as Schema, ...(items as Schema[]))
+    : v.pipe(base as Schema, ...(items as Schema[]))) as unknown as Engine;
 }
 
 export function check(test: (value: any) => boolean, describe: Message): Engine {
@@ -459,13 +538,19 @@ export function transform(convert: (value: any) => unknown, async: boolean): Eng
 export function normalize(convert: (value: string) => string): Engine {
   return v.transform((value: string) => {
     const cleaned: unknown = convert(value);
-    if (typeof cleaned !== 'string') throw new TypeError(`normalize() takes a function that returns a string, got ${cleaned === null ? 'null' : typeof cleaned}.`);
+
+    if (typeof cleaned !== 'string')
+      throw new TypeError(
+        `normalize() takes a function that returns a string, got ${cleaned === null ? 'null' : typeof cleaned}.`,
+      );
+
     return cleaned;
   }) as unknown as Engine;
 }
 
 /** What `normalize()` made of a string is still no string with a NUL character: the result goes to the same checks and to the database. */
-export const withoutNul = (): Engine => v.check((value: string) => !value.includes('\0'), typeMessage('string')) as unknown as Engine;
+export const withoutNul = (): Engine =>
+  v.check((value: string) => !value.includes('\0'), typeMessage('string')) as unknown as Engine;
 
 export const trim = (): Engine => v.trim() as unknown as Engine;
 export const toLowerCase = (): Engine => v.toLowerCase() as unknown as Engine;
@@ -508,6 +593,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 
 function allowedSegment(segment: unknown): segment is PathSegment {
   if (typeof segment === 'number') return Number.isSafeInteger(segment) && segment >= 0;
+
   return typeof segment === 'string' && segment !== '' && !segment.includes('.') && !FORBIDDEN_KEYS.has(segment);
 }
 
@@ -519,20 +605,30 @@ type PathItem = { type: 'object' | 'array'; origin: 'value'; input: unknown; key
  */
 function pathItems(value: unknown, path: unknown): PathItem[] {
   const items: PathItem[] = [];
+
   if (!Array.isArray(path)) return items;
   let current = value;
   const segments = path.slice(0, MAX_PATH);
+
   for (const [index, segment] of segments.entries()) {
     if (!allowedSegment(segment) || typeof current !== 'object' || current === null) break;
     const list = Array.isArray(current);
     // The last key of an object may be a missing one (an optional field that is absent), as the `field` option reports it — never one the
     // object inherits (`toString`): an error map would find a function there.
     const missingOk = !list && index === segments.length - 1 && typeof segment === 'string';
-    if (list ? typeof segment !== 'number' || segment >= (current as unknown[]).length : !Object.hasOwn(current, segment) && !(missingOk && !(segment in current))) break;
+
+    if (
+      list
+        ? typeof segment !== 'number' || segment >= (current as unknown[]).length
+        : !Object.hasOwn(current, segment) && !(missingOk && !(segment in current))
+    )
+      break;
     const next = Object.hasOwn(current, segment) ? (current as Record<PathSegment, unknown>)[segment] : undefined;
+
     items.push({ type: list ? 'array' : 'object', origin: 'value', input: current, key: segment, value: next });
     current = next;
   }
+
   return items;
 }
 
@@ -540,31 +636,57 @@ function pathItems(value: unknown, path: unknown): PathItem[] {
  * `.custom()`: a check of the value that may name its own message; an async one awaits. `offline`: its issues say the rule is not
  * live (an async check without `.live()`).
  */
-export function customCheck(test: (value: any) => CheckAnswer<readonly PathSegment[]> | Promise<CheckAnswer<readonly PathSegment[]>>, describe: Message, async: boolean, offline: boolean, field?: string): Engine {
+export function customCheck(
+  test: (value: any) => CheckAnswer<readonly PathSegment[]> | Promise<CheckAnswer<readonly PathSegment[]>>,
+  describe: Message,
+  async: boolean,
+  offline: boolean,
+  field?: string,
+): Engine {
   type Info = { message: Message; path?: unknown[] };
   const report = (answer: CheckAnswer<readonly PathSegment[]>, value: unknown, addIssue: (info: Info) => void) => {
     const own = (text: Message) => (offline ? notLive(text) : text);
     // `field`: an object's check reports at one of its fields, as the engine's own issues for a field do — whether or not it is there.
-    const fieldPath = field === undefined ? {} : { path: [{ type: 'object', origin: 'value', input: value, key: field, value: (value as Record<string, unknown>)[field] }] };
+    const fieldPath =
+      field === undefined
+        ? {}
+        : {
+            path: [
+              { type: 'object', origin: 'value', input: value, key: field, value: (value as Record<string, unknown>)[field] },
+            ],
+          };
+
     if (answer === false) addIssue({ message: own(describe), ...fieldPath });
     else if (typeof answer === 'string') addIssue({ message: own(ownMessage(answer)), ...fieldPath });
     else if (typeof answer === 'object' && answer !== null) {
       // Whatever is not an issue with a message (a client's data may have made it) counts as the check's own message at the value.
       for (const issue of Array.isArray(answer) ? (answer as readonly unknown[]) : [answer]) {
-        const { path, message } = (typeof issue === 'object' && issue !== null ? issue : {}) as Partial<CheckIssue<readonly PathSegment[]>>;
+        const { path, message } = (typeof issue === 'object' && issue !== null ? issue : {}) as Partial<
+          CheckIssue<readonly PathSegment[]>
+        >;
         const usable = typeof message === 'string' || typeof message === 'function';
         const items = usable ? pathItems(value, path) : [];
+
         addIssue({ message: own(usable ? ownMessage(message) : describe), ...(items.length > 0 ? { path: items } : {}) });
       }
     }
   };
-  if (async) return v.rawCheckAsync(async ({ dataset, addIssue }) => report(await test(dataset.value), dataset.value, addIssue as never)) as unknown as Engine;
+
+  if (async)
+    return v.rawCheckAsync(async ({ dataset, addIssue }) =>
+      report(await test(dataset.value), dataset.value, addIssue as never),
+    ) as unknown as Engine;
+
   return v.rawCheck(({ dataset, addIssue }) => {
     const answer = test(dataset.value);
+
     if (typeof (answer as { then?: unknown } | undefined)?.then === 'function') {
       // Never skipped in silence (a Promise is no answer): an async check has to say so.
-      throw new TypeError('A .custom() check returned a Promise — write it as an async function (async (value) => …), then the rule validates asynchronously.');
+      throw new TypeError(
+        'A .custom() check returned a Promise — write it as an async function (async (value) => …), then the rule validates asynchronously.',
+      );
     }
+
     report(answer as CheckAnswer<readonly PathSegment[]>, dataset.value, addIssue as never);
   }) as unknown as Engine;
 }
@@ -580,6 +702,7 @@ export function isTimeZone(zone: unknown): zone is string {
   if (typeof zone !== 'string' || !(ZONE_NAME.test(zone) || ZONE_OFFSET.test(zone))) return false;
   try {
     Temporal.Now.zonedDateTimeISO(zone);
+
     return true;
   } catch {
     return false;
@@ -594,6 +717,7 @@ export function namedTimeZone(zone: unknown): string | undefined {
   if (typeof zone !== 'string' || !ZONE_NAME.test(zone)) return undefined;
   try {
     const id = Temporal.Now.zonedDateTimeISO(zone).timeZoneId;
+
     return /^Etc\/GMT[+-][1-9]\d*$/i.test(id) ? undefined : id;
   } catch {
     return undefined;
@@ -608,6 +732,7 @@ function plainDateTime(value: string): Temporal.PlainDateTime | undefined {
   if (!LOCAL_DATE_TIME.test(value)) return undefined;
   try {
     const plain = Temporal.PlainDateTime.from(value, { overflow: 'reject' });
+
     return plain.year >= 1 ? plain : undefined; // year 0000 would be written as an extended year
   } catch {
     return undefined;
@@ -622,8 +747,13 @@ function plainDateTime(value: string): Temporal.PlainDateTime | undefined {
 export function zonedInstant(value: unknown, zone: unknown): string | undefined {
   if (typeof value !== 'string' || !isTimeZone(zone)) return undefined;
   const plain = plainDateTime(value);
+
   if (plain === undefined) return undefined;
-  const instant = plain.toZonedDateTime(zone, { disambiguation: 'compatible' }).toInstant().toString({ fractionalSecondDigits: 3 });
+  const instant = plain
+    .toZonedDateTime(zone, { disambiguation: 'compatible' })
+    .toInstant()
+    .toString({ fractionalSecondDigits: 3 });
+
   return /^\d{4}-/.test(instant) && !instant.startsWith('0000-') ? instant : undefined; // the zone's offset can carry the instant out of years 1–9999
 }
 
@@ -633,8 +763,10 @@ export function localDateTimeEngine(zone: string | undefined): Engine {
     v.custom(isLocalDateTime, typeMessage('local_date_time')),
     v.rawTransform(({ dataset, addIssue, NEVER }) => {
       const instant = zonedInstant(dataset.value, zone);
+
       if (instant !== undefined) return instant;
       addIssue({ message: isTimeZone(zone) ? message('local_date_time') : message('time_zone') } as never);
+
       return NEVER;
     }),
   ) as unknown as Engine;
@@ -650,14 +782,20 @@ export function pendingLocalDateTimeEngine(): Engine {
 
 /** `instant` as the `datetime-local` field shows it in `zone`: `2026-10-07T14:30` (seconds when it has any). */
 export function localOf(instant: string | Date, zone: string): string {
-  if (!isTimeZone(zone)) throw new RangeError(`toLocalDateTime() needs a time zone like 'Europe/Berlin', got ${JSON.stringify(zone)}.`);
+  if (!isTimeZone(zone))
+    throw new RangeError(`toLocalDateTime() needs a time zone like 'Europe/Berlin', got ${JSON.stringify(zone)}.`);
   let epoch: Temporal.Instant;
+
   try {
     epoch = instant instanceof Date ? Temporal.Instant.fromEpochMilliseconds(instant.getTime()) : Temporal.Instant.from(instant);
   } catch {
-    throw new RangeError(`toLocalDateTime() needs a point in time (a Date or a string like '2026-10-07T12:30:00Z'), got ${String(instant)}.`);
+    throw new RangeError(
+      `toLocalDateTime() needs a point in time (a Date or a string like '2026-10-07T12:30:00Z'), got ${String(instant)}.`,
+    );
   }
+
   const plain = epoch.toZonedDateTimeISO(zone).toPlainDateTime();
   const whole = plain.second === 0 && plain.millisecond === 0 && plain.microsecond === 0 && plain.nanosecond === 0;
+
   return plain.toString({ smallestUnit: whole ? 'minute' : 'second' });
 }

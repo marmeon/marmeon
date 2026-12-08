@@ -16,12 +16,14 @@ describe('encodeValue', () => {
       expect(encodeValue(rawJSON!('-0'), 'k')).toBe('0');
       expect(encodeValue({ n: rawJSON!('5.0') }, 'k')).toBe('{"n":5.0}');
     }
+
     expect(encodeValue(new Date(0), 'k')).toBe('"1970-01-01T00:00:00.000Z"');
     expect(decodeValue(encodeValue({ a: [1, 'x'] }, 'k'))).toEqual({ a: [1, 'x'] });
   });
 
   it('refuses a value JSON.stringify throws on, with S11 and the cause', () => {
     const loop: Record<string, unknown> = {};
+
     loop.self = loop;
     for (const value of [10n, loop]) {
       const error = (() => {
@@ -31,6 +33,7 @@ describe('encodeValue', () => {
           return caught;
         }
       })();
+
       expect(error).toBeInstanceOf(TypeError);
       expect(errorCodeOf(error)).toBe('S11');
       expect((error as Error).cause).toBeInstanceOf(Error);
@@ -57,14 +60,18 @@ describe('encodeValue', () => {
       } catch (error) {
         return (error as Error).message;
       }
+
       return '';
     };
     const thrown = message(() => encodeValue({ secret, big: 1n }, 'user:1'));
+
     expect(thrown).toContain('"user:1"');
     expect(thrown).not.toContain(secret);
     const toJson = message(() => encodeValue({ secret, toJSON: () => undefined }, 'user:1'));
+
     expect(toJson).not.toContain(secret);
     const long = message(() => encodeValue(() => 1, 'k'.repeat(300)));
+
     expect(long).toContain(`"${'k'.repeat(200)}…"`);
     expect(long).not.toContain('k'.repeat(201));
   });

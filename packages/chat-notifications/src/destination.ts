@@ -38,11 +38,13 @@ function isIpLiteral(host: string): boolean {
 function matchesHost(host: string, pattern: string): boolean {
   if (!pattern.startsWith('*.')) return host === pattern;
   const suffix = pattern.slice(1);
+
   return host.length > suffix.length && host.endsWith(suffix);
 }
 
 const CANONICAL = /^https:\/\/([a-z0-9.-]+)(?::443)?(\/[^\s"'<>\\]*)$/i;
-const WRITTEN = 'The webhook address must be written as https://host/path, without spaces, quotes, backslashes or a port other than 443.';
+const WRITTEN =
+  'The webhook address must be written as https://host/path, without spaces, quotes, backslashes or a port other than 443.';
 
 /**
  * What every webhook address must satisfy, as an allow-list: the address is written as `https://host/path` (host of letters,
@@ -52,20 +54,33 @@ const WRITTEN = 'The webhook address must be written as https://host/path, witho
  */
 function basics(url: string): { readonly parsed: URL } | { readonly problem: string } {
   const match = typeof url === 'string' ? CANONICAL.exec(url) : null;
+
   if (match === null) return { problem: WRITTEN };
   const parsed = parse(url);
+
   if (parsed === undefined) return { problem: 'The webhook address is not an address.' };
   const written = (match[1] as string).toLowerCase();
   const dotless = (host: string): string => (host.endsWith('.') ? host.slice(0, -1) : host);
-  if (parsed.protocol !== 'https:' || dotless(parsed.hostname) !== dotless(written) || parsed.pathname + parsed.search + parsed.hash !== match[2] || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
+
+  if (
+    parsed.protocol !== 'https:' ||
+    dotless(parsed.hostname) !== dotless(written) ||
+    parsed.pathname + parsed.search + parsed.hash !== match[2] ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    parsed.port !== ''
+  ) {
     return { problem: WRITTEN };
   }
+
   return { parsed };
 }
 
 function normalized(parsed: URL): WebhookHref {
   const copy = new URL(parsed.href);
+
   copy.hostname = hostOf(parsed);
+
   return copy.href as WebhookHref;
 }
 
@@ -77,18 +92,23 @@ function normalized(parsed: URL): WebhookHref {
  * @internal
  */
 export function checkWebhook(url: string, rule: Pick<ChatDriver, 'hosts' | 'paths'>, driverName?: string): WebhookCheck {
-  if (!rule || !Array.isArray(rule.hosts) || !Array.isArray(rule.paths)) return refuse('The webhook address has no driver rule to be checked against.');
+  if (!rule || !Array.isArray(rule.hosts) || !Array.isArray(rule.paths))
+    return refuse('The webhook address has no driver rule to be checked against.');
   const result = basics(url);
+
   if ('problem' in result) return refuse(result.problem);
   const { parsed } = result;
   const host = hostOf(parsed);
   const of = driverName === undefined ? 'the driver' : `driver "${driverName}"`;
+
   if (isIpLiteral(host) || !rule.hosts.some((pattern) => matchesHost(host, pattern))) {
     return refuse(`The webhook host "${host}" is not one of the hosts of ${of} (${rule.hosts.join(', ')}).`);
   }
+
   if (!rule.paths.some((prefix) => parsed.pathname.startsWith(prefix)) || ENCODED_SEPARATOR.test(parsed.pathname)) {
     return refuse(`The webhook address on "${host}" is not a webhook address of ${of}.`);
   }
+
   return { ok: true, href: normalized(parsed) };
 }
 
@@ -99,8 +119,10 @@ export function checkWebhook(url: string, rule: Pick<ChatDriver, 'hosts' | 'path
  */
 export function checkSinkAddress(url: string): { readonly ok: true } | { readonly ok: false; readonly problem: string } {
   const result = basics(url);
+
   if ('problem' in result) return { ok: false, problem: result.problem };
   if (isIpLiteral(hostOf(result.parsed))) return { ok: false, problem: 'The webhook address must not be an IP address.' };
+
   return { ok: true };
 }
 
@@ -113,9 +135,16 @@ export function checkSinkAddress(url: string): { readonly ok: true } | { readonl
 export function hostPatternProblem(pattern: string): string | undefined {
   const name = pattern.startsWith('*.') ? pattern.slice(2) : pattern;
   const labels = name.split('.');
-  if (name.length > 253 || labels.length < 2 || !labels.every((label) => LABEL.test(label)) || /^\d+$/.test(labels.at(-1) ?? '')) {
+
+  if (
+    name.length > 253 ||
+    labels.length < 2 ||
+    !labels.every((label) => LABEL.test(label)) ||
+    /^\d+$/.test(labels.at(-1) ?? '')
+  ) {
     return 'A host pattern is a lower-case DNS name of at least two labels, or `*.` and such a name.';
   }
+
   return undefined;
 }
 
@@ -127,6 +156,7 @@ export function hostPatternProblem(pattern: string): string | undefined {
  */
 export function pathPrefixProblem(prefix: string): string | undefined {
   const segments = prefix.slice(1, -1).split('/');
+
   if (
     prefix.length < 3 ||
     !prefix.startsWith('/') ||
@@ -136,6 +166,7 @@ export function pathPrefixProblem(prefix: string): string | undefined {
   ) {
     return 'A path prefix starts and ends with `/`, has at least one segment, and has no empty, `.` or `..` segment, and only characters that a URL path keeps as written.';
   }
+
   return undefined;
 }
 
@@ -147,5 +178,6 @@ export function pathPrefixProblem(prefix: string): string | undefined {
 export function describeDestination(to: ChatDestination): string {
   if (typeof to === 'string') return NAME.test(to) ? `destination "${to}"` : 'a destination that is not a valid name';
   const parsed = parse(to.url);
+
   return parsed === undefined ? 'a webhook address that is not a URL' : `a webhook on ${hostOf(parsed)}`;
 }

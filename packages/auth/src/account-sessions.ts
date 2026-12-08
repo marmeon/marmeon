@@ -101,19 +101,27 @@ export async function rotateSessionKey(
     );
   const key = randomBytes(32).toString('base64url');
   const stored: unknown = await users.updateSessionKey(id as never, key, expected);
+
   if (typeof stored !== 'boolean') throw notABoolean(caller);
   const credentials = await users.findById(id as never);
+
   if (!stored) {
     // Somebody else's key stands: the provider has to hand it back, or nothing here could tell a conflict from a lost write.
     if (credentials !== undefined && typeof credentials.sessionKey !== 'string') throw notReturned();
+
     return { kind: 'conflict' };
   }
+
   if (credentials === undefined) return { kind: 'rotated', key };
   // A string that is not ours is a later rotation by somebody else, which ends the sessions as well. The old key, or none, means
   // the provider said it wrote and did not (or does not hand the column back).
-  if (typeof credentials.sessionKey !== 'string' || (expected === undefined ? credentials.sessionKey !== key : credentials.sessionKey === expected)) {
+  if (
+    typeof credentials.sessionKey !== 'string' ||
+    (expected === undefined ? credentials.sessionKey !== key : credentials.sessionKey === expected)
+  ) {
     throw notReturned();
   }
+
   return { kind: 'rotated', key };
 }
 
@@ -141,7 +149,12 @@ export function missingEmailChangeMethod(caller: string, method: string): Error 
 
 /** The error for a store without a method `AccountSessions.end()` uses (JavaScript, a cast; a TypeScript store cannot leave it out). */
 function refuseStore(store: string, method: string): Error {
-  return new Error(withCode('A6', `AccountSessions.end() needs ${store}.${method}(). A store extends ${store} and implements every method. Nothing was changed.`));
+  return new Error(
+    withCode(
+      'A6',
+      `AccountSessions.end() needs ${store}.${method}(). A store extends ${store} and implements every method. Nothing was changed.`,
+    ),
+  );
 }
 
 /** The key of `AccountSessions`' announcement that sign-ins ended — for `Auth`, not re-exported from the package. */
@@ -203,28 +216,42 @@ export class AccountSessions {
    * `UserProvider` cannot store a session key: without one a running remember-me sign-in could outlive the call. Throws inside
    * a database transaction: each step commits on its own, and a rollback would bring the deleted tokens back.
    */
-  async end(userId: AuthUserId, options: { readonly accessTokens?: boolean } = {}): Promise<Result<EndedSessions, { readonly kind: 'missing' }>> {
+  async end(
+    userId: AuthUserId,
+    options: { readonly accessTokens?: boolean } = {},
+  ): Promise<Result<EndedSessions, { readonly kind: 'missing' }>> {
     // `end(id, false)` is the obvious mix-up with the options object; a non-object would silently mean the default.
     if (typeof options !== 'object' || options === null) {
       throw new TypeError('AccountSessions.end() takes its options as an object: end(userId, { accessTokens: false }).');
     }
+
     const { accessTokens = true } = options;
+
     if (typeof this.#guard.signIns().endAll !== 'function') throw missingSignInMethod('AccountSessions.end()', 'endAll');
     if (inTransaction()) {
-      throw new Error('AccountSessions.end() must run outside a database transaction: each step commits on its own, and a rollback would bring the ended sign-ins back.');
+      throw new Error(
+        'AccountSessions.end() must run outside a database transaction: each step commits on its own, and a rollback would bring the ended sign-ins back.',
+      );
     }
+
     if (typeof this.#guard.users().updateSessionKey !== 'function') {
       throw missingSessionKeyMethod('AccountSessions.end()');
     }
+
     const changes = this.#guard.emailChanges();
+
     if (changes && typeof changes.forget !== 'function') throw missingEmailChangeMethod('AccountSessions.end()', 'forget');
     const resets = this.#guard.passwordResets();
+
     if (resets && typeof resets.forget !== 'function') throw refuseStore('PasswordResetTokenStore', 'forget');
     const access = accessTokens ? this.#guard.accessTokens() : undefined;
+
     if (access && typeof access.revokeAll !== 'function') throw refuseStore('AccessTokenStore', 'revokeAll');
     const id = userId as string | number;
+
     if (id === '' || (typeof id === 'number' && !Number.isSafeInteger(id))) return err({ kind: 'missing' });
     const found = await this.#guard.users().findById(id as never);
+
     if (found === undefined) return err({ kind: 'missing' });
     // The order is the invariant: tokens first, so that when a later step fails no remember-me cookie signs in again (and a
     // sign-in that is running finds its token gone); then the key, which ends the sessions of every driver; the store last, as a
@@ -234,18 +261,24 @@ export class AccountSessions {
     // A request that checked its session against an older key cannot bind itself to this one (`Auth` anchors to what it verified).
     if ((await rotateSessionKey(this.#guard.users(), id, undefined, 'AccountSessions.end()')).kind === 'conflict') {
       if ((await this.#guard.users().findById(id as never)) === undefined) return err({ kind: 'missing' });
-      throw new Error('AccountSessions.end(): UserProvider.updateSessionKey(id, key, undefined) answered false for an account that exists — it must write regardless of the stored key.');
+      throw new Error(
+        'AccountSessions.end(): UserProvider.updateSessionKey(id, key, undefined) answered false for an account that exists — it must write regardless of the stored key.',
+      );
     }
+
     // The key is rotated: every session is over, and the open streams close, whatever the tidying up below does.
     try {
       const removed = (await this.#guard.userSessions()?.end(id)) ?? 0;
+
       // Rows a request made since the first `endAll()` (a sign-in that was running) go too; the key has ended their sessions already.
       await this.#guard.signIns().endAll(idOf(found.user));
       // Last, after the key: every session is over whatever fails above, and a store that fails here leaves only the steps after it to run again.
       // The API tokens, the live credential, come first; then the reset link (a mailbox a thief read) and the pending change of address.
       const revoked = access ? await access.revokeAll(idOf(found.user)) : 0;
+
       if (resets) await forgetResetLinks(resets, found.user);
       await changes?.forget(idOf(found.user));
+
       return ok({ removed, accessTokens: revoked });
     } finally {
       await this[ANNOUNCE_ENDED](idOf(found.user)); // the account's own id, not the one the caller wrote
@@ -264,13 +297,23 @@ export class AccountSessions {
    * and stays raw (the log gets it masked): redact it before showing it. See
    * `docs/authentication.md#ending-every-session-of-every-account`.
    */
-  async endEveryone({ accessTokens = true, resetTokens = true }: { readonly accessTokens?: boolean; readonly resetTokens?: boolean } = {}): Promise<EveryoneEnded> {
+  async endEveryone({
+    accessTokens = true,
+    resetTokens = true,
+  }: { readonly accessTokens?: boolean; readonly resetTokens?: boolean } = {}): Promise<EveryoneEnded> {
     // It would tell the live streams of every account, the app's too: nothing of a package guard's own ends every account's sessions.
-    if (this.#guard.names !== APP_GUARD_NAMES) throw new Error(`AccountSessions.endEveryone() is not available to the guard '${this.#guard.names.name}': it ends the sessions of the app's accounts.`);
+    if (this.#guard.names !== APP_GUARD_NAMES)
+      throw new Error(
+        `AccountSessions.endEveryone() is not available to the guard '${this.#guard.names.name}': it ends the sessions of the app's accounts.`,
+      );
     if (inTransaction()) {
-      throw new Error('AccountSessions.endEveryone() must run outside a database transaction: each step commits on its own, and a rollback would bring the ended sign-ins back.');
+      throw new Error(
+        'AccountSessions.endEveryone() must run outside a database transaction: each step commits on its own, and a rollback would bring the ended sign-ins back.',
+      );
     }
+
     const users = this.#guard.users();
+
     if (typeof users.updateEverySessionKey !== 'function') {
       throw new Error(
         withCode(
@@ -280,6 +323,7 @@ export class AccountSessions {
         ),
       );
     }
+
     // Every store this call will use is checked now: a store without the method (JavaScript, a cast) must refuse before anything is deleted.
     const refuse = (store: string, method: string, keep?: string) =>
       new Error(
@@ -288,15 +332,21 @@ export class AccountSessions {
           `AccountSessions.endEveryone() needs ${store}.${method}() — delete every row of the store in one statement${keep === undefined ? '' : `, or keep what it holds with ${keep}`}. Nothing was changed.`,
         ),
       );
+
     if (typeof this.#guard.signIns().endEveryone !== 'function') throw refuse('SignInStore', 'endEveryone');
     const revokeResets = resetTokens;
     const resets = revokeResets ? this.#guard.passwordResets() : undefined;
-    if (revokeResets && typeof resets?.forgetEveryone !== 'function') throw refuse('PasswordResetTokenStore', 'forgetEveryone', '{ resetTokens: false } (--keep-reset-tokens)');
+
+    if (revokeResets && typeof resets?.forgetEveryone !== 'function')
+      throw refuse('PasswordResetTokenStore', 'forgetEveryone', '{ resetTokens: false } (--keep-reset-tokens)');
     const changes = this.#guard.emailChanges();
+
     if (changes && typeof changes.forgetEveryone !== 'function') throw refuse('EmailChangeStore', 'forgetEveryone');
     const revokeAccess = accessTokens;
     const access = revokeAccess ? this.#guard.accessTokens() : undefined;
-    if (revokeAccess && typeof access?.revokeEveryone !== 'function') throw refuse('AccessTokenStore', 'revokeEveryone', '{ accessTokens: false } (--keep-api-tokens)');
+
+    if (revokeAccess && typeof access?.revokeEveryone !== 'function')
+      throw refuse('AccessTokenStore', 'revokeEveryone', '{ accessTokens: false } (--keep-api-tokens)');
     // The order is the invariant. Only the sign-ins go before the keys: no remember-me cookie may sign in again once a later
     // step fails (and a remember-me sign-in that is running finds its token gone). Then the keys, which end the sessions of every
     // driver and, by writing every account's row, hold back a second factor that is being stored (`CLAIM_ACCOUNT`) and end a waiting
@@ -309,7 +359,12 @@ export class AccountSessions {
       try {
         return await run();
       } catch (error) {
-        const state = Object.keys(done).length === 0 ? 'nothing was changed yet' : `done: ${Object.entries(done).map(([key, count]) => `${key} ${count}`).join(', ')}`;
+        const state =
+          Object.keys(done).length === 0
+            ? 'nothing was changed yet'
+            : `done: ${Object.entries(done)
+                .map(([key, count]) => `${key} ${count}`)
+                .join(', ')}`;
         const missing = later.filter((key) => !(key in done)).join(', ');
         const keysState =
           keys === 'rotated'
@@ -325,60 +380,100 @@ export class AccountSessions {
               ? '; if that store cannot be emptied, keep the API tokens with --keep-api-tokens ({ accessTokens: false })'
               : '';
         const advice = `${keys === 'unconfirmed' ? 'fix the UserProvider, then run it again' : 'run it again'}${optOut}`;
+
         // A log message is never masked, and the cause may quote a secret: the log gets the error as a field, the thrown error keeps the cause in its message.
-        logQuietly(this.#guard.logger(), 'error', `AccountSessions.endEveryone() failed at "${name}" (${state}; ${keysState}) — ${advice}.`, { step: name, done, error });
+        logQuietly(
+          this.#guard.logger(),
+          'error',
+          `AccountSessions.endEveryone() failed at "${name}" (${state}; ${keysState}) — ${advice}.`,
+          { step: name, done, error },
+        );
         const cause = error instanceof Error ? error.message : String(error);
-        throw new Error(`AccountSessions.endEveryone() failed at "${name}" (${state}; ${keysState}): ${cause} — ${advice}.`, { cause: error });
+
+        throw new Error(`AccountSessions.endEveryone() failed at "${name}" (${state}; ${keysState}): ${cause} — ${advice}.`, {
+          cause: error,
+        });
       }
     };
     let signIns = (done.signIns = await step('sign-ins', () => this.#guard.signIns().endEveryone()));
     const key = randomBytes(32).toString('base64url');
     // 'unconfirmed' too: the keys may have been written, and a stream that stays open is the worse mistake.
     const rotated = () => keys !== 'not-rotated';
+
     try {
       const accounts = await step('session keys', async () => {
         const written: unknown = await users.updateEverySessionKey!(key);
+
         keys = 'unconfirmed';
         const count = (written as { accounts?: unknown } | null | undefined)?.accounts;
+
         if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
-          throw new Error(withCode('A5', 'UserProvider.updateEverySessionKey(key) must return { accounts, sampleId }: how many accounts it wrote, as a count (a whole number, 0 or more).'));
+          throw new Error(
+            withCode(
+              'A5',
+              'UserProvider.updateEverySessionKey(key) must return { accounts, sampleId }: how many accounts it wrote, as a count (a whole number, 0 or more).',
+            ),
+          );
         }
+
         const sampleId = (written as { sampleId?: unknown }).sampleId;
+
         if (sampleId === undefined) {
           if (count > 0) {
-            throw new Error(withCode('A5', 'UserProvider.updateEverySessionKey(key) must return the id of one account it wrote (sampleId), so that the new key can be read back.'));
+            throw new Error(
+              withCode(
+                'A5',
+                'UserProvider.updateEverySessionKey(key) must return the id of one account it wrote (sampleId), so that the new key can be read back.',
+              ),
+            );
           }
         } else {
           const credentials = await users.findById(sampleId as never);
+
           if (credentials?.sessionKey !== key) {
             throw new Error(
               withCode(
                 'A5',
                 'cannot confirm the new key: UserProvider.updateEverySessionKey(key) wrote, but findById(sampleId) ' +
-                  (credentials === undefined ? 'finds no account' : 'does not hand the new key back as sessionKey (is it cached, or not returned?)') +
+                  (credentials === undefined
+                    ? 'finds no account'
+                    : 'does not hand the new key back as sessionKey (is it cached, or not returned?)') +
                   ' — every session may still be live. findById() must return the session_key column as sessionKey, read after the write.',
               ),
             );
           }
         }
+
         keys = 'rotated';
+
         return count;
       });
+
       done.accounts = accounts;
       // Once more now that the keys are written: a sign-in that was running between the first pass and the keys made a row (and maybe a token), which no key ends.
       done.signIns = signIns += await step('sign-ins', () => this.#guard.signIns().endEveryone());
       const revokedResets = (done.resetTokens = resets ? await step('password-reset tokens', () => resets.forgetEveryone!()) : 0);
       const revokedAccess = (done.accessTokens = access ? await step('API tokens', () => access.revokeEveryone!()) : 0);
+
       // Last: the opt-in store must not hold back the API tokens when it fails.
       if (changes) done.emailChanges = await step('changes of address', () => changes.forgetEveryone());
       const ended: EveryoneEnded = { accounts, resetTokens: revokedResets, accessTokens: revokedAccess, signIns };
-      logQuietly(this.#guard.logger(), 'warn', 'Ended every session of every account', { ...ended, emailChanges: done.emailChanges });
+
+      logQuietly(this.#guard.logger(), 'warn', 'Ended every session of every account', {
+        ...ended,
+        emailChanges: done.emailChanges,
+      });
       // The work is done: a listener that fails must not make the caller run it again.
       try {
-        await dispatchForGuard(this.#guard, this.#guard.events(), new EverySessionEnded(ended, new Date(this.#guard.clock().now())));
+        await dispatchForGuard(
+          this.#guard,
+          this.#guard.events(),
+          new EverySessionEnded(ended, new Date(this.#guard.clock().now())),
+        );
       } catch (error) {
         logQuietly(this.#guard.logger(), 'error', 'A listener of EverySessionEnded failed', { error });
       }
+
       return ended;
     } finally {
       // As soon as the keys are rotated every session is over, whatever a later step does: the open streams close either way.

@@ -7,8 +7,10 @@ const hostile = `a${OSC_52}b\x1b[2Kc\rd\u202ee\x9bf`;
 function capture() {
   const stdout: string[] = [];
   const stderr: string[] = [];
+
   vi.spyOn(process.stdout, 'write').mockImplementation(((text: string) => void stdout.push(text)) as never);
   vi.spyOn(process.stderr, 'write').mockImplementation(((text: string) => void stderr.push(text)) as never);
+
   return { stdout, stderr };
 }
 
@@ -29,6 +31,7 @@ describe('Output writes control characters out', () => {
   it('in line, info and success', () => {
     const { stdout } = capture();
     const output = new Output();
+
     output.line(hostile);
     output.info(hostile);
     output.success(hostile);
@@ -39,6 +42,7 @@ describe('Output writes control characters out', () => {
   it('in warn and error', () => {
     const { stderr } = capture();
     const output = new Output();
+
     output.warn(hostile);
     output.error(hostile);
     expect(stderr).toHaveLength(2);
@@ -47,19 +51,23 @@ describe('Output writes control characters out', () => {
 
   it('in the cells and notes of a table, and sizes the columns by the written-out text', () => {
     const { stdout } = capture();
+
     new Output().table(['name', 'x\x1b[2K'], [['a\rb', 'c'], ['dd', 'e'], 'note\x07']);
     const text = stdout.join('');
+
     // oxlint-disable-next-line no-control-regex -- control characters are what the test looks for
     expect(text).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/);
     expect(text).toContain('a\\u000db  c');
     expect(text).toContain('note\\u0007');
     const [header] = text.split('\n');
+
     expect(header).toContain('x\\u001b[2K');
   });
 
   it('through the writer an Output was given, while rawWriter hands that writer out untouched', () => {
     const written: string[] = [];
     const output = new Output((text) => void written.push(text));
+
     output.line(hostile);
     expectWrittenOut(written.join(''));
     written.length = 0;
@@ -69,12 +77,14 @@ describe('Output writes control characters out', () => {
 
   it('but keeps line feeds, tabs and colours', () => {
     const { stdout } = capture();
+
     new Output().line('\x1b[32mok\x1b[39m\there\nnext \x1b[1;4mbold\x1b[0m \x1b[m');
     expect(stdout.join('')).toBe('\x1b[32mok\x1b[39m\there\nnext \x1b[1;4mbold\x1b[0m \x1b[m\n');
   });
 
   it('writes out a colour sequence that hides text, however it is written', () => {
-    for (const hide of ['\x1b[8m', '\x1b[1;8m', '\x1b[08m', '\x1b[31;8;4m']) expect(terminalText(`a${hide}b`)).toBe(`a\\u001b${hide.slice(1)}b`);
+    for (const hide of ['\x1b[8m', '\x1b[1;8m', '\x1b[08m', '\x1b[31;8;4m'])
+      expect(terminalText(`a${hide}b`)).toBe(`a\\u001b${hide.slice(1)}b`);
   });
 
   it('writes out what a colour sequence cannot be: other CSI, a colour with a colon, an unterminated one', () => {
@@ -95,6 +105,7 @@ describe('Output writes control characters out', () => {
   it('keeps json() a document that parses to the original', () => {
     const { stdout } = capture();
     const value = `a\u202eb\u{e0001}c\x9bd\x7fe\u2028f`;
+
     new Output().json({ format: 1, value });
     expect(stdout.join('')).not.toMatch(/[\u202e\x9b\x7f\u2028]/u);
     expect(JSON.parse(stdout.join(''))).toEqual({ format: 1, value });

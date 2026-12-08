@@ -29,6 +29,7 @@ const HEADLINE_OPTIONS = sql`'StartSel=' || pg_catalog.chr(57344) || ',StopSel='
  */
 function tsquery(config: string, request: DriverQuery) {
   if (request.prefix) return sql`pg_catalog.to_tsquery(${config}::regconfig, ${postgresPrefixQuery(request.tokens)})`;
+
   return sql`pg_catalog.plainto_tsquery(${config}::regconfig, ${request.tokens.join(' ')})`;
 }
 
@@ -38,7 +39,9 @@ function tsquery(config: string, request: DriverQuery) {
  * the query of the configuration it was written with, so every branch can use the GIN index of `vector`.
  */
 function queries(request: DriverQuery, map: ReadonlyMap<string, string>) {
-  const names = request.locale === undefined ? configurations(map) : [...new Set([configFor(request.locale, map), FALLBACK_CONFIGURATION])];
+  const names =
+    request.locale === undefined ? configurations(map) : [...new Set([configFor(request.locale, map), FALLBACK_CONFIGURATION])];
+
   return sql.join(names.map((name) => sql`(${name}::text, ${tsquery(name, request)})`));
 }
 
@@ -48,7 +51,8 @@ function queries(request: DriverQuery, map: ReadonlyMap<string, string>) {
  * tenant: the value is checked here, whatever checked it before.
  */
 function filterScalar(value: unknown, name: string): FilterScalar {
-  if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return value;
+  if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))
+    return value;
   throw new TypeError(`The search filter "${name}" must be a string, a finite number or a boolean, or a non-empty list of them.`);
 }
 
@@ -57,29 +61,43 @@ function conditions(request: DriverQuery, map: ReadonlyMap<string, string>) {
   const filters: unknown = request.filters;
   // Only own enumerable string keys are read: a filter held anywhere else would drop out of the search, so anything else is refused.
   const prototype: unknown = typeof filters === 'object' && filters !== null ? Object.getPrototypeOf(filters) : undefined;
-  if ((prototype !== Object.prototype && prototype !== null) || Reflect.ownKeys(filters as object).length !== Object.keys(filters as object).length) {
+
+  if (
+    (prototype !== Object.prototype && prototype !== null) ||
+    Reflect.ownKeys(filters as object).length !== Object.keys(filters as object).length
+  ) {
     throw new TypeError('The search filters must be a plain object with enumerable string keys.');
   }
+
   const parts = [sql`d.index_name = any(${request.indexes.map((index) => index.name)}::text[])`];
+
   if (request.locale !== undefined) {
     // A document of the locale written with its current configuration, or a document without a locale (always the fallback).
     parts.push(sql`((d.locale = ${request.locale} and d.config = ${configFor(request.locale, map)}) or d.locale is null)`);
   }
+
   const scalars: Record<string, FilterScalar> = {};
+
   for (const [name, value] of Object.entries(request.filters)) {
     if (!FILTER_NAME.test(name)) throw new TypeError(`The search filter ${JSON.stringify(name)} is no declared filter name.`);
     if (Array.isArray(value)) {
       if (value.length === 0) throw new TypeError(`The search filter "${name}" got an empty list, which would match nothing.`);
       // Array.from hands a hole to the check as undefined. JSON containment compares with the type: true does not contain 1, and
       // "1" does not contain 1.
-      const each = Array.from(value as readonly unknown[], (one) => sql`d.filters @> ${JSON.stringify({ [name]: filterScalar(one, name) })}::jsonb`);
+      const each = Array.from(
+        value as readonly unknown[],
+        (one) => sql`d.filters @> ${JSON.stringify({ [name]: filterScalar(one, name) })}::jsonb`,
+      );
+
       parts.push(sql`(${sql.join(each, sql` or `)})`);
     } else {
       scalars[name] = filterScalar(value, name);
     }
   }
+
   // A document that lacks a filter does not contain it, so it matches no value.
   if (Object.keys(scalars).length > 0) parts.push(sql`d.filters @> ${JSON.stringify(scalars)}::jsonb`);
+
   return sql.join(parts, sql` and `);
 }
 
@@ -102,14 +120,20 @@ interface Row {
  */
 export async function checkConfigurations(db: Connection<any>, map: ReadonlyMap<string, string>): Promise<void> {
   const missing = await missingConfigurations(db, map);
+
   if (missing.length > 0) throw new SearchSetupError(withCode('Q9', missingConfigurationsMessage(missing)));
 }
 
 /** The configurations the language map gives that the database does not have, as a statement of the driver finds them. */
 export async function missingConfigurations(db: Connection<any>, map: ReadonlyMap<string, string>): Promise<string[]> {
   // Visibility is the app's: asked under its search path, by functions and qualified casts only, no operator.
-  const { rows } = await sql<{ name: string }>`select cfgname::pg_catalog.text as name from pg_catalog.pg_ts_config where pg_catalog.pg_ts_config_is_visible(oid)`.execute(db);
+  const { rows } = await sql<{
+    name: string;
+  }>`select cfgname::pg_catalog.text as name from pg_catalog.pg_ts_config where pg_catalog.pg_ts_config_is_visible(oid)`.execute(
+    db,
+  );
   const known = new Set(rows.map((row) => row.name));
+
   return configurations(map).filter((name) => !known.has(name));
 }
 
@@ -132,10 +156,18 @@ const PGSQL_INDEXES = [
  * Which of the schema objects of the search migration a Postgres database lacks or has in another form: the tables, the column
  * `vector` of type `tsvector`, the unique index of the upserts and the GIN indexes. Each name is looked up through the search path, as the driver's statements find it.
  */
-export async function pgsqlSchemaGaps(db: Connection<any>): Promise<{ readonly name: string; readonly problem: 'missing' | 'other-type' | 'other-definition' }[]> {
+export async function pgsqlSchemaGaps(
+  db: Connection<any>,
+): Promise<{ readonly name: string; readonly problem: 'missing' | 'other-type' | 'other-definition' }[]> {
   // The tables are looked up under the app's search path, by function and qualified cast only; what is read about them runs under `pg_catalog`.
   const looked = async (app: Connection<any>) => {
-    const { rows: found } = await sql<{ documents: number | null; rebuilds: number | null }>`select pg_catalog.to_regclass('search_documents')::pg_catalog.oid as documents, pg_catalog.to_regclass('search_rebuilds')::pg_catalog.oid as rebuilds`.execute(app);
+    const { rows: found } = await sql<{
+      documents: number | null;
+      rebuilds: number | null;
+    }>`select pg_catalog.to_regclass('search_documents')::pg_catalog.oid as documents, pg_catalog.to_regclass('search_rebuilds')::pg_catalog.oid as rebuilds`.execute(
+      app,
+    );
+
     return found[0]!;
   };
   const { rows, ids } = await underCatalogPath(
@@ -145,27 +177,47 @@ export async function pgsqlSchemaGaps(db: Connection<any>): Promise<{ readonly n
       rows:
         ids.documents === null
           ? []
-          : (await sql<{ vector: string | null }>`select (select pg_catalog.format_type(a.atttypid, a.atttypmod) from pg_catalog.pg_attribute a
-              where a.attrelid = ${ids.documents}::pg_catalog.oid and a.attname = 'vector' and a.attnum > 0 and not a.attisdropped) as vector`.execute(read)).rows,
+          : (
+              await sql<{
+                vector: string | null;
+              }>`select (select pg_catalog.format_type(a.atttypid, a.atttypmod) from pg_catalog.pg_attribute a
+              where a.attrelid = ${ids.documents}::pg_catalog.oid and a.attname = 'vector' and a.attnum > 0 and not a.attisdropped) as vector`.execute(
+                read,
+              )
+            ).rows,
     }),
     looked,
   );
   const [state] = rows;
   const gaps: { name: string; problem: 'missing' | 'other-type' | 'other-definition' }[] = [];
+
   if (ids.rebuilds === null) gaps.push({ name: 'search_rebuilds', problem: 'missing' });
   if (state === undefined || ids.documents === null) return [{ name: 'search_documents', problem: 'missing' }, ...gaps];
   if (state.vector === null) gaps.push({ name: 'search_documents.vector', problem: 'missing' });
   else if (state.vector !== 'tsvector') gaps.push({ name: 'search_documents.vector', problem: 'other-type' });
   // An index a failed concurrent build left behind is invalid: its definition reads right, but no query uses it. A deferrable unique
   // constraint reads right too, but `on conflict` refuses it as an arbiter.
-  const { rows: indexes } = await underCatalogPath(db, (read) => sql<{ name: string; definition: string; usable: number; unique: number }>`select c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as definition, (case when i.indisvalid and i.indisready and i.indimmediate then 1 else 0 end) as usable, (case when i.indisunique then 1 else 0 end) as unique
-    from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = ${ids.documents}::pg_catalog.oid`.execute(read));
+  const { rows: indexes } = await underCatalogPath(db, (read) =>
+    sql<{
+      name: string;
+      definition: string;
+      usable: number;
+      unique: number;
+    }>`select c.relname::text as name, pg_catalog.pg_get_indexdef(i.indexrelid) as definition, (case when i.indisvalid and i.indisready and i.indimmediate then 1 else 0 end) as usable, (case when i.indisunique then 1 else 0 end) as unique
+    from pg_catalog.pg_index i join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = ${ids.documents}::pg_catalog.oid`.execute(
+      read,
+    ),
+  );
   const found = new Map(indexes.map((index) => [index.name, index]));
+
   for (const { name, definition, unique } of PGSQL_INDEXES) {
     const index = found.get(name);
+
     if (index === undefined) gaps.push({ name, problem: 'missing' });
-    else if (Number(index.usable) !== 1 || Number(index.unique) !== Number(unique) || !index.definition.endsWith(definition)) gaps.push({ name, problem: 'other-definition' });
+    else if (Number(index.usable) !== 1 || Number(index.unique) !== Number(unique) || !index.definition.endsWith(definition))
+      gaps.push({ name, problem: 'other-definition' });
   }
+
   return gaps;
 }
 
@@ -175,7 +227,11 @@ export async function pgsqlSchemaGaps(db: Connection<any>): Promise<{ readonly n
  * is cut in a CTE and `ts_headline` runs in the outer select over the page rows only, in the same statement (one snapshot: an
  * excerpt is of the very row the page holds). The count looks at no more than 1001 matches.
  */
-export async function queryPgsql(db: Connection<any>, request: DriverQuery, map: ReadonlyMap<string, string>): Promise<DriverPage> {
+export async function queryPgsql(
+  db: Connection<any>,
+  request: DriverQuery,
+  map: ReadonlyMap<string, string>,
+): Promise<DriverPage> {
   const headline = request.excerpts
     ? sql`, pg_catalog.ts_headline(page.config::regconfig, d.a || E'\\n' || d.b || E'\\n' || d.c || E'\\n' || d.d, page.query, ${HEADLINE_OPTIONS}) as excerpt`
     : sql``;
@@ -194,8 +250,12 @@ export async function queryPgsql(db: Connection<any>, request: DriverQuery, map:
     score: Number(row.score),
     ...(request.excerpts ? { excerpt: excerptSegments(row.excerpt ?? '') } : {}),
   }));
+
   // A first page that is not full holds every match: no count needed.
   if (request.offset === 0 && hits.length < request.limit) return { hits, total: hits.length };
-  const counted = await sql<{ total: string | number }>`select count(*) as total from (select 1 from ${matches(request, map)} limit ${COUNT_LIMIT}) as counted`.execute(db);
+  const counted = await sql<{
+    total: string | number;
+  }>`select count(*) as total from (select 1 from ${matches(request, map)} limit ${COUNT_LIMIT}) as counted`.execute(db);
+
   return { hits, total: Number(counted.rows[0]?.total ?? 0) };
 }

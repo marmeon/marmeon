@@ -7,6 +7,7 @@ import { openRoutes } from './test-helpers/open-routes.ts';
 describe('cookies', () => {
   it('parses the Cookie header — decoded, quoted values unwrapped, first occurrence wins', () => {
     const cookies = parseCookies('a=1; b=hello%20world; c="quoted"; a=2; broken; =x; bad=%E0%A4%A');
+
     expect(Object.fromEntries(cookies)).toEqual({ a: '1', b: 'hello world', c: 'quoted', bad: '%E0%A4%A' });
   });
 
@@ -25,20 +26,25 @@ describe('cookies', () => {
     expect(() => serializeCookie('x', '1', { maxAge: '1d' })).toThrow(TypeError);
   });
 
-  it('gives every cookie the jar\'s defaults (Secure from the session config) — unless set says otherwise', async () => {
+  it("gives every cookie the jar's defaults (Secure from the session config) — unless set says otherwise", async () => {
     const jar = new CookieJar(null, { secure: true });
+
     jar.set('plain', '1');
     jar.set('opted_out', '1', { secure: false });
     jar.delete('gone');
     const [plain, optedOut, gone] = await jar.queued();
+
     expect(plain).toContain('; Secure');
     expect(optedOut).not.toContain('Secure');
     expect(gone).toContain('; Secure');
     const [without] = await (() => {
       const other = new CookieJar(null);
+
       other.set('plain', '1');
+
       return other.queued();
     })();
+
     expect(without).not.toContain('Secure');
   });
 
@@ -49,6 +55,7 @@ describe('cookies', () => {
 
   it('reads incoming cookies and queues outgoing ones', async () => {
     const jar = new CookieJar('theme=dark');
+
     jar.set('theme', 'light');
     jar.set('theme', 'blue'); // the last set wins
     jar.delete('old');
@@ -63,14 +70,17 @@ describe('cookies', () => {
 
   it('adds queued cookies even to responses with immutable headers', async () => {
     const jar = new CookieJar(null);
+
     jar.set('a', '1');
     const response = await withQueuedCookies(Response.redirect('http://app.test/next', 302), jar);
+
     expect(response.status).toBe(302);
     expect(response.headers.getSetCookie()).toEqual(['a=1; Path=/; HttpOnly; SameSite=Lax']);
   });
 
   it('run through a codec both ways — undecodable cookies vanish, deletions stay plain', async () => {
     const jar = new CookieJar('a=enc(1); b=garbage');
+
     await jar.useCodec({
       decode: async (_name, value) => /^enc\((.*)\)$/.exec(value)?.[1],
       encode: async (name, value) => `enc(${name}:${value})`,
@@ -92,20 +102,24 @@ describe('cookies', () => {
     expect(() => new CookieJar(null, { secure: true }).set('x', '1', { sameSite: 'none' })).not.toThrow();
   });
 
-  it('never set a __Host- name without Secure, Path=/ and no Domain — also a deletion, also by the jar\'s default', () => {
+  it("never set a __Host- name without Secure, Path=/ and no Domain — also a deletion, also by the jar's default", () => {
     expect(() => new CookieJar(null).set('__Host-x', '1')).toThrow('__Host- prefix requires');
     expect(() => new CookieJar(null).set('__Host-x', '1', { secure: false })).toThrow('__Host- prefix requires');
     expect(() => new CookieJar(null).delete('__Host-x')).toThrow('__Host- prefix requires');
-    expect(() => new CookieJar(null, { secure: true }).set('__Host-x', '1', { domain: 'example.com' })).toThrow('__Host- prefix requires');
+    expect(() => new CookieJar(null, { secure: true }).set('__Host-x', '1', { domain: 'example.com' })).toThrow(
+      '__Host- prefix requires',
+    );
     expect(() => new CookieJar(null, { secure: true }).set('__Host-x', '1', { path: '/app' })).toThrow('__Host- prefix requires');
     expect(() => serializeCookie('__Host-x', '1')).toThrow('__Host- prefix requires');
     expect(serializeCookie('__Host-x', '1', { secure: true })).toBe('__Host-x=1; Path=/; HttpOnly; Secure; SameSite=Lax');
     const jar = new CookieJar(null, { secure: true });
+
     jar.delete('__Host-x'); // the jar's default makes the deletion Secure, as the browser demands
   });
 
   it('read a cookie name exactly: only SP and HTAB are trimmed, so a tossed \u00A0__Host- name stays what it is, and a non-token name is dropped', () => {
     const cookies = parseCookies('\u00A0__Host-marmeon_session=evil; \t__Host-ok=1 ; bad name=2; \u2003x=3; y\u00A0=4');
+
     expect([...cookies.keys()]).toEqual(['__Host-ok']);
     expect(cookies.get('__Host-marmeon_session')).toBeUndefined();
     expect(new CookieJar('\u00A0__Host-marmeon_session=evil').get('__Host-marmeon_session')).toBeUndefined();
@@ -114,8 +128,11 @@ describe('cookies', () => {
   it('treat the __Host- and __Secure- prefixes without regard to case', () => {
     for (const name of ['__host-x', '__HOST-x', '__Host-x']) {
       expect(() => new CookieJar(null).set(name, '1')).toThrow('__Host- prefix requires');
-      expect(() => new CookieJar(null, { secure: true }).set(name, '1', { domain: 'example.com' })).toThrow('__Host- prefix requires');
+      expect(() => new CookieJar(null, { secure: true }).set(name, '1', { domain: 'example.com' })).toThrow(
+        '__Host- prefix requires',
+      );
     }
+
     for (const name of ['__secure-x', '__SECURE-x', '__Secure-x']) {
       expect(() => new CookieJar(null).set(name, '1')).toThrow('__Secure- prefix requires secure: true');
       expect(() => new CookieJar(null, { secure: true }).set(name, '1')).not.toThrow();
@@ -127,7 +144,9 @@ describe('cookies', () => {
       openRoutes((Route) => {
         Route.post('/prefs', async (ctx) => {
           const { theme } = await ctx.input();
+
           ctx.cookies.set('theme', String(theme));
+
           return { previous: ctx.cookies.get('theme') ?? null, page: ctx.query.get('page') };
         });
       }),
@@ -138,6 +157,7 @@ describe('cookies', () => {
       headers: { cookie: 'theme=dark' },
     });
     const response = await router.dispatch(router.routes[0]!, { request, params: {} });
+
     expect(await response.json()).toEqual({ previous: 'dark', page: '3' });
   });
 });
@@ -154,10 +174,12 @@ describe('cookie names — which characters are trimmed', () => {
           const name = `${lead}${lead}a${middle}b${trail}${trail}`;
           const trimmed = reference(name);
           const expected = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(trimmed) ? { [trimmed]: '1' } : {};
+
           expect(Object.fromEntries(parseCookies(`${name}=1`)), JSON.stringify(name)).toEqual(expected);
         }
       }
     }
+
     expect(parseCookies('   \t ').size).toBe(0);
     expect(parseCookies(' \t =1').size).toBe(0);
   });
@@ -167,6 +189,7 @@ describe('CookieJar — locked (a read-only request)', () => {
   it('queues nothing a lock refuses, and asks for deletions too', async () => {
     const jar = new CookieJar('a=1');
     const asked: string[] = [];
+
     jar.lock((what) => (asked.push(what), false));
     jar.set('b', '2');
     jar.delete('a');
@@ -186,6 +209,7 @@ describe('cookie values and attributes that cannot be written', () => {
 
   it('refuses it with a codec installed too', async () => {
     const jar = new CookieJar(null);
+
     await jar.useCodec({ decode: async (_n, v) => v, encode: async (_n, v) => `enc:${v}` });
     expect(() => jar.set('a', half)).toThrow(/Cookie "a": the value has half of a surrogate pair/);
   });
@@ -196,12 +220,14 @@ describe('cookie values and attributes that cannot be written', () => {
 
   it('refuses a path or domain with ";", a control character or a character above U+00FF', () => {
     const jar = new CookieJar(null);
+
     expect(() => jar.set('a', 'x', { path: '/; Domain=evil' })).toThrow(/Cookie "a": the path must not contain/);
     expect(() => jar.set('a', 'x', { domain: 'a.test\r\nX: y' })).toThrow(/Cookie "a": the domain must not contain/);
     for (const bad of ['/\u0000', '/\t', '/\u007f', '/\u0085', '/€', '/\u{1F600}']) {
       expect(() => jar.set('a', 'x', { path: bad })).toThrow(/the path must not/);
       expect(() => serializeCookie('a', 'x', { path: bad })).toThrow(TypeError);
     }
+
     expect(() => jar.set('a', 'x', { domain: '\ud83d.test' })).toThrow(/the domain must not/);
   });
 
@@ -217,6 +243,7 @@ describe('cookie values and attributes that cannot be written', () => {
   it('refuses an unknown sameSite, also in another case, and accepts none given', () => {
     const jar = new CookieJar(null);
     const sameSite = (value: string) => ({ secure: true, sameSite: value as 'lax' });
+
     expect(() => jar.set('a', 'x', sameSite('lax; Domain=evil.test'))).toThrow(/Cookie "a": sameSite must be/);
     expect(() => jar.set('a', 'x', sameSite('None'))).toThrow(/sameSite must be/);
     expect(() => jar.set('a', 'x', { sameSite: undefined })).not.toThrow();
@@ -224,6 +251,7 @@ describe('cookie values and attributes that cannot be written', () => {
 
   it('queues nothing for a refused set() and keeps the earlier value', async () => {
     const jar = new CookieJar(null);
+
     jar.set('a', '1');
     expect(() => jar.set('a', half)).toThrow(TypeError);
     expect(await jar.queued()).toEqual([expect.stringContaining('a=1;')]);
@@ -232,6 +260,7 @@ describe('cookie values and attributes that cannot be written', () => {
   it('does not ask a lock about a refused value', () => {
     const jar = new CookieJar(null);
     const asked: string[] = [];
+
     jar.lock((what) => (asked.push(what), false));
     expect(() => jar.set('a', half)).toThrow(TypeError);
     expect(asked).toEqual([]);
@@ -245,6 +274,7 @@ describe('cookie values and attributes that cannot be written', () => {
   it('writes the options as they were when set() was called', async () => {
     const jar = new CookieJar(null);
     const given = { path: '/a' };
+
     jar.set('x', 'v', given);
     given.path = '/; Domain=evil';
     expect(await jar.queued()).toEqual([expect.stringContaining('Path=/a;')]);
@@ -252,12 +282,19 @@ describe('cookie values and attributes that cannot be written', () => {
 
   it('refuses a maxAge that is not a span of time and an invalid expires, and accepts valid ones', () => {
     const jar = new CookieJar(null);
+
     expect(() => jar.set('a', 'x', { maxAge: Number.NaN })).toThrow(/Cookie "a": maxAge is not a span of time/);
-    expect(() => serializeCookie('a', 'x', { maxAge: Number.POSITIVE_INFINITY })).toThrow(/Cookie "a": maxAge is not a span of time — /);
+    expect(() => serializeCookie('a', 'x', { maxAge: Number.POSITIVE_INFINITY })).toThrow(
+      /Cookie "a": maxAge is not a span of time — /,
+    );
     expect(() => jar.set('a', 'x', { maxAge: null as unknown as number })).toThrow(/maxAge is not a span of time/);
     expect(() => jar.set('a', 'x', { maxAge: { days: Number.NaN } })).toThrow(/maxAge is not a span of time/);
-    expect(() => jar.set('a', 'x', { expires: '2030-01-01' as unknown as Date })).toThrow(/Cookie "a": expires is not a valid date/);
-    expect(serializeCookie('a', 'x', { expires: runInNewContext('new Date(0)') as Date })).toContain('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+    expect(() => jar.set('a', 'x', { expires: '2030-01-01' as unknown as Date })).toThrow(
+      /Cookie "a": expires is not a valid date/,
+    );
+    expect(serializeCookie('a', 'x', { expires: runInNewContext('new Date(0)') as Date })).toContain(
+      'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    );
     expect(() => jar.set('a', 'x', { expires: new Date(Number.NaN) })).toThrow(/Cookie "a": expires is not a valid date/);
     expect(() => jar.set('a', 'x', { maxAge: { days: 1 }, expires: new Date(0) })).not.toThrow();
     expect(() => jar.set('b', 'x', { maxAge: 0 })).not.toThrow();
@@ -267,6 +304,7 @@ describe('cookie values and attributes that cannot be written', () => {
   it('writes the expires and maxAge as they were when set() was called', async () => {
     const jar = new CookieJar(null);
     const given = { expires: new Date(0), maxAge: { days: 1 } };
+
     jar.set('a', 'x', given);
     given.expires.setTime(Number.NaN);
     given.maxAge.days = Number.NaN;
@@ -278,17 +316,21 @@ describe('cookie values and attributes that cannot be written', () => {
       get path() {
         return '/app';
       }
+
       get domain() {
         return 'example.test';
       }
+
       get maxAge() {
         return { days: 30 };
       }
     }
     const jar = new CookieJar(null);
+
     jar.set('a', 'x', new Options());
     expect(await jar.queued()).toEqual([expect.stringContaining('Path=/app; Domain=example.test; Max-Age=2592000')]);
     const other = new CookieJar(null);
+
     other.delete('a', new Options());
     expect(await other.queued()).toEqual([expect.stringContaining('a=; Path=/app; Domain=example.test; Max-Age=0')]);
   });
@@ -301,6 +343,7 @@ describe('cookie values and attributes that cannot be written', () => {
       },
     };
     const jar = new CookieJar(null);
+
     jar.set('a', 'x', options);
     expect(await jar.queued()).toEqual([expect.stringContaining('Path=/ok;')]);
   });
@@ -308,13 +351,17 @@ describe('cookie values and attributes that cannot be written', () => {
   it('delete() forwards the secure and sameSite options it was given', async () => {
     const jar = new CookieJar(null);
     const options = { path: '/', secure: true, sameSite: 'strict' as const };
+
     jar.set('__Host-token', 'v', options);
     jar.delete('__Host-token', options);
     const prefixed = { path: '/app', secure: true };
+
     jar.delete('__Secure-token', prefixed);
     const embedded = { path: '/', secure: true, sameSite: 'none' as const };
+
     jar.delete('embed', embedded);
     const [host, secure, embed] = await jar.queued();
+
     expect(host).toContain('Secure; SameSite=Strict');
     expect(secure).toContain('Path=/app');
     expect(embed).toContain('Secure; SameSite=None');
@@ -323,12 +370,16 @@ describe('cookie values and attributes that cannot be written', () => {
   it('refuses a path that is not a string and treats null as omitted', () => {
     const jar = new CookieJar(null);
     const tricky = { toString: () => '/; Domain=evil.test' } as unknown as string;
+
     expect(() => jar.set('a', 'x', { path: tricky })).toThrow(/the path must be a string/);
-    expect(serializeCookie('a', 'x', { path: null as unknown as string, secure: null as unknown as boolean })).toBe('a=x; Path=/; HttpOnly; SameSite=Lax');
+    expect(serializeCookie('a', 'x', { path: null as unknown as string, secure: null as unknown as boolean })).toBe(
+      'a=x; Path=/; HttpOnly; SameSite=Lax',
+    );
   });
 
   it('refuses a maxAge that cannot be written as digits', async () => {
     const jar = new CookieJar(null);
+
     expect(() => jar.set('a', 'x', { maxAge: 1e21 })).toThrow(/maxAge is not a span of time/);
     expect(() => jar.set('a', 'x', { maxAge: -1e21 })).toThrow(/maxAge is not a span of time/);
     expect(() => jar.set('a', 'x', { maxAge: Number.MAX_SAFE_INTEGER })).not.toThrow();
@@ -343,6 +394,7 @@ describe('cookie values and attributes that cannot be written', () => {
 
   it('still writes emoji values and ordinary attributes', async () => {
     const jar = new CookieJar(null);
+
     jar.set('a', '\u{1F600}', { path: '/app', domain: 'example.test' });
     expect(await jar.queued()).toEqual([expect.stringContaining('a=%F0%9F%98%80; Path=/app; Domain=example.test')]);
   });

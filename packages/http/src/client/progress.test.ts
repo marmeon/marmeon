@@ -6,10 +6,12 @@ describe('progress bar', () => {
   /** A navigator's event source, driven by hand. */
   function events() {
     const listeners = new Map<string, Set<(...args: never[]) => void>>();
+
     return {
       on: ((event: string, listener: (...args: never[]) => void) => {
         if (!listeners.has(event)) listeners.set(event, new Set());
         listeners.get(event)!.add(listener);
+
         return () => listeners.get(event)!.delete(listener);
       }) as never,
       emit: (event: string, ...args: unknown[]) => {
@@ -17,6 +19,7 @@ describe('progress bar', () => {
       },
     };
   }
+
   const bar = () => document.querySelector<HTMLElement>(`[${PROGRESS_ATTRIBUTE}]`);
   const visit = { url: '/b', method: 'get' };
 
@@ -53,6 +56,7 @@ describe('progress bar', () => {
   it('stays while any request runs (a cancelled one finishing does not end the newer one)', () => {
     const source = events();
     const stop = showProgress(source, { delayMs: 0 });
+
     source.emit('start', visit);
     source.emit('start', visit);
     vi.advanceTimersByTime(10);

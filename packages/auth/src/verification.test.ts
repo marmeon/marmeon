@@ -23,6 +23,7 @@ const ada = { id: 1, email: 'ada@example.com', email_verified_at: null };
 describe('EmailVerification', () => {
   it('links to the verify route, signed and expiring, with the hash of the address', () => {
     const link = new URL(verification.link(ada, { base: 'https://app.example' }));
+
     expect(link.pathname).toBe(`/email/verify/1/${emailHash('ada@example.com')}`);
     expect(link.searchParams.get('expires')).toMatch(/^\d+$/);
     expect(signer.hasValidSignature(link)).toBe(true);
@@ -32,6 +33,7 @@ describe('EmailVerification', () => {
     const expires = (options: { expiresIn?: { hours: number } }) =>
       Number(new URL(verification.link(ada, { base: 'https://app.example', ...options })).searchParams.get('expires'));
     const now = Math.floor(Date.now() / 1000);
+
     expect(expires({})).toBeGreaterThanOrEqual(now + 3600 - 1);
     expect(expires({})).toBeLessThanOrEqual(now + 3600 + 1);
     expect(expires({ expiresIn: { hours: 2 } })).toBeGreaterThanOrEqual(now + 7200 - 1);
@@ -39,6 +41,7 @@ describe('EmailVerification', () => {
 
   it('another user’s link or an old address does not match', () => {
     const params = { id: '1', hash: emailHash('ada@example.com') };
+
     expect(verification.matches(ada, params)).toBe(true);
     expect(verification.matches({ id: 2, email: 'alan@example.com' }, params)).toBe(false); // signed, but not yours
     expect(verification.matches({ id: 1, email: 'ada@new.example' }, params)).toBe(false); // the address changed since
@@ -57,23 +60,34 @@ describe('verified()', () => {
   it('lets verified users through, sends others to the notice (403 for JSON)', async () => {
     expect((await run({ email_verified_at: '2026-10-01T00:00:00.000Z' })).status).toBe(200);
     const away = await run({ email_verified_at: null });
+
     expect([away.status, away.headers.get('location')]).toEqual([302, '/email/verify']);
     expect((await run({ email_verified_at: null }, 'application/json')).status).toBe(403);
   });
 
-  it('still works when an app builds it by hand with the router alone, as the starter kit\'s wrapper does', async () => {
+  it("still works when an app builds it by hand with the router alone, as the starter kit's wrapper does", async () => {
     const byHand = new Verified(router);
-    const answer = await byHand.handle({ user: { ...ada, email_verified_at: '2026-10-01T00:00:00.000Z' }, expectsJson: () => true } as never, async () => new Response('ok'));
+    const answer = await byHand.handle(
+      { user: { ...ada, email_verified_at: '2026-10-01T00:00:00.000Z' }, expectsJson: () => true } as never,
+      async () => new Response('ok'),
+    );
+
     expect(answer.status).toBe(200);
   });
 
-  it('refuses a package guard\'s user even when built by hand without the stamp (A9), and the app\'s own user still passes', async () => {
+  it("refuses a package guard's user even when built by hand without the stamp (A9), and the app's own user still passes", async () => {
     const byHand = new Verified(router);
     const officer = { ...ada, email_verified_at: '2026-10-01T00:00:00.000Z' };
+
     markPackageUser(officer, 'office');
-    expect(() => byHand.handle({ user: officer, expectsJson: () => true } as never, async () => new Response('ok'))).toThrow(/A9.*'office'/);
+    expect(() => byHand.handle({ user: officer, expectsJson: () => true } as never, async () => new Response('ok'))).toThrow(
+      /A9.*'office'/,
+    );
     const appUser = { ...ada, email_verified_at: '2026-10-01T00:00:00.000Z' };
-    expect((await byHand.handle({ user: appUser, expectsJson: () => true } as never, async () => new Response('ok'))).status).toBe(200);
+
+    expect(
+      (await byHand.handle({ user: appUser, expectsJson: () => true } as never, async () => new Response('ok'))).status,
+    ).toBe(200);
   });
 
   it('names the headers that choose between the redirect and the 403 in Vary — on both', async () => {

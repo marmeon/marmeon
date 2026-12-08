@@ -12,9 +12,7 @@ export function SettingsLayout({ children }: LayoutProps) {
       <nav aria-label={t('settings.label')} className="settings-nav">
         <ul>
           <li>
-            <Link route="auth.security">
-              {t('settings.security')}
-            </Link>
+            <Link route="auth.security">{t('settings.security')}</Link>
           </li>
           <li>
             <Link route="auth.two-factor" activeMatch="auth.two-factor.*">

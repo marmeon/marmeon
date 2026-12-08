@@ -27,11 +27,7 @@ export function NoLayout() {
 NoLayout.layout = null satisfies PageLayout; // not even the app's default
 
 function TitledLayout({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section aria-label={title}>
-      {children}
-    </section>
-  );
+  return <section aria-label={title}>{children}</section>;
 }
 function WithoutChildren(_props: LayoutProps) {
   return null;
@@ -52,7 +48,8 @@ AlsoWrong.layout = ['AppLayout'] satisfies PageLayout;
 export const notAPage: PageComponent = Object.assign(() => null, { layout: 'AppLayout' });
 
 // The app's default: by page name, a layout, a list, or null.
-export const byName: DefaultLayout = (name) => (name.startsWith('auth/') ? [AppLayout, SettingsLayout] : name === 'system/errors/Error' ? null : AppLayout);
+export const byName: DefaultLayout = (name) =>
+  name.startsWith('auth/') ? [AppLayout, SettingsLayout] : name === 'system/errors/Error' ? null : AppLayout;
 export const ignoringChildren: DefaultLayout = () => WithoutChildren;
 // @ts-expect-error — a default layout is a component, not a name
 export const byString: DefaultLayout = () => 'AppLayout';

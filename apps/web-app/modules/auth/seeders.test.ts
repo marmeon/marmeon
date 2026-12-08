@@ -16,8 +16,12 @@ beforeEach(async () => {
 }, 30_000);
 afterEach(() => vi.unstubAllEnvs());
 
-const seed = () => app.make(DemoUsersSeeder).handle({ factory: (definition) => app.factory(definition), db: app.make(Connections).get() });
-const users = async () => (await app.make(Connections).get<any>().selectFrom('users').select('email').execute()).map((row: { email: string }) => row.email).sort();
+const seed = () =>
+  app.make(DemoUsersSeeder).handle({ factory: (definition) => app.factory(definition), db: app.make(Connections).get() });
+const users = async () =>
+  (await app.make(Connections).get<any>().selectFrom('users').select('email').execute())
+    .map((row: { email: string }) => row.email)
+    .sort();
 
 describe('DemoUsersSeeder', { timeout: 30_000 }, () => {
   it('creates the three people under NODE_ENV=test', async () => {

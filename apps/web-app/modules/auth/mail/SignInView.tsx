@@ -19,7 +19,9 @@ export function SignInView({ t, user, notice }: { t: Translator; user: User; not
   return (
     <Layout t={t} preview={t.get(`${key}.preview`)}>
       <MjmlText>{greeting(t, confirmedName(user))}</MjmlText>
-      <MjmlText>{t.get(`${key}.intro`)} {t.get(sessionsEnded ? `${key}.ended` : `${key}.not_ended`)}</MjmlText>
+      <MjmlText>
+        {t.get(`${key}.intro`)} {t.get(sessionsEnded ? `${key}.ended` : `${key}.not_ended`)}
+      </MjmlText>
       <MjmlText>{t.get(`${key}.details`, { at: when, from, with: using })}</MjmlText>
       <MjmlText>{t.get(sessionsEnded ? `${key}.outro` : `${key}.outro_not_ended`)}</MjmlText>
     </Layout>

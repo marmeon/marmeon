@@ -7,7 +7,8 @@ import { GUARD_OPTION, OperatorGuards } from './operator-guard.ts';
 import { assertSignInFinder, idOf } from './user.ts';
 
 /** Exact, trimmed lookup: an address typed in capitals finds nothing when the account stores it in lower case. */
-const noAccount = (identifier: string) => `No account has the identifier ${identifier}: the lookup is exact (only trimmed), so type it as it is stored, e.g. ${identifier.toLowerCase()}.`;
+const noAccount = (identifier: string) =>
+  `No account has the identifier ${identifier}: the lookup is exact (only trimmed), so type it as it is stored, e.g. ${identifier.toLowerCase()}.`;
 
 /**
  * `marmeon auth:reset-two-factor <identifier> --force [--guard=<name>]`: removes the authenticator, every passkey and every recovery code of an account
@@ -37,52 +38,83 @@ export class ResetTwoFactorCommand {
 
   async handle({ args, options, output }: CommandInput): Promise<number> {
     const identifier = args[0]?.trim();
+
     if (!identifier) {
       throw new CommandArgumentsError(`Usage: marmeon auth:reset-two-factor ${ResetTwoFactorCommand.usage}`);
     }
+
     // A second argument is most likely a guard's name typed without `--guard=`, which must not reset the app's account instead.
     if (args.length > 1) {
-      throw new CommandArgumentsError(`auth:reset-two-factor takes one identifier (got "${args.join(' ')}"). To act on a guard of a package, pass --guard=<name>.`);
+      throw new CommandArgumentsError(
+        `auth:reset-two-factor takes one identifier (got "${args.join(' ')}"). To act on a guard of a package, pass --guard=<name>.`,
+      );
     }
+
     const target = this.#guards.resolve(options.guard);
+
     if (!target.ok) {
       output.error(target.error.message);
+
       return 1;
     }
+
     const guard = target.value.context();
     const users = guard.users();
+
     assertSignInFinder(users);
     const found = await users.findForSignIn(identifier);
+
     if (!found) {
       output.error(noAccount(identifier));
+
       return 1;
     }
+
     const user = found.user;
     const id = idOf(user);
+
     if ((await guard.factors().factors(id)).length === 0) {
       output.success(`${identifier} has no second factor.`);
+
       return 0;
     }
+
     if (options.force !== true) {
-      output.error(`This removes the authenticator app, the passkeys and the recovery codes of ${identifier}; the password alone signs them in afterwards. Be sure it is the owner, then pass --force.`);
+      output.error(
+        `This removes the authenticator app, the passkeys and the recovery codes of ${identifier}; the password alone signs them in afterwards. Be sure it is the owner, then pass --force.`,
+      );
+
       return 1;
     }
+
     // Before the factors go: were it to fail, the factors stay and the operator can run the command again.
     // Ending first also matters for a factor still being set up: `confirm()` and `register()` check their session against the account when they store it, so they find it ended.
     if (!(await guard.accountSessions().end(id, { accessTokens: false })).ok) {
       output.error(`The account ${identifier} vanished while its sessions were ended.`);
+
       return 1;
     }
+
     await guard.factors().removeAll(id);
     // removeAll() dispatches nothing: the owner's mail and any audit log hear of the reset from this event. A package guard dispatches its own class: the app's listeners would act on the app's user of the same id.
     await dispatchForGuard(guard, guard.events(), new TwoFactorDisabled(user, 'operator'));
-    logQuietly(this.#logger, 'info', 'Removed the second factor of an account at the operator\'s request', target.value.name === undefined ? { userId: id } : { userId: id, guard: target.value.name });
+    logQuietly(
+      this.#logger,
+      'info',
+      "Removed the second factor of an account at the operator's request",
+      target.value.name === undefined ? { userId: id } : { userId: id, guard: target.value.name },
+    );
     // A sign-in or enrolment that was authorised before the sessions ended can still commit a factor after removeAll().
     if ((await guard.factors().factors(id)).length > 0) {
       output.error(`A second factor was enrolled for ${identifier} while the command ran. Run it again.`);
+
       return 1;
     }
-    output.success(`Removed the authenticator app, the passkeys and the recovery codes of ${identifier}, and ended its sessions.`);
+
+    output.success(
+      `Removed the authenticator app, the passkeys and the recovery codes of ${identifier}, and ended its sessions.`,
+    );
+
     return 0;
   }
 }

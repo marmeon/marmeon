@@ -16,6 +16,8 @@ export class ShowFeatureController extends Controller {
 
   /** The pages of this route in /sitemap.xml: one per feature, with the day it changed. */
   sitemap(): SitemapEntries<{ feature: string }> {
-    return this.#catalog.all().map((feature) => ({ params: { feature: feature.slug }, lastModified: new Date(feature.updatedAt) }));
+    return this.#catalog
+      .all()
+      .map((feature) => ({ params: { feature: feature.slug }, lastModified: new Date(feature.updatedAt) }));
   }
 }

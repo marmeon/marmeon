@@ -26,7 +26,8 @@ describe('secondFactorProvenWithin()', () => {
   });
 
   it('counts a missing, malformed or future time as not proven', () => {
-    for (const value of [undefined, null, 'now', String(NOW), Number.NaN, Infinity, NOW + 61, {}]) expect(secondFactorProvenWithin(session(value), 900, NOW, APP_GUARD_NAMES), String(value)).toBe(false);
+    for (const value of [undefined, null, 'now', String(NOW), Number.NaN, Infinity, NOW + 61, {}])
+      expect(secondFactorProvenWithin(session(value), 900, NOW, APP_GUARD_NAMES), String(value)).toBe(false);
   });
 
   it('counts a time up to a minute ahead of the clock, and not a second more', () => {
@@ -41,7 +42,9 @@ describe('secondFactorProvenWithin()', () => {
 
   it('reads the key of the guard it is asked for, and no other', () => {
     const office = guardNames('office');
-    const at = (key: string) => ({ started: true, get: (name: string) => (name === key ? NOW : undefined) }) as unknown as Session;
+    const at = (key: string) =>
+      ({ started: true, get: (name: string) => (name === key ? NOW : undefined) }) as unknown as Session;
+
     expect(secondFactorProvenWithin(at('_auth:office:two_factor_at'), 900, NOW, office)).toBe(true);
     expect(secondFactorProvenWithin(at('_auth:office:two_factor_at'), 900, NOW, APP_GUARD_NAMES), 'the app guard').toBe(false);
     expect(secondFactorProvenWithin(at('_auth_two_factor_at'), 900, NOW, office), 'the proof of the app guard').toBe(false);

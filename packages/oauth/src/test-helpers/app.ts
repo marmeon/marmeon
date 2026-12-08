@@ -6,7 +6,11 @@ import { defineOAuthProvider, type OAuthProviderDefinition, type OAuthProviderFa
 import { OAuthServiceProvider } from '../provider.ts';
 
 /** A provider class that brings the OAuth providers `brought` and lists their credentials, the way a package does. */
-export function providerBringing(name: string, brought: Readonly<Record<string, OAuthProviderFactory>>, credentials = Object.keys(brought)): ServiceProviderClass {
+export function providerBringing(
+  name: string,
+  brought: Readonly<Record<string, OAuthProviderFactory>>,
+  credentials = Object.keys(brought),
+): ServiceProviderClass {
   return {
     [name]: class {
       static config = credentials.map((entry) => oauthCredentials(entry));
@@ -30,6 +34,7 @@ export function definition(overrides: Partial<OAuthProviderDefinition> = {}): OA
 /** The environment that makes the provider `name` active: its client id and secret, and the `APP_URL` an active provider needs. */
 export function activeEnv(name: string): Record<string, string> {
   const prefix = `OAUTH_${name.replaceAll('-', '_').toUpperCase()}_`;
+
   return { APP_URL: 'https://app.example.com', [`${prefix}CLIENT_ID`]: 'client', [`${prefix}CLIENT_SECRET`]: 'secret' };
 }
 
@@ -37,7 +42,11 @@ export function activeEnv(name: string): Record<string, string> {
  * An app with the OAuth provider, the fake `HttpClient` and the `providers` given; `env` adds variables (a test app is `NODE_ENV=test`
  * unless `env` says another).
  */
-export function oauthApp(providers: readonly ServiceProviderClass[], env: Readonly<Record<string, string | undefined>> = {}, options: TestAppOptions = {}): Promise<TestApp> {
+export function oauthApp(
+  providers: readonly ServiceProviderClass[],
+  env: Readonly<Record<string, string | undefined>> = {},
+  options: TestAppOptions = {},
+): Promise<TestApp> {
   return createTestApp(
     { root: import.meta.dirname, discover: false, providers: [FetchServiceProvider, OAuthServiceProvider, ...providers] },
     { ...options, env: { LOG_LEVEL: 'silent', ...env } },

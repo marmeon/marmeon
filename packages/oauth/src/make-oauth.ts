@@ -39,10 +39,12 @@ export const NEEDED_FOR_TESTS = ['@marmeon/database', '@marmeon/testing', 'vites
 const isFramework = (name: string) => name === 'marmeon' || name.startsWith('@marmeon/');
 
 /** The names for `pnpm add -E`: a framework package in the version of the app (they must all be one), anything else as it is. */
-const exact = (names: readonly string[]) => names.map((name) => (isFramework(name) ? `${name}@<version of your app>` : name)).join(' ');
+const exact = (names: readonly string[]) =>
+  names.map((name) => (isFramework(name) ? `${name}@<version of your app>` : name)).join(' ');
 
 /** The names for `marmeon add`, which takes a framework package short (`@marmeon/redis` as `redis`). */
-const shortNames = (names: readonly string[]) => names.map((name) => (name.startsWith('@marmeon/') ? name.slice('@marmeon/'.length) : name)).join(' ');
+const shortNames = (names: readonly string[]) =>
+  names.map((name) => (name.startsWith('@marmeon/') ? name.slice('@marmeon/'.length) : name)).join(' ');
 
 /** The name of a migration without its timestamp and extension: what the migrator knows it by, whatever timestamp a copy carries. */
 const MIGRATION_FILE = /^\d{4}_\d{2}_\d{2}_\d{6}_([a-z][a-z0-9_]*)\.(?:ts|js|mts|mjs)$/;
@@ -64,67 +66,111 @@ export class MakeOAuthCommand {
   async handle(input: CommandInput): Promise<number> {
     const adapter = typeof input.options.adapter === 'string' ? input.options.adapter : 'react';
     const source = join(STUBS, adapter, 'modules', 'oauth');
+
     if (!/^[a-z]+$/.test(adapter) || !existsSync(source)) {
-      throw new CommandArgumentsError(`There are no oauth templates for the UI adapter "${adapter}". Known: ${readdirSync(STUBS).filter((name) => name !== 'migrations').join(', ')}.`);
+      throw new CommandArgumentsError(
+        `There are no oauth templates for the UI adapter "${adapter}". Known: ${readdirSync(STUBS)
+          .filter((name) => name !== 'migrations')
+          .join(', ')}.`,
+      );
     }
+
     const target = join(input.root, 'modules', 'oauth');
+
     if (existsSync(target) && input.options.force !== true) {
       input.output.error('modules/oauth already exists. It is yours now — pass --force to overwrite it with the templates.');
+
       return 1;
     }
+
     if (!existsSync(join(input.root, 'config', 'app.ts'))) {
       input.output.error('The templates need config/app.ts exporting AppConfig (APP_NAME, APP_URL) — the app skeleton has one.');
+
       return 1;
     }
 
     // No write goes through a link out of the project (a cloned repository can carry one): every path the command writes is checked
     // before the first write. They are the module's files, the one registration in bootstrap/app.ts and the manifest — nothing else of the app.
-    const written = [...(readdirSync(source, { recursive: true }) as string[]).map((file) => join(target, file)), join(input.root, 'bootstrap', 'app.ts'), join(input.root, STUB_MANIFEST)];
+    const written = [
+      ...(readdirSync(source, { recursive: true }) as string[]).map((file) => join(target, file)),
+      join(input.root, 'bootstrap', 'app.ts'),
+      join(input.root, STUB_MANIFEST),
+    ];
+
     for (const path of written) {
       const link = escapesRoot(input.root, path);
+
       if (link !== undefined) {
-        input.output.error(`${link.split(sep).join('/')} leads out of the project, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`);
+        input.output.error(
+          `${link.split(sep).join('/')} leads out of the project, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`,
+        );
+
         return 1;
       }
     }
+
     // `escapesRoot` refuses only a link that leaves the project. A link that stays inside it is refused as well: `cpSync` with `force` writes
     // through a link at its destination, so a link in the module (or at the two files it edits) would overwrite another file of the app.
     // Every directory between the project and a written file is checked too: a link at `bootstrap` would send the edit of app.ts elsewhere.
     const ancestors = new Set<string>();
+
     for (const path of written) {
-      for (let directory = join(path, '..'); directory !== input.root && relative(input.root, directory).startsWith('..') === false; directory = join(directory, '..')) ancestors.add(directory);
+      for (
+        let directory = join(path, '..');
+        directory !== input.root && relative(input.root, directory).startsWith('..') === false;
+        directory = join(directory, '..')
+      )
+        ancestors.add(directory);
     }
+
     for (const path of [...ancestors, target, ...written]) {
       if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
-        input.output.error(`${relative(input.root, path).split(sep).join('/')} is a link, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`);
+        input.output.error(
+          `${relative(input.root, path).split(sep).join('/')} is a link, and make:oauth would write through it. Replace the link with a real file or directory, then run marmeon make:oauth again. Nothing was written.`,
+        );
+
         return 1;
       }
     }
+
     // Read before anything is written: a manifest of a newer Marmeon is not ours to overwrite, and then the module is not either.
     const manifest = readStubManifest(input.root);
+
     if (!manifest.ok) {
       input.output.error(manifest.error.message);
+
       return 1;
     }
 
     cpSync(source, target, { recursive: true, force: true });
-    const copied = (readdirSync(source, { recursive: true, withFileTypes: true }))
+    const copied = readdirSync(source, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => relative(source, join(entry.parentPath, entry.name)).split(sep).join('/'))
       .sort();
+
     input.output.success(`Created modules/oauth (${copied.length} files)`);
     const set = `@marmeon/oauth:${adapter}/modules/oauth`;
-    removeLeftovers(input.root, 'oauth', manifest.value?.sets[set], copied.map((file) => `modules/oauth/${file}`), input.output);
-    const version = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+
+    removeLeftovers(
+      input.root,
+      'oauth',
+      manifest.value?.sets[set],
+      copied.map((file) => `modules/oauth/${file}`),
+      input.output,
+    );
+    const version = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string })
+      .version;
     const recorded = recordStubSet(input.root, set, {
       package: '@marmeon/oauth',
       version,
       files: copied.map((file) => ({ path: `modules/oauth/${file}`, stub: `stubs/${adapter}/modules/oauth/${file}` })),
     });
+
     if (recorded.ok) input.output.success(`Recorded the module's files in ${STUB_MANIFEST} (version ${version})`);
     else input.output.warn(recorded.error.message);
 
     const registered = register(join(input.root, 'bootstrap', 'app.ts'));
+
     if (registered.status === 'added') input.output.success('Registered the module in bootstrap/app.ts');
     else if (registered.status === 'manual') {
       if (registered.reason) input.output.warn(`Not registered — ${registered.reason}`);
@@ -141,31 +187,54 @@ export class MakeOAuthCommand {
     const devOnly = NEEDED.filter((name) => name in (lists.devDependencies ?? {}) && !(name in (lists.dependencies ?? {})));
     // The module's routes and views into bootstrap/routes.ts — a fresh process, as this one booted without the module.
     const typed = runtime.length === 0 && registered.status !== 'manual' && (await input.spawn('route:types')) === 0;
+
     input.output.line();
     // `marmeon add` publishes the migrations of a package that has some, which boots the app: the manual command stays for where `add` refuses or the app does not boot yet.
     // `@marmeon/oauth` can be among the missing: the command runs from the installed package, which the app's package.json need not list.
     const runtimeFramework = runtime.filter(isFramework);
     const runtimeOthers = runtime.filter((name) => !isFramework(name));
+
     // The other libraries first: `marmeon add` may boot the app, which needs them.
     if (runtimeOthers.length > 0) input.output.line(`Install its other libraries: pnpm add -E ${runtimeOthers.join(' ')}`);
     if (runtimeFramework.length > 0) {
-      input.output.line(`Install what the module uses: marmeon add ${shortNames(runtimeFramework)} (if marmeon add refuses or the app does not boot yet: pnpm add -E ${exact(runtimeFramework)}, then marmeon discover)`);
+      input.output.line(
+        `Install what the module uses: marmeon add ${shortNames(runtimeFramework)} (if marmeon add refuses or the app does not boot yet: pnpm add -E ${exact(runtimeFramework)}, then marmeon discover)`,
+      );
     }
+
     if (forTests.length > 0) input.output.line(`And what its tests use: pnpm add -E -D ${exact(forTests)}`);
-    if (devOnly.length > 0) input.output.line(`Production needs these as dependencies, not dev dependencies: pnpm add -E ${exact(devOnly)}`);
+    if (devOnly.length > 0)
+      input.output.line(`Production needs these as dependencies, not dev dependencies: pnpm add -E ${exact(devOnly)}`);
     // The module's mail is a TSX view: the server compiles it with oxc-transform, `marmeon build` ahead of time. Not a framework package, so no exact version.
-    if (!('oxc-transform' in installed(input.root))) input.output.line('And what compiles its mail view: pnpm add -D oxc-transform');
-    if (!typed) input.output.line('Then: marmeon route:types — it writes the routes and views of the module into bootstrap/routes.ts.');
-    input.output.line('Then: marmeon make:social-accounts-table. It copies the migration of the social_accounts table that the installed package ships into modules/system/migrations.');
+    if (!('oxc-transform' in installed(input.root)))
+      input.output.line('And what compiles its mail view: pnpm add -D oxc-transform');
+    if (!typed)
+      input.output.line('Then: marmeon route:types — it writes the routes and views of the module into bootstrap/routes.ts.');
+    input.output.line(
+      'Then: marmeon make:social-accounts-table. It copies the migration of the social_accounts table that the installed package ships into modules/system/migrations.',
+    );
     input.output.line('A fresh marmeon add oauth copied it already, and the command then skips it.');
     input.output.line('Then: marmeon migrate.');
     this.#passwordMigration(input, adapter);
-    input.output.line('Place the buttons on your sign-in page with <Island route="oauth.sign-in" /> (a view of the module that owns that page): https://marmeon.com/docs/oauth#placing-the-components');
-    input.output.line('Place the connected accounts on a page of your own with <Island route="oauth.accounts" />, and the buttons that confirm with a provider on your confirmation page with <Island route="oauth.confirm-options" />: https://marmeon.com/docs/oauth#placing-the-components');
-    input.output.line('Set the variables of each provider in .env, for GitHub: OAUTH_GITHUB_CLIENT_ID and OAUTH_GITHUB_CLIENT_SECRET, and APP_URL. The provider is sent back to APP_URL/auth/<provider>/callback — register that address with it.');
-    input.output.line('modules/oauth/targets.ts (your route names) and modules/oauth/SocialUsers.ts (your users table and UserRepository) hold what the module assumes about your app: change them if yours differ.');
-    input.output.line('Its notes to the owners of an address and of a linked account go through the queue, on its "mail" queue: a jobs table (marmeon make:queue-table, once) and a worker (marmeon dev starts one; in production: marmeon queue:work).');
-    input.output.line(`Tests: ${['sign-in.test.ts', 'connected-accounts.test.ts', 'confirm.test.ts'].map((file) => relative(input.root, join(target, file))).join(', ')}`);
+    input.output.line(
+      'Place the buttons on your sign-in page with <Island route="oauth.sign-in" /> (a view of the module that owns that page): https://marmeon.com/docs/oauth#placing-the-components',
+    );
+    input.output.line(
+      'Place the connected accounts on a page of your own with <Island route="oauth.accounts" />, and the buttons that confirm with a provider on your confirmation page with <Island route="oauth.confirm-options" />: https://marmeon.com/docs/oauth#placing-the-components',
+    );
+    input.output.line(
+      'Set the variables of each provider in .env, for GitHub: OAUTH_GITHUB_CLIENT_ID and OAUTH_GITHUB_CLIENT_SECRET, and APP_URL. The provider is sent back to APP_URL/auth/<provider>/callback — register that address with it.',
+    );
+    input.output.line(
+      'modules/oauth/targets.ts (your route names) and modules/oauth/SocialUsers.ts (your users table and UserRepository) hold what the module assumes about your app: change them if yours differ.',
+    );
+    input.output.line(
+      'Its notes to the owners of an address and of a linked account go through the queue, on its "mail" queue: a jobs table (marmeon make:queue-table, once) and a worker (marmeon dev starts one; in production: marmeon queue:work).',
+    );
+    input.output.line(
+      `Tests: ${['sign-in.test.ts', 'connected-accounts.test.ts', 'confirm.test.ts'].map((file) => relative(input.root, join(target, file))).join(', ')}`,
+    );
+
     return 0;
   }
 
@@ -175,21 +244,38 @@ export class MakeOAuthCommand {
    */
   #passwordMigration(input: CommandInput, adapter: string): void {
     const modules = join(input.root, 'modules');
-    const has = (readdirSync(modules, { withFileTypes: true }).filter((entry) => entry.isDirectory())).some((entry) => {
-      const migrations = join(modules, entry.name, 'migrations');
-      const stat = lstatSync(migrations, { throwIfNoEntry: false });
-      return stat?.isDirectory() === true && readdirSync(migrations).some((file) => MIGRATION_FILE.exec(file)?.[1] === PASSWORD_OPTIONAL);
-    });
+    const has = readdirSync(modules, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .some((entry) => {
+        const migrations = join(modules, entry.name, 'migrations');
+        const stat = lstatSync(migrations, { throwIfNoEntry: false });
+
+        return (
+          stat?.isDirectory() === true &&
+          readdirSync(migrations).some((file) => MIGRATION_FILE.exec(file)?.[1] === PASSWORD_OPTIONAL)
+        );
+      });
+
     if (has) return;
     const templates = join(AUTH_STUBS, adapter, 'modules', 'auth', 'migrations');
-    const template = existsSync(templates) ? readdirSync(templates).find((file) => MIGRATION_FILE.exec(file)?.[1] === PASSWORD_OPTIONAL) : undefined;
+    const template = existsSync(templates)
+      ? readdirSync(templates).find((file) => MIGRATION_FILE.exec(file)?.[1] === PASSWORD_OPTIONAL)
+      : undefined;
+
     if (template === undefined) {
-      input.output.warn(`No module has the migration ${PASSWORD_OPTIONAL} (users.password must be allowed to be empty), and this version of @marmeon/auth ships no template of it.`);
+      input.output.warn(
+        `No module has the migration ${PASSWORD_OPTIONAL} (users.password must be allowed to be empty), and this version of @marmeon/auth ships no template of it.`,
+      );
+
       return;
     }
+
     const path = join(templates, template);
     const shown = relative(input.root, path);
-    input.output.line(`Accounts made with a provider have no password: copy ${shown.startsWith('..') || isAbsolute(shown) ? path : shown} into the migrations of the module that owns users — it is not written for you.`);
+
+    input.output.line(
+      `Accounts made with a provider have no password: copy ${shown.startsWith('..') || isAbsolute(shown) ? path : shown} into the migrations of the module that owns users — it is not written for you.`,
+    );
   }
 }
 
@@ -198,12 +284,17 @@ function register(file: string): { status: 'added' | 'present' } | { status: 'ma
   if (!existsSync(file)) return { status: 'manual' };
   // The one edit outside modules/oauth: the app must list a module to run it. Nothing else of the app is touched — not the sign-in page, not the
   // settings page — because where the buttons go is the app's decision; the module offers an island and the app places it.
-  const edited = editDefinitionFile(file, {
-    define: { name: 'defineApplication', from: '@marmeon/core' },
-    key: 'modules',
-    add: { element: (names) => names.oauth!, position: 'last' },
-    imports: [{ name: 'oauth', from: '#modules/oauth', kind: 'default' }],
-  }, 'bootstrap/app.ts');
+  const edited = editDefinitionFile(
+    file,
+    {
+      define: { name: 'defineApplication', from: '@marmeon/core' },
+      key: 'modules',
+      add: { element: (names) => names.oauth!, position: 'last' },
+      imports: [{ name: 'oauth', from: '#modules/oauth', kind: 'default' }],
+    },
+    'bootstrap/app.ts',
+  );
+
   // An import alone is no proof that the module is in `modules` (`modules: appModules`, an unused import): only the editor's own answer counts.
   return edited.status === 'manual' ? { status: 'manual', reason: edited.reason } : { status: edited.status };
 }
@@ -211,17 +302,24 @@ function register(file: string): { status: 'added' | 'present' } | { status: 'ma
 function missingDependencies(root: string): string[] {
   if (!existsSync(join(root, 'package.json'))) return [...NEEDED, ...NEEDED_FOR_TESTS];
   const have = installed(root);
+
   return [...NEEDED, ...NEEDED_FOR_TESTS].filter((name) => !(name in have));
 }
 
 /** The app's dependencies and dev dependencies (none without a package.json). */
 function installed(root: string): Record<string, string> {
   const pkg = dependencyLists(root);
+
   return { ...pkg.dependencies, ...pkg.devDependencies };
 }
 
 function dependencyLists(root: string): { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } {
   const file = join(root, 'package.json');
+
   if (!existsSync(file)) return {};
-  return JSON.parse(readFileSync(file, 'utf8')) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+
+  return JSON.parse(readFileSync(file, 'utf8')) as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+  };
 }

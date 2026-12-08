@@ -32,7 +32,9 @@ async function signInRemembered(env: Record<string, string>) {
   app = await createTestApp(application, { database: 'refresh', env });
   const ada = await app.factory(UserFactory).create();
   const page = setCookies(await app.get('/login').assertOk());
-  const login = setCookies(await app.post('/login', { form: { email: ada.email, password: 'password', remember: 'on' } }).assertAuthenticated(ada));
+  const login = setCookies(
+    await app.post('/login', { form: { email: ada.email, password: 'password', remember: 'on' } }).assertAuthenticated(ada),
+  );
   return { ...page, ...login };
 }
 
@@ -46,14 +48,17 @@ describe('Secure cookies', () => {
   });
 
   it('APP_URL=http://… — without Secure; SESSION_SECURE_COOKIE decides itself either way', async () => {
-    for (const name of Object.values(await signInRemembered({ APP_URL: 'http://localhost' }))) expect(name).not.toContain('Secure');
+    for (const name of Object.values(await signInRemembered({ APP_URL: 'http://localhost' })))
+      expect(name).not.toContain('Secure');
     await app!.close();
-    for (const name of Object.values(await signInRemembered({ APP_URL: 'http://localhost', SESSION_SECURE_COOKIE: 'true' }))) expect(name).toContain('; Secure');
+    for (const name of Object.values(await signInRemembered({ APP_URL: 'http://localhost', SESSION_SECURE_COOKIE: 'true' })))
+      expect(name).toContain('; Secure');
     await app!.close();
-    for (const name of Object.values(await signInRemembered({ APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' }))) expect(name).not.toContain('Secure');
+    for (const name of Object.values(await signInRemembered({ APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' })))
+      expect(name).not.toContain('Secure');
   });
 
-  it('a cookie the session does not set itself follows too: the reset link\'s', async () => {
+  it("a cookie the session does not set itself follows too: the reset link's", async () => {
     app = await createTestApp(application, { database: 'refresh', env: { APP_URL: 'https://example.com' } });
     const reset = setCookies(await app.get('/reset-password?token=abc&email=ada%40example.com').assertRedirect());
     expect(reset.password_reset).toMatch(/; Path=\/reset-password; .*Secure/);
@@ -73,7 +78,10 @@ describe('Secure cookies', () => {
   });
 
   it('without Secure no cookie carries __Host- — over plain HTTP (development) the names are the bare ones', async () => {
-    for (const env of [{ APP_URL: 'http://localhost' } as Record<string, string>, { APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' }]) {
+    for (const env of [
+      { APP_URL: 'http://localhost' } as Record<string, string>,
+      { APP_URL: 'https://example.com', SESSION_SECURE_COOKIE: 'false' },
+    ]) {
       const cookies = await signInRemembered(env);
       expect(Object.keys(cookies).filter((name) => name.startsWith('__Host-'))).toEqual([]);
       expect(cookies).toHaveProperty('marmeon_session');
@@ -95,7 +103,9 @@ describe('Secure cookies', () => {
     app = await createTestApp(application, { database: 'refresh', env: { APP_URL: 'https://example.com' } });
     const ada = await app.factory(UserFactory).create();
     const bob = await app.factory(UserFactory).create();
-    const remembered = await app.post('/login', { form: { email: ada.email, password: 'password', remember: 'on' } }).assertAuthenticated(ada);
+    const remembered = await app
+      .post('/login', { form: { email: ada.email, password: 'password', remember: 'on' } })
+      .assertAuthenticated(ada);
     const adas = remembered.cookie(names().remember)!;
     expect(adas).toBeDefined();
     await app.withCookie(names().remember, adas).get('/users/me').assertAuthenticated(ada); // the genuine one still works
@@ -103,17 +113,31 @@ describe('Secure cookies', () => {
       await app.withCookie(planted, adas).get('/users/me').assertRedirect('/login');
     }
     const bobs = await app.post('/login', { form: { email: bob.email, password: 'password' } }).assertAuthenticated(bob);
-    await app.withCookie(names().session, bobs.cookie(names().session)!).withCookie('marmeon_remember', adas).get('/users/me').assertAuthenticated(bob);
+    await app
+      .withCookie(names().session, bobs.cookie(names().session)!)
+      .withCookie('marmeon_remember', adas)
+      .get('/users/me')
+      .assertAuthenticated(bob);
   });
 
   it('refuses a cookie name that brings its own __Host- or __Secure- prefix, in any case', async () => {
-    for (const env of [{ SESSION_COOKIE: '__Host-mine' }, { SESSION_COOKIE: '__secure-mine' }, { AUTH_REMEMBER_COOKIE: '__HOST-mine' }, { AUTH_REMEMBER_COOKIE: '__Secure-mine' }]) {
-      await expect(createTestApp(application, { database: 'refresh', env: { APP_URL: 'https://example.com', ...env } })).rejects.toThrow(/__Host-/);
+    for (const env of [
+      { SESSION_COOKIE: '__Host-mine' },
+      { SESSION_COOKIE: '__secure-mine' },
+      { AUTH_REMEMBER_COOKIE: '__HOST-mine' },
+      { AUTH_REMEMBER_COOKIE: '__Secure-mine' },
+    ]) {
+      await expect(
+        createTestApp(application, { database: 'refresh', env: { APP_URL: 'https://example.com', ...env } }),
+      ).rejects.toThrow(/__Host-/);
     }
   });
 
-  it('masks the names of both cookies in the log, also a remember-me name of the app\'s own', async () => {
-    app = await createTestApp(application, { database: 'refresh', env: { APP_URL: 'https://example.com', AUTH_REMEMBER_COOKIE: 'keep_me' } });
+  it("masks the names of both cookies in the log, also a remember-me name of the app's own", async () => {
+    app = await createTestApp(application, {
+      database: 'refresh',
+      env: { APP_URL: 'https://example.com', AUTH_REMEMBER_COOKIE: 'keep_me' },
+    });
     const redactor = app.container.make(Redactor);
     expect(names()).toEqual({ session: '__Host-marmeon_session', remember: '__Host-keep_me' });
     expect(redactor.isSensitive(names().session)).toBe(true);
@@ -123,7 +147,9 @@ describe('Secure cookies', () => {
   it('never reads the old remember-me cookie name, Secure or not', async () => {
     app = await createTestApp(application, { database: 'refresh' });
     const ada = await app.factory(UserFactory).create();
-    const remembered = await app.post('/login', { form: { email: ada.email, password: 'password', remember: 'on' } }).assertAuthenticated(ada);
+    const remembered = await app
+      .post('/login', { form: { email: ada.email, password: 'password', remember: 'on' } })
+      .assertAuthenticated(ada);
     await app.withCookie('remember_web', remembered.cookie(names().remember)!).get('/users/me').assertRedirect('/login');
   });
 });

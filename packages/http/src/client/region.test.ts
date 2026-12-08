@@ -1,4 +1,14 @@
-import { LOCATION_HEADER, PAGE_HEADER, PARTIAL_COMPONENT_HEADER, PARTIAL_DATA_HEADER, REGION_HEADER, REGION_STATUS_HEADER, VERSION_HEADER, type RegionObject, PROTOCOL_VERSION } from '../protocol.ts';
+import {
+  LOCATION_HEADER,
+  PAGE_HEADER,
+  PARTIAL_COMPONENT_HEADER,
+  PARTIAL_DATA_HEADER,
+  REGION_HEADER,
+  REGION_STATUS_HEADER,
+  VERSION_HEADER,
+  type RegionObject,
+  PROTOCOL_VERSION,
+} from '../protocol.ts';
 import { describe, expect, it } from 'vitest';
 import { regionId, regionInitial } from './region.ts';
 import { boot, FakeWindow, keptRegions, ORIGIN, page, pageResponse, settle } from './test-window.ts';
@@ -14,14 +24,18 @@ const island = (url: string, props: Record<string, unknown> = {}, extra: Partial
 });
 
 const islandResponse = (body: RegionObject) =>
-  new Response(JSON.stringify(body), { headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', 'content-type': 'application/json' } });
+  new Response(JSON.stringify(body), {
+    headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', 'content-type': 'application/json' },
+  });
 
-const outcome = (status: 'unauthorized' | 'forbidden') => new Response(null, { status: 204, headers: { [REGION_STATUS_HEADER]: status } });
+const outcome = (status: 'unauthorized' | 'forbidden') =>
+  new Response(null, { status: 204, headers: { [REGION_STATUS_HEADER]: status } });
 
 /** A response that resolves when `release()` is called — to hold a request under way. */
 function held() {
   let release!: (response: Response) => void;
   const response = new Promise<Response>((resolve) => (release = resolve));
+
   return { response, release };
 }
 
@@ -31,41 +45,61 @@ describe('Region — islands in the client core', () => {
   it('loads an island with the page headers, x-marmeon-region and the asset version — never following a redirect', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     let init: RequestInit | undefined;
+
     win.handler = (url, given) => {
       init = given;
+
       return islandResponse(island(new URL(url).pathname + new URL(url).search, { entries: ['ada'] }));
     };
+
     const { navigator } = boot(win, { ...page('/dashboard', {}, 'dashboard/Show'), version: 'v1' });
     const region = navigator.use(islands).region('/dashboard/islands/sign-ins?limit=5');
+
     expect(region.snapshot.status).toBe('loading');
     await region.load();
 
-    expect(region.snapshot).toMatchObject({ status: 'ready', pending: false, region: { component: 'dashboard/RecentSignIns', props: { entries: ['ada'] } } });
+    expect(region.snapshot).toMatchObject({
+      status: 'ready',
+      pending: false,
+      region: { component: 'dashboard/RecentSignIns', props: { entries: ['ada'] } },
+    });
     expect(islandRequests(win)).toEqual([
-      { url: `${ORIGIN}/dashboard/islands/sign-ins?limit=5`, method: 'GET', headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', [VERSION_HEADER]: 'v1' } },
+      {
+        url: `${ORIGIN}/dashboard/islands/sign-ins?limit=5`,
+        method: 'GET',
+        headers: { [PAGE_HEADER]: PROTOCOL_VERSION, [REGION_HEADER]: 'island', [VERSION_HEADER]: 'v1' },
+      },
     ]);
     expect(init?.redirect).toBe('manual');
   });
 
   it('reads an island only from an answer that speaks this protocol version', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
     win.handler = (url) =>
       new Response(JSON.stringify(island(new URL(url).pathname)), {
-        headers: { [PAGE_HEADER]: url.includes('foreign') ? '2' : PROTOCOL_VERSION, [REGION_HEADER]: 'island', 'content-type': 'application/json' },
+        headers: {
+          [PAGE_HEADER]: url.includes('foreign') ? '2' : PROTOCOL_VERSION,
+          [REGION_HEADER]: 'island',
+          'content-type': 'application/json',
+        },
       });
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const foreign = navigator.use(islands).region('/dashboard/islands/foreign');
     const own = navigator.use(islands).region('/dashboard/islands/own');
+
     await Promise.all([foreign.load(), own.load()]);
     expect([foreign.snapshot.status, own.snapshot.status]).toEqual(['exception', 'ready']);
   });
 
   it('two identical islands share one request (and one state)', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
     win.handler = (url) => islandResponse(island(new URL(url).pathname + new URL(url).search));
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const one = navigator.use(islands).region('/dashboard/islands/sign-ins?limit=5&range=7d');
     const two = navigator.use(islands).region('/dashboard/islands/sign-ins?range=7d&limit=5'); // the same island, the query in another order
+
     await Promise.all([one.load(), two.load()]);
     expect(two).toBe(one);
     expect(islandRequests(win)).toHaveLength(1);
@@ -75,10 +109,12 @@ describe('Region — islands in the client core', () => {
   it('islands load in parallel — a slow one blocks nobody', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     const slow = held();
+
     win.handler = (url) => (url.includes('members') ? slow.response : islandResponse(island(new URL(url).pathname)));
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const members = navigator.use(islands).region('/dashboard/islands/members');
     const signIns = navigator.use(islands).region('/dashboard/islands/sign-ins');
+
     void members.load();
     await signIns.load();
     expect(islandRequests(win)).toHaveLength(2);
@@ -90,9 +126,13 @@ describe('Region — islands in the client core', () => {
 
   it('Back shows the islands of the entry from memory — no request, and none of their props in history.state', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
     win.handler = (url) =>
-      url.includes('/islands/') ? islandResponse(island(new URL(url).pathname, { secret: 'only-in-memory' })) : pageResponse(page('/people', {}, 'user-profile/People'));
+      url.includes('/islands/')
+        ? islandResponse(island(new URL(url).pathname, { secret: 'only-in-memory' }))
+        : pageResponse(page('/people', {}, 'user-profile/People'));
     const { navigator, owner } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
+
     await navigator.use(islands).region('/dashboard/islands/sign-ins').load();
     await navigator.visit('/people');
     const requests = win.requests.length;
@@ -101,6 +141,7 @@ describe('Region — islands in the client core', () => {
     await settle();
     // What the adapter does for the page it renders again: the island of its entry — ready, from memory.
     const again = navigator.use(islands).region('/dashboard/islands/sign-ins', { owner: owner() });
+
     expect(again.snapshot).toMatchObject({ status: 'ready', region: { props: { secret: 'only-in-memory' } } });
     await again.load();
     expect(win.requests.length).toBe(requests);
@@ -111,14 +152,18 @@ describe('Region — islands in the client core', () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     const slow = held();
     let aborted = false;
+
     win.handler = (url, init) => {
       if (!url.includes('/islands/')) return pageResponse(page('/people', {}, 'user-profile/People'));
       init.signal?.addEventListener('abort', () => (aborted = true));
+
       return slow.response;
     };
+
     const { navigator, owner } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const first = owner();
     const region = navigator.use(islands).region('/dashboard/islands/sign-ins');
+
     void region.load();
     await navigator.visit('/people');
     expect(aborted).toBe(true);
@@ -142,14 +187,18 @@ describe('Region — islands in the client core', () => {
       '/i/401': () => Response.json({ message: 'Unauthenticated.' }, { status: 401 }),
       '/i/403': () => Response.json({ message: 'This action is unauthorized.' }, { status: 403 }),
     };
+
     win.handler = (url) => answers[new URL(url).pathname]!();
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const statuses: Record<string, string> = {};
+
     for (const path of Object.keys(answers)) {
       const region = navigator.use(islands).region(path);
+
       await region.load();
       statuses[path] = region.snapshot.status;
     }
+
     expect(statuses).toEqual({
       '/i/unauthorized': 'unauthorized',
       '/i/forbidden': 'forbidden',
@@ -165,13 +214,18 @@ describe('Region — islands in the client core', () => {
 
   it('a 5xx of one island is that island’s failure — the page and the other islands stay', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
     win.handler = (url) =>
-      url.includes('broken') ? Response.json({ message: 'Database down' }, { status: 500, headers: { [REGION_STATUS_HEADER]: 'exception' } }) : islandResponse(island(new URL(url).pathname));
+      url.includes('broken')
+        ? Response.json({ message: 'Database down' }, { status: 500, headers: { [REGION_STATUS_HEADER]: 'exception' } })
+        : islandResponse(island(new URL(url).pathname));
     const { navigator } = boot(win, page('/dashboard', { stays: true }, 'dashboard/Show'));
     const exceptions: unknown[] = [];
+
     navigator.on('exception', (exception) => exceptions.push(exception));
     const broken = navigator.use(islands).region('/islands/broken');
     const fine = navigator.use(islands).region('/islands/fine');
+
     await Promise.all([broken.load(), fine.load()]);
     expect(broken.snapshot).toMatchObject({ status: 'exception', failure: { status: 500, message: 'Database down' } });
     expect(fine.snapshot.status).toBe('ready');
@@ -184,12 +238,16 @@ describe('Region — islands in the client core', () => {
   it('a failed reload keeps what the island shows; offline is a failure without a status', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     let offline = false;
+
     win.handler = (url) => {
       if (offline) throw new TypeError('Failed to fetch');
+
       return islandResponse(island(new URL(url).pathname, { n: 1 }));
     };
+
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const region = navigator.use(islands).region('/islands/activity');
+
     await region.load();
     offline = true;
     await region.reload();
@@ -199,9 +257,12 @@ describe('Region — islands in the client core', () => {
   it('signed out elsewhere: a reload answered `unauthorized` takes away what the island showed — from the screen and from memory', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     let signedOut = false;
-    win.handler = (url) => (signedOut ? outcome('unauthorized') : islandResponse(island(new URL(url).pathname, { private: true })));
+
+    win.handler = (url) =>
+      signedOut ? outcome('unauthorized') : islandResponse(island(new URL(url).pathname, { private: true }));
     const { navigator, owner } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const region = navigator.use(islands).region('/islands/activity');
+
     await region.load();
     signedOut = true;
     await region.reload();
@@ -211,9 +272,12 @@ describe('Region — islands in the client core', () => {
 
   it('a region status it does not know is an exception — nothing more than an error is shown', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
-    win.handler = () => Response.json({ message: 'Later' }, { status: 500, headers: { [REGION_STATUS_HEADER]: 'a-status-of-a-later-release' } });
+
+    win.handler = () =>
+      Response.json({ message: 'Later' }, { status: 500, headers: { [REGION_STATUS_HEADER]: 'a-status-of-a-later-release' } });
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const region = navigator.use(islands).region('/islands/one');
+
     await region.load();
     expect(region.snapshot.status).toBe('exception');
   });
@@ -221,12 +285,17 @@ describe('Region — islands in the client core', () => {
   it('a 409 (a new build) loads the whole page again — and drops every island kept in memory', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     let deployed = false;
+
     win.handler = (url) =>
-      deployed ? new Response(null, { status: 409, headers: { [LOCATION_HEADER]: url } }) : islandResponse(island(new URL(url).pathname));
+      deployed
+        ? new Response(null, { status: 409, headers: { [LOCATION_HEADER]: url } })
+        : islandResponse(island(new URL(url).pathname));
     const { navigator, owner } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
+
     await navigator.use(islands).region('/islands/one').load();
     deployed = true;
     const two = navigator.use(islands).region('/islands/two');
+
     await two.load();
     // The page reloads — not the island's URL (the location header): an island has no page of its own.
     expect(win.loads).toEqual(['reload']);
@@ -239,13 +308,17 @@ describe('Region — islands in the client core', () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     const slow = held();
     let aborted = false;
+
     win.handler = (url, init) => {
       if (url.endsWith('/logout')) return new Response(null, { status: 409, headers: { [LOCATION_HEADER]: '/login' } });
       init.signal?.addEventListener('abort', () => (aborted = true));
+
       return slow.response;
     };
+
     const { navigator, owner } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const region = navigator.use(islands).region('/islands/activity');
+
     void region.load();
     await navigator.visit('/logout', { method: 'post' });
     expect(aborted).toBe(true);
@@ -259,15 +332,23 @@ describe('Region — islands in the client core', () => {
 
   it('reload({ query }) loads only that island with the new query — defaults left out of its URL, merged lists started over', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
     win.handler = (url) => {
       const { pathname, search, searchParams } = new URL(url);
       const range = searchParams.get('range') ?? '30d';
+
       return islandResponse(
-        island(pathname + search, { entries: [range] }, { query: Object.fromEntries(searchParams), queryDefaults: { range: '30d', limit: 5 }, mergeProps: ['entries'] }),
+        island(
+          pathname + search,
+          { entries: [range] },
+          { query: Object.fromEntries(searchParams), queryDefaults: { range: '30d', limit: 5 }, mergeProps: ['entries'] },
+        ),
       );
     };
+
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const region = navigator.use(islands).region('/islands/sign-ins');
+
     await region.load();
     expect(region.query).toEqual({ range: '30d', limit: 5 });
 
@@ -291,29 +372,40 @@ describe('Region — islands in the client core', () => {
 
   it('back on the entry, the island shows the query it was reloaded with — not the one it was embedded with', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
     win.handler = (url) => {
       if (!url.includes('/islands/')) return pageResponse(page('/people', {}, 'user-profile/People'));
       const { pathname, search, searchParams } = new URL(url);
-      return islandResponse(island(pathname + search, {}, { query: Object.fromEntries(searchParams), queryDefaults: { range: '30d' } }));
+
+      return islandResponse(
+        island(pathname + search, {}, { query: Object.fromEntries(searchParams), queryDefaults: { range: '30d' } }),
+      );
     };
+
     const { navigator, owner } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const region = navigator.use(islands).region('/islands/sign-ins?limit=5');
+
     await region.load();
     await region.reload({ query: { range: 'all' } });
     await navigator.visit('/people');
     win.back();
     await settle();
     const again = navigator.use(islands).region('/islands/sign-ins?limit=5', { owner: owner() });
+
     expect(again.query).toMatchObject({ range: 'all', limit: '5' });
     expect(regionId(again.url)).toBe('/islands/sign-ins?limit=5&range=all');
   });
 
   it('a partial reload of the page keeps its islands — no request; a pushed one of the same page takes a copy', async () => {
     const win = new FakeWindow(`${ORIGIN}/people`);
+
     win.handler = (url) =>
-      url.includes('/islands/') ? islandResponse(island(new URL(url).pathname)) : pageResponse(page(new URL(url).pathname + new URL(url).search, { people: [] }, 'user-profile/People'));
+      url.includes('/islands/')
+        ? islandResponse(island(new URL(url).pathname))
+        : pageResponse(page(new URL(url).pathname + new URL(url).search, { people: [] }, 'user-profile/People'));
     const { navigator, owners, owner } = boot(win, page('/people', { people: [] }, 'user-profile/People'));
     const first = owner();
+
     await navigator.use(islands).region('/islands/sign-ins').load();
     // Typing a filter: a partial reload replacing the entry, state kept → the same owner.
     await navigator.visit('/people?q=a', { only: ['people'], replace: true, preserveState: true });
@@ -330,25 +422,35 @@ describe('Region — islands in the client core', () => {
 
   it('loads the deferred props of an island and merges them in', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
+
     win.handler = (url, init) => {
       const partial = (init.headers as Record<string, string>)[PARTIAL_DATA_HEADER];
+
       return partial
         ? islandResponse(island('/islands/activity', { history: ['joined'] }))
         : islandResponse(island('/islands/activity', { now: 'now' }, { deferredProps: { default: ['history'] } }));
     };
+
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
     const region = navigator.use(islands).region('/islands/activity');
+
     await region.load();
     await settle();
     expect(region.snapshot.region).toMatchObject({ props: { now: 'now', history: ['joined'] } });
     expect(region.snapshot.region?.deferredProps).toBeUndefined();
-    expect(islandRequests(win).at(-1)?.headers).toMatchObject({ [PARTIAL_COMPONENT_HEADER]: 'dashboard/RecentSignIns', [PARTIAL_DATA_HEADER]: 'history' });
+    expect(islandRequests(win).at(-1)?.headers).toMatchObject({
+      [PARTIAL_COMPONENT_HEADER]: 'dashboard/RecentSignIns',
+      [PARTIAL_DATA_HEADER]: 'history',
+    });
   });
 
   it('starts ready with a region object the server already sent (streamed with the page) — no request', async () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     const { navigator, owner } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
-    const region = navigator.use(islands).region('/islands/sign-ins', { initial: island('/islands/sign-ins', { streamed: true }) });
+    const region = navigator
+      .use(islands)
+      .region('/islands/sign-ins', { initial: island('/islands/sign-ins', { streamed: true }) });
+
     await region.load();
     expect(region.snapshot).toMatchObject({ status: 'ready', region: { props: { streamed: true } } });
     expect(keptRegions(navigator, owner()).has('/islands/sign-ins')).toBe(true);
@@ -357,8 +459,10 @@ describe('Region — islands in the client core', () => {
 
   it('a prefetch of a page loads no island (the server does not know them)', async () => {
     const win = new FakeWindow(`${ORIGIN}/people`);
+
     win.handler = () => pageResponse(page('/dashboard', {}, 'dashboard/Show'));
     const { navigator } = boot(win, page('/people', {}, 'user-profile/People'));
+
     await navigator.use(prefetch).prefetch('/dashboard');
     expect(win.requests).toHaveLength(1);
     expect(islandRequests(win)).toEqual([]);
@@ -367,6 +471,7 @@ describe('Region — islands in the client core', () => {
   it('refuses a region of another site', () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     const { navigator } = boot(win, page('/dashboard', {}, 'dashboard/Show'));
+
     expect(() => navigator.use(islands).region('https://evil.example/islands/x')).toThrow(/from this site/);
   });
 });
@@ -377,6 +482,7 @@ describe('Region — started with what the server streamed', () => {
     const { navigator, owner } = boot(win, page('/dashboard'));
     const result = { status: 'ready', region: island('/islands/sign-ins', { entries: ['ada'] }) } as const;
     const region = navigator.use(islands).region('/islands/sign-ins', { initial: regionInitial(result) });
+
     expect(region.snapshot).toMatchObject({ status: 'ready', region: { props: { entries: ['ada'] } }, pending: false });
     await region.load();
     expect(islandRequests(win)).toEqual([]);
@@ -387,8 +493,12 @@ describe('Region — started with what the server streamed', () => {
     const win = new FakeWindow(`${ORIGIN}/dashboard`);
     const { navigator, owner } = boot(win, page('/dashboard'));
     const refused = navigator.use(islands).region('/islands/members', { initial: regionInitial({ status: 'forbidden' }) });
+
     expect(refused.snapshot.status).toBe('forbidden');
-    const failed = navigator.use(islands).region('/islands/broken', { initial: regionInitial({ status: 'exception', failure: { status: 500 } }) });
+    const failed = navigator
+      .use(islands)
+      .region('/islands/broken', { initial: regionInitial({ status: 'exception', failure: { status: 500 } }) });
+
     expect(failed.snapshot).toMatchObject({ status: 'exception', failure: { status: 500 } });
     await Promise.all([refused.load(), failed.load()]);
     expect(islandRequests(win)).toEqual([]);
