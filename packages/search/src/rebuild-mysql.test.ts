@@ -333,6 +333,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
     const other = mysqlConnections(database.url);
     let rollBack!: () => void;
     const ended = new Promise<void>((resolve) => (rollBack = resolve));
+    let blocker: string | undefined;
     let insert!: () => void;
     const inserted = new Promise<void>((resolve) => (insert = resolve));
     // A third session inserts the row and keeps it uncommitted: both claims then wait on its key. When it rolls back, both take a
@@ -340,6 +341,11 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
     const session = other.get<any>().connection().execute(async (connection: Connection<any>) => {
       await sql`start transaction`.execute(connection);
       await sql`insert into search_rebuilds (index_name, run, phase, holder, held_until, started_at) values ('pages', 'third', 'copy', 'third', ${Date.now() + 60_000}, ${STARTED})`.execute(connection);
+      // The transaction id of this session, which the waits are read against: innodb_trx is a cached copy, so it may not list the transaction at once.
+      for (const deadline = Date.now() + 10_000; blocker === undefined; await sleep(20)) {
+        blocker = (await sql<{ id: string }>`select cast(trx_id as char) as id from information_schema.innodb_trx where trx_mysql_thread_id = connection_id()`.execute(connection)).rows[0]?.id;
+        if (blocker === undefined && Date.now() > deadline) throw new Error('the transaction of the third session is not listed in innodb_trx');
+      }
       insert();
       await ended;
       await sql`rollback`.execute(connection);
@@ -349,10 +355,27 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the state of a
       const { rebuilder } = mysqlRebuilder(database.connections, [PageIndex]);
       const first = rebuilder.rebuild(PageIndex, run(10));
       const second = rebuilder.rebuild(PageIndex, run(10));
+      // The claims that wait on the transaction of the third session, as the lock manager has them: performance_schema reads the live state of the server, where information_schema.innodb_trx
+      // is a cached copy of it (at most every tenth of a second), and a LIKE over trx_query would count the statements of every database of a shared server.
       const waiting = async () =>
-        Number((await sql<{ n: unknown }>`select count(*) as n from information_schema.innodb_trx where trx_state = 'LOCK WAIT' and trx_query like 'insert into search_rebuilds%'`.execute(other.get())).rows[0]!.n);
+        Number(
+          (
+            await sql<{ n: unknown }>`select count(distinct waits.requesting_engine_transaction_id) as n from performance_schema.data_lock_waits waits
+              join performance_schema.data_locks requesting on requesting.engine_lock_id = waits.requesting_engine_lock_id
+              where requesting.object_schema = database() and requesting.object_name = 'search_rebuilds' and waits.blocking_engine_transaction_id = ${blocker}`.execute(other.get())
+          ).rows[0]!.n,
+        );
+      /** What the server shows when the claims do not wait, for the message of the failure. */
+      const diagnostics = async () => {
+        const rows = async (query: ReturnType<typeof sql>) => JSON.stringify((await query.execute(other.get())).rows);
+        return [
+          await rows(sql`select trx_mysql_thread_id, trx_state, left(trx_query, 60) as trx_query from information_schema.innodb_trx`),
+          await rows(sql`select processlist_id, processlist_command, processlist_state, left(processlist_info, 60) as info from performance_schema.threads where processlist_db = database()`),
+          await rows(sql`select requesting.thread_id, requesting.object_name, requesting.lock_mode from performance_schema.data_lock_waits waits join performance_schema.data_locks requesting on requesting.engine_lock_id = waits.requesting_engine_lock_id where requesting.object_schema = database()`),
+        ].join('\n');
+      };
       for (const deadline = Date.now() + 30_000; (await waiting()) < 2; ) {
-        if (Date.now() > deadline) throw new Error('the two claims never waited on the row of the third session');
+        if (Date.now() > deadline) throw new Error(`the two claims never waited on the row of the third session\n${await diagnostics()}`);
         await sleep(20);
       }
       rollBack();

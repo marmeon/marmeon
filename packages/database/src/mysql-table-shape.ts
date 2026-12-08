@@ -37,8 +37,8 @@ export interface MysqlTableShape {
    */
   readonly added?: { readonly columns: readonly [MysqlColumnShape, ...MysqlColumnShape[]]; readonly indexes: readonly MysqlIndexShape[] };
   /**
-   * Opt-in, for a table whose migration declares no primary key, only a unique index: a server with `sql_generate_invisible_primary_key=ON` then adds the column `my_row_id`
-   * (`bigint unsigned not null auto_increment invisible`) with a visible `PRIMARY` index on that column alone. The table passes with exactly that column and that index,
+   * Opt-in, for a table whose migration declares no primary key, only a unique index: MySQL 8.4 with `sql_generate_invisible_primary_key=ON` then adds the column `my_row_id`
+   * (`bigint unsigned not null auto_increment invisible`) with a visible `PRIMARY` index on that column alone; MySQL 9 adds none to a table with a unique key on NOT NULL columns. The table passes with exactly that column and that index,
    * and with neither; any other form of either is refused as any other column or index of the table is.
    */
   readonly generatedKey?: true;

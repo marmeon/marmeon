@@ -18,7 +18,7 @@ const GROUPS = ['columns', 'indexes', 'alter', 'rename', 'drop', 'checks', 'part
 // MySQL has no partial index, so that group is held as a refusal (see mysql-limits.test.ts), not as DDL.
 const GROUPS_OF = { sqlite: GROUPS, pgsql: GROUPS, mysql: GROUPS.filter((group) => group !== 'partial-indexes') } as const;
 const POSTGRES_MAJOR = 18;
-const MYSQL_MAJOR_MINOR = '8.4';
+const MYSQL_VERSIONS = /^(8\.4|9)\./;
 
 const directory = (driver: string) => new URL(`../__fixtures__/formats/ddl/${driver}/`, import.meta.url);
 const update = process.env.MARMEON_UPDATE_DDL === '1';
@@ -33,7 +33,7 @@ async function record(driver: 'sqlite' | 'pgsql' | 'mysql'): Promise<Map<string,
     }
     if (driver === 'mysql') {
       const version = (await sql<{ v: string }>`select version() as v`.execute(connections.get())).rows[0]!.v;
-      if (!version.startsWith(`${MYSQL_MAJOR_MINOR}.`)) throw new Error(`the mysql DDL fixtures are written against MySQL ${MYSQL_MAJOR_MINOR} (compose.yaml), not ${version}`);
+      if (!MYSQL_VERSIONS.test(version)) throw new Error(`the mysql DDL fixtures are written for MySQL 8.4 and 9 (compose.yaml and CI), not ${version}`);
     }
     let statements: string[] = [];
     connections.onQuery((query) => {

@@ -563,7 +563,7 @@ describe.runIf(drivers.includes('mysql' as never))('the keys a relation joins on
       .selectFrom('bin_owners')
       .select('bin_owners.name')
       .withRelation('items', { table: 'bin_items', foreignKey: 'owner_name', localKey: 'name' }, (q: any) => q.select(['bin_items.id']))
-      .explain();
+      .explain('traditional');
     expect(many.find((row: any) => row.table === 'bin_items')).toMatchObject({ type: 'ref', key: 'bin_items_owner_name' });
     // A belongsToMany: the pivot is found by the owner's key (a prefix of its primary key), the related row by its primary key. With rows
     // and statistics, so the plan is the one a real table gets (an empty table is read whole, whatever the condition).
@@ -571,7 +571,7 @@ describe.runIf(drivers.includes('mysql' as never))('the keys a relation joins on
     await db.insertInto('bin_tags').values(Array.from({ length: 300 }, (_, i) => ({ id: `tag-${i}` }))).execute();
     await db.insertInto('bin_owner_tag').values([{ owner_name: 'Ada', tag_id: 'tag-1' }, { owner_name: 'Grace', tag_id: 'tag-2' }]).execute();
     await sql`analyze table bin_owners, bin_tags, bin_owner_tag`.execute(db);
-    const tagged = await (db.selectFrom('bin_owners').select('bin_owners.name') as any).with('bin_tags').explain();
+    const tagged = await (db.selectFrom('bin_owners').select('bin_owners.name') as any).with('bin_tags').explain('traditional');
     expect(tagged.find((row: any) => row.table === 'bin_owner_tag')).toMatchObject({ type: 'ref', key: 'PRIMARY' });
     expect(tagged.find((row: any) => row.table === 'bin_tags')).toMatchObject({ type: 'eq_ref', key: 'PRIMARY' });
   });

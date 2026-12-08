@@ -43,17 +43,41 @@ describe('pnpm run ci', () => {
     expect(parts.find((part) => part.name === 'check:source')?.command).toEqual(['pnpm', 'run', 'check:source']);
   });
 
-  it('runs test:mysql after the build against the mysql container, in a job of its own', () => {
+  it('runs test:mysql after the build against the mysql container, in a job per server version behind an aggregator that keeps the name test:mysql', () => {
     expect(parts.find((part) => part.name === 'test:mysql')).toMatchObject({ command: ['pnpm', 'run', 'test:mysql'], services: ['mysql'], after: ['build'] });
     const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
-    const job = /^  mysql:\n([\s\S]*?)(?=^  \S|(?![\s\S]))/m.exec(workflow)?.[1] ?? '';
-    expect(job).toContain('name: test:mysql\n');
-    expect(job).toContain('image: mysql:8.4');
+    const job = /^  mysql-servers:\n([\s\S]*?)(?=^  \S|(?![\s\S]))/m.exec(workflow)?.[1] ?? '';
+    expect(job).toContain('name: test:mysql (${{ matrix.server }})\n');
+    expect(job).toMatch(/^ {6}fail-fast: false$/m);
+    // Each server by the digest of its image index, the version as the comment; the matrix reaches the service image only.
+    const servers = [...job.matchAll(/^ {10}- server: '(\S+)'\n {12}image: (mysql:\S+@sha256:[0-9a-f]{64}) # (\S+)$/gm)].map((match) => [match[1], match[2]!.split('@')[0], match[3]]);
+    expect(servers).toEqual([
+      ['8.4', 'mysql:8.4', '8.4'],
+      ['9.7', 'mysql:9.7', '9.7'],
+    ]);
+    expect(job).toContain('image: ${{ matrix.image }}\n');
+    // An allow-list, whatever the YAML form of a script: every line with an expression is one of these, and none of them is in a script.
+    const expressions = job.split('\n').filter((line) => line.includes('${{')).map((line) => line.trim());
+    expect(expressions).toEqual([
+      'name: test:mysql (${{ matrix.server }})',
+      'image: ${{ matrix.image }}',
+      'path: ${{ steps.store.outputs.path }}',
+      "key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}",
+      'restore-keys: pnpm-store-${{ runner.os }}-',
+    ]);
     const url = new URL(new RegExp(`MARMEON_TEST_${'MYSQL_URL'}=(\\S+)`).exec(readFileSync(join(root, 'package.json'), 'utf8'))![1]!);
     expect(job).toContain(`MYSQL_ROOT_PASSWORD: ${url.password}`);
     expect(job).toContain(`MYSQL_DATABASE: ${url.pathname.slice(1)}`);
     expect(job).toContain('- 127.0.0.1:53306:3306');
     expect(job).toContain('pnpm run ci --only build,test:mysql --no-compose');
+    const aggregate = /^  mysql:\n([\s\S]*?)(?=^  \S|(?![\s\S]))/m.exec(workflow)?.[1] ?? '';
+    expect(aggregate).toContain('name: test:mysql\n');
+    expect(aggregate).toContain('needs: mysql-servers');
+    expect(aggregate).toMatch(/^ {4}if: always\(\)$/m);
+    expect(aggregate).toContain('RESULT: ${{ needs.mysql-servers.result }}');
+    expect(aggregate).toContain('test "$RESULT" = success');
+    expect(aggregate).not.toMatch(/uses:/);
+    expect(aggregate.replace(/^\s*RESULT: .*$/m, '')).not.toContain('${{');
   });
 
   it('runs zizmor last, as a job of its own in the workflow', () => {

@@ -44,6 +44,22 @@ async function refuseExplode(db: Connection<any>, kind: 'sqlite' | 'pgsql' | 'my
   }
 }
 
+/**
+ * Every table access in an `EXPLAIN FORMAT=TRADITIONAL` plan, whether any step sorts, and whether a loose index scan runs. MySQL 9 defaults `explain_format` to TREE, and its
+ * `FORMAT=JSON` has a new schema without `key` and `using_filesort` that omits the tables the optimizer folds into constants while it plans; the traditional format is the same on 8.4 and 9.
+ */
+const accesses = (plan: readonly Record<string, unknown>[]): { tables: { table: string; access: string; key: string | undefined }[]; sorts: boolean; groupBy: boolean } => {
+  const extra = (row: Record<string, unknown>) => String(row.Extra ?? '');
+  return {
+    tables: plan.filter((row) => typeof row.table === 'string').map((row) => ({ table: String(row.table), access: String(row.type), key: typeof row.key === 'string' ? row.key : undefined })),
+    sorts: plan.some((row) => extra(row).includes('Using filesort')),
+    groupBy: plan.some((row) => extra(row).includes('Using index for group-by')),
+  };
+};
+
+const explainRows = async (connections: NonNullable<QueueUnderTest['connections']>, statement: unknown) =>
+  (await sql<Record<string, unknown>>`explain format=traditional ${statement as ReturnType<typeof claimAnyStatement>}`.execute(connections.get())).rows;
+
 // One suite, every driver: the contract a worker relies on.
 describe.each(queueKindsAndMysql)('the %s queue driver', (kind) => {
   it('hands out jobs oldest first, counting the attempt at the claim', async () => {
@@ -1085,11 +1101,11 @@ describe.each(databaseKindsAndMysql)('the database queue driver on %s, in a tran
         const statements = [...claimSelectStatements(sql, { now: 2_000_000, expired: 1_000_000, except: [] }), ...claimSelectStatements(sql, { now: 2_000_000, expired: 1_000_000, except: ['mail'] })];
         expect(statements).toHaveLength(4);
         for (const statement of statements) {
-          const { rows } = await sql<{ 'EXPLAIN': string }>`explain format=json ${statement}`.execute(connections!.get());
-          const plan = JSON.stringify(JSON.parse(String(Object.values(rows[0]!)[0])));
-          expect(plan, `walks ${FAIR_CLAIM_INDEX}: ${plan}`).toContain(`"key":"${FAIR_CLAIM_INDEX}"`);
-          expect(plan, `no sort: ${plan}`).not.toContain('"using_filesort":true');
-          expect(plan, `no full scan: ${plan}`).not.toContain('"access_type":"ALL"');
+          const { tables, sorts } = accesses(await explainRows(connections!, statement));
+          const plan = JSON.stringify(tables);
+          expect(tables.some(({ table, key }) => table === 'jobs' && key === FAIR_CLAIM_INDEX), `walks ${FAIR_CLAIM_INDEX}: ${plan}`).toBe(true);
+          expect(sorts, `no sort: ${plan}`).toBe(false);
+          expect(tables.map(({ access }) => access), `no full scan: ${plan}`).not.toContain('ALL');
         }
         return;
       }
@@ -1753,29 +1769,6 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
   /** After every job of the table is due: the lock of a job by its key is then planned for a row that matches. */
   const LATER = 9_000_000_000_000_000;
 
-  /** Every access to `jobs` in an `EXPLAIN FORMAT=JSON` plan, whether any node sorts, and whether a loose index scan (`using_index_for_group_by`) runs. */
-  const accesses = (plan: unknown): { tables: { table: string; access: string; key: string | undefined }[]; sorts: boolean; groupBy: boolean } => {
-    const tables: { table: string; access: string; key: string | undefined }[] = [];
-    let sorts = false;
-    let groupBy = false;
-    const walk = (node: unknown): void => {
-      if (Array.isArray(node)) return node.forEach(walk);
-      if (typeof node !== 'object' || node === null) return;
-      const entry = node as Record<string, unknown>;
-      if (entry.using_filesort === true) sorts = true;
-      if (entry.using_index_for_group_by === true) groupBy = true;
-      if (typeof entry.table_name === 'string') tables.push({ table: entry.table_name, access: String(entry.access_type), key: typeof entry.key === 'string' ? entry.key : undefined });
-      Object.values(entry).forEach(walk);
-    };
-    walk(plan);
-    return { tables, sorts, groupBy };
-  };
-
-  const explain = async (connections: NonNullable<QueueUnderTest['connections']>, statement: unknown) => {
-    const { rows } = await sql<Record<string, string>>`explain format=json ${statement as ReturnType<typeof claimAnyStatement>}`.execute(connections.get());
-    return JSON.parse(String(Object.values(rows[0]!)[0])) as unknown;
-  };
-
   /** A driver over `db` that skips the shape check, for a table the app changed: `jobs` with a `priority` that allows NULL. */
   const nullable = async (test: (driver: DatabaseQueueDriver, insert: (queue: string, payload: string, priority: number | null, reservedAt?: number) => Promise<void>) => Promise<void>) => {
     await withColumn('mysql', async ({ connections, clock }) => {
@@ -2343,7 +2336,7 @@ describe.runIf(queueKindsAndMysql.includes('mysql'))('the database queue driver 
       await sql`update jobs set priority = null where id % 5 = 0`.execute(connections!.get());
       await sql`analyze table jobs`.execute(connections!.get());
       const id = Number((await sql<{ id: number | string }>`select min(id) as id from jobs where id % 5 <> 0`.execute(connections!.get())).rows[0]!.id);
-      const { tables, sorts, groupBy: grouped } = accesses(await explain(connections!, statement(id)));
+      const { tables, sorts, groupBy: grouped } = accesses(await explainRows(connections!, statement(id)));
       const jobs = tables.filter(({ table }) => table === 'jobs');
       const plan = JSON.stringify(tables);
       expect(jobs.length, `reads jobs: ${plan}`).toBeGreaterThan(0);
