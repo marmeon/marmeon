@@ -59,13 +59,10 @@
         "**/bootstrap/routes.ts",
         "**/bootstrap/database.d.ts",
         "**/stubs/**",
-        "apps/web-app/modules/bookmarks/**",
         "examples/**",
-        "**/migrations/**",
-        "**/*-migrations/**",
-        "**/__fixtures__/formats/**",
-        "**/__fixtures__/plans/**",
-        "**/__fixtures__/lines/**"
+        "apps/**/migrations/**",
+        "packages/create-marmeon/template/**/migrations/**",
+        "**/__fixtures__/**/*migrations/**"
       ],
       "rules": { "@stylistic/padding-line-between-statements": "off", "@stylistic/lines-between-class-members": "off" }
     },

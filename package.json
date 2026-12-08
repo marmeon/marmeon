@@ -23,7 +23,7 @@
     "test:s3": "MARMEON_TEST_S3_ENDPOINT=http://127.0.0.1:56333 pnpm test --project '*s3*'",
     "types:check": "export NODE_ENV=test && cd apps/web-app && marmeon route:types --check && marmeon db:types --check && cd ../blank-app && marmeon route:types --check && marmeon db:types --check && cd ../website && marmeon route:types --check",
     "lint": "oxlint --deny-warnings",
-    "format": "oxfmt && oxlint --fix",
+    "format": "oxfmt && oxlint --fix && oxfmt",
     "format:check": "oxfmt --check",
     "check:source": "node scripts/check-source.ts",
     "license:sync": "node scripts/sync-license.ts",

@@ -38,12 +38,15 @@
     "apps/web-app/modules/bookmarks/",
     // The files of an example are shown in the docs pages that `scripts/guides.ts` checks against them.
     "examples/",
-    // A migration that has run is history: its checksum is recorded, so the file never changes (and the apps' are the starter's).
-    "**/migrations/",
-    "**/*-migrations/",
-    // Stored and wire formats, pinned as bytes (`__fixtures__/formats`), and the fixtures built from them.
-    "**/__fixtures__/formats/",
-    "**/__fixtures__/plans/",
-    "**/__fixtures__/lines/"
+    // A migration that has run is history: its checksum is recorded, so the file never changes. The apps', the starter template's
+    // and the fixtures' are such files; the migrator's own source in packages/database/src/migrations is code like any other.
+    "apps/**/migrations/",
+    "packages/create-marmeon/template/**/migrations/",
+    "**/__fixtures__/**/*migrations/",
+    // Tracked output of tsc (with its source maps), written by `tsc`, not by hand.
+    "scripts/docs-ship.js",
+    "scripts/docs-ship.d.ts",
+    "apps/website/docs.config.js",
+    "apps/website/docs.config.d.ts"
   ]
 }
