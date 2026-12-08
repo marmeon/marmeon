@@ -5,7 +5,7 @@ import { connectionOptions, databaseConnections, mysqlManaged, mysqlMigrator, op
 import type { FailedJob, ReservedJob } from '../driver.ts';
 import { QueueError } from '../registry.ts';
 import { queueTransaction } from '../connections.ts';
-import { DEADLOCK_ATTEMPTS } from '@marmeon/database/internal';
+import { DEADLOCK_ATTEMPTS, requireMysqlTables } from '@marmeon/database/internal';
 import { COMPOSITION_TABLE_SHAPES, DatabaseFailedJobStore, DatabaseQueueDriver, FAILED_JOBS_TABLE_SHAPE, JOBS_TABLE_SHAPE } from './database.ts';
 
 // Runs when MARMEON_TEST_MYSQL_URL is set (`pnpm test:mysql`): the claims, pushes, settling and failed jobs of the database queue on MySQL, as the queue runs there
@@ -21,6 +21,34 @@ async function withQueue(test: (queue: MysqlQueue & { target: MysqlTarget }) => 
   } finally {
     await queue.close();
   }
+}
+
+const GENERATED_KEY = 'my_row_id bigint unsigned not null auto_increment invisible primary key';
+
+/**
+ * Creates `table` on `db`, the one connection that holds `sql_generate_invisible_primary_key` for the statements.
+ * MySQL 8.4 adds the invisible column `my_row_id`, with a primary key on it, to a table that has no primary key of its own.
+ * MySQL 9 adds none to a table with a unique key on NOT NULL columns, because that key serves as the primary key; the table of the batch members is one.
+ * A probe table without a unique key first proves that the setting reached this connection: the server generates a key for it on both versions.
+ * Only on MySQL 9 and newer is the column then declared by hand, in the form the server writes it; on 8.4 a table without the generated key fails the test.
+ */
+async function createWithGeneratedKey(db: Connection<any>, table: string, definition: string, options = ''): Promise<void> {
+  const generatedColumns = async (name: string) =>
+    Number((await sql<{ n: number | string }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = ${name} and column_name = 'my_row_id'`.execute(db)).rows[0]!.n);
+  await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(db);
+  try {
+    await sql.raw('create table generated_key_probe (a int not null)').execute(db);
+    if ((await generatedColumns('generated_key_probe')) !== 1) throw new Error('the setting sql_generate_invisible_primary_key did not reach this connection: a table without a unique key got no generated key');
+    await sql.raw('drop table generated_key_probe').execute(db);
+    await sql.raw(`create table ${table} (${definition}) ${options}`).execute(db);
+  } finally {
+    await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(db);
+  }
+  if ((await generatedColumns(table)) === 1) return;
+  const version = (await sql<{ v: string }>`select version() as v`.execute(db)).rows[0]!.v;
+  if (version.startsWith('8.')) throw new Error(`${table} has no generated key on MySQL ${version}, which generates one for it`);
+  await sql.raw(`drop table ${table}`).execute(db);
+  await sql.raw(`create table ${table} (${GENERATED_KEY}, ${definition}) ${options}`).execute(db);
 }
 
 const deadlock = () => Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), { errno: 1213, sqlState: '40001' });
@@ -1090,15 +1118,13 @@ describe.runIf(MYSQL)('the database queue on MySQL', () => {
                 'create table job_batches (id varchar(36) not null primary key, kind varchar(8) not null, name varchar(255) null, total_jobs int not null, pending_jobs int not null, failed_jobs int not null, options longtext not null, created_at bigint not null, cancelled_at bigint null, finished_at bigint null, index job_batches_finished_at_created_at_index (finished_at, created_at))',
               ).execute(db);
               await sql.raw(
-                'create table job_batch_members (batch_id varchar(36) not null, member varchar(36) not null, `position` int not null, job varchar(255) not null, state varchar(8) not null, failed_job_id varchar(36) null, unique key job_batch_members_batch_id_member_unique (batch_id, member), index job_batch_members_state_batch_id_index (state, batch_id))',
-              ).execute(db);
-              await sql.raw(
                 'create table job_results (uuid varchar(64) not null primary key, batch_id varchar(36) null, job varchar(255) not null, result longtext not null, created_at bigint not null, expires_at bigint not null, index job_results_batch_id_index (batch_id), index job_results_expires_at_index (expires_at))',
               ).execute(db);
               await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(db);
+              await createWithGeneratedKey(db, 'job_batch_members', 'batch_id varchar(36) not null, member varchar(36) not null, `position` int not null, job varchar(255) not null, state varchar(8) not null, failed_job_id varchar(36) null, unique key job_batch_members_batch_id_member_unique (batch_id, member), index job_batch_members_state_batch_id_index (state, batch_id)');
             });
             const generated = await sql<{ n: number | string }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = 'job_batch_members' and column_name = 'my_row_id'`.execute(own.get());
-            expect(Number(generated.rows[0]!.n), 'the server generated a key').toBe(1);
+            expect(Number(generated.rows[0]!.n), 'the table has the generated key\'s form').toBe(1);
           } finally {
             await own.destroy();
           }
@@ -1241,10 +1267,8 @@ describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
     try {
       const shape = COMPOSITION_TABLE_SHAPES.find(({ table }) => table === 'job_batch_members')!;
       await own.get<any>().connection().execute(async (db) => {
-        await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(db);
         // The statement the migration of the batch tables runs for this table, on the one connection that holds the setting.
-        await sql.raw('create table job_batch_members (batch_id varchar(36) not null, member varchar(36) not null, `position` int not null, job varchar(255) not null, state varchar(8) not null, failed_job_id varchar(36) null, unique key job_batch_members_batch_id_member_unique (batch_id, member), index job_batch_members_state_batch_id_index (state, batch_id)) collate utf8mb4_0900_bin').execute(db);
-        await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(db);
+        await createWithGeneratedKey(db, 'job_batch_members', 'batch_id varchar(36) not null, member varchar(36) not null, `position` int not null, job varchar(255) not null, state varchar(8) not null, failed_job_id varchar(36) null, unique key job_batch_members_batch_id_member_unique (batch_id, member), index job_batch_members_state_batch_id_index (state, batch_id)', 'collate utf8mb4_0900_bin');
       });
       const where = sql`table_schema = database() and table_name = ${shape.table}`;
       const key = (row: object) => JSON.stringify(Object.values(row));
@@ -1253,6 +1277,37 @@ describe.runIf(MYSQL)('the golden shapes of the queue tables', () => {
       const expected = rowsOf(shape, false);
       expect(columns.sort()).toEqual([...expected.columns, key({ table_name: shape.table, column_name: 'my_row_id', column_type: 'bigint unsigned', character_set_name: null, collation_name: null, is_nullable: 'NO', extra: 'auto_increment INVISIBLE', column_default: null })].sort());
       expect(statistics.sort()).toEqual([...expected.statistics, key({ table_name: shape.table, index_name: 'PRIMARY', non_unique: 0, seq_in_index: 1, column_name: 'my_row_id', sub_part: null })].sort());
+    } finally {
+      await own.destroy();
+      await fresh.close();
+    }
+  }, 60_000);
+
+  it('are accepted for the table of the members that MySQL 9 gives no generated key, with the setting on (MySQL 9 and newer)', async ({ skip }) => {
+    const { QUEUE_BATCHES_MIGRATION, QUEUE_MIGRATION } = await import('../commands/failed.ts');
+    const { freshMysql } = await import('../__fixtures__/targets.ts');
+    const fresh = await freshMysql([QUEUE_MIGRATION, QUEUE_BATCHES_MIGRATION], { collation: 'utf8mb4_0900_ai_ci' });
+    const own = databaseConnections(connectionOptions({ kind: 'mysql', url: fresh.url }, 1));
+    try {
+      const version = (await sql<{ v: string }>`select version() as v`.execute(own.get())).rows[0]!.v;
+      if (version.startsWith('8.')) return skip();
+      await own.get<any>().connection().execute(async (db) => {
+        await sql.raw('drop table job_batch_members').execute(db);
+        await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(db);
+        try {
+          // A table without a unique key gets the generated key on every version: the setting is on in this connection.
+          await sql.raw('create table generated_key_probe (a int not null)').execute(db);
+          const probe = await sql<{ n: number | string }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = 'generated_key_probe' and column_name = 'my_row_id'`.execute(db);
+          expect(Number(probe.rows[0]!.n), 'the setting reached this connection').toBe(1);
+          await sql.raw('drop table generated_key_probe').execute(db);
+          await sql.raw('create table job_batch_members (batch_id varchar(36) not null, member varchar(36) not null, `position` int not null, job varchar(255) not null, state varchar(8) not null, failed_job_id varchar(36) null, unique key job_batch_members_batch_id_member_unique (batch_id, member), index job_batch_members_state_batch_id_index (state, batch_id)) collate utf8mb4_0900_bin').execute(db);
+        } finally {
+          await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(db);
+        }
+      });
+      const generated = await sql<{ n: number | string }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = 'job_batch_members' and column_name = 'my_row_id'`.execute(own.get());
+      expect(Number(generated.rows[0]!.n), 'MySQL 9 adds no key to the members').toBe(0);
+      await expect(requireMysqlTables(own.get(), COMPOSITION_TABLE_SHAPES, { what: 'QUEUE_DRIVER=database', command: 'marmeon make:queue-table' })).resolves.toBeUndefined();
     } finally {
       await own.destroy();
       await fresh.close();

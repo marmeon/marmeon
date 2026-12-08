@@ -404,7 +404,7 @@ describe.runIf(process.env.MARMEON_TEST_MYSQL_URL !== undefined)('the statements
       await queue.close();
     }
   }
-  const explain = async (db: Connection<any>, statement: unknown) => (await sql<PlanRow>`explain ${statement as ReturnType<typeof resultStatement>}`.execute(db)).rows;
+  const explain = async (db: Connection<any>, statement: unknown) => (await sql<PlanRow>`explain format=traditional ${statement as ReturnType<typeof resultStatement>}`.execute(db)).rows;
   const show = (rows: readonly PlanRow[]) => JSON.stringify(rows.map(({ select_type, table, type, possible_keys, key, rows: read, Extra }) => ({ select_type, table, type, possible_keys, key, read, Extra })));
 
   it('reads a result and the record of a batch through their primary keys', async () => {

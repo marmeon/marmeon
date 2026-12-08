@@ -527,11 +527,14 @@ describe.runIf(MYSQL_URL !== undefined)('the session of a MySQL connection', () 
     expect((await sql<{ body: string }>`select body from notes`.execute(db)).rows).toEqual([{ body }]);
   });
 
-  it('does not fall back to text for a statement MySQL cannot prepare: it fails with ER_UNSUPPORTED_PS', { timeout: 30_000 }, async () => {
+  it('does not fall back to text for a statement MySQL cannot prepare: it fails with the error of the prepare (ER_UNSUPPORTED_PS on 8.4)', { timeout: 30_000 }, async () => {
     const { db } = await open({ poolMax: 1 });
     await sql`create table t (id int primary key)`.execute(db);
     const error = await db.connection().execute((lease) => sql.raw('handler t open').execute(lease).then(() => sql`handler t read first where id = ${1}`.execute(lease).then(() => undefined, (caught: unknown) => caught)));
-    expect(error).toMatchObject({ code: 'ER_UNSUPPORTED_PS' });
+    // The refusal of the prepare, as each server words it: MySQL 8.4 says the command is not supported in the prepared statement protocol (1295, ER_UNSUPPORTED_PS); MySQL 9 and newer refuse the
+    // parameter first, as one that only a DML statement may have (6413). The text protocol would have run the statement.
+    const version = (await sql<{ v: string }>`select version() as v`.execute(db)).rows[0]!.v;
+    expect(version.startsWith('8.') ? 1295 : 6413, String((error as Error | undefined)?.message)).toBe((error as { errno?: number } | undefined)?.errno);
   });
 
   it('sends a bigint as a 64-bit integer: the ends of the signed and the unsigned range round trip, and 9007199254740993 does not match …992', { timeout: 30_000 }, async () => {

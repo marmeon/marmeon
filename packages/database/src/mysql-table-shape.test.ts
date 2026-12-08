@@ -229,9 +229,26 @@ describe.runIf(MYSQL_URL !== undefined)('requireMysqlTables, for a table with a 
       await sql.raw('drop table if exists things').execute(db);
       // One connection for the setting and the statements that need it.
       await db.connection().execute(async (own) => {
+        const generatedColumns = async (name: string) =>
+          Number((await sql<{ n: number | string }>`select count(*) as n from information_schema.columns where table_schema = database() and table_name = ${name} and column_name = 'my_row_id'`.execute(own)).rows[0]!.n);
         await sql.raw('set session sql_generate_invisible_primary_key = 1').execute(own);
-        await sql.raw(`create table things (${COLUMNS}, unique key (name, n))`).execute(own);
-        await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(own);
+        try {
+          // MySQL 8.4 adds the invisible `my_row_id` to a table without a primary key of its own; MySQL 9 adds none to a table with a unique key on NOT NULL columns, because that key serves as
+          // the primary key. A probe table without a unique key first proves that the setting reached this connection: the server generates a key for it on both versions.
+          await sql.raw('create table generated_key_probe (a int not null)').execute(own);
+          if ((await generatedColumns('generated_key_probe')) !== 1) throw new Error('the setting sql_generate_invisible_primary_key did not reach this connection: a table without a unique key got no generated key');
+          await sql.raw('drop table generated_key_probe').execute(own);
+          await sql.raw(`create table things (${COLUMNS}, unique key (name, n))`).execute(own);
+        } finally {
+          await sql.raw('set session sql_generate_invisible_primary_key = 0').execute(own);
+        }
+        if ((await generatedColumns('things')) !== 1) {
+          // Only on MySQL 9 and newer is the column declared by hand, in the form the server writes it; on 8.4 a table without the generated key fails the test.
+          const version = (await sql<{ v: string }>`select version() as v`.execute(own)).rows[0]!.v;
+          if (version.startsWith('8.')) throw new Error(`things has no generated key on MySQL ${version}, which generates one for it`);
+          await sql.raw('drop table things').execute(own);
+          await sql.raw(`create table things (my_row_id bigint unsigned not null auto_increment invisible primary key, ${COLUMNS}, unique key (name, n))`).execute(own);
+        }
         for (const statement of statements) await sql.raw(statement).execute(own);
       });
       return requireMysqlTables(db, [shape], FEATURE).then(() => undefined, (error: unknown) => (error as Error).message);
