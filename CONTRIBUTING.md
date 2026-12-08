@@ -1040,6 +1040,10 @@ A line break can part a comment from the line it governs: an `// oxlint-disable-
 above the first line of a statement that now spans several, and `pnpm lint` or `pnpm typecheck` reports it. Move the comment to the
 line that is reported. In an editor, run `oxfmt --lsp` (or the Oxc extension) with the repository's config.
 
+`.git-blame-ignore-revs` lists the commits that only change the layout, so that `git blame` shows the change before them. GitHub
+reads it on its own; locally, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone. A pull request that
+reformats the tree adds its squash commit there in a follow-up, once it is on `main`: the hash exists only after the merge.
+
 ### Lint
 
 The repository lints itself with `pnpm lint` (`oxlint --deny-warnings`, part of `pnpm run ci`): the root `.oxlintrc.json` has
