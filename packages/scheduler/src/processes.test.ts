@@ -15,8 +15,9 @@ import { MINUTE } from './time.ts';
 // The real `marmeon schedule:work` / `schedule:run` in the fixture app (`__fixtures__/app`), several at once — what a
 // deployment with a scheduler on every server does. The fixture's clock reads FIXTURE_CLOCK_AT at its first read — the
 // worker's loop, right after it logged that it runs — so a test places a minute boundary half a second later (LEAD)
-// instead of waiting up to a minute. Two schedulers that must tick at one moment (the cross-process lock race) wait on a
-// gate file at that first read, whatever their boot time, and start their clocks together when the test writes it.
+// instead of waiting up to a minute. Two schedulers that must tick at one moment (the cross-process lock race) stand
+// still at `at` on a gate file, whatever their boot time, and run their clocks from `at` together from the real instant
+// the test writes into it; one that sees the file late ticks late, not never.
 
 const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 const REDIS_URL = process.env.MARMEON_TEST_REDIS_URL;
@@ -231,15 +232,15 @@ function boundary(minute = Math.ceil(Date.now() / MINUTE) * MINUTE): { clock: Re
   return { clock: { FIXTURE_CLOCK_AT: String(minute - LEAD) }, minute };
 }
 
-/** A gate for processes that must start their clocks together: they block at their first clock read until `release()`. */
+/** A gate for processes that must start their clocks together: their clocks stand still at `at` until `release()`. */
 function gate(): { env: Record<string, string>; release(): void; remove(): void } {
   const directory = mkdtempSync(join(tmpdir(), 'marmeon-schedule-gate-'));
   const file = join(directory, 'real');
 
   return {
     env: { FIXTURE_CLOCK_GATE: file },
-    // The real instant at which the clocks read FIXTURE_CLOCK_AT: shortly ahead, so that every process woken by the file
-    // has read its clock before the boundary. Renamed into place, so a process never sees half a number.
+    // The real instant from which the clocks run on from FIXTURE_CLOCK_AT: shortly ahead, so that a process on time has
+    // read the file before the boundary. Renamed into place, so a process never sees half a number.
     release() {
       writeFileSync(`${file}.tmp`, String(Date.now() + 300));
       renameSync(`${file}.tmp`, file);
