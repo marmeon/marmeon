@@ -58,7 +58,7 @@ export async function workerDatabase(root: string, env: Env): Promise<WorkerData
   const decode = mysql ? decodeURIComponent : decodeURI;
   const url = new URL(options.url);
   // Per app too (like the SQLite file): two apps' tests in one worker must not share a schema.
-  // A run of the repository's own tests tags its databases with its checkout, so the teardown of another checkout's run leaves them alone.
+  // A run of the repository's own tests tags its databases with the run's tag, so the teardown of another run leaves them alone.
   const tag = process.env.MARMEON_TEST_DATABASE_TAG ? `${process.env.MARMEON_TEST_DATABASE_TAG}_` : '';
   // Named after the process, not the pool slot (see the SQLite file): Vitest can give one slot to two files at once, and they would drop each other's database.
   const prefix = databasePrefix(

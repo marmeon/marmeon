@@ -4,7 +4,8 @@ import { marmeon, session } from '../__fixtures__/tinker.ts';
 const PGSQL_URL = process.env.MARMEON_TEST_PGSQL_URL;
 
 describe.runIf(PGSQL_URL)('marmeon tinker --sandbox on Postgres', { timeout: 60_000 }, () => {
-  const database = 'marmeon_tinker_test';
+  // Named after the run (its tag ends in the process id) and this file's own random part, so a parallel run keeps its own database.
+  const database = `marmeon_tinker_${process.env.MARMEON_TEST_DATABASE_TAG ?? 'untagged'}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
   const url = new URL(PGSQL_URL ?? 'postgres://localhost');
   // The server's own database is no database of the app (its migrations never ran there): reading it as another tool's keeps tinker from refusing it.
   const admin = { DB_DRIVER: 'pgsql', DB_URL: url.href, DB_MANAGED: 'false' };
