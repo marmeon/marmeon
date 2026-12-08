@@ -1,6 +1,6 @@
 # The same parts as `pnpm run ci` (scripts/ci.ts) — the tests in three shards, one job per suite that needs a database (Postgres in
 # two shards behind one check, test:pgsql), one for the tarballs, one for the image, one for zizmor (the action installs it, hash-checked),
-# so they run side by side on their own runners. The check job also runs the Chrome probe.
+# so they run side by side on their own runners. The check job also runs the Chrome probe, and `format` (oxfmt --check) next to `lint`.
 # Locally `pnpm run ci` runs them all, one after the other.
 name: CI
 
@@ -50,7 +50,7 @@ jobs:
           path: ${{ steps.store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
       # `size` reports the bundle sizes of this commit beside the pull request's base commit in the job summary; it fails when a build breaks, never for a size.
-      - run: pnpm run ci --only build,typecheck,lint,size,types:check,api:check,website:check,check-release
+      - run: pnpm run ci --only build,typecheck,lint,format,size,types:check,api:check,website:check,check-release
         env:
           MARMEON_SIZE_BASE: ${{ github.event.pull_request.base.sha }}
       - name: Browser smoke test

@@ -35,6 +35,8 @@ export const parts: readonly Part[] = [
   { name: 'typecheck', command: pnpm('typecheck'), after: ['build'] },
   // oxlint over the repository; the apps' own .oxlintrc.json (marmeon make:lint-config) for their files.
   { name: 'lint', command: pnpm('lint') },
+  // oxfmt over the code (.oxfmtrc.json); `pnpm format` writes it, and the blank lines come from lint.
+  { name: 'format', command: pnpm('format:check') },
   // Rules over the repository's own files (scripts/check-source.ts).
   { name: 'check:source', command: pnpm('check:source') },
   // The bundle-size test measures the packages' dist/ — after the build.

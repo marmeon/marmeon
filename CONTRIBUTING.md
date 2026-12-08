@@ -1015,6 +1015,23 @@ mark. Seven rules:
 A change of format also changes its row in the [public list](docs/releases.md#stored-and-wire-formats) and, where it helps a
 mixed fleet, [the deployment page](docs/deployment.md#what-else-a-mixed-fleet-does).
 
+### Formatting
+
+The code (`.ts`, `.tsx`, `.js`) is formatted by oxfmt, configured in `.oxfmtrc.json` (line width 130, single quotes, semicolons).
+`pnpm format` writes it; `pnpm format:check` is the `format` part of `pnpm run ci` and fails on a file that would change.
+Everything that is not code stays as written: markdown, JSON, YAML, CSS and HTML. So do the files a test or a check compares
+byte for byte, each with its reason in `ignorePatterns`: the generators' output (`bootstrap/routes.ts`, `bootstrap/database.d.ts`),
+the stubs `make:*` copies into an app, the `make:resource` reference in `apps/web-app/modules/bookmarks`, the example files that the
+docs pages show, migrations (a migration that has run is history, its checksum is recorded) and the pinned stored formats under
+`__fixtures__/formats`. Formatting the stubs would change what the generators write, which is a change of its own.
+
+oxfmt adds and removes no blank lines. Those come from two rules of `@stylistic/eslint-plugin` in the root `.oxlintrc.json`, which
+`pnpm format` applies with `oxlint --fix` after oxfmt: a blank line before `return`, after a block, after a run of declarations
+and after a directive, and between class members unless the one before is a single line. The apps carry their own
+`.oxlintrc.json` (the preset of `marmeon make:lint-config`), so the rule does not reach them; the preset is an app's choice and
+stays as it is. In an editor, run `oxfmt --lsp` (or the Oxc extension) with the repository's config, and tell git to skip the
+formatting commit in `git blame` with `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+
 ### Lint
 
 The repository lints itself with `pnpm lint` (`oxlint --deny-warnings`, part of `pnpm run ci`): the root `.oxlintrc.json` has

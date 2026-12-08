@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -13,26 +13,31 @@ const MOVE = 'regexp(no-super-linear-move)';
 const BACKTRACKING = 'regexp(no-super-linear-backtracking)';
 
 /**
- * Lints `files` (path to text) in a fresh directory with a literal copy of the root config and of the repository's own plugin. `node_modules` holds a link to
- * `eslint-plugin-regexp` so that `jsPlugins` resolves; linking the whole directory would make oxlint walk every installed package. Returns the
+ * Lints `files` (path to text) in a fresh directory with a copy of the root config and of the repository's own plugin. `node_modules` holds a link to
+ * `eslint-plugin-regexp` and one to `@stylistic/eslint-plugin` so that `jsPlugins` resolves; linking the whole directory would make oxlint walk every installed package. The copy of the plugin is loaded but not linted, and the blank-line rule is off unless `blankLines`
+ * is set: the sample files of the other tests are written tight. Returns the
  * exit code and the hits as `file:line:rule`. The timeout matters: `spawnSync` blocks the event loop, so Vitest's own timeout
  * could not stop a hanging oxlint.
  */
-function lint(files: Record<string, string>) {
+function lint(files: Record<string, string>, { blankLines = false } = {}) {
   const root = tempDir('marmeon-lint-');
-  copyFileSync(join(repository, '.oxlintrc.json'), join(root, '.oxlintrc.json'));
+  // The last override wins: with `blankLines` off, one more at the end turns the rule off for every file.
+  const config = readFileSync(join(repository, '.oxlintrc.json'), 'utf8');
+  const off = '    ,{ "files": ["**"], "rules": { "@stylistic/padding-line-between-statements": "off" } }\n  ]\n}';
+  writeFileSync(join(root, '.oxlintrc.json'), blankLines ? config : config.replace(/\n {2}\]\n\}\s*$/, off));
   mkdirSync(join(root, 'scripts'));
   copyFileSync(join(repository, 'scripts/lint-rules.ts'), join(root, 'scripts/lint-rules.ts'));
-  mkdirSync(join(root, 'node_modules'));
+  mkdirSync(join(root, 'node_modules/@stylistic'), { recursive: true });
   symlinkSync(join(repository, 'node_modules/eslint-plugin-regexp'), join(root, 'node_modules/eslint-plugin-regexp'), 'dir');
+  symlinkSync(join(repository, 'node_modules/@stylistic/eslint-plugin'), join(root, 'node_modules/@stylistic/eslint-plugin'), 'dir');
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   }
-  const result = spawnSync(join(repository, 'node_modules/.bin/oxlint'), ['--deny-warnings', '-f', 'unix'], { cwd: root, encoding: 'utf8', timeout: 60_000 });
+  const result = spawnSync(join(repository, 'node_modules/.bin/oxlint'), ['--deny-warnings', '-f', 'unix', '--ignore-pattern', 'scripts/lint-rules.ts'], { cwd: root, encoding: 'utf8', timeout: 60_000 });
   const hits = new Set<string>();
   for (const line of result.stdout.split('\n')) {
-    const match = /^(.+?):(\d+):\d+: .*\[\w+\/((?:regexp|marmeon)\([\w-]+\))\]$/.exec(line);
+    const match = /^(.+?):(\d+):\d+: .*\[\w+\/((?:regexp|marmeon|@stylistic)\([\w-]+\))\]$/.exec(line);
     if (match) hits.add(`${match[1]}:${match[2]}:${match[3]}`);
   }
   return { status: result.status, hits, output: result.stdout + result.stderr };
@@ -222,5 +227,20 @@ describe('lint — the repository\'s own rules', () => {
         `packages/demo/src/identity.ts:9:${own('identity-by-name')}`,
       ].sort(),
     );
+  });
+});
+
+describe('lint — the blank lines that oxfmt leaves to lint', () => {
+  const STYLISTIC = '@stylistic(padding-line-between-statements)';
+  const flagged = lint({
+    'packages/demo/src/tight.ts': ['export function f(a: number) {', '  const b = a + 1;', '  return b;', '}', ''].join('\n'),
+    'packages/demo/src/spaced.ts': ['export function f(a: number) {', '  const b = a + 1;', '', '  return b;', '}', ''].join('\n'),
+    // Out of scope: what a generator writes stays as it is.
+    'packages/demo/stubs/tight.ts': ['export function f(a: number) {', '  const b = a + 1;', '  return b;', '}', ''].join('\n'),
+  }, { blankLines: true });
+
+  it('refuses a return that follows a declaration without a blank line, and only in a file the formatter owns', () => {
+    expect([...flagged.hits]).toEqual([`packages/demo/src/tight.ts:3:${STYLISTIC}`]);
+    expect(flagged.status).toBe(1);
   });
 });

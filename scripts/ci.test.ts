@@ -74,7 +74,7 @@ describe('pnpm run ci', () => {
     expect(commandFor(part('test'), '2/3')).toEqual(['pnpm', 'run', 'test', '--shard=2/3']);
     for (const name of ['test:pgsql', 'test:redis', 'test:s3']) expect(commandFor(part(name), '1/2')).toEqual([...part(name).command, '--shard=1/2']);
     expect(commandFor(part('test'))).toEqual(part('test').command);
-    for (const name of ['build', 'size', 'lint']) expect(commandFor(part(name), '2/3')).toEqual(part(name).command);
+    for (const name of ['build', 'size', 'lint', 'format']) expect(commandFor(part(name), '2/3')).toEqual(part(name).command);
   });
 
   it('accepts i/n from 1 with i not above n, and nothing else', () => {
@@ -105,7 +105,7 @@ describe('pnpm run ci', () => {
     const matrix = /shard:\s*\[([^\]]*)\]/.exec(job)?.[1]?.split(',').map((entry) => entry.trim());
     expect(matrix).toEqual(['1', '2', '3']);
     expect(job).toContain('--only build,test --shard "$SHARD/3"');
-    expect(workflow).toMatch(/--only build,typecheck,lint,size,types:check,api:check,website:check,check-release\s*$/m);
+    expect(workflow).toMatch(/--only build,typecheck,lint,format,size,types:check,api:check,website:check,check-release\s*$/m);
   });
 
   it('splits test:pgsql over two shard jobs behind an aggregator that keeps the name test:pgsql', () => {
