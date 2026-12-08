@@ -9,7 +9,8 @@ import { Connections } from './connections.ts';
 import { tableColumns } from './introspection.ts';
 import { connectionError, DatabaseConnectionError } from './driver.ts';
 import { migratorConnection } from './migrator-connection.ts';
-import { CastFailure, guardedPool } from './mysql-session.ts';
+import { CastFailure } from './mysql-lease.ts';
+import { guardedPool } from './mysql-session.ts';
 import { createMysqlDialect, importMysql2, MYSQL_INSTALL, mysqlConnection, textOnly, typeCast } from './mysql.ts';
 import { tempDir } from '../../../scripts/test/temp-dir.js';
 

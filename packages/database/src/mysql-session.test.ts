@@ -3,7 +3,8 @@ import { TransactionError } from '@marmeon/core';
 import { CompiledQuery, type DatabaseConnection, type MysqlPool, type MysqlPoolConnection } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseConnectionError } from './driver.ts';
-import { bind, CastFailure, COLLATION, guardedPool, NO_FREE_CONNECTION, SQL_MODE, TRACKED_VARIABLES } from './mysql-session.ts';
+import { bind, CastFailure, COLLATION, SQL_MODE, TRACKED_VARIABLES } from './mysql-lease.ts';
+import { guardedPool, NO_FREE_CONNECTION } from './mysql-session.ts';
 import { transactionControls } from './mysql-transaction-control.ts';
 
 /** What `mysql2` answers an insert, a `set` or a `begin` with: it is told from a row by its class. */
@@ -1584,6 +1585,22 @@ describe('a transaction that MySQL ended', () => {
       await control(connection, 'begin');
       await run(connection, sql);
       expect((await run(connection, 'insert into t values (1)')).error instanceof TransactionError, sql).toBe(ended);
+    }
+  });
+
+  it('reads a version comment as the server does on a lease that is not the first: the server version outlives the lease', async () => {
+    for (const [sql, ended] of [
+      ['/*!99999 COMMIT */ SELECT 1', false],
+      ['/*!80403 begin */', true],
+    ] as const) {
+      const { raw, connection, get } = await lease();
+      raw.answers.set(/^\/\*!/, { result: ok(IN_TRANS) });
+      connection.release();
+      await new Promise((resolve) => setImmediate(resolve));
+      const next = await get();
+      await control(next, 'begin');
+      await run(next, sql);
+      expect((await run(next, 'insert into t values (1)')).error instanceof TransactionError, sql).toBe(ended);
     }
   });
 

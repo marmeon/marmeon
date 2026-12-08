@@ -4,7 +4,8 @@ import { isIP } from 'node:net';
 import { MysqlDialect, type MysqlPool, type QueryCompiler } from 'kysely';
 import { isoTimestamp } from './iso-timestamp.ts';
 import { MarmeonMysqlCompiler } from './mysql-compiler.ts';
-import { CastFailure, CONNECT_TIMEOUT_MS, guardedPool, MAX_PREPARED_STATEMENTS } from './mysql-session.ts';
+import { CastFailure, MAX_PREPARED_STATEMENTS } from './mysql-lease.ts';
+import { CONNECT_TIMEOUT_MS, guardedPool } from './mysql-session.ts';
 
 export interface MysqlOptions {
   url: string;
